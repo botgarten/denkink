@@ -46,7 +46,8 @@ fn compact_point(i: u32) -> LodPoint {
     return LodPoint(steps * step, tag);
 }
 
-fn lod_quad(corner: u32, before: LodPoint, a: LodPoint, b: LodPoint, after: LodPoint) -> Varyings {
+// `share`: the part of the stroke's width that this segment reaches.
+fn lod_quad(corner: u32, before: LodPoint, a: LodPoint, b: LodPoint, after: LodPoint, share: f32) -> Varyings {
     var out: Varyings;
     if a.tag != b.tag || (a.tag & GHOST) != 0u {
         out.position = vec4(2.0, 2.0, 0.0, 1.0);
@@ -59,8 +60,8 @@ fn lod_quad(corner: u32, before: LodPoint, a: LodPoint, b: LodPoint, after: LodP
     let origin = bitcast<vec2<f32>>(style.zw);
     let start = linear * ((origin - lod_camera.center_hi) - lod_camera.center_lo + a.position)
         + lod_camera.size * 0.5;
-    out = quad(corner, start, linear * (b.position - a.position), prev, next,
-        bitcast<f32>(style.x) * 0.5 * length(linear[0]), lod_camera.size);
+    out = line_quad(corner, start, linear * (b.position - a.position), prev, next,
+        bitcast<f32>(style.x) * 0.5 * share * length(linear[0]), lod_camera.size);
     out.color = style.y;
     return out;
 }
@@ -73,14 +74,14 @@ fn lod_quad(corner: u32, before: LodPoint, a: LodPoint, b: LodPoint, after: LodP
 fn vs_lod(@builtin(vertex_index) v: u32, @location(0) chunk: vec2<u32>) -> Varyings {
     if (v >> 2u) >= chunk.y { return outside(); }
     let i = chunk.x + (v >> 2u);
-    return lod_quad(v & 3u, exact_point(i - 1u), exact_point(i), exact_point(i + 1u), exact_point(i + 2u));
+    return lod_quad(v & 3u, exact_point(i - 1u), exact_point(i), exact_point(i + 1u), exact_point(i + 2u), 1.0);
 }
 
 @vertex
 fn vs_lod_compact(@builtin(vertex_index) v: u32, @location(0) chunk: vec2<u32>) -> Varyings {
     if (v >> 2u) >= chunk.y { return outside(); }
     let i = chunk.x + (v >> 2u);
-    return lod_quad(v & 3u, compact_point(i - 1u), compact_point(i), compact_point(i + 1u), compact_point(i + 2u));
+    return lod_quad(v & 3u, compact_point(i - 1u), compact_point(i), compact_point(i + 1u), compact_point(i + 2u), 1.0);
 }
 
 fn outside() -> Varyings {

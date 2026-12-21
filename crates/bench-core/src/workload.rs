@@ -70,10 +70,12 @@ pub fn generate(n: usize, seed: u64, alpha: bool) -> Vec<Stroke> {
     (0..n).map(|_| stroke(&mut rng, None, alpha)).collect()
 }
 
-/// Thin ends, full width in the middle: `0.4 + 0.6 * sin^2(pi t)`, with `t` along the stroke.
+/// Thin ends, thick in the middle: `(0.4 + 0.6 * sin^2(pi t)) / 0.7` times the width, with `t` along
+/// the stroke. The mean width stays the same. `width` becomes the largest one.
 pub fn taper(strokes: &mut [Stroke]) {
     for s in strokes {
         let last = (s.points.len() - 1) as f64;
+        s.width /= 0.7;
         s.pressure = (0..s.points.len())
             .map(|i| {
                 let x = libm::sin(std::f64::consts::PI * i as f64 / last);

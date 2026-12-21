@@ -42,7 +42,7 @@ fn vs_taper(@builtin(vertex_index) corner: u32, @builtin(instance_index) i: u32)
     let style = strokes[id];
     let radii = vec2(pressure_at(i), pressure_at(i + 1u))
         * bitcast<f32>(style.x) * 0.5 * length(camera.linear.xy);
-    let v = quad(corner, linear * p0 + camera.offset, linear * (p1 - p0), prev, next,
+    let v = line_quad(corner, linear * p0 + camera.offset, linear * (p1 - p0), prev, next,
         max(radii.x, radii.y), camera.size);
     out.position = v.position;
     out.q = v.q;

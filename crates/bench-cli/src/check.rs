@@ -17,6 +17,9 @@ const MAX_STRUCTURAL: f64 = 0.01;
 const FLAT_DIFF: u8 = 12;
 /// Share of the flat colored pixels that may be off.
 const MAX_FLAT: f64 = 0.02;
+/// Always allowed: zoomed out, strokes are so thin that only a few hundred pixels are flat, and one of
+/// them would already be above the share. A seam or a missing piece changes far more.
+const FLAT_PIXELS: u64 = 10;
 
 const BLOCK: u32 = 40;
 
@@ -207,7 +210,7 @@ pub fn check(args: &CheckArgs) -> anyhow::Result<()> {
                 let pct = outliers as f64 / n * 100.0;
                 let flats = flat.iter().filter(|f| **f).count().max(1);
                 let flat_pct = flat_off as f64 / flats as f64 * 100.0;
-                let result = if flat_pct > MAX_FLAT {
+                let result = if flat_pct > MAX_FLAT && flat_off > FLAT_PIXELS {
                     ok = false;
                     "FAIL, wrong inside strokes"
                 } else if mean <= MAX_MEAN && pct <= MAX_OUTLIERS {
@@ -219,7 +222,7 @@ pub fn check(args: &CheckArgs) -> anyhow::Result<()> {
                     "FAIL"
                 };
                 md += &format!(
-                    "| {label} | {} | {} vs {} | {mean:.3} | {pct:.3} % | {flat_pct:.4} % | {} |\n",
+                    "| {label} | {} | {} vs {} | {mean:.3} | {pct:.3} % | {flat_pct:.4} % ({flat_off} of {flats}) | {} |\n",
                     mode.name(),
                     r.name(),
                     args.backend[0],

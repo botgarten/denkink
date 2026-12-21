@@ -29,3 +29,36 @@ screens (25,600 x 16,000 world units), the density of M. `PHASE2.md` stays as th
 
 Items 1, 5 and 6; item 3; item 7, starting with the Rune spike; item 8; item 2. XL-sparse any time
 after item 5.
+
+## Changes to the checks
+
+- `check`: up to 10 wrong pixels inside strokes always pass. At 0.5x only 569 pixels of the picture
+  count as inside, so the limit of 0.02 % failed with a tenth of a pixel. Found with 2 pixels off by
+  at most 19 of 255. The count is printed.
+- `tiles-check`: also fails if any stroke gets into a tile at a coarser level than the tile needs, and
+  `--limit-mb` makes the renderer drop levels all the time. That found two faults, now fixed: a tile
+  that took several frames did not keep its levels, and a frame counted as sharp while the selection
+  was still shown at a coarser level.
+- `tiles-check` still allows 40 pixels off by more than 8 (1 in 100,000). It is exceeded at 0.37x, by up
+  to 10 single edge pixels, with 40,000 strokes or with variable width.
+
+## Item 7: which window
+
+Pan on L, 120 Hz, 2560x1600, three runs in turns (`results/phase3-window-spike`):
+
+| | Rune | winit + wgpu | offscreen |
+|---|---|---|---|
+| frames missed of 1,800 | 1 | 1 | |
+| median ms | 4.1 | 4.2 | 3.4 |
+| p95 ms | 6.5 | 6.4 | 5.1 |
+| p99 ms | 6.8 | 6.7 | 7.3 |
+
+Both miss the limit of 10 % above offscreen, by the same amount, so the window costs it and not Rune.
+Decided on 2026-12-21: the app uses Rune.
+
+- The renderer runs on `rune-gpu` (rune d7902064), which has wgpu's interface, and draws inside Rune's
+  pass. A texture shared between two devices also works, but costs 4.9 ms.
+- The picture is identical to the one from wgpu, checked by reading it back.
+- Two faults left strokes out: a shader function named `quad`, which Metal reserves (only a message
+  on the console), and derived binding layouts (no message at all). So the app's checks compare
+  pictures.

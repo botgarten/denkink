@@ -42,6 +42,15 @@ enum Cmd {
         strokes: usize,
         #[arg(long)]
         alpha: bool,
+        /// Strokes with thin ends.
+        #[arg(long)]
+        taper: bool,
+        /// Only the strokes that are added later have thin ends.
+        #[arg(long)]
+        taper_late: bool,
+        /// Memory for the levels in MB. Little of it makes the renderer drop them all the time.
+        #[arg(long)]
+        limit_mb: Option<usize>,
     },
     /// Phase 2: lasso, drag and drop.
     Select(SelectArgs),
@@ -136,6 +145,9 @@ pub struct LodArgs {
     pub seed: u64,
     #[arg(long)]
     pub alpha: bool,
+    /// Strokes with thin ends.
+    #[arg(long)]
+    pub taper: bool,
     #[arg(long, default_value_t = 3)]
     pub runs: usize,
     #[arg(long)]
@@ -167,6 +179,9 @@ pub struct TilesArgs {
     pub seed: u64,
     #[arg(long)]
     pub alpha: bool,
+    /// Strokes with thin ends.
+    #[arg(long)]
+    pub taper: bool,
     #[arg(long, default_value_t = 3)]
     pub runs: usize,
     /// Also pan with the cache on and off at four stroke counts.
@@ -268,7 +283,10 @@ fn main() -> anyhow::Result<()> {
             out,
             strokes,
             alpha,
-        } => tiles::check(&out, strokes, alpha),
+            taper,
+            taper_late,
+            limit_mb,
+        } => tiles::check(&out, strokes, alpha, [taper, taper || taper_late], limit_mb),
         Cmd::Select(a) => tiles::select(&a),
         Cmd::Check(a) => check::check(&a),
         Cmd::Report { dir } => report::report(&dir),

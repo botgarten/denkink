@@ -51,6 +51,9 @@ fn typical(runs: &[Vec<Row>]) -> Vec<f64> {
 pub fn lod(args: &LodArgs) -> anyhow::Result<()> {
     fs::create_dir_all(&args.out)?;
     let mut strokes = workload::generate(args.strokes, args.seed, args.alpha);
+    if args.taper {
+        workload::taper(&mut strokes);
+    }
     strokes.iter_mut().for_each(|s| s.curve = true);
     let control_mb = strokes.iter().map(|s| s.points.len() * 8).sum::<usize>() as f64 / 1e6;
     let mut grid = Grid::new(&strokes);

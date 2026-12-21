@@ -1,6 +1,8 @@
 //! Strokes as curves: a Catmull-Rom spline through the control points, flattened to a polyline
 //! for a tolerance.
 
+use crate::Stroke;
+
 type P = [f64; 2];
 
 fn sub(a: P, b: P) -> P {
@@ -27,51 +29,63 @@ pub fn cubic(points: &[[f32; 2]], i: usize) -> [P; 4] {
 }
 
 /// Keeps a subset of the points it is given such that every dropped one lies within `tol` of the
-/// line that replaces it. One pass, no allocation.
+/// line that replaces it, and its radius within `radius_tol` of the interpolated one. The outline
+/// then moves by at most the sum of both. One pass, no allocation.
 struct Simplifier<F> {
     tol: f64,
-    anchor: P,
-    last: P,
+    radius_tol: f64,
+    /// Width factors times this are radii.
+    radius: f64,
+    anchor: (P, f64),
+    last: (P, f64),
     pending: bool,
     /// Directions from the anchor that stay within `tol` of all points since then.
     window: Option<[P; 2]>,
+    /// Changes of the radius per length that stay within `radius_tol` of them.
+    slopes: [f64; 2],
     farthest: f64,
     emit: F,
 }
 
-impl<F: FnMut(P)> Simplifier<F> {
-    fn new(tol: f64, first: P, mut emit: F) -> Self {
-        emit(first);
+const ANY_SLOPE: [f64; 2] = [f64::MIN, f64::MAX];
+
+impl<F: FnMut(P, f64)> Simplifier<F> {
+    fn new(tol: f64, radius_tol: f64, radius: f64, first: (P, f64), mut emit: F) -> Self {
+        emit(first.0, first.1);
         Self {
             tol,
+            radius_tol,
+            radius,
             anchor: first,
             last: first,
             pending: false,
             window: None,
+            slopes: ANY_SLOPE,
             farthest: 0.0,
             emit,
         }
     }
 
-    fn push(&mut self, p: P) {
+    fn push(&mut self, p: P, width: f64) {
         if self.tol <= 0.0 {
-            (self.emit)(p);
+            (self.emit)(p, width);
             return;
         }
-        if !self.accept(p) {
-            (self.emit)(self.last);
+        if !self.accept(p, width) {
+            (self.emit)(self.last.0, self.last.1);
             self.anchor = self.last;
             self.window = None;
+            self.slopes = ANY_SLOPE;
             self.farthest = 0.0;
-            self.accept(p);
+            self.accept(p, width);
         }
-        self.last = p;
+        self.last = (p, width);
         self.pending = true;
     }
 
     /// Whether one line from the anchor to `p` can still replace everything in between.
-    fn accept(&mut self, p: P) -> bool {
-        let v = sub(p, self.anchor);
+    fn accept(&mut self, p: P, width: f64) -> bool {
+        let v = sub(p, self.anchor.0);
         let d2 = v[0] * v[0] + v[1] * v[1];
         if let Some([lo, hi]) = self.window
             && (cross(lo, v) < 0.0 || cross(v, hi) < 0.0)
@@ -82,6 +96,19 @@ impl<F: FnMut(P)> Simplifier<F> {
         let back = self.farthest - self.tol;
         if back > 0.0 && d2 < back * back {
             return false;
+        }
+        if self.radius > 0.0 {
+            let (d, change) = (d2.sqrt(), (width - self.anchor.1) * self.radius);
+            if d > 0.0 {
+                let slope = change / d;
+                if slope < self.slopes[0] || slope > self.slopes[1] {
+                    return false;
+                }
+                let [lo, hi] = [-1.0, 1.0].map(|side| (change + side * self.radius_tol) / d);
+                self.slopes = [self.slopes[0].max(lo), self.slopes[1].min(hi)];
+            } else if change.abs() > self.radius_tol {
+                return false;
+            }
         }
         if d2 > self.tol * self.tol {
             let (s, t) = ((d2 - self.tol * self.tol).sqrt(), self.tol);
@@ -101,17 +128,52 @@ impl<F: FnMut(P)> Simplifier<F> {
 
     fn finish(mut self) {
         if self.pending {
-            (self.emit)(self.last);
+            (self.emit)(self.last.0, self.last.1);
         }
     }
 }
 
-/// Flattens a whole stroke so that it stays within `tol`.
-pub fn flatten(points: &[[f32; 2]], tol: f64, emit: impl FnMut(P)) {
+/// How far flattening may move the outline of a stroke, split by cause.
+#[derive(Clone, Copy)]
+pub struct Tolerance {
+    /// For cutting the curve into lines.
+    pub cut: f64,
+    /// For dropping points.
+    pub drop: f64,
+    /// For the radius at dropped points.
+    pub radius: f64,
+}
+
+impl Tolerance {
+    /// Cuts only, and keeps every vertex.
+    pub fn cut(cut: f64) -> Self {
+        Self {
+            cut,
+            drop: 0.0,
+            radius: 0.0,
+        }
+    }
+}
+
+/// Flattens a whole stroke so that its outline stays within `tol`. `emit` gets each vertex and its
+/// width factor.
+pub fn flatten(s: &Stroke, tol: f64, emit: impl FnMut(P, f64)) {
     // At most a quarter of the tolerance for cutting the curve into lines, the rest for dropping
     // points. A finer cut costs little once most of its points are dropped again.
     let cut = (tol * 0.25).min(0.15);
-    flatten_part(points, 0, points.len() - 1, cut, tol - cut, emit);
+    let rest = tol - cut;
+    // The radius changes slowly, so a small share for it costs the fewest points.
+    let radius = if s.pressure.is_empty() {
+        0.0
+    } else {
+        rest * 0.15
+    };
+    let t = Tolerance {
+        cut,
+        drop: rest - radius,
+        radius,
+    };
+    flatten_part(s, 0, s.points.len() - 1, t, emit);
 }
 
 /// Number of lines that stay within `cut` of the cubic. Its distance from n chords is at most
@@ -148,24 +210,25 @@ pub fn neighbours(points: &[[f32; 2]], from: usize, to: usize, cut: f64) -> [Opt
     ]
 }
 
-/// Flattens the curve over control points `from..=to` into lines within `cut` of it, then drops
-/// vertices within `drop` of the result. The first and the last control point are always kept.
-pub fn flatten_part(
-    points: &[[f32; 2]],
-    from: usize,
-    to: usize,
-    cut: f64,
-    drop: f64,
-    emit: impl FnMut(P),
-) {
-    let mut out = Simplifier::new(drop, points[from].map(f64::from), emit);
+/// Flattens the curve over control points `from..=to`. The first and the last one are always kept.
+pub fn flatten_part(s: &Stroke, from: usize, to: usize, tol: Tolerance, emit: impl FnMut(P, f64)) {
+    let width = |i: usize| f64::from(s.pressure_at(i));
+    let radius = if s.pressure.is_empty() {
+        0.0
+    } else {
+        f64::from(s.width) / 2.0
+    };
+    let first = (s.points[from].map(f64::from), width(from));
+    let mut out = Simplifier::new(tol.drop, tol.radius, radius, first, emit);
     for i in from..to {
-        let q = cubic(points, i);
-        let n = lines(&q, cut);
+        let q = cubic(&s.points, i);
+        let n = lines(&q, tol.cut);
+        let (a, b) = (width(i), width(i + 1));
         for k in 1..n {
-            out.push(eval(&q, k as f64 / n as f64));
+            let t = k as f64 / n as f64;
+            out.push(eval(&q, t), a + (b - a) * t);
         }
-        out.push(q[3]);
+        out.push(q[3], b);
     }
     out.finish();
 }
@@ -186,10 +249,10 @@ mod tests {
     fn stays_within_tolerance() {
         for s in generate(40, 7, false) {
             let mut fine = Vec::new();
-            flatten(&s.points, 1e-4, |p| fine.push(p));
+            flatten(&s, 1e-4, |p, _| fine.push(p));
             for tol in [4.0, 1.0, 0.25, 0.02] {
                 let mut line = Vec::new();
-                flatten(&s.points, tol, |p| line.push(p));
+                flatten(&s, tol, |p, _| line.push(p));
                 assert_eq!(line[0], fine[0]);
                 assert_eq!(line.last(), fine.last());
                 for &p in &fine {
@@ -198,6 +261,40 @@ mod tests {
                         .map(|w| distance(p, w[0], w[1]))
                         .fold(f64::MAX, f64::min);
                     assert!(d <= tol * 1.001 + 1e-4, "{d} > {tol}");
+                }
+            }
+        }
+    }
+
+    /// Outlines agree if every fine disc fits into the simplified stroke, enlarged by the tolerance,
+    /// and is not much smaller than it there.
+    #[test]
+    fn outline_stays_within_tolerance() {
+        let mut strokes = generate(40, 7, false);
+        crate::workload::taper(&mut strokes);
+        for s in strokes {
+            let r = f64::from(s.width) / 2.0;
+            let mut fine = Vec::new();
+            flatten(&s, 1e-4, |p, w| fine.push((p, w * r)));
+            for tol in [4.0, 1.0, 0.25, 0.02] {
+                let mut line = Vec::new();
+                flatten(&s, tol, |p, w| line.push((p, w * r)));
+                assert!(line.len() <= fine.len());
+                // The vertices are a subset in order, so each fine one belongs to one line.
+                let mut k = 0;
+                for &(p, radius) in &fine {
+                    let error = |k: usize| {
+                        let ((a, ra), (b, rb)) = (line[k], line[k + 1]);
+                        let (v, w) = (sub(b, a), sub(p, a));
+                        let d2 = (v[0] * v[0] + v[1] * v[1]).max(1e-300);
+                        let t = ((w[0] * v[0] + w[1] * v[1]) / d2).clamp(0.0, 1.0);
+                        distance(p, a, b) + (radius - (ra + (rb - ra) * t)).abs()
+                    };
+                    let best = (k..(k + 3).min(line.len() - 1))
+                        .min_by(|&a, &b| error(a).total_cmp(&error(b)))
+                        .expect("a line");
+                    assert!(error(best) <= tol * 1.02 + 1e-4, "{} > {tol}", error(best));
+                    k = best;
                 }
             }
         }

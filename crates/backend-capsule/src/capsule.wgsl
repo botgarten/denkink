@@ -38,7 +38,7 @@ fn premultiplied(rgba8: u32) -> vec4<f32> {
 }
 
 // The quad of one segment. All arguments in px; `prev` and `next` are 0 at the stroke's ends.
-fn quad(corner: u32, start: vec2<f32>, seg: vec2<f32>, prev: vec2<f32>, next: vec2<f32>,
+fn line_quad(corner: u32, start: vec2<f32>, seg: vec2<f32>, prev: vec2<f32>, next: vec2<f32>,
         radius: f32, size: vec2<f32>) -> Varyings {
     var out: Varyings;
     out.seg = seg;
@@ -91,7 +91,7 @@ fn vs(@builtin(vertex_index) corner: u32, @builtin(instance_index) instance: u32
     }
     let style = strokes[id];
     let radius = bitcast<f32>(style.x) * 0.5 * length(camera.linear.xy);
-    out = quad(corner, linear * p0 + camera.offset, linear * (p1 - p0), prev, next, radius,
+    out = line_quad(corner, linear * p0 + camera.offset, linear * (p1 - p0), prev, next, radius,
         camera.size);
     out.color = style.y;
     out.position.z = f32(id + 1u) / 16777216.0;

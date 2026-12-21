@@ -8,7 +8,7 @@
 
 use crate::{
     Growing,
-    lod::{CAMERAS, Group, Keep, LodCamera, LodRenderer, in_parallel, level_for},
+    lod::{CAMERAS, Group, Keep, LodCamera, LodRenderer, boxed, in_parallel, level_for},
 };
 use anyhow::Context as _;
 use bench_core::{Mode, Renderer, Stroke, camera::Camera, cull, cull::Grid};
@@ -16,11 +16,11 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     time::{Duration, Instant},
 };
-use wgpu_target::{gpu_time, trace};
+use wgpu_target::{Target, gpu_time, gpu_time::Span, trace};
 
 const PAGE_LAYERS: u32 = 256;
 /// Fixed cost of starting a render pass on a tile.
-const PASS_NS: f64 = 60_000.0;
+const PASS_NS: f64 = 90_000.0;
 /// CPU time for submitting a render pass and a draw call, in ms, measured on an M1 Max.
 const PASS_CPU_MS: f64 = 0.06;
 const DRAW_CPU_MS: f64 = 0.0005;
@@ -30,8 +30,13 @@ const STROKE_CPU_MS: f64 = 0.00012;
 const SUBMIT_MS: f64 = 1.0;
 /// Longest frame to aim for, in ms, CPU and GPU together. At 120 Hz there are 8.3.
 const FRAME_MS: f64 = 7.4;
+/// GPU time per line and per covered pixel of a stroke, see scripts/cost.py.
+const LINE_NS: f64 = 6.0;
+const AREA_NS: f64 = 0.1;
+/// GPU time per byte of new points: the copy, and the first look at them.
+const UPLOAD_NS: f64 = 0.5;
 /// Putting the tiles on the screen, at full clock.
-const BASE_NS: f64 = 400_000.0;
+const BASE_NS: f64 = 500_000.0;
 /// Share of the budget for tiles that are not visible yet.
 const PREFETCH: f64 = 0.35;
 /// Time per frame for telling the workers what is needed, in ms.
@@ -91,6 +96,15 @@ pub struct FrameInfo {
     pub cpu: Duration,
 }
 
+/// What `prepare` planned.
+#[derive(Default)]
+struct Shown {
+    /// Tiles by page.
+    runs: Vec<(u32, std::ops::Range<u32>)>,
+    direct: Option<Vec<Group>>,
+    selected: Option<Vec<Group>>,
+}
+
 pub struct TileRenderer {
     lod: LodRenderer,
     grid: Grid,
@@ -98,6 +112,10 @@ pub struct TileRenderer {
     slots: u32,
     /// Time for tiles per frame while something moves, and while nothing does.
     budget: [Duration; 2],
+    /// Strokes that got into a tile at a coarser level than the tile needs. Must stay 0.
+    pub coarse_in_tiles: u32,
+    /// Lines and covered pixels that went into tiles in this frame.
+    drawn: [f64; 2],
     /// Off: draws all visible strokes directly in every frame.
     pub cached: bool,
     /// Render tiles around the screen while there is time left.
@@ -118,6 +136,7 @@ pub struct TileRenderer {
     /// Finished live strokes that still have to be drawn onto existing tiles.
     bake: Vec<u32>,
     live: Option<Group>,
+    shown: Shown,
     selection: Option<Selection>,
     /// Measured time per estimated time. Mostly shows the GPU's clock, which falls to a third
     /// while there is little to do.
@@ -160,6 +179,9 @@ impl TileRenderer {
             bake: Vec::new(),
             live: None,
             selection: None,
+            shown: Shown::default(),
+            coarse_in_tiles: 0,
+            drawn: [0.0; 2],
             slowdown: 1.0,
             draws: 0,
             passes: 0,
@@ -173,12 +195,60 @@ impl TileRenderer {
 
     pub fn init(&mut self, width: u32, height: u32) -> anyhow::Result<()> {
         self.lod.init(width, height)?;
+        self.init_tiles()
+    }
+
+    /// Uses a device, queue and picture format that already exist, those of a window.
+    pub fn init_on(&mut self, target: Target) -> anyhow::Result<()> {
+        self.lod.init_on(target)?;
+        self.init_tiles()
+    }
+
+    fn init_tiles(&mut self) -> anyhow::Result<()> {
         let target = &self.lod.gpu.as_ref().context("init")?.target;
         let d = &target.device;
         let shader = d.create_shader_module(wgpu::include_wgsl!("tiles.wgsl"));
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        };
+        let buffer = |ty| wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let (vertex, fragment) = (wgpu::ShaderStages::VERTEX, wgpu::ShaderStages::FRAGMENT);
+        let page = wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2Array,
+            multisampled: false,
+        };
+        let filter = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+        let list = wgpu::BufferBindingType::Storage { read_only: true };
+        // Spelled out: rune's Metal layer leaves the second group empty if it has to derive them.
+        let layouts = [
+            [entry(0, fragment, page), entry(1, fragment, filter)],
+            [
+                entry(0, vertex, buffer(wgpu::BufferBindingType::Uniform)),
+                entry(1, vertex, buffer(list)),
+            ],
+        ]
+        .map(|entries| {
+            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("tiles"),
+                entries: &entries,
+            })
+        });
+        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("tiles"),
+            bind_group_layouts: &layouts.each_ref().map(Some),
+            immediate_size: 0,
+        });
         let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("tiles"),
-            layout: None,
+            layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &shader,
                 entry_point: Some("vs"),
@@ -240,7 +310,7 @@ impl TileRenderer {
             });
             let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                layout: &pipeline.get_bind_group_layout(0),
+                layout: &layouts[0],
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
@@ -270,12 +340,12 @@ impl TileRenderer {
         target.queue.write_buffer(
             &size,
             0,
-            bytemuck::cast_slice(&[width as f32, height as f32, 0.0, 0.0]),
+            bytemuck::cast_slice(&[target.width as f32, target.height as f32, 0.0, 0.0]),
         );
         let mut quads = Growing::new(d, "quads");
         quads.reserve(target, 4096 * 32);
         self.quads = Some(quads);
-        self.composite = Some((pipeline.clone(), pipeline.get_bind_group_layout(1), size));
+        self.composite = Some((pipeline, layouts[1].clone(), size));
         Ok(())
     }
 
@@ -524,9 +594,8 @@ impl TileRenderer {
         self.grid.query(view, out);
     }
 
-    /// Expected GPU time of one stroke in a tile, in ns. From phase 1: 3 ns per segment and
-    /// 0.17 ns per covered pixel.
-    fn cost(&self, i: u32, rect: &[f64; 4], level: i32) -> f64 {
+    /// What one stroke costs in a tile: its lines there, and roughly the pixels they cover.
+    fn cost(&self, i: u32, rect: &[f64; 4], level: i32) -> [f64; 2] {
         let b = self.grid.bbox(i).map(f64::from);
         let part = |lo: usize| {
             let len = (b[lo + 2] - b[lo]).max(1e-6);
@@ -535,10 +604,16 @@ impl TileRenderer {
         let inside = part(0) * part(1);
         let s = &self.lod.briefs[i as usize];
         let points = f64::from(s.points);
-        let segments = points * (f64::from(level) * 0.7).exp2().min(1.0);
         let zoom = self.raster;
         let area = points * 4.0 * zoom * (f64::from(s.width) * zoom + 1.0) * inside;
-        3.0 * segments * if level >= 2 { inside } else { 1.0 } + 0.17 * area
+        let lines = f64::from(self.lod.lines(level, i, rect));
+        // Only the parts that touch the tile are drawn.
+        let share = if boxed(level) {
+            part(0).min(part(1))
+        } else {
+            1.0
+        };
+        [lines * share, area]
     }
 
     /// GPU time that tiles may still use in this frame, in ns at full clock.
@@ -574,8 +649,36 @@ impl TileRenderer {
         moving
     }
 
+    /// Draws a frame into the target and submits it.
     pub fn frame(&mut self, cam: Camera) -> anyhow::Result<FrameInfo> {
         let t0 = Instant::now();
+        let target = &self.lod.gpu.as_ref().context("init")?.target;
+        let (device, queue) = (target.device.clone(), target.queue.clone());
+        let view = target.view.clone();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut info = self.prepare(cam, &mut encoder)?;
+        self.paint(&mut crate::begin(&mut encoder, &view, 0.0, None));
+        info.cpu = t0.elapsed();
+        trace::phase("encode");
+        let frame = self.uploads().into_iter().chain([encoder.finish()]);
+        self.watch.submit(&device, &queue, frame);
+        trace::phase("submit");
+        self.submitted = Some(Instant::now());
+        Ok(info)
+    }
+
+    /// Copies of new points. They must be submitted before the frame that `prepare` recorded.
+    pub fn uploads(&mut self) -> Option<wgpu::CommandBuffer> {
+        self.lod.take_uploads()
+    }
+
+    /// Plans a frame and records its new tiles. `paint` then draws it.
+    pub fn prepare(
+        &mut self,
+        cam: Camera,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> anyhow::Result<FrameInfo> {
+        let start = Instant::now();
         self.frame += 1;
         let mut info = FrameInfo::default();
         let size = self.size();
@@ -598,7 +701,9 @@ impl TileRenderer {
         let level = level_for(self.raster);
         self.lod.target_level = level;
         trace::phase("raster");
+        let before = self.lod.metrics.uploaded;
         self.lod.receive();
+        let uploaded = (self.lod.metrics.uploaded - before) as f64;
         trace::phase("receive");
         let half = [size[0] / 2.0 / cam.zoom, size[1] / 2.0 / cam.zoom];
         let view = [
@@ -608,18 +713,14 @@ impl TileRenderer {
             center[1] + half[1],
         ];
 
-        let mut encoder = {
-            let g = self.lod.gpu.as_ref().context("init")?;
-            g.target.device.create_command_encoder(&Default::default())
-        };
         let mut camera = 1;
-        self.estimate = 0.0;
+        self.estimate = UPLOAD_NS * uploaded;
         (self.draws, self.passes) = (0, 0);
         let mut quads: Vec<[u32; 8]> = Vec::new();
         let mut runs: Vec<(u32, std::ops::Range<u32>)> = Vec::new();
         let mut direct: Option<Vec<Group>> = None;
         if self.cached {
-            self.bake_finished(&mut encoder, &mut camera, level)?;
+            self.bake_finished(encoder, &mut camera, level)?;
             trace::phase("bake");
             let visible = self.covering(center, 0);
             for k in &visible {
@@ -636,7 +737,7 @@ impl TileRenderer {
                 );
             }
             info.tiles_rendered =
-                self.render_tiles(t0, &mut encoder, &mut camera, &todo, visible.len(), level)?;
+                self.render_tiles(start, encoder, &mut camera, &todo, visible.len(), level)?;
             trace::phase("tiles");
             info.visible = visible.len() as u32;
             info.missing = visible
@@ -673,7 +774,6 @@ impl TileRenderer {
                 side(q[0], q[2], size[0]) * side(q[1], q[3], size[1]) / 1e6
             })
             .sum();
-        info.sharp = exact && info.missing == 0;
 
         let zoom = cam.zoom;
         self.lod.write_camera(
@@ -685,49 +785,52 @@ impl TileRenderer {
             },
         );
         let selected = self.selection_groups(center, zoom, size, info.missing == 0);
-        let (pipeline, layout, uniform) = self.composite.as_ref().context("init")?;
+        // The selection may still be shown at a coarser level.
+        let coarse = selected.as_ref().map_or(0, |s| s.1);
+        let selected = selected.map(|s| s.0);
+        info.sharp = exact && info.missing == 0 && coarse == 0;
+        let (_, layout, uniform) = self.composite.as_ref().context("init")?;
         let g = self.lod.gpu.as_ref().context("init")?;
-        let bind = if quads.is_empty() {
-            None
-        } else {
+        if !quads.is_empty() {
             let q = self.quads.as_mut().context("init")?;
             if q.write(&g.target, 0, bytemuck::cast_slice(&quads)) || self.quad_bind.is_none() {
                 let d = &g.target.device;
                 self.quad_bind = Some(crate::bind(d, layout, &[uniform, &q.buffer]));
             }
-            self.quad_bind.as_ref()
-        };
-        {
-            let mut pass = crate::begin(&mut encoder, &g.target.view, 0.0, None);
-            if let Some(bind) = bind {
-                pass.set_pipeline(pipeline);
-                pass.set_bind_group(1, bind, &[]);
-                for (page, range) in &runs {
-                    pass.set_bind_group(0, &self.pages[*page as usize].bind, &[]);
-                    pass.draw(0..4, range.clone());
-                }
-            }
-            if let Some(groups) = &direct {
-                self.lod.draw(&mut pass, 0, groups);
-            }
-            if let Some(groups) = &selected {
-                self.lod.draw(&mut pass, CAMERAS - 1, groups);
-            }
-            if let Some(live) = &self.live {
-                self.lod.draw(&mut pass, 0, std::slice::from_ref(live));
-            }
         }
+        self.shown = Shown {
+            runs,
+            direct,
+            selected,
+        };
         info.held_bytes =
             (u64::from(self.slots) - self.free.len() as u64) * u64::from(self.tile).pow(2) * 4;
-        info.cpu = t0.elapsed();
-        trace::phase("encode");
-        let (device, queue) = (g.target.device.clone(), g.target.queue.clone());
-        let uploads = self.lod.take_uploads();
-        let frame = uploads.into_iter().chain([encoder.finish()]);
-        self.watch.submit(&device, &queue, frame);
-        trace::phase("submit");
-        self.submitted = Some(Instant::now());
         Ok(info)
+    }
+
+    /// Draws what `prepare` planned: tiles, then the selection and the live stroke. The pass must
+    /// cover a target of the size and format given to `init_on`, with alpha 0 where nothing is.
+    pub fn paint(&self, pass: &mut wgpu::RenderPass) {
+        let (Some((pipeline, ..)), Shown { runs, .. }) = (&self.composite, &self.shown) else {
+            return;
+        };
+        if let Some(bind) = self.quad_bind.as_ref().filter(|_| !runs.is_empty()) {
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(1, bind, &[]);
+            for (page, range) in runs {
+                pass.set_bind_group(0, &self.pages[*page as usize].bind, &[]);
+                pass.draw(0..4, range.clone());
+            }
+        }
+        if let Some(groups) = &self.shown.direct {
+            self.lod.draw(pass, 0, groups);
+        }
+        if let Some(groups) = &self.shown.selected {
+            self.lod.draw(pass, CAMERAS - 1, groups);
+        }
+        if let Some(live) = &self.live {
+            self.lod.draw(pass, 0, std::slice::from_ref(live));
+        }
     }
 
     /// Draws strokes that were finished since the last frame onto the existing tiles.
@@ -766,7 +869,8 @@ impl TileRenderer {
                 continue;
             }
             let rect = self.rect(k);
-            let groups = self.lod.groups(level, self.raster, &ids, &rect).0;
+            let (groups, coarse) = self.lod.groups(level, self.raster, &ids, &rect);
+            self.coarse_in_tiles += coarse;
             self.tile_camera(k, *camera);
             let mut pass = self.tile_pass(encoder, t.slot, false);
             let _ = self.lod.draw(&mut pass, *camera, &groups);
@@ -780,6 +884,13 @@ impl TileRenderer {
             }
         }
         Ok(())
+    }
+
+    /// The tile and one pixel around it.
+    fn around(&self, k: Key) -> [f64; 4] {
+        let r = self.rect(k);
+        let px = 1.0 / f64::from_bits(k.scale);
+        [r[0] - px, r[1] - px, r[2] + px, r[3] + px]
     }
 
     fn tile_camera(&self, k: Key, camera: u64) {
@@ -839,6 +950,15 @@ impl TileRenderer {
         if let Some(w) = self.work.take_if(|w| !todo.contains(&w.key)) {
             self.free.push(w.slot);
         }
+        // Also keeps what the rest of the tile needs from being dropped in between.
+        if let Some(w) = &self.work {
+            let rest = &w.strokes[w.next..];
+            let around = self.around(w.key);
+            if !self.lod.has_all(level) && !self.lod.complete(level, rest, &around) {
+                self.lod.want(level, rest, &around);
+                return Ok(0);
+            }
+        }
         let mut queue = todo.iter().enumerate();
         let mut waiting = 0;
         while *camera < CAMERAS - 1 {
@@ -871,8 +991,7 @@ impl TileRenderer {
             }
             let mut w = self.work.take().expect("work");
             let rect = self.rect(w.key);
-            let px = 1.0 / self.raster;
-            let around = [rect[0] - px, rect[1] - px, rect[2] + px, rect[3] + px];
+            let around = self.around(w.key);
             let urgent = todo[..visible].contains(&w.key);
             if self.left(start, budget_ms, urgent) < PASS_NS {
                 self.work = Some(w);
@@ -887,14 +1006,17 @@ impl TileRenderer {
             let mut drawing = 0.0;
             // At least one stroke per frame, however expensive.
             while w.next < w.strokes.len() && (self.estimate + drawing < until || w.next == first) {
-                self.estimate += self.cost(w.strokes[w.next], &rect, level);
+                let [lines, area] = self.cost(w.strokes[w.next], &rect, level);
+                self.estimate += LINE_NS * lines + AREA_NS * area;
+                self.drawn[0] += lines;
+                self.drawn[1] += area;
                 drawing += draw;
                 w.next += 1;
             }
-            let groups = self
-                .lod
-                .groups(level, self.raster, &w.strokes[first..w.next], &around)
-                .0;
+            let (groups, coarse) =
+                self.lod
+                    .groups(level, self.raster, &w.strokes[first..w.next], &around);
+            self.coarse_in_tiles += coarse;
             self.tile_camera(w.key, *camera);
             let draws;
             {
@@ -1002,7 +1124,7 @@ impl TileRenderer {
         zoom: f64,
         size: [f64; 2],
         settled: bool,
-    ) -> Option<Vec<Group>> {
+    ) -> Option<(Vec<Group>, u32)> {
         if self.selection.as_ref().is_some_and(|s| s.dropped) && settled && self.cached {
             self.selection = None;
         }
@@ -1030,7 +1152,24 @@ impl TileRenderer {
         } else {
             self.lod.want(level, &s.ids, &everywhere);
         }
-        Some(self.lod.groups(level, z, &s.ids, &everywhere).0)
+        Some(self.lod.groups(level, z, &s.ids, &everywhere))
+    }
+
+    pub fn target(&self) -> Option<&Target> {
+        self.lod.gpu.as_ref().map(|g| &g.target)
+    }
+
+    /// Draws the next frames into another texture of the same size and format.
+    pub fn draw_into(&mut self, texture: wgpu::Texture) {
+        if let Some(g) = &mut self.lod.gpu {
+            g.target.view = texture.create_view(&Default::default());
+            g.target.texture = texture;
+        }
+    }
+
+    /// Overrides how much memory the levels may take.
+    pub fn limit_levels(&mut self, bytes: usize) {
+        self.lod.limit = bytes;
     }
 
     /// Blocks until the frame is done, and learns from the time it took.
@@ -1050,13 +1189,36 @@ impl TileRenderer {
         }
         trace::note("estimate_ms", self.estimate / 1e6);
         trace::note("slowdown", self.slowdown);
-        let Some(t) = self.submitted.take() else {
+        let [lines, area] = std::mem::take(&mut self.drawn);
+        trace::note("lines", lines);
+        trace::note("area", area);
+        let waited = self.submitted.take().map(|t| t.elapsed().as_secs_f64());
+        if let Some(ran) = ran.or(waited) {
+            self.learn(ran);
+        }
+    }
+
+    /// The same without waiting, for a window: `None` if the last frame is still being drawn.
+    pub fn finish_if_done(&mut self) -> Option<Span> {
+        if !self.watch.done() {
+            return None;
+        }
+        let span = self.watch.take()?;
+        if self.submitted.take().is_some() {
+            self.learn(span.end - span.start);
+        }
+        Some(span)
+    }
+
+    fn learn(&mut self, ran: f64) {
+        // Nearly empty frames say little about full ones, unless the GPU's clock is low.
+        if self.estimate < 1e6 && self.slowdown < 1.2 {
             return;
-        };
-        let ratio = ran.unwrap_or(t.elapsed().as_secs_f64()) * 1e9 / (BASE_NS + self.estimate);
+        }
+        let ratio = ran * 1e9 / (BASE_NS + self.estimate);
         // A much longer frame was interrupted by other programs. Otherwise quick to slow down and
         // slow to speed up, because a long frame is worse than a late tile.
-        let ratio = ratio.clamp(0.7, 2.0 * self.slowdown).min(6.0);
+        let ratio = ratio.clamp(1.0, 2.0 * self.slowdown).min(6.0);
         let rate = if ratio > self.slowdown { 0.5 } else { 0.25 };
         self.slowdown += (ratio - self.slowdown) * rate;
     }

@@ -54,6 +54,17 @@ impl Watch {
         encoder.finish()
     }
 
+    /// Whether the frame is done, without waiting.
+    pub fn done(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self
+            .buffers
+            .last()
+            .is_some_and(|b| b.status() == objc2_metal::MTLCommandBufferStatus::Completed);
+        #[cfg(not(target_os = "macos"))]
+        true
+    }
+
     /// Call it once the frame is done.
     pub fn take(&mut self) -> Option<Span> {
         #[cfg(target_os = "macos")]

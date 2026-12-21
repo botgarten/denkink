@@ -1,7 +1,11 @@
 //! Skia Ganesh on Metal.
 
 use anyhow::{Context as _, anyhow};
-use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke, curve::cubic, outline::outline};
+use bench_core::{
+    Frame, FrameStats, Mode, Renderer, Stroke,
+    curve::{Tolerance, cubic, flatten_part},
+    outline::outline,
+};
 use objc2::rc::Retained;
 use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
 use skia_safe::{
@@ -45,6 +49,24 @@ impl SkiaRenderer {
     fn path(scratch: &mut Vec<Point>, s: &Stroke, volatile: bool) -> Path {
         if !s.pressure.is_empty() {
             let mut b = PathBuilder::new_with_fill_type(PathFillType::Winding);
+            let mut line;
+            let s = if s.curve {
+                // A fine polyline with a width per vertex.
+                line = Stroke {
+                    points: Vec::new(),
+                    pressure: Vec::new(),
+                    curve: false,
+                    ..*s
+                };
+                let fine = Tolerance::cut(OUTLINE_TOLERANCE);
+                flatten_part(s, 0, s.points.len() - 1, fine, |p, w| {
+                    line.points.push(p.map(|v| v as f32));
+                    line.pressure.push(w as f32);
+                });
+                &line
+            } else {
+                s
+            };
             for c in outline(s, OUTLINE_TOLERANCE) {
                 scratch.clear();
                 scratch.extend(c.iter().map(|p| Point::new(p[0], p[1])));

@@ -205,9 +205,12 @@ pub fn tiles(args: &TilesArgs) -> anyhow::Result<()> {
             let mut r = renderer(tile, args.budget)?;
             for scenario in &args.scenario {
                 for &n in &args.strokes {
-                    let strokes = workload::generate(n, args.seed, args.alpha);
+                    let mut strokes = workload::generate(n, args.seed, args.alpha);
+                    if args.taper {
+                        workload::taper(&mut strokes);
+                    }
                     r.load(&strokes);
-                    let head = json!({"run": run, "scenario": scenario, "tile_px": tile, "strokes": n, "hz": args.hz, "budget_ms": args.budget, "alpha": args.alpha});
+                    let head = json!({"run": run, "scenario": scenario, "tile_px": tile, "strokes": n, "hz": args.hz, "budget_ms": args.budget, "alpha": args.alpha, "taper": args.taper});
                     let mut out = |extra: Value| {
                         for f in SLOW.take() {
                             let mut line = head.clone();
@@ -386,11 +389,26 @@ fn append(r: &mut TileRenderer, pace: &mut Pace, seed: u64) -> anyhow::Result<(V
 }
 
 /// Compares the cached picture with direct drawing after each kind of change.
-pub fn check(out: &Path, strokes: usize, alpha: bool) -> anyhow::Result<()> {
-    let base = workload::generate(strokes, 42, alpha);
+pub fn check(
+    out: &Path,
+    strokes: usize,
+    alpha: bool,
+    taper: [bool; 2],
+    limit_mb: Option<usize>,
+) -> anyhow::Result<()> {
+    let mut base = workload::generate(strokes, 42, alpha);
+    if taper[0] {
+        workload::taper(&mut base);
+    }
     let mut r = renderer(512, 4.0)?;
     r.load(&base);
-    let extra = workload::generate_append(6, 42);
+    if let Some(mb) = limit_mb {
+        r.limit_levels(mb << 20);
+    }
+    let mut extra = workload::generate_append(6, 42);
+    if taper[1] {
+        workload::taper(&mut extra);
+    }
     let mut free = Pace::new(0.0);
     let mut failed = false;
     let mut compare = |r: &mut TileRenderer, label: &str, cam: Camera| -> anyhow::Result<()> {
@@ -438,6 +456,8 @@ pub fn check(out: &Path, strokes: usize, alpha: bool) -> anyhow::Result<()> {
         zoom: 4.0,
     };
     compare(&mut r, "4x", off)?;
+    // Level 1, the finest one that is not cut into pieces.
+    compare(&mut r, "1.7x", Camera { zoom: 1.7, ..off })?;
     compare(
         &mut r,
         "13.7x",
@@ -452,7 +472,7 @@ pub fn check(out: &Path, strokes: usize, alpha: bool) -> anyhow::Result<()> {
             r.draw_live(
                 &Stroke {
                     points: s.points[..n].to_vec(),
-                    pressure: Vec::new(),
+                    pressure: s.pressure.get(..n).map_or(Vec::new(), <[f32]>::to_vec),
                     ..*s
                 },
                 if n == 61 { 60 } else { 0 },
@@ -478,6 +498,8 @@ pub fn check(out: &Path, strokes: usize, alpha: bool) -> anyhow::Result<()> {
     r.drop_selection(true)?;
     compare(&mut r, "raised", HOME)?;
     compare(&mut r, "raised-4x", off)?;
+    println!("strokes in tiles at a coarser level: {}", r.coarse_in_tiles);
+    failed |= r.coarse_in_tiles > 0;
     anyhow::ensure!(
         !failed,
         "tiles differ from direct drawing, see {}",
