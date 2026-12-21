@@ -11,10 +11,8 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug)]
 pub struct Row {
     pub start: Instant,
-    /// Input events in this frame, and when the first and the last of them arrived.
-    pub events: usize,
-    pub first_event: Option<Instant>,
-    pub last_event: Option<Instant>,
+    /// When each input event of this frame arrived.
+    pub events: Vec<Instant>,
     pub cpu: Duration,
     pub update_ms: f64,
     /// The renderer's own estimate of the frame's GPU time, ns.
@@ -24,8 +22,13 @@ pub struct Row {
     pub zoom: f64,
     pub points: usize,
     pub finished: Option<Instant>,
+    /// When the GPU began, and when it was done with what the window's own picture needs. Only with
+    /// `--steps`.
+    pub steps: [Option<Instant>; 2],
     seq: Option<u64>,
     aimed: Option<Instant>,
+    /// When the window had handed the frame to the GPU.
+    encoded: Option<Instant>,
     presented: Option<Instant>,
 }
 
@@ -33,9 +36,7 @@ impl Row {
     pub fn new(start: Instant) -> Self {
         Self {
             start,
-            events: 0,
-            first_event: None,
-            last_event: None,
+            events: Vec::new(),
             cpu: Duration::ZERO,
             update_ms: 0.0,
             estimate: 0.0,
@@ -44,8 +45,10 @@ impl Row {
             zoom: 0.0,
             points: 0,
             finished: None,
+            steps: [None; 2],
             seq: None,
             aimed: None,
+            encoded: None,
             presented: None,
         }
     }
@@ -64,6 +67,7 @@ impl Log {
         if let Some(r) = self.rows.last_mut().filter(|r| r.seq.is_none()) {
             r.seq = Some(f.seq());
             r.aimed = f.presents_at();
+            r.encoded = Some(Instant::now());
         }
     }
 
@@ -77,10 +81,32 @@ impl Log {
         }
     }
 
+    /// When a frame that began at `now` would have begun, had it been exactly on time, and the time
+    /// between two frames. `None` until the window has drawn enough frames in a row to tell.
+    pub fn on_time(&self, now: Instant) -> Option<(Instant, Duration)> {
+        const FRAMES: usize = 60;
+        let rows = self.rows.iter().rev().take(FRAMES);
+        let mut ahead: Vec<_> = rows
+            .filter_map(|r| r.aimed?.checked_duration_since(r.start))
+            .collect();
+        let mut aimed = self.rows.iter().rev().filter_map(|r| r.aimed);
+        let (last, before) = (aimed.next()?, aimed.next()?);
+        let step = last.checked_duration_since(before)?;
+        if ahead.len() < FRAMES - 5 || step.is_zero() {
+            return None;
+        }
+        ahead.sort_unstable();
+        let mut start = last - ahead[ahead.len() / 2];
+        while start + step / 2 < now {
+            start += step;
+        }
+        Some((start, step))
+    }
+
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         let mut s = String::from(
-            "start_ms,events,first_event_ms,last_event_ms,cpu_ms,update_ms,estimate_ms,total_ms,\
-             missing,sharp,zoom,points,aimed_ms,presented_ms\n",
+            "start_ms,events,first_event_ms,last_event_ms,events_ms,cpu_ms,update_ms,estimate_ms,total_ms,\
+             missing,sharp,zoom,points,aimed_ms,presented_ms,gpu_start_ms,gpu_own_ms,encoded_ms\n",
         );
         let Some(first) = self.rows.first().map(|r| r.start) else {
             anyhow::bail!("no frames");
@@ -97,13 +123,15 @@ impl Log {
                     format!("{t:.3}")
                 })
             };
+            let all: Vec<_> = r.events.iter().map(|&t| since(Some(t))).collect();
             let _ = writeln!(
                 s,
-                "{:.3},{},{},{},{:.3},{:.3},{:.3},{},{},{},{:.4},{},{},{}",
+                "{:.3},{},{},{},{},{:.3},{:.3},{:.3},{},{},{},{:.4},{},{},{},{},{},{}",
                 r.start.duration_since(first).as_secs_f64() * 1e3,
-                r.events,
-                since(r.first_event),
-                since(r.last_event),
+                r.events.len(),
+                since(r.events.first().copied()),
+                since(r.events.last().copied()),
+                all.join(" "),
                 r.cpu.as_secs_f64() * 1e3,
                 r.update_ms,
                 r.estimate / 1e6,
@@ -114,6 +142,9 @@ impl Log {
                 r.points,
                 since(r.aimed),
                 since(r.presented),
+                since(r.steps[0]),
+                since(r.steps[1]),
+                since(r.encoded),
             );
         }
         if let Some(dir) = path.parent() {
@@ -131,7 +162,8 @@ pub struct GpuClock {
 }
 
 impl GpuClock {
-    pub fn new() -> Self {
+    /// With `spin` a thread looks all the time, and does not depend on the system to wake it.
+    pub fn new(spin: bool) -> Self {
         let event = MTLCreateSystemDefaultDevice()
             .and_then(|d| d.newSharedEvent())
             .expect("a Metal device");
@@ -142,7 +174,12 @@ impl GpuClock {
         std::thread::spawn(move || {
             // SAFETY: an MTLSharedEvent that is never released. It may be used from any thread.
             let event = unsafe { &*(raw as *const rune_objc::metal::MTLSharedEvent) };
+            // SAFETY: the same object.
+            let own = unsafe { &*(raw as *const ProtocolObject<dyn MTLSharedEvent>) };
             for frame in asked {
+                while spin && own.signaledValue() < frame {
+                    std::hint::spin_loop();
+                }
                 while !event.wait_until_signaled_value(frame, 1000) {}
                 if tell.send((frame, Instant::now())).is_err() {
                     return;

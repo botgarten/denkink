@@ -54,6 +54,8 @@ enum Cmd {
     },
     /// Phase 2: lasso, drag and drop.
     Select(SelectArgs),
+    /// Phase 3: a large document that is as dense as 10,000 strokes on one screen
+    Sparse(SparseArgs),
     /// Turn a run folder into Markdown tables.
     Report { dir: PathBuf },
 }
@@ -192,6 +194,17 @@ pub struct TilesArgs {
 }
 
 #[derive(Args)]
+pub struct SparseArgs {
+    /// Screens in each direction, with 10,000 strokes each.
+    #[arg(long, default_value_t = 10)]
+    pub screens: usize,
+    #[arg(long, default_value_t = 3)]
+    pub runs: usize,
+    #[arg(long)]
+    pub out: PathBuf,
+}
+
+#[derive(Args)]
 pub struct SelectArgs {
     #[arg(long, default_value_t = 100_000)]
     pub strokes: usize,
@@ -270,7 +283,10 @@ pub fn backend(name: &str) -> anyhow::Result<Box<dyn Renderer>> {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     // The phase 1 commands stay as they were measured.
-    if matches!(cli.cmd, Cmd::Tiles(_) | Cmd::Select(_) | Cmd::Lod(_)) {
+    if matches!(
+        cli.cmd,
+        Cmd::Tiles(_) | Cmd::Select(_) | Cmd::Sparse(_) | Cmd::Lod(_)
+    ) {
         backend_capsule::set_priority(true);
     }
     match cli.cmd {
@@ -288,6 +304,7 @@ fn main() -> anyhow::Result<()> {
             limit_mb,
         } => tiles::check(&out, strokes, alpha, [taper, taper || taper_late], limit_mb),
         Cmd::Select(a) => tiles::select(&a),
+        Cmd::Sparse(a) => tiles::sparse(&a),
         Cmd::Check(a) => check::check(&a),
         Cmd::Report { dir } => report::report(&dir),
     }

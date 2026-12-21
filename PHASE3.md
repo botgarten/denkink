@@ -66,14 +66,15 @@ Decided on 2026-12-21: the app uses Rune.
 ### The app
 
 `app/` is a workspace of its own that builds the renderer's sources against `rune-gpu`. Results of the
-first runs on L are in `results/phase3-3`, made by `phase3-3.sh` before the faults below marked with *
-were fixed.
+runs on L are in `results/phase3-3`, made by `phase3-3.sh`. The numbers of the final build are in
+`results/phase3-final/report.md`; those here come from the first runs, before the faults below marked
+with * were fixed.
 
 - Median pan 5 % and zoom 9 % above offscreen, p95 of pan 17 % above: the limit of 10 % is met for the
   medians and missed there. p99 at most 7.9 ms. One of 7,300 frames took longer than 16.7 ms.
 - A picture reaches the screen 24 ms after its frame started, whether one or two may wait for the
   display.
-- While panning, a tile is missing in 9 to 11 % of the frames, offscreen in 3 %.
+- While panning, a tile is missing in 9 to 11 % of the frames, offscreen in 3 %. Fixed later: 2 to 4 %.
 
 Recordings in `app/traces` were made with the built-in trackpad, not with a mouse. It delivers a point
 every 8.3 ms. Merging of mouse events by macOS is off since the second recording.

@@ -128,3 +128,114 @@ fn a_stroke_may_have_very_many_points() {
         assert!(wrong <= 40, "{zoom}x: {wrong} differ");
     }
 }
+
+/// Strokes from the app's recordings, seen from 1x to the app's deepest zoom.
+#[test]
+fn recorded_strokes_at_any_zoom() {
+    let mut strokes = Vec::new();
+    for name in ["handwriting", "sketching", "circles"] {
+        let path = format!("{}/../../app/traces/{name}.csv", env!("CARGO_MANIFEST_DIR"));
+        let (mut at, mut live) = ([0f32; 2], None::<Vec<[f32; 2]>>);
+        for line in std::fs::read_to_string(path).unwrap().lines().skip(1) {
+            let f: Vec<&str> = line.split(',').collect();
+            let num = |i: usize| f.get(i).and_then(|v| v.parse().ok()).unwrap_or(0.0);
+            let (a, b) = (num(2), num(3));
+            match f[1] {
+                "move" => {
+                    at = [a, b];
+                    if let Some(s) = &mut live
+                        && s.last() != Some(&at)
+                    {
+                        s.push(at);
+                    }
+                }
+                "primary" if a != 0.0 => live = Some(vec![at]),
+                "primary" => {
+                    if let Some(s) = live.take().filter(|s| s.len() > 1) {
+                        strokes.push(stroke(s, 2.5));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut r = renderer(&strokes);
+    for s in &strokes {
+        let mid = s.points[s.points.len() / 2].map(f64::from);
+        for zoom in [1.0, 64.0, 1024.0, 4096.0] {
+            r.cached = true;
+            let cam = Camera { center: mid, zoom };
+            for _ in 0..500 {
+                let sharp = r.frame(cam).unwrap().sharp;
+                r.finish();
+                if sharp {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// A quick zigzag drawn while zoomed far out, then seen from very close: one piece of it would need
+/// more points than a block holds.
+#[test]
+fn a_stroke_drawn_far_out_seen_from_close() {
+    let points = (0..40)
+        .map(|i| [1280.0 + i as f32 * 3000.0, 800.0 + (i % 2) as f32 * 3000.0])
+        .collect();
+    let mut r = renderer(&[]);
+    r.finish_live(stroke(points, 100.0)).unwrap();
+    for zoom in [1.0 / 64.0, 1.0, 64.0, 4096.0] {
+        r.cached = true;
+        let cam = Camera {
+            center: [1280.0 + 1500.0, 800.0 + 1500.0],
+            zoom,
+        };
+        for _ in 0..300 {
+            let sharp = r.frame(cam).unwrap().sharp;
+            r.finish();
+            if sharp {
+                break;
+            }
+        }
+    }
+}
+
+/// Tiles from very close are still cached when a stroke drawn far out is finished. Only cached
+/// tiles may be looked at, not every place for one that the stroke touches at that zoom.
+#[test]
+fn a_large_stroke_finished_after_looking_from_close() {
+    let mut r = renderer(&[]);
+    r.cached = true;
+    for zoom in [4096.0, 1.0 / 64.0] {
+        let cam = Camera {
+            center: [1280.0, 800.0],
+            zoom,
+        };
+        for _ in 0..50 {
+            let sharp = r.frame(cam).unwrap().sharp;
+            r.finish();
+            if sharp {
+                break;
+            }
+        }
+    }
+    let start = std::time::Instant::now();
+    let points = (0..40)
+        .map(|i| [1280.0 + i as f32 * 3000.0, 800.0 + (i % 2) as f32 * 3000.0])
+        .collect();
+    r.finish_live(stroke(points, 300.0)).unwrap();
+    let cam = Camera {
+        center: [1280.0, 800.0],
+        zoom: 1.0 / 64.0,
+    };
+    for _ in 0..50 {
+        let sharp = r.frame(cam).unwrap().sharp;
+        r.finish();
+        if sharp {
+            break;
+        }
+    }
+    let ms = start.elapsed().as_secs_f64() * 1e3;
+    assert!(ms < 2000.0, "{ms:.0} ms");
+}

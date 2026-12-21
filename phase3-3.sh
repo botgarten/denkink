@@ -6,6 +6,7 @@ A=app/target/release/stroke-app; B=target/release/stroke-bench
 for k in 1 2 3; do
   for s in pan zoom append; do
     timeout 40 $A --strokes 100000 --run $s --log $D/app-$s-$k.csv ${${(M)k:#1}:+--check} | sed "s/^/$s: /"
+    rm -rf $D/offscreen-$s-$k # results are appended
     timeout 60 $B tiles --runs 1 --scenario $s --out $D/offscreen-$s-$k > /dev/null
   done
 done

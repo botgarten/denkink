@@ -1,6 +1,6 @@
 //! Phase 2, items 4 and 5: the tile cache, and selections on top of it.
 
-use crate::{SelectArgs, TilesArgs};
+use crate::{SelectArgs, SparseArgs, TilesArgs};
 use backend_capsule::{FrameInfo, TileRenderer};
 use bench_core::{
     Stroke, WORLD_H, WORLD_W,
@@ -352,6 +352,77 @@ pub fn tiles(args: &TilesArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// XL-sparse: import, memory, and views of a document that is much larger than the screen.
+pub fn sparse(args: &SparseArgs) -> anyhow::Result<()> {
+    let mut log = Log::new(&args.out, "sparse.jsonl")?;
+    let mut slow = Log::new(&args.out, "slow.jsonl")?;
+    let n = args.screens;
+    let screen = [f64::from(SIZE.0), f64::from(SIZE.1)];
+    let mut strokes = Vec::with_capacity(n * n * 10_000);
+    for i in 0..n * n {
+        let shift = [i % n, i / n].map(|v| v as f32);
+        let shift = [shift[0] * screen[0] as f32, shift[1] * screen[1] as f32];
+        strokes.extend(
+            workload::generate(10_000, 42 + i as u64, false)
+                .into_iter()
+                .map(|mut s| {
+                    for p in &mut s.points {
+                        *p = [p[0] + shift[0], p[1] + shift[1]];
+                    }
+                    s
+                }),
+        );
+    }
+    let mut r = renderer(512, 4.0)?;
+    let before = crate::sys::memory().footprint;
+    for run in 1..=args.runs {
+        let start = Instant::now();
+        r.load(&strokes);
+        let import = ms(start.elapsed());
+        let at = |x: f64, y: f64, zoom: f64| Camera {
+            center: [x * n as f64 * screen[0], y * n as f64 * screen[1]],
+            zoom,
+        };
+        let mut pace = Pace::new(120.0);
+        let (_, first, _) = settle(&mut r, &mut pace, at(0.5, 0.5, 1.0), start)?;
+        let held = crate::sys::memory().footprint.saturating_sub(before) as f64 / 1e6;
+        log.line(
+            &json!({"run": run, "scenario": "import", "strokes": strokes.len(), "import_ms": import,
+            "first_picture_ms": first, "footprint_mb": held}),
+        )?;
+        // As fast as the normal pan, 20 px per frame, straight across the sheet.
+        for zoom in [4.0, 1.0, 0.25] {
+            let from = at(0.3, 0.3, zoom);
+            warm(&mut r, from)?;
+            let (mut t, mut missing) = (Vec::new(), 0);
+            for f in 0..600 {
+                let d = 20.0 / zoom * f64::from(f) * std::f64::consts::FRAC_1_SQRT_2;
+                let center = [from.center[0] + d, from.center[1] + d * 0.6];
+                let (ms, info) = step(&mut r, &mut pace, Camera { center, zoom })?;
+                t.push(ms);
+                missing += usize::from(info.missing > 0);
+            }
+            write_slow(&mut slow, run, "pan", (zoom * 100.0) as usize)?;
+            log.line(
+                &json!({"run": run, "scenario": "pan", "zoom": zoom, "frame_ms": quantiles(&t),
+                "missing_share": missing as f64 / t.len() as f64}),
+            )?;
+        }
+        // To places that were not on the screen before, and at last the whole sheet.
+        let jumps = [(0.15, 0.85), (0.85, 0.15), (0.75, 0.75), (0.05, 0.45)];
+        let jumps = jumps.map(|(x, y)| at(x, y, 1.0));
+        for cam in jumps.into_iter().chain([at(0.5, 0.5, 1.0 / n as f64)]) {
+            let (t, total, info) = settle(&mut r, &mut pace, cam, Instant::now())?;
+            write_slow(&mut slow, run, "jump", (cam.zoom * 100.0) as usize)?;
+            log.line(
+                &json!({"run": run, "scenario": "jump", "zoom": cam.zoom, "time_to_sharp_ms": total,
+                "frame_ms": quantiles(&t), "visible_tiles": info.visible}),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// The append scenario of phase 1 on top of the cache: one more point per frame.
 fn append(r: &mut TileRenderer, pace: &mut Pace, seed: u64) -> anyhow::Result<(Vec<f64>, f64)> {
     let frames = Scenario::Append.frames();
@@ -441,6 +512,30 @@ pub fn check(
         }
         Ok(())
     };
+    // From a change until everything is ready, the picture must stay as it was: never a mixture.
+    let mut mixed = 0;
+    let mut keeps = |r: &mut TileRenderer, label: &str, before: &[u8]| -> anyhow::Result<()> {
+        let mut frames = 0;
+        loop {
+            if step(r, &mut Pace::new(0.0), HOME)?.1.sharp {
+                break;
+            }
+            frames += 1;
+            anyhow::ensure!(frames < GIVE_UP, "{label}: never became sharp");
+            let now = r.read_pixels()?;
+            let off = before
+                .chunks_exact(4)
+                .zip(now.chunks_exact(4))
+                .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 8))
+                .count();
+            if off > 0 {
+                mixed += 1;
+                println!("{label}: frame {frames} differs from the old picture in {off} pixels");
+            }
+        }
+        println!("{label}: the old picture stayed for {frames} frames");
+        Ok(())
+    };
     fs::create_dir_all(out)?;
     compare(&mut r, "1x", HOME)?;
     compare(
@@ -500,17 +595,59 @@ pub fn check(
     compare(&mut r, "deleted", HOME)?;
     compare(&mut r, "deleted-4x", off)?;
     let ids = nearest(&base, [600.0, 500.0], strokes / 100);
+    let picture = |r: &mut TileRenderer| {
+        settle(r, &mut Pace::new(0.0), HOME, Instant::now())?;
+        r.read_pixels()
+    };
+    let before = picture(&mut r)?;
     r.select(ids);
     r.transform(0.6, 1.3, [200.0, 90.0]);
+    keeps(&mut r, "lift", &before)?;
     compare(&mut r, "selected", HOME)?;
+    let before = picture(&mut r)?;
     r.drop_selection(false)?;
+    keeps(&mut r, "drop in place", &before)?;
     compare(&mut r, "dropped", HOME)?;
+    // Dropped again before the lift was complete.
+    let before = picture(&mut r)?;
     r.select(nearest(&base, [1900.0, 500.0], strokes / 100));
     r.transform(-0.4, 0.8, [-300.0, 20.0]);
     step(&mut r, &mut free, HOME)?;
+    // With few strokes the lift may be complete already.
+    let before = if r.selection_shown() {
+        r.read_pixels()?
+    } else {
+        before
+    };
     r.drop_selection(true)?;
+    keeps(&mut r, "lift and drop at once", &before)?;
     compare(&mut r, "raised", HOME)?;
+    // A second selection is lifted while the first one still arrives, and a stroke is finished.
+    r.select(nearest(&base, [900.0, 900.0], strokes / 100));
+    r.transform(0.3, 1.1, [-100.0, 50.0]);
+    let before = picture(&mut r)?;
+    r.drop_selection(true)?;
+    keeps(&mut r, "drop on top", &before)?;
+    r.select(nearest(&base, [1200.0, 400.0], strokes / 100));
+    r.transform(0.3, 0.9, [100.0, 50.0]);
+    picture(&mut r)?;
+    r.drop_selection(false)?;
+    step(&mut r, &mut free, HOME)?;
+    r.select(nearest(&base, [1700.0, 1100.0], strokes / 100));
+    r.transform(0.1, 1.2, [0.0, -50.0]);
+    step(&mut r, &mut free, HOME)?;
+    r.finish_live(extra[0].clone())?;
+    step(&mut r, &mut free, HOME)?;
+    r.drop_selection(false)?;
+    compare(&mut r, "overlapping", HOME)?;
+    // The view moves while the tiles are not ready.
+    r.select(nearest(&base, [1500.0, 800.0], strokes / 100));
+    step(&mut r, &mut free, HOME)?;
+    r.transform(0.2, 1.2, [30.0, -50.0]);
+    r.drop_selection(true)?;
+    step(&mut r, &mut free, HOME)?;
     compare(&mut r, "raised-4x", off)?;
+    failed |= mixed > 0;
     println!("strokes in tiles at a coarser level: {}", r.coarse_in_tiles);
     failed |= r.coarse_in_tiles > 0;
     anyhow::ensure!(
@@ -531,8 +668,17 @@ fn loop_around(radius: f64) -> Lasso {
     Lasso::new((0..200).map(corner).collect())
 }
 
+/// Notes the long frames of a scenario.
+fn write_slow(log: &mut Log, run: usize, scenario: &str, selected: usize) -> anyhow::Result<()> {
+    for f in SLOW.take() {
+        log.line(&json!({"run": run, "scenario": scenario, "selected": selected, "frame": f}))?;
+    }
+    Ok(())
+}
+
 pub fn select(args: &SelectArgs) -> anyhow::Result<()> {
     let mut log = Log::new(&args.out, "select.jsonl")?;
+    let mut slow = Log::new(&args.out, "slow.jsonl")?;
     let strokes = workload::generate(args.strokes, 42, false);
     let mut r = renderer(args.tile, 4.0)?;
     for run in 1..=args.runs {
@@ -572,9 +718,9 @@ pub fn select(args: &SelectArgs) -> anyhow::Result<()> {
                 let mut t = Vec::new();
                 for f in 0..120 {
                     if dragged {
-                        // Back and forth, so that the size stays comparable.
-                        let k = f64::from(if f < 60 { f } else { 120 - f });
-                        r.transform(k.to_radians(), 1.005f64.powf(k), [0.0; 2]);
+                        let k = f64::from(f);
+                        let scale = 1.0 + 0.25 * (k / 120.0 * std::f64::consts::TAU).sin();
+                        r.transform(k.to_radians(), scale, [0.0; 2]);
                     }
                     t.push(step(&mut r, &mut free, HOME)?.0);
                 }
@@ -589,11 +735,15 @@ pub fn select(args: &SelectArgs) -> anyhow::Result<()> {
                 let since = Instant::now();
                 r.select(ids.clone());
                 let (t, total, _) = settle(&mut r, &mut pace, HOME, since)?;
+                write_slow(&mut slow, run, "pick-up", n)?;
                 log.line(&json!({"run": run, "scenario": "pick-up", "selected": n, "time_to_sharp_ms": total, "frame_ms": quantiles(&t)}))?;
                 r.transform(0.2, 1.05, [40.0, 25.0]);
+                let mut t = Vec::new();
                 for _ in 0..30 {
-                    step(&mut r, &mut pace, HOME)?;
+                    t.push(step(&mut r, &mut pace, HOME)?.0);
                 }
+                write_slow(&mut slow, run, "after pick-up", n)?;
+                log.line(&json!({"run": run, "scenario": "after pick-up", "selected": n, "frame_ms": quantiles(&t)}))?;
                 pace.wait();
                 let since = Instant::now();
                 r.drop_selection(raise)?;
@@ -608,6 +758,16 @@ pub fn select(args: &SelectArgs) -> anyhow::Result<()> {
                     t.extend(more);
                     total = all;
                 }
+                write_slow(
+                    &mut slow,
+                    run,
+                    if raise {
+                        "drop on top"
+                    } else {
+                        "drop in place"
+                    },
+                    n,
+                )?;
                 log.line(&json!({"run": run, "scenario": "drop", "selected": n, "raise": raise, "commit_ms": commit,
                     "time_to_sharp_ms": total, "frame_ms": quantiles(&t)}))?;
             }

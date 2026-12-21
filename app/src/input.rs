@@ -82,6 +82,17 @@ impl Input {
 pub struct Trace(pub Vec<(Duration, Input)>);
 
 impl Trace {
+    /// Where most events lie between two frames of the display they were recorded on. The pointer
+    /// moves in step with the display, but the first event can come at any time.
+    pub fn offset(&self, step: Duration) -> Duration {
+        let turn = std::f64::consts::TAU / step.as_secs_f64();
+        let (y, x) = self.0.iter().fold((0.0, 0.0), |(y, x), (t, _)| {
+            let (sin, cos) = (t.as_secs_f64() * turn).sin_cos();
+            (y + sin, x + cos)
+        });
+        Duration::from_secs_f64(y.atan2(x).rem_euclid(std::f64::consts::TAU) / turn)
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Self> {
         Self::parse(&std::fs::read_to_string(path)?)
     }
@@ -163,6 +174,20 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offset_is_where_most_events_lie() {
+        let ms = |t: f64| (Duration::from_secs_f64(t / 1e3), Input::Pan(true));
+        let trace = Trace(
+            [0.0]
+                .into_iter()
+                .chain((1..50).map(|k| f64::from(k) * 8.0 + 6.0))
+                .map(ms)
+                .collect(),
+        );
+        let offset = trace.offset(Duration::from_millis(8)).as_secs_f64() * 1e3;
+        assert!((offset - 6.0).abs() < 0.2, "{offset}");
+    }
 
     #[test]
     fn a_trace_survives_the_file() {

@@ -34,10 +34,11 @@ only for the capsule renderer. Criteria: `PHASE2.md`. Results: `results/phase2-f
 
 ## Phase 3
 
-In progress. Criteria: `PHASE3.md`. So far: long frames, levels at import, time until sharp.
+Engine fixes, a windowed app, latency, picking up and dropping, and a million strokes on a large sheet.
+Criteria: `PHASE3.md`. Results: `results/phase3-final/report.md`.
 
 ```sh
-./phase3-1.sh                                  # about 5 minutes
+./phase3-1.sh                                  # about 5 minutes; phase3-2.sh to phase3-6.sh for the rest
 python3 scripts/tsum.py results/phase3-1/tiles     # summary
 python3 scripts/causes.py results/phase3-1/tiles   # why frames were long
 ```

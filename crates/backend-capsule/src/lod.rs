@@ -92,11 +92,11 @@ struct Unit {
 pub(crate) struct Item {
     pub stroke: Stroke,
     origin: [f32; 2],
-    bbox: [f32; 4],
+    pub bbox: [f32; 4],
 }
 
 impl Item {
-    fn new(stroke: Stroke) -> Self {
+    pub(crate) fn new(stroke: Stroke) -> Self {
         let b = cull::bbox(&stroke);
         Self {
             origin: [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0],
@@ -228,21 +228,34 @@ fn build(device: &wgpu::Device, job: Job, items: &[Arc<Item>]) -> Built {
             b.ids.resize(b.points.len(), u.stroke);
         } else {
             let (from, to) = (u.from as usize, u.to as usize);
-            let [before, after] = curve::neighbours(&s.points, from, to, tol);
-            if let Some(p) = before {
-                b.points.push(local(p));
-                widths.push(0.0);
-                b.ids.push(u.stroke | GHOST);
-            }
-            curve::flatten_part(s, from, to, Tolerance::cut(tol), |p, w| {
-                b.points.push(local(p));
-                widths.push(w);
-            });
-            b.ids.resize(b.points.len(), u.stroke);
-            if let Some(p) = after {
-                b.points.push(local(p));
-                widths.push(0.0);
-                b.ids.push(u.stroke | GHOST);
+            let first = b.points.len();
+            let mut tol = tol;
+            loop {
+                let [before, after] = curve::neighbours(&s.points, from, to, tol);
+                if let Some(p) = before {
+                    b.points.push(local(p));
+                    widths.push(0.0);
+                    b.ids.push(u.stroke | GHOST);
+                }
+                curve::flatten_part(s, from, to, Tolerance::cut(tol), |p, w| {
+                    b.points.push(local(p));
+                    widths.push(w);
+                });
+                b.ids.resize(b.points.len(), u.stroke);
+                if let Some(p) = after {
+                    b.points.push(local(p));
+                    widths.push(0.0);
+                    b.ids.push(u.stroke | GHOST);
+                }
+                // A piece seen thousands of times larger than it was drawn: it gets coarser,
+                // here alone, rather than not fitting a block.
+                if b.points.len() - first <= UNIT_POINTS {
+                    break;
+                }
+                b.points.truncate(first);
+                widths.truncate(first);
+                b.ids.truncate(first);
+                tol *= 2.0;
             }
         }
         b.ends.push(b.ids.len() as u32);
@@ -498,6 +511,8 @@ pub struct LodRenderer {
     pub(crate) gpu: Option<Gpu>,
     pub(crate) items: Vec<Arc<Item>>,
     pub(crate) briefs: Vec<Brief>,
+    /// What the GPU has for each stroke. Lying next to each other, they are read much faster.
+    styles: Vec<[u32; 4]>,
     shared: Shared,
     /// Strokes on their way to the levels below `FINE`.
     coarse_pending: usize,
@@ -623,6 +638,7 @@ impl LodRenderer {
             gpu: None,
             items: Vec::new(),
             briefs: Vec::new(),
+            styles: Vec::new(),
             shared: Default::default(),
             coarse_pending: 0,
             uploads: None,
@@ -701,10 +717,16 @@ impl LodRenderer {
     /// Adds strokes on top. Every upload costs several µs, so there is only one for all of them.
     pub(crate) fn add_all(&mut self, strokes: Vec<Stroke>) -> anyhow::Result<std::ops::Range<u32>> {
         self.allow_widths(strokes.iter().any(|s| !s.pressure.is_empty()));
+        Ok(self.add_items(in_parallel(strokes, Item::new)))
+    }
+
+    /// Like `add_all`. The strokes may only have a varying width if there was one before.
+    pub(crate) fn add_items(&mut self, items: Vec<Item>) -> std::ops::Range<u32> {
         let first = self.items.len() as u32;
-        let items = in_parallel(strokes, Item::new);
         self.make_room_for(items.iter());
-        self.write_styles(first, &items.iter().map(Item::style).collect::<Vec<_>>());
+        let styles: Vec<_> = items.iter().map(Item::style).collect();
+        self.write_styles(first, &styles);
+        self.styles.extend(styles);
         {
             let mut shared = self.shared.write().expect("items");
             for item in items {
@@ -730,7 +752,7 @@ impl LodRenderer {
         }
         let new = first..self.items.len() as u32;
         self.request_coarse(&new.clone().collect::<Vec<_>>());
-        Ok(new)
+        new
     }
 
     fn load_as(&mut self, strokes: &[Stroke], tapered: bool) {
@@ -799,6 +821,7 @@ impl LodRenderer {
         );
         g.styles.write(&g.target, 0, bytemuck::cast_slice(&styles));
         g.rebind();
+        self.styles = styles;
         self.target_level = FINE;
         self.uploads = None;
         if self.keep == Keep::Levels && !strokes.is_empty() {
@@ -871,34 +894,27 @@ impl LodRenderer {
         self.keep == Keep::Levels && level < FINE && self.coarse_pending == 0
     }
 
-    /// Replaces the points of strokes, keeping their number, and forgets their old levels. The
-    /// arena space is only freed together with the level.
-    pub(crate) fn replace(&mut self, changed: Vec<(u32, Stroke)>) -> anyhow::Result<()> {
-        // Results that are under way belong to the old points.
+    /// Drops everything the workers are asked for. True once no result can arrive that belongs to
+    /// older points. With `wait` that is always the case.
+    pub(crate) fn quiet(&mut self, wait: bool) -> bool {
         self.cancel();
-        while self.in_flight > 0 {
+        while wait && self.in_flight > 0 {
             self.wait_one();
         }
-        while let Some(mut b) = self.ready.pop_front() {
-            self.store_ready(&mut b);
+        if self.in_flight == 0 {
+            while let Some(mut b) = self.ready.pop_front() {
+                self.store_ready(&mut b);
+            }
         }
-        let changed = in_parallel(changed, |(i, stroke)| (i, Item::new(stroke)));
+        self.in_flight == 0
+    }
+
+    /// Replaces the points of strokes, keeping their number, and forgets their old levels. The
+    /// arena space is only freed together with the level.
+    /// `quiet` must be true before the first ones, and `replaced` follows after the last ones.
+    pub(crate) fn replace(&mut self, changed: Vec<(u32, Item)>) {
         self.make_room_for(changed.iter().map(|c| &c.1));
-        let ids = changed.iter().map(|c| c.0);
-        let Some((from, to)) = ids.clone().min().zip(ids.max()) else {
-            return Ok(());
-        };
-        let mut styles: Vec<_> = self.items[from as usize..=to as usize]
-            .iter()
-            .map(|i| i.style())
-            .collect();
-        for (i, item) in &changed {
-            styles[(i - from) as usize] = item.style();
-        }
-        self.write_styles(from, &styles);
-        let mut ids = Vec::with_capacity(changed.len());
         for (i, item) in changed {
-            ids.push(i);
             let pieces = self.piece_start[i as usize]..self.piece_start[i as usize + 1];
             for p in pieces.clone() {
                 let u = self.pieces[p as usize];
@@ -907,6 +923,7 @@ impl LodRenderer {
             }
             let item = Arc::new(item);
             self.briefs[i as usize] = item.brief();
+            self.styles[i as usize] = item.style();
             self.items[i as usize] = item.clone();
             self.shared.write().expect("items").1[i as usize] = item;
             for k in MIN_LEVEL..=MAX_LEVEL {
@@ -918,8 +935,17 @@ impl LodRenderer {
                 }
             }
         }
-        self.request_coarse(&ids);
-        Ok(())
+    }
+
+    /// Puts the styles of replaced strokes on the GPU, given by their sorted numbers.
+    pub(crate) fn replaced(&mut self, ids: &[u32]) {
+        let (Some(&from), Some(&to)) = (ids.first(), ids.last()) else {
+            return;
+        };
+        let styles = std::mem::take(&mut self.styles);
+        self.write_styles(from, &styles[from as usize..=to as usize]);
+        self.styles = styles;
+        self.request_coarse(ids);
     }
 
     /// Puts a growing stroke on the GPU, and only the part that changed. `unchanged` control points
@@ -1615,6 +1641,24 @@ impl LodRenderer {
     }
 
     /// Everything that must reach the GPU before the recorded passes run.
+    /// The buffers whose size depends on the document.
+    pub(crate) fn large_buffers(&self) -> Vec<wgpu::Buffer> {
+        let g = self.gpu.as_ref().expect("init");
+        let pages = g.arenas[..LIVE].iter().flat_map(|a| &a.pages);
+        pages
+            .flat_map(|p| [&p.points, &p.ids, &p.widths])
+            .chain([&g.styles])
+            .map(|b| b.buffer.clone())
+            .collect()
+    }
+
+    /// Records into the commands that run before the frame.
+    pub(crate) fn before_frame(&mut self) -> &mut wgpu::CommandEncoder {
+        let device = &self.gpu.as_ref().expect("init").target.device;
+        self.uploads
+            .get_or_insert_with(|| device.create_command_encoder(&Default::default()))
+    }
+
     pub(crate) fn take_uploads(&mut self) -> Option<wgpu::CommandBuffer> {
         let g = self.gpu.as_ref().expect("init");
         let mut chunks = g.chunks.borrow_mut();

@@ -1,11 +1,12 @@
 //! What the pointer does to the canvas. Knows nothing about windows or the GPU's frame.
 
 use crate::input::Input;
+use crate::smooth::{Filter, Smoother};
 use backend_capsule::TileRenderer;
 use bench_core::{Stroke, camera::Camera};
+use std::time::Instant;
 
 /// Width of the brush in px, whatever the zoom.
-const BRUSH_PX: f64 = 5.0;
 const BRUSH_COLOR: [u8; 4] = [24, 24, 32, 255];
 const ZOOM: [f64; 2] = [1.0 / 64.0, 4096.0];
 /// The renderer counts a stroke's points with 16 bits. A longer one goes on as a new stroke.
@@ -22,6 +23,10 @@ pub struct Board {
     pointer: [f64; 2],
     panning: bool,
     live: Option<Stroke>,
+    pub filter: Filter,
+    smoother: Option<Smoother>,
+    /// Where the clock of the filters starts.
+    start: Instant,
     /// Points of the live stroke that the renderer has already.
     drawn: usize,
 }
@@ -35,6 +40,9 @@ impl Board {
             pointer: [0.0; 2],
             panning: false,
             live: None,
+            filter: Filter::None,
+            smoother: None,
+            start: Instant::now(),
             drawn: 0,
         }
     }
@@ -68,40 +76,74 @@ impl Board {
         }
     }
 
-    pub fn handle(&mut self, e: Input, r: &mut TileRenderer) -> anyhow::Result<()> {
+    fn seconds(&self, at: Instant) -> f64 {
+        at.saturating_duration_since(self.start).as_secs_f64()
+    }
+
+    /// Adds a point to the live stroke. px.
+    fn draw_to(&mut self, px: [f64; 2], r: &mut TileRenderer) -> anyhow::Result<()> {
+        let at = self.world(px).map(|v| v as f32);
+        let Some(s) = self.live.as_mut().filter(|s| s.points.last() != Some(&at)) else {
+            return Ok(());
+        };
+        s.points.push(at);
+        if s.points.len() == MAX_POINTS {
+            let rest = Stroke {
+                points: vec![at],
+                ..s.clone()
+            };
+            self.finish(r)?;
+            (self.live, self.drawn) = (Some(rest), 0);
+        }
+        Ok(())
+    }
+
+    /// Lets a filtered stroke catch up with a pointer that rests.
+    pub fn settle(&mut self, now: Instant, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let (t, to) = (self.seconds(now), self.pointer);
+        if self.filter != Filter::None
+            && let Some(f) = &mut self.smoother
+        {
+            let p = f.push(t, to);
+            if (p[0] - to[0]).hypot(p[1] - to[1]) > 0.1 {
+                self.draw_to(p, r)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn handle(&mut self, at: Instant, e: Input, r: &mut TileRenderer) -> anyhow::Result<()> {
         match e {
             Input::Move(p) => {
                 let from = std::mem::replace(&mut self.pointer, p);
                 if self.panning {
                     self.pan_by([p[0] - from[0], p[1] - from[1]]);
                 }
-                let at = self.world(p).map(|v| v as f32);
-                if let Some(s) = &mut self.live
-                    && s.points.last() != Some(&at)
-                {
-                    s.points.push(at);
-                    if s.points.len() == MAX_POINTS {
-                        let rest = Stroke {
-                            points: vec![at],
-                            ..s.clone()
-                        };
-                        self.finish(r)?;
-                        (self.live, self.drawn) = (Some(rest), 0);
-                    }
+                let t = self.seconds(at);
+                if let Some(f) = &mut self.smoother {
+                    let p = f.push(t, p);
+                    self.draw_to(p, r)?;
                 }
             }
             Input::Primary(true) => {
                 self.finish(r)?;
                 self.live = Some(Stroke {
                     points: vec![self.world(self.pointer).map(|v| v as f32)],
-                    width: (BRUSH_PX / self.cam.zoom) as f32,
+                    width: (crate::cursor::BRUSH_PT * self.scale / self.cam.zoom) as f32,
                     color: BRUSH_COLOR,
                     pressure: Vec::new(),
                     curve: true,
                 });
                 self.drawn = 0;
+                self.smoother = Some(Smoother::new(self.filter, self.seconds(at), self.pointer));
             }
-            Input::Primary(false) => self.finish(r)?,
+            Input::Primary(false) => {
+                // A filtered stroke still ends where the pointer was lifted.
+                if self.smoother.take().is_some() {
+                    self.draw_to(self.pointer, r)?;
+                }
+                self.finish(r)?;
+            }
             Input::Pan(on) => self.panning = on,
             Input::Scroll(d) => self.pan_by(d.map(|d| d * self.scale)),
             Input::Wheel(n) => self.zoom_by(NOTCH.powf(n)),
@@ -115,7 +157,7 @@ impl Board {
             return Ok(());
         };
         if let [p] = s.points[..] {
-            // A dot: the shortest line that is not nothing at this zoom.
+            // A dot: the shortest line that is not nothing at this zoom. `show_live` draws the same.
             s.points.push([p[0] + s.width * 0.01, p[1]]);
         }
         r.finish_live(s)
@@ -124,7 +166,17 @@ impl Board {
     /// Hands the points that came since the last frame to the renderer.
     pub fn show_live(&mut self, r: &mut TileRenderer) {
         let Some(s) = &self.live else { return };
-        if s.points.len() >= 2 && s.points.len() != self.drawn {
+        if let [p] = s.points[..]
+            && self.drawn == 0
+        {
+            // A press shows a dot at once, in the middle of the pointer's ring.
+            let dot = Stroke {
+                points: vec![p, [p[0] + s.width * 0.01, p[1]]],
+                ..s.clone()
+            };
+            r.draw_live(&dot, 0);
+            self.drawn = 1;
+        } else if s.points.len() >= 2 && s.points.len() != self.drawn {
             r.draw_live(s, self.drawn);
             self.drawn = s.points.len();
         }
@@ -134,6 +186,7 @@ impl Board {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::Trace;
     use std::time::Duration;
 
     fn board() -> (Board, TileRenderer) {
@@ -149,14 +202,16 @@ mod tests {
     #[test]
     fn zoom_keeps_the_point_under_the_pointer() {
         let (mut b, mut r) = board();
-        b.handle(Input::Move([700.0, 20.0]), &mut r).unwrap();
+        b.handle(Instant::now(), Input::Move([700.0, 20.0]), &mut r)
+            .unwrap();
         let before = b.world(b.pointer);
-        b.handle(Input::Wheel(5.0), &mut r).unwrap();
-        b.handle(Input::Pinch(-0.3), &mut r).unwrap();
+        b.handle(Instant::now(), Input::Wheel(5.0), &mut r).unwrap();
+        b.handle(Instant::now(), Input::Pinch(-0.3), &mut r)
+            .unwrap();
         let after = b.world(b.pointer);
         assert!((0..2).all(|i| (before[i] - after[i]).abs() < 1e-9));
         for _ in 0..200 {
-            b.handle(Input::Wheel(5.0), &mut r).unwrap();
+            b.handle(Instant::now(), Input::Wheel(5.0), &mut r).unwrap();
         }
         assert_eq!(b.cam.zoom, ZOOM[1]);
     }
@@ -164,26 +219,98 @@ mod tests {
     #[test]
     fn pan_moves_the_content_with_the_pointer() {
         let (mut b, mut r) = board();
-        b.handle(Input::Move([10.0, 10.0]), &mut r).unwrap();
-        b.handle(Input::Pan(true), &mut r).unwrap();
-        b.handle(Input::Move([30.0, 0.0]), &mut r).unwrap();
-        b.handle(Input::Pan(false), &mut r).unwrap();
-        b.handle(Input::Move([99.0, 99.0]), &mut r).unwrap();
+        b.handle(Instant::now(), Input::Move([10.0, 10.0]), &mut r)
+            .unwrap();
+        b.handle(Instant::now(), Input::Pan(true), &mut r).unwrap();
+        b.handle(Instant::now(), Input::Move([30.0, 0.0]), &mut r)
+            .unwrap();
+        b.handle(Instant::now(), Input::Pan(false), &mut r).unwrap();
+        b.handle(Instant::now(), Input::Move([99.0, 99.0]), &mut r)
+            .unwrap();
         assert_eq!(b.cam.center, [90.0, 55.0]);
-        b.handle(Input::Scroll([5.0, 0.0]), &mut r).unwrap();
+        b.handle(Instant::now(), Input::Scroll([5.0, 0.0]), &mut r)
+            .unwrap();
         assert_eq!(b.cam.center, [85.0, 55.0]);
+    }
+
+    /// Every recording through every filter, then seen from 1x to the deepest zoom.
+    #[test]
+    fn filtered_strokes_at_any_zoom() {
+        for filter in Filter::ALL {
+            let (mut b, _) = board();
+            b.cam.zoom = 1.0;
+            b.filter = filter;
+            rune::gpu::register_wgsl_compiler();
+            let mut r = TileRenderer::new(512, [Duration::from_millis(4); 2], 1 << 26);
+            r.init(800, 600).unwrap();
+            r.load(&[]);
+            let start = Instant::now();
+            for name in ["handwriting", "sketching", "circles"] {
+                let path = format!("{}/traces/{name}.csv", env!("CARGO_MANIFEST_DIR"));
+                let trace = Trace::load(std::path::Path::new(&path)).unwrap();
+                let mut frame = Duration::ZERO;
+                for (t, e) in trace.0 {
+                    // A frame every 8.3 ms, which lets a filtered stroke catch up.
+                    while frame + Duration::from_micros(8333) < t {
+                        frame += Duration::from_micros(8333);
+                        b.settle(start + frame, &mut r).unwrap();
+                        b.show_live(&mut r);
+                    }
+                    b.handle(start + t, e, &mut r).unwrap();
+                }
+            }
+            for zoom in [1.0, 64.0, 1024.0, 4096.0] {
+                for _ in 0..300 {
+                    let cam = Camera {
+                        center: b.world([400.0, 300.0]),
+                        zoom,
+                    };
+                    let sharp = r.frame(cam).unwrap().sharp;
+                    r.finish();
+                    if sharp {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// A press alone shows a dot at once, and the stroke goes on from it.
+    #[test]
+    fn a_press_shows_a_dot() {
+        let (mut b, _) = board();
+        rune::gpu::register_wgsl_compiler();
+        let mut r = TileRenderer::new(512, [Duration::from_millis(4); 2], 1 << 24);
+        r.init(800, 600).unwrap();
+        r.load(&[]);
+        b.handle(Instant::now(), Input::Move([10.0, 10.0]), &mut r)
+            .unwrap();
+        b.handle(Instant::now(), Input::Primary(true), &mut r)
+            .unwrap();
+        b.show_live(&mut r);
+        assert_eq!(b.drawn, 1);
+        b.show_live(&mut r);
+        assert_eq!(b.drawn, 1);
+        b.handle(Instant::now(), Input::Move([20.0, 10.0]), &mut r)
+            .unwrap();
+        b.show_live(&mut r);
+        assert_eq!(b.drawn, 2);
     }
 
     #[test]
     fn a_stroke_gets_every_point() {
         let (mut b, mut r) = board();
-        b.handle(Input::Primary(true), &mut r).unwrap();
+        b.handle(Instant::now(), Input::Primary(true), &mut r)
+            .unwrap();
         for i in 0..50 {
-            b.handle(Input::Move([f64::from(i), 7.0]), &mut r).unwrap();
+            b.handle(Instant::now(), Input::Move([f64::from(i), 7.0]), &mut r)
+                .unwrap();
         }
-        b.handle(Input::Move([49.0, 7.0]), &mut r).unwrap();
+        b.handle(Instant::now(), Input::Move([49.0, 7.0]), &mut r)
+            .unwrap();
         // The press at the pointer's old position, then every new position once.
         assert_eq!(b.live.as_ref().unwrap().points.len(), 51);
-        assert_eq!(b.live.as_ref().unwrap().width, 2.5);
+        // 7 pt at a scale of 2 and a zoom of 2.
+        assert_eq!(b.live.as_ref().unwrap().width, 7.0);
     }
 }

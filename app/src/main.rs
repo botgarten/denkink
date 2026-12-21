@@ -6,14 +6,23 @@
 //! stroke-app [--strokes N] [--taper] [--log out.csv]
 //!   --record FILE     records 20 s of input from the first press on, then ends
 //!   --replay FILE     plays a recording with its original timing, then ends
+//!   --phase MS        how long before a frame the first event of a recording arrives
+//!   --warm MS         how often to do so, to keep the document mapped for the GPU, 0 = never
+//!   --steps           also logs when the GPU began, with threads that watch it all the time
+//!   --rest            lets the window rest between the strokes of a recording
+//!   --smooth FILTER   none, window, exponential or one-euro
+//!   --smooth-table F  prints lag, jitter and cost of all filters for recordings, no window
 //!   --run SCENARIO    pan, zoom, append or idle at the display's own pace, then ends
 //!   --frames N        length of `--run`
 //!   --queue N         pictures that may wait for the display, 1 or 2
 //!   --check           compares the last picture with the same strokes drawn directly
 
 mod board;
+mod cursor;
 mod input;
 mod log;
+mod smooth;
+mod warm;
 
 use anyhow::Context as _;
 use backend_capsule::TileRenderer;
@@ -23,11 +32,15 @@ use board::Board;
 use input::{Input, Recorder, Trace};
 use log::{GpuClock, Log, Row};
 use rune::compose::{Compositor, Frame};
-use rune::{App, AppSpec, Color, Cx, El, Tx, WindowEvent, el};
+use rune::{App, AppSpec, Color, Cx, El, Tx, Waker, WindowEvent, el};
+use smooth::Filter;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use warm::Warmer;
 
 const SLOT: u32 = 1;
 /// The window in points: 2560x1600 px on the built-in display, like the benchmarks.
@@ -35,6 +48,14 @@ const WINDOW: (f32, f32) = (1280.0, 800.0);
 const RECORDING: Duration = Duration::from_secs(20);
 /// Frames before `--run` moves anything, so that the first tiles are done and the clock is up.
 const WARM_UP: usize = 120;
+/// When the trackpad's events arrive before the frame that shows them. While drawing by hand it was
+/// 0.5 ms at the median and at most 0.8 ms at the 95th percentile, because macOS delivers them in
+/// step with the display.
+const PHASE_MS: f64 = 0.5;
+/// How often a resting window uses the document, so that it stays mapped for the GPU.
+const WARM_MS: u64 = 250;
+/// How long the document stays mapped for the GPU after the last frame.
+const KEEP_WARM: Duration = Duration::from_secs(10);
 /// Frames after the last measured one, until its time on the screen is known.
 const TAIL: usize = 12;
 
@@ -44,6 +65,12 @@ struct Args {
     taper: bool,
     check: bool,
     frames: Option<usize>,
+    phase: Option<f64>,
+    rest: bool,
+    steps: bool,
+    warm: Option<u64>,
+    smooth: Option<Filter>,
+    table: Vec<PathBuf>,
     queue: Option<u32>,
     log: Option<PathBuf>,
     record: Option<PathBuf>,
@@ -69,6 +96,12 @@ impl Args {
                     let v = if v == "idle" { "static" } else { &v };
                     a.run = Some(Scenario::parse(v).context("unknown scenario")?);
                 }
+                "--phase" => a.phase = Some(value()?.parse()?),
+                "--warm" => a.warm = Some(value()?.parse()?),
+                "--steps" => a.steps = true,
+                "--rest" => a.rest = true,
+                "--smooth" => a.smooth = Some(Filter::parse(&value()?).context("unknown filter")?),
+                "--smooth-table" => a.table = it.by_ref().map(PathBuf::from).collect(),
                 "--taper" => a.taper = true,
                 "--check" => a.check = true,
                 _ => anyhow::bail!("unknown option {name}"),
@@ -83,6 +116,9 @@ impl Args {
 struct Shared {
     queue: Vec<(Instant, Input)>,
     log: Log,
+    waker: Option<Waker>,
+    /// A recorded event is due while the window rests.
+    due: Arc<AtomicBool>,
 }
 
 type Link = Rc<RefCell<Shared>>;
@@ -98,11 +134,34 @@ fn state() -> State {
     State(SHARED.with(Link::clone))
 }
 
+/// Called when a thread has woken the window. True asks for a frame.
+fn poll(state: &mut State, _: f64, _: &mut Tx) -> bool {
+    state.0.borrow().due.swap(false, Ordering::Relaxed)
+}
+
+fn setup(state: &mut State, waker: Waker) {
+    state.0.borrow_mut().waker = Some(waker);
+}
+
+/// Wakes a resting window at each recorded event, like the real pointer does.
+fn wake_at(times: Vec<Instant>, waker: Waker, due: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        for t in times {
+            let now = Instant::now();
+            if t > now {
+                std::thread::sleep(t - now);
+            }
+            due.store(true, Ordering::Relaxed);
+            waker();
+        }
+    });
+}
+
 fn view(_: &State, _: &mut Cx<State>) -> El {
     el().w_full()
         .h_full()
         .fill(Color::WHITE)
-        .child(rune::effect(SLOT).key("canvas").w_full().h_full())
+        .child(cursor::canvas(SLOT))
 }
 
 fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
@@ -110,6 +169,9 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         return false;
     };
     state.0.borrow_mut().queue.push((Instant::now(), input));
+    // Rune does not see these events, so it would not show the canvas's cursor on its own. It
+    // keeps one set here until the pointer leaves the window.
+    tx.set_cursor(Some(cursor::ring()));
     tx.live_only();
     true
 }
@@ -139,6 +201,12 @@ struct Canvas {
     script: Script,
     recorder: Option<Recorder>,
     clock: GpuClock,
+    /// When the GPU began a frame. It can start late, which says nothing about its speed.
+    begin: GpuClock,
+    began: Vec<Option<Instant>>,
+    /// For `Row::steps`.
+    steps: Option<[GpuClock; 2]>,
+    warmer: Option<Warmer>,
     /// When the GPU finished the latest frame that it has finished.
     free_at: Option<Instant>,
     /// Submit time of each frame.
@@ -173,17 +241,25 @@ impl Canvas {
             }
             _ => Script::None,
         };
+        let warm = args.warm.unwrap_or(WARM_MS);
+        let steps = args.steps;
+        let mut board = Board::new(Camera {
+            center: [WORLD_W / 2.0, WORLD_H / 2.0],
+            zoom: 1.0,
+        });
+        board.filter = args.smooth.unwrap_or(Filter::None);
         Ok(Self {
             recorder: args.record.is_some().then(|| Recorder::new(RECORDING)),
             args,
             shared,
             r: None,
-            board: Board::new(Camera {
-                center: [WORLD_W / 2.0, WORLD_H / 2.0],
-                zoom: 1.0,
-            }),
+            board,
             script,
-            clock: GpuClock::new(),
+            clock: GpuClock::new(steps),
+            begin: GpuClock::new(false),
+            began: Vec::new(),
+            steps: steps.then(|| [GpuClock::new(true), GpuClock::new(true)]),
+            warmer: (warm > 0).then(|| Warmer::new(Duration::from_millis(warm))),
             free_at: None,
             submitted: Vec::new(),
             tail: 0,
@@ -218,15 +294,30 @@ impl Canvas {
     fn step(
         &mut self,
         frame: usize,
+        on_time: Option<(Instant, Duration)>,
         r: &mut TileRenderer,
+        waker: Option<Waker>,
+        due_flag: &Arc<AtomicBool>,
     ) -> anyhow::Result<Vec<(Instant, Input)>> {
         let mut due = Vec::new();
         let ended = match &mut self.script {
             Script::None => false,
             Script::Replay { trace, next, start } => {
                 // Like in the hand of a person, nothing starts before the first picture is up.
-                if self.sharp || start.is_some() {
-                    let start = *start.get_or_insert_with(Instant::now);
+                let from = start.map(|s| (s, Duration::ZERO));
+                if let Some((begin, step)) = from.or(on_time.filter(|_| self.sharp)) {
+                    let start = *start.get_or_insert_with(|| {
+                        let phase = self.args.phase.unwrap_or(PHASE_MS);
+                        let at = begin - Duration::from_secs_f64(phase / 1e3) - trace.offset(step);
+                        if let (true, Some(w)) = (self.args.rest, waker) {
+                            wake_at(
+                                trace.0.iter().map(|e| at + e.0).collect(),
+                                w,
+                                due_flag.clone(),
+                            );
+                        }
+                        at
+                    });
                     let now = start.elapsed();
                     while let Some((t, e)) = trace.0.get(*next).filter(|(t, _)| *t <= now) {
                         due.push((start + *t, *e));
@@ -283,14 +374,23 @@ impl Canvas {
 
         let shared = self.shared.clone();
         let mut shared = shared.borrow_mut();
+        for (i, clock) in self.steps.iter().flatten().enumerate() {
+            for (k, at) in clock.finished() {
+                shared.log.rows[k as usize - 1].steps[i] = Some(at);
+            }
+        }
+        for (k, at) in self.begin.finished() {
+            self.began[k as usize - 1] = Some(at);
+        }
         for (k, at) in self.clock.finished() {
             let i = k as usize - 1;
             let done = &mut shared.log.rows[i];
             done.finished = Some(at);
             // The GPU works on one frame after the other.
-            let began = self
-                .free_at
-                .map_or(self.submitted[i], |t| t.max(self.submitted[i]));
+            let began = self.began[i].unwrap_or(self.submitted[i]);
+            let began = self.free_at.map_or(began, |t| t.max(began));
+            let delay = began.saturating_duration_since(self.submitted[i]);
+            r.learn_delay(delay.as_secs_f64() * 1e3);
             r.learn(
                 done.estimate,
                 at.saturating_duration_since(began).as_secs_f64(),
@@ -306,13 +406,15 @@ impl Canvas {
         }
         if !matches!(self.script, Script::None) {
             // A script is not disturbed by the real pointer.
-            events = self.step(frame, &mut r)?;
+            let on_time = shared.log.on_time(row.start);
+            events = self.step(frame, on_time, &mut r, shared.waker.clone(), &shared.due)?;
         }
-        row.events = events.len();
-        row.first_event = events.first().map(|e| e.0);
-        row.last_event = events.last().map(|e| e.0);
-        for (_, e) in events {
-            self.board.handle(e, &mut r)?;
+        row.events = events.iter().map(|e| e.0).collect();
+        if events.is_empty() {
+            self.board.settle(row.start, &mut r)?;
+        }
+        for (at, e) in events {
+            self.board.handle(at, e, &mut r)?;
         }
         self.board.show_live(&mut r);
 
@@ -327,15 +429,42 @@ impl Canvas {
             }
         });
         // Before the window's own commands, which show what these prepare.
-        let own = r.uploads().into_iter().chain([encoder.finish()]);
+        let mut first = f.device.create_command_encoder(&Default::default());
+        self.begin.watch(&mut first, frame as u64 + 1);
+        self.began.push(None);
+        let own = [Some(first.finish()), r.uploads(), Some(encoder.finish())];
+        let mut own: Vec<_> = own.into_iter().flatten().collect();
+        if let Some(steps) = &self.steps {
+            let marks = steps.each_ref().map(|clock| {
+                let mut e = f.device.create_command_encoder(&Default::default());
+                clock.watch(&mut e, frame as u64 + 1);
+                e.finish()
+            });
+            let [first, last] = marks;
+            own.insert(0, first);
+            own.push(last);
+        }
         f.queue.submit(own);
 
         self.sharp = info.sharp;
         self.busy = !info.sharp
             || self.board.drawing()
             || self.recorder.is_some()
-            || !matches!(self.script, Script::None);
+            || match self.script {
+                Script::None => false,
+                // The window only rests once the recording runs.
+                Script::Replay { start, .. } => !self.args.rest || start.is_none(),
+                Script::Run { .. } => true,
+            }
+            || self.tail > 0;
         self.submitted.push(Instant::now());
+        if let Some(w) = &self.warmer {
+            if self.busy {
+                w.stop();
+            } else {
+                w.rest(r.resident(), KEEP_WARM);
+            }
+        }
         row.estimate = r.estimate();
         row.missing = info.missing;
         row.sharp = info.sharp;
@@ -460,6 +589,15 @@ fn deliver_every_move() {
 
 fn main() -> anyhow::Result<()> {
     let args = Args::parse()?;
+    if !args.table.is_empty() {
+        let load = |p: &PathBuf| {
+            let name = p.file_stem().unwrap_or_default().to_string_lossy().into();
+            Ok((name, Trace::load(p)?))
+        };
+        let traces: Vec<_> = args.table.iter().map(load).collect::<anyhow::Result<_>>()?;
+        smooth::table(&traces);
+        return Ok(());
+    }
     deliver_every_move();
     let shared = state().0;
     let title = match &args.record {
@@ -469,7 +607,9 @@ fn main() -> anyhow::Result<()> {
     let (encoded, presented) = (shared.clone(), shared.clone());
     let queue = args.queue.unwrap_or(2);
     let canvas = Canvas::new(args, shared)?;
-    let spec = AppSpec::new(title, WINDOW, state, view);
+    let mut spec = AppSpec::new(title, WINDOW, state, view);
+    spec.setup = Some(setup);
+    spec.poll = Some(poll);
     App::new(spec)
         .frame_latency(queue)
         .on_window_event(on_event)
