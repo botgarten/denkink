@@ -1,0 +1,81 @@
+//! Workload, camera paths, culling, statistics and the `Renderer` trait.
+//! Everything here is backend independent, so all backends get identical input.
+
+pub mod camera;
+pub mod cull;
+pub mod stats;
+pub mod workload;
+
+use std::time::Duration;
+
+/// World rectangle. At zoom 1x one world unit is one pixel.
+pub const WORLD_W: f64 = 2560.0;
+pub const WORLD_H: f64 = 1600.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    /// World space.
+    pub points: Vec<[f32; 2]>,
+    /// World units.
+    pub width: f32,
+    /// RGBA, straight alpha.
+    pub color: [u8; 4],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// The backend rebuilds everything from `Stroke` data each frame.
+    Immediate,
+    /// The backend may keep prepared vector objects, but no rasterized output.
+    Retained,
+}
+
+impl Mode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Immediate => "immediate",
+            Mode::Retained => "retained",
+        }
+    }
+}
+
+pub struct Frame<'a> {
+    pub strokes: &'a [Stroke],
+    /// Stroke indices after harness-side culling, in draw order.
+    pub visible: &'a [u32],
+    /// Affine transform `[a, b, c, d, e, f]`: x' = a*x + c*y + e, y' = b*x + d*y + f.
+    pub world_to_px: [f64; 6],
+    /// First stroke index that changed since the last frame. Retained state from this
+    /// index on is stale, and `strokes` may have become longer or shorter.
+    pub changed_from: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameStats {
+    /// Building the scene / issuing draw calls.
+    pub cpu_encode: Duration,
+    /// Flush and submit.
+    pub cpu_submit: Duration,
+    /// GPU timestamps, where the API exposes them.
+    pub gpu: Option<Duration>,
+    /// Render passes over the target needed for this frame (1 unless a backend limit forces a split).
+    pub batches: u32,
+}
+
+pub trait Renderer {
+    fn name(&self) -> &'static str;
+    fn version(&self) -> String;
+    /// Every option that matters for the result, for `env.json`.
+    fn options(&self) -> Vec<(String, String)>;
+    fn init(&mut self, width: u32, height: u32) -> anyhow::Result<()>;
+    /// Called once per dataset and mode. Replaces all state from an earlier call.
+    fn load(&mut self, strokes: &[Stroke], mode: Mode);
+    /// Encodes and submits one frame on a white background.
+    /// Returns once all commands are submitted.
+    fn render(&mut self, frame: &Frame) -> anyhow::Result<FrameStats>;
+    /// Blocks until the GPU has finished the submitted frame.
+    fn finish(&mut self);
+    /// RGBA8 readback for the correctness check. Never called inside a timed loop.
+    fn read_pixels(&mut self) -> anyhow::Result<Vec<u8>>;
+    fn gpu_memory_bytes(&self) -> Option<u64>;
+}

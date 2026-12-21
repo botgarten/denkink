@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+bench-core = { path = "crates/bench-core" }
+backend-skia = { path = "crates/backend-skia" }
+backend-vello = { path = "crates/backend-vello" }
+backend-null = { path = "crates/backend-null" }
+objc2 = "0.6"
+objc2-metal = "0.3"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+debug-assertions = false
+
+# Fast rebuilds while editing. Never use it for timings.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16

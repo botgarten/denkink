@@ -1,0 +1,12 @@
+[package]
+name = "backend-skia"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bench-core.workspace = true
+objc2.workspace = true
+objc2-metal.workspace = true
+skia-safe = { version = "=0.159.0", features = ["metal", "ganesh"] }
