@@ -7,7 +7,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 bench-core.workspace = true
-pollster = "0.4"
 vello_common = "=0.5.0"
 vello_gpu = "=0.5.0"
 wgpu = "=30.0.2"
+wgpu-target.workspace = true

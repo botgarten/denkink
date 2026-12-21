@@ -160,8 +160,12 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
         writeln!(md, "- `{}`: {}", b["name"].as_str().unwrap_or("?"), b["version"].as_str().unwrap_or("?"))?;
     }
     md += "\nEach cell: median / 95th percentile frame time in ms (median of the runs' medians, worst of the runs' 95th percentiles). \
-           Reference: 16.7 ms = 60 Hz, 8.3 ms = 120 Hz. ⚠ = the runs' medians differ by more than 10 %. \
-           Ratio = vello / skia, below 1 means Vello is faster.\n";
+           Reference: 16.7 ms = 60 Hz, 8.3 ms = 120 Hz. ⚠ = the runs' medians differ by more than 10 %. ";
+    let with_ratio = ["skia", "vello"].iter().all(|b| backends.iter().any(|x| x == b));
+    if with_ratio {
+        md += "Ratio = vello / skia, below 1 means Vello is faster.";
+    }
+    md.push('\n');
 
     for sc in ["static", "pan", "zoom", "zoomed-out", "append"] {
         let rows: Vec<(u64, String)> = {
@@ -180,8 +184,11 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
         for b in &backends {
             write!(md, " {b} |")?;
         }
-        md += " Ratio median | Ratio p95 | Frames |\n|---:|---|---:|";
-        md += &"---:|".repeat(backends.len() + 3);
+        if with_ratio {
+            md += " Ratio median | Ratio p95 |";
+        }
+        md += " Frames |\n|---:|---|---:|";
+        md += &"---:|".repeat(backends.len() + if with_ratio { 3 } else { 1 });
         md.push('\n');
         for (n, mode) in rows {
             let get = |b: &str| cells.get(&(sc.to_string(), n, mode.clone(), b.to_string()));
@@ -205,7 +212,10 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
                 .filter_map(|b| get(b))
                 .map(|c| if c.frames.0 == c.frames.1 { "all".into() } else { c.frames.0.to_string() })
                 .collect();
-            writeln!(md, " {} | {} | {} |", ratio(Cell::mid), ratio(Cell::tail), frames.join(" / "))?;
+            if with_ratio {
+                write!(md, " {} | {} |", ratio(Cell::mid), ratio(Cell::tail))?;
+            }
+            writeln!(md, " {} |", frames.join(" / "))?;
         }
     }
 
@@ -221,12 +231,12 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
         )?;
     }
 
-    md += "\n## Loading in retained mode\n\n| Strokes | Backend | load() ms | Memory growth MB |\n|---:|---|---:|---:|\n";
+    md += "\n## Loading in retained mode\n\nMemory growth is the largest of the runs: later runs reuse memory the first one freed, so they show almost none.\n\n| Strokes | Backend | load() ms | Memory growth MB |\n|---:|---|---:|---:|\n";
     let mut seen = Vec::new();
     for ((_, n, mode, b), c) in cells.iter().filter(|(k, _)| k.3 != "null") {
         if mode == "retained" && !seen.contains(&(*n, b.clone())) && c.error.is_none() {
             seen.push((*n, b.clone()));
-            writeln!(md, "| {n} | {b} | {} | {} |", num(median(&c.load)), num(median(&c.load_mb)))?;
+            writeln!(md, "| {n} | {b} | {} | {} |", num(median(&c.load)), num(c.load_mb.iter().copied().fold(f64::NAN, f64::max)))?;
         }
     }
 
@@ -259,13 +269,14 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
             .collect::<Option<Vec<_>>>()
             .map(|v| v.into_iter().fold(f64::NAN, f64::max))
     };
-    if let (Some(v), Some(s)) = (worst("vello"), worst("skia")) {
-        writeln!(md, "Worse 95th percentile of `pan` and `zoom`, 100,000 strokes, retained: Vello {} ms, Skia {} ms, ratio {}.\n\n**{}**", num(v), num(s), num(v / s), decide(v, s))?;
-        if let Some(m) = worst("skia-msaa4") {
-            writeln!(md, "\nFor comparison, Skia with 4x MSAA: {} ms, Vello ratio {}.", num(m), num(v / m))?;
+    md += "Worse 95th percentile of `pan` and `zoom`, 100,000 strokes, retained:\n\n| Backend | ms | Times over 16.7 ms |\n|---|---:|---:|\n";
+    for b in backends.iter().filter(|b| *b != "null") {
+        if let Some(v) = worst(b) {
+            writeln!(md, "| {b} | {} | {} |", num(v), num(v / HZ60))?;
         }
-    } else {
-        md += "No 100,000-stroke retained `pan` and `zoom` result in this run.\n";
+    }
+    if let (Some(v), Some(s)) = (worst("vello"), worst("skia")) {
+        writeln!(md, "\nVello / Skia ratio {}. **{}**", num(v / s), decide(v, s))?;
     }
     let errors: Vec<String> = cells
         .iter()

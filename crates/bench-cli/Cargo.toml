@@ -10,9 +10,11 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow.workspace = true
+backend-capsule.workspace = true
 backend-null.workspace = true
 backend-skia.workspace = true
 backend-vello.workspace = true
+backend-vello-classic.workspace = true
 bench-core.workspace = true
 clap = { version = "4", features = ["derive"] }
 libc = "0.2"

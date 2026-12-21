@@ -1,0 +1,10 @@
+[package]
+name = "wgpu-target"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+pollster = "0.4"
+wgpu = "=30.0.2"

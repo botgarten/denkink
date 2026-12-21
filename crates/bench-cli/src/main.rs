@@ -33,7 +33,7 @@ enum Cmd {
 
 #[derive(Args, Clone)]
 pub struct RunArgs {
-    /// skia, skia-msaa4, vello, null
+    /// skia, skia-msaa4, vello (= vello_gpu), vello-classic, capsule, null
     #[arg(long, value_delimiter = ',', default_value = "skia,vello,null")]
     pub backend: Vec<String>,
     #[arg(long, value_delimiter = ',', default_value = "static,pan,zoom,zoomed-out,append", value_parser = scenario)]
@@ -107,6 +107,9 @@ pub struct CheckArgs {
     pub seed: u64,
     #[arg(long)]
     pub alpha: bool,
+    /// Zoom levels to compare, centered on the world.
+    #[arg(long, value_delimiter = ',', default_value = "1,16,0.0625")]
+    pub zoom: Vec<f64>,
     #[arg(long, default_value = "results/check")]
     pub out: PathBuf,
 }
@@ -132,6 +135,8 @@ pub fn backend(name: &str) -> anyhow::Result<Box<dyn Renderer>> {
         "skia" => Box::new(backend_skia::SkiaRenderer::new(false)),
         "skia-msaa4" => Box::new(backend_skia::SkiaRenderer::new(true)),
         "vello" => Box::new(backend_vello::VelloRenderer::new()),
+        "vello-classic" => Box::new(backend_vello_classic::ClassicRenderer::new()),
+        "capsule" => Box::new(backend_capsule::CapsuleRenderer::new()),
         "null" => Box::new(backend_null::NullRenderer::default()),
         _ => anyhow::bail!("unknown backend {name}"),
     })

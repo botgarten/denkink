@@ -145,15 +145,15 @@ fn pass(
     Ok(())
 }
 
-/// Whether retained state that was updated through `changed_from` draws the same pixels as a
-/// fresh load: once in the middle of `append`, once back on the base dataset.
-pub fn append_state_is_exact(name: &str, strokes: usize, seed: u64) -> anyhow::Result<bool> {
+/// Largest channel difference between retained state that was updated through `changed_from`
+/// and a fresh load: once in the middle of `append`, once back on the base dataset.
+pub fn append_state_error(name: &str, strokes: usize, seed: u64) -> anyhow::Result<u8> {
     const SIZE: (u32, u32) = (2560, 1600);
     let mut scene = Scene::new(strokes, seed, false, SIZE);
     let mut slot = Slot { r: backend(name)?, load_ms: 0.0, load_mb: 0.0, stale: false };
     slot.r.init(SIZE.0, SIZE.1)?;
     slot.r.load(&scene.strokes, Mode::Retained);
-    let mut same = true;
+    let mut worst = 0;
     let steps: [(Scenario, &[usize]); 2] =
         [(Scenario::Append, &[0, 1, 150, 198, 199, 200, 450]), (Scenario::Static, &[0])];
     for (scenario, frames) in steps {
@@ -171,9 +171,10 @@ pub fn append_state_is_exact(name: &str, strokes: usize, seed: u64) -> anyhow::R
         };
         autoreleasepool(|_| fresh.render(&frame))?;
         fresh.finish();
-        same &= updated == fresh.read_pixels()?;
+        let fresh = fresh.read_pixels()?;
+        worst = updated.iter().zip(&fresh).map(|(a, b)| a.abs_diff(*b)).fold(worst, u8::max);
     }
-    Ok(same)
+    Ok(worst)
 }
 
 /// `n` indices spread evenly over `range`.

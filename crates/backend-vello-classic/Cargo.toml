@@ -1,0 +1,13 @@
+[package]
+name = "backend-vello-classic"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bench-core.workspace = true
+vello = "=0.12.1"
+vello_encoding = "=0.12.1"
+wgpu = "=30.0.2"
+wgpu-target.workspace = true

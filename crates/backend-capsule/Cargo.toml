@@ -1,0 +1,12 @@
+[package]
+name = "backend-capsule"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bench-core.workspace = true
+bytemuck = "1"
+wgpu = "=30.0.2"
+wgpu-target.workspace = true

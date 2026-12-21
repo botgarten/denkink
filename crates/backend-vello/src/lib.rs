@@ -16,6 +16,7 @@ use vello_gpu::{
     ClearSettings, RenderOptions, RenderSize, RenderTarget, RenderTargetConfig,
     Resources, Scene, TargetInit, TextureBindings,
 };
+use wgpu_target::Target;
 
 /// Mask budget per scene. `VELLO_MASK_MIB` overrides it for experiments.
 const MASK_LIMIT_MIB: f64 = 32.0;
@@ -32,16 +33,11 @@ fn calibration(zoom: f64) -> f64 {
 }
 
 struct State {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    adapter: wgpu::AdapterInfo,
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    target: Target,
     depth: wgpu::TextureView,
     renderer: vello_gpu::Renderer,
     resources: Resources,
     scene: Scene,
-    size: (u32, u32),
 }
 
 /// Bookkeeping for the mask-size estimate, not a prepared vector object.
@@ -122,54 +118,21 @@ impl Renderer for VelloRenderer {
             ("scene splitting".into(), format!("at {} MiB of masks", self.mask_limit / 1048576.0)),
         ];
         if let Some(s) = &self.state {
-            o.push(("adapter".into(), format!("{} ({:?})", s.adapter.name, s.adapter.backend)));
+            o.push(("adapter".into(), s.target.adapter.clone()));
         }
         o
     }
 
     fn init(&mut self, width: u32, height: u32) -> anyhow::Result<()> {
-        let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        }))
-        .map_err(|e| anyhow!("no wgpu adapter: {e}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("stroke-bench"),
-            required_limits: adapter.limits(),
-            ..Default::default()
-        }))
-        .map_err(|e| anyhow!("no wgpu device: {e}"))?;
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("target"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let target = Target::new(width, height, wgpu::TextureUsages::RENDER_ATTACHMENT)?;
         let (w, h) = (u16::try_from(width)?, u16::try_from(height)?);
         let (renderer, resources) = vello_gpu::Renderer::new(
-            &device,
-            &queue,
-            &RenderTargetConfig { format: texture.format(), width: w, height: h },
+            &target.device,
+            &target.queue,
+            &RenderTargetConfig { format: target.texture.format(), width: w, height: h },
         );
         let depth = renderer.create_depth_texture_view(&RenderSize { width: w, height: h });
-        self.state = Some(State {
-            adapter: adapter.get_info(),
-            device,
-            queue,
-            texture,
-            view,
-            depth,
-            renderer,
-            resources,
-            scene: Scene::new(w, h),
-            size: (width, height),
-        });
+        self.state = Some(State { target, depth, renderer, resources, scene: Scene::new(w, h) });
         Ok(())
     }
 
@@ -193,7 +156,7 @@ impl Renderer for VelloRenderer {
             }
         }
         let m = frame.world_to_px;
-        let (zoom, w, h) = (m[0] as f32, f64::from(st.size.0), f64::from(st.size.1));
+        let (zoom, w, h) = (m[0] as f32, f64::from(st.target.width), f64::from(st.target.height));
         let view =
             [-m[4] / m[0], -m[5] / m[3], (w - m[4]) / m[0], (h - m[5]) / m[3]].map(|v| v as f32);
 
@@ -236,16 +199,16 @@ impl Renderer for VelloRenderer {
             } else {
                 TargetInit::SrcOver
             };
-            let mut encoder = st.device.create_command_encoder(&Default::default());
+            let mut encoder = st.target.device.create_command_encoder(&Default::default());
             let result = st.renderer.render(
                 &st.scene,
                 &mut st.resources,
                 &mut encoder,
-                RenderTarget { view: &st.view, depth_view: Some(&st.depth) },
+                RenderTarget { view: &st.target.view, depth_view: Some(&st.depth) },
                 &TextureBindings::new(),
                 options,
             );
-            st.queue.submit([encoder.finish()]);
+            st.target.queue.submit([encoder.finish()]);
             let now = Instant::now();
             stats.cpu_submit += now - t;
             t = now;
@@ -261,44 +224,16 @@ impl Renderer for VelloRenderer {
 
     fn finish(&mut self) {
         if let Some(st) = &self.state {
-            st.queue.on_submitted_work_done(|| {});
-            st.device.poll(wgpu::PollType::wait_indefinitely()).expect("wgpu poll failed");
+            st.target.finish();
         }
     }
 
     fn read_pixels(&mut self) -> anyhow::Result<Vec<u8>> {
-        let st = self.state.as_ref().context("init not called")?;
-        let (w, h) = st.size;
-        let bpr = (w * 4).next_multiple_of(256);
-        let buf = st.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: u64::from(bpr) * u64::from(h),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = st.device.create_command_encoder(&Default::default());
-        enc.copy_texture_to_buffer(
-            st.texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(bpr),
-                    rows_per_image: None,
-                },
-            },
-            st.texture.size(),
-        );
-        st.queue.submit([enc.finish()]);
-        buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map failed"));
-        st.device.poll(wgpu::PollType::wait_indefinitely())?;
-        let data = buf.slice(..).get_mapped_range().map_err(|e| anyhow!("map failed: {e:?}"))?;
-        Ok(data.chunks_exact(bpr as usize).flat_map(|r| r[..w as usize * 4].to_vec()).collect())
+        self.state.as_ref().context("init not called")?.target.read_pixels()
     }
 
     fn gpu_memory_bytes(&self) -> Option<u64> {
-        let r = self.state.as_ref()?.device.generate_allocator_report()?;
-        Some(r.total_allocated_bytes)
+        self.state.as_ref()?.target.gpu_memory_bytes()
     }
 }
 

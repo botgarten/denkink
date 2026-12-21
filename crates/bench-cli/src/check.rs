@@ -56,7 +56,9 @@ pub fn check(args: &CheckArgs) -> anyhow::Result<()> {
     );
     let mut ok = true;
     let mut detail = String::from("\nDistribution of the differences:\n\n");
-    for (label, zoom) in [("1x", 1.0), ("16x", 16.0), ("1-16x", 1.0 / 16.0)] {
+    for &zoom in &args.zoom {
+        let label =
+            if zoom < 1.0 { format!("1-{}x", 1.0 / zoom) } else { format!("{zoom}x") };
         let cam = Camera { center: [WORLD_W / 2.0, WORLD_H / 2.0], zoom };
         let mut visible = Vec::new();
         grid.query(&cam.view(SIZE.0, SIZE.1), &mut visible);
@@ -134,9 +136,18 @@ pub fn check(args: &CheckArgs) -> anyhow::Result<()> {
     }
     md += "\nRetained state updated by `append` against a fresh load:\n\n";
     for b in &args.backend {
-        let same = crate::run::append_state_is_exact(b, args.strokes, args.seed)?;
-        ok &= same;
-        md += &format!("- {b}: {}\n", if same { "pixel-identical" } else { "FAIL, pixels differ" });
+        // vello's compute stages add up coverage in no fixed order, so repeated frames can round
+        // differently.
+        let worst = crate::run::append_state_error(b, args.strokes, args.seed)?;
+        ok &= worst <= 2;
+        md += &format!(
+            "- {b}: {}\n",
+            match worst {
+                0 => "pixel-identical".to_string(),
+                1..=2 => format!("identical up to rounding ({worst} of 255)"),
+                _ => format!("FAIL, off by up to {worst} of 255"),
+            }
+        );
     }
     md += &detail;
     fs::write(args.out.join("check.md"), &md)?;

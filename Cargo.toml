@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,9 +13,16 @@ anyhow = "1"
 bench-core = { path = "crates/bench-core" }
 backend-skia = { path = "crates/backend-skia" }
 backend-vello = { path = "crates/backend-vello" }
+backend-capsule = { path = "crates/backend-capsule" }
+backend-vello-classic = { path = "crates/backend-vello-classic" }
+wgpu-target = { path = "crates/wgpu-target" }
 backend-null = { path = "crates/backend-null" }
 objc2 = "0.6"
 objc2-metal = "0.3"
+
+# Only makes vello's hard-coded dynamic buffer sizes adjustable (`BUMP_SIZES` in src/config.rs).
+[patch.crates-io]
+vello_encoding = { path = "vendor/vello_encoding" }
 
 [profile.release]
 lto = "fat"
