@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+default = ["hal"]
+# Reads the GPU's own times through wgpu-hal.
+hal = []
+
 [dependencies]
 anyhow.workspace = true
 libc = "0.2"

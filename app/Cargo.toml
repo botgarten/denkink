@@ -1,0 +1,38 @@
+# The windowed app. A workspace of its own, because it builds the renderer against rune's graphics
+# layer instead of wgpu. The renderer's sources are the same files, see renderer/.
+[workspace]
+members = ["renderer/*"]
+resolver = "3"
+
+[workspace.dependencies]
+anyhow = "1"
+bytemuck = "1"
+bench-core = { path = "../crates/bench-core" }
+wgpu-target = { path = "renderer/wgpu-target" }
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
+
+[package]
+name = "stroke-app"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+backend-capsule = { path = "renderer/backend-capsule" }
+bench-core.workspace = true
+objc2 = "0.6"
+objc2-metal = "0.3"
+rune = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
+wgpu.workspace = true
+wgpu-target.workspace = true
+
+[profile.release]
+lto = "thin"
+
+# Fast rebuilds while editing. Never use it for timings.
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16

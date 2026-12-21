@@ -1,0 +1,16 @@
+# crates/backend-capsule on rune-gpu.
+[package]
+name = "backend-capsule"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../../crates/backend-capsule/src/lib.rs"
+
+[dependencies]
+anyhow.workspace = true
+bench-core.workspace = true
+bytemuck.workspace = true
+wgpu.workspace = true
+wgpu-target.workspace = true

@@ -22,12 +22,13 @@ const GHOST = 0x80000000u;
 
 
 // Compact format of the coarse levels: two 16 bit offsets from the origin in steps of 1/16 px at
-// the level's largest zoom. The stroke index shares its word with the level.
+// the level's largest zoom, or larger ones for a huge stroke. The stroke index shares its word with
+// the exponent of the steps.
 const STROKE = 0x03ffffffu;
 
 struct LodPoint {
     position: vec2<f32>,
-    // Stroke, level and ghost bit.
+    // Stroke, exponent and ghost bit.
     tag: u32,
 }
 
@@ -41,8 +42,8 @@ fn compact_point(i: u32) -> LodPoint {
     let tag = lod_stroke[i];
     let word = compact_points[i];
     let steps = vec2<f32>(vec2(word & 0xffffu, word >> 16u)) - 32768.0;
-    // 2^-level / 16, with the level stored plus 4: the exponent bits of a float.
-    let step = bitcast<f32>((127u - ((tag >> 26u) & 31u)) << 23u);
+    // 2^-exponent / 16, with the exponent stored plus 16: the exponent bits of a float.
+    let step = bitcast<f32>((127u + 12u - ((tag >> 26u) & 31u)) << 23u);
     return LodPoint(steps * step, tag);
 }
 

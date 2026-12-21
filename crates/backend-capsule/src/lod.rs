@@ -11,7 +11,7 @@
 
 use crate::{Growing, coverage_blends, pipeline};
 use anyhow::Context as _;
-use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke, curve, curve::Tolerance};
+use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke, cull, curve, curve::Tolerance};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -33,6 +33,13 @@ const PIECE: usize = 16;
 const FINE: i32 = 0;
 /// The finest level that may use the compact format.
 const COMPACT_TO: i32 = 2;
+/// Its coordinates are 16 bit steps from the stroke's origin, this many per pixel at the level's
+/// largest zoom.
+const STEPS_PER_PX: f32 = 16.0;
+/// Steps that a stroke may reach from there.
+const REACH: f32 = 32_000.0;
+/// Added to the exponent of the steps, which is negative for the largest strokes.
+const EXPONENT_BIAS: i32 = 16;
 const TOLERANCE_PX: f64 = 0.25;
 
 /// Cameras per frame: the screen, tiles, live stroke and selection.
@@ -49,6 +56,8 @@ const QUADS: u32 = 1 << 14;
 const CHUNK_BUFFER: usize = 1 << 18;
 
 const BLOCK: u32 = 1 << 14;
+/// Points of a unit at most: what a block holds, without its padding.
+const UNIT_POINTS: usize = BLOCK as usize - 8;
 /// Blocks per buffer at most, for the 128 MiB that WebGPU guarantees: 4 or 8 bytes per point.
 const MAX_PAGE_BLOCKS: [u32; 2] = [2048, 1024];
 /// Points plus stroke indices, per arena.
@@ -88,12 +97,10 @@ pub(crate) struct Item {
 
 impl Item {
     fn new(stroke: Stroke) -> Self {
-        let b = bounds(&stroke.points, 0.0);
-        // The curve leaves the hull of its control points by less than their spacing / 6.
-        let r = stroke.width / 2.0 + 1.0;
+        let b = cull::bbox(&stroke);
         Self {
             origin: [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0],
-            bbox: [b[0] - r, b[1] - r, b[2] + r, b[3] + r],
+            bbox: b,
             stroke,
         }
     }
@@ -113,14 +120,11 @@ impl Item {
         }
     }
 
-    /// Largest distance of a point from the origin, per axis.
-    fn extent(&self) -> f32 {
-        let o = self.origin;
-        self.stroke
-            .points
-            .iter()
-            .map(|p| (p[0] - o[0]).abs().max((p[1] - o[1]).abs()))
-            .fold(0.0, f32::max)
+    /// The finest level whose steps reach all points of the stroke in the compact format.
+    fn compact_up_to(&self) -> i32 {
+        let b = &self.bbox;
+        let extent = (b[2] - b[0]).max(b[3] - b[1]) / 2.0;
+        (REACH / STEPS_PER_PX / extent.max(1e-3)).log2().floor() as i32
     }
 }
 
@@ -148,6 +152,7 @@ pub(crate) struct Brief {
 struct Built {
     epoch: u64,
     level: i32,
+    compact: bool,
     keys: Vec<u32>,
     /// End of each unit in `points`.
     ends: Vec<u32>,
@@ -192,6 +197,7 @@ fn build(device: &wgpu::Device, job: Job, items: &[Arc<Item>]) -> Built {
         staging: None,
         cpu: Duration::ZERO,
         keys: job.keys,
+        compact: job.compact,
     };
     let mut widths: Vec<f64> = Vec::new();
     for (u, item) in job.units.iter().zip(items) {
@@ -199,10 +205,21 @@ fn build(device: &wgpu::Device, job: Job, items: &[Arc<Item>]) -> Built {
         let o = item.origin.map(f64::from);
         let local = |p: [f64; 2]| [(p[0] - o[0]) as f32, (p[1] - o[1]) as f32];
         if job.level < PIECES_FROM {
-            curve::flatten(s, tol, |p, w| {
-                b.points.push(local(p));
-                widths.push(w);
-            });
+            let first = b.points.len();
+            let mut tol = tol;
+            loop {
+                curve::flatten(s, tol, |p, w| {
+                    b.points.push(local(p));
+                    widths.push(w);
+                });
+                // Only strokes of many thousand points are longer than a block. They get coarser.
+                if b.points.len() - first <= UNIT_POINTS {
+                    break;
+                }
+                b.points.truncate(first);
+                widths.truncate(first);
+                tol *= 2.0;
+            }
             if boxed(job.level) {
                 let first = b.ids.len();
                 b.boxes
@@ -232,15 +249,23 @@ fn build(device: &wgpu::Device, job: Job, items: &[Arc<Item>]) -> Built {
     }
     let mut compact: Vec<u32> = Vec::new();
     if job.compact {
-        let scale = (f64::from(b.level) + 4.0).exp2() as f32;
-        let pack = |v: f32| (v * scale + 32768.5) as u32;
-        compact = b
-            .points
-            .iter()
-            .map(|p| pack(p[0]) | pack(p[1]) << 16)
-            .collect();
-        let tag = ((b.level + 4) as u32) << 26;
-        b.ids.iter_mut().for_each(|i| *i |= tag);
+        compact.reserve_exact(b.points.len());
+        let mut first = 0;
+        for (&end, item) in b.ends.iter().zip(items) {
+            // A stroke too large for this level's steps has larger ones.
+            let exponent = b.level.min(item.compact_up_to()).max(-EXPONENT_BIAS);
+            let scale = (exponent as f32).exp2() * STEPS_PER_PX;
+            let pack = |v: f32| (v * scale + 32768.5) as u32;
+            let unit = first..end as usize;
+            compact.extend(
+                b.points[unit.clone()]
+                    .iter()
+                    .map(|p| pack(p[0]) | pack(p[1]) << 16),
+            );
+            let tag = ((exponent + EXPONENT_BIAS) as u32) << 26;
+            b.ids[unit].iter_mut().for_each(|i| *i |= tag);
+            first = end as usize;
+        }
     }
     let points: &[u8] = if job.compact {
         bytemuck::cast_slice(&compact)
@@ -647,13 +672,15 @@ impl LodRenderer {
         Ok(self.add_all(vec![stroke])?.start)
     }
 
-    fn check_extent(&self, item: &Item) -> anyhow::Result<()> {
-        let limit = 32_000.0 / 16.0 / (self.compact_to as f32).exp2();
-        anyhow::ensure!(
-            item.extent() <= limit,
-            "stroke too large for the compact format"
-        );
-        Ok(())
+    /// Switches the levels that are too fine for these strokes to the exact format. They are built
+    /// again when something needs them. Coarse levels stay and give such strokes larger steps.
+    fn make_room_for<'a>(&mut self, items: impl Iterator<Item = &'a Item>) {
+        let fits = items.map(Item::compact_up_to).min().unwrap_or(COMPACT_TO);
+        for level in (fits + 1).max(FINE)..=self.compact_to {
+            self.drop_level(level);
+            self.levels[Self::slots(level)].free = 0..0;
+        }
+        self.compact_to = self.compact_to.min(fits.max(FINE - 1));
     }
 
     fn write_style(&mut self, i: u32, style: [u32; 4]) {
@@ -676,9 +703,7 @@ impl LodRenderer {
         self.allow_widths(strokes.iter().any(|s| !s.pressure.is_empty()));
         let first = self.items.len() as u32;
         let items = in_parallel(strokes, Item::new);
-        for item in &items {
-            self.check_extent(item)?;
-        }
+        self.make_room_for(items.iter());
         self.write_styles(first, &items.iter().map(Item::style).collect::<Vec<_>>());
         {
             let mut shared = self.shared.write().expect("items");
@@ -749,8 +774,8 @@ impl LodRenderer {
             }
         }
         let styles: Vec<[u32; 4]> = self.items.iter().map(|i| i.style()).collect();
-        let extent = self.items.iter().map(|i| i.extent()).fold(1.0, f32::max);
-        self.compact_to = ((32_000.0 / 16.0 / extent).log2().floor() as i32).min(COMPACT_TO);
+        let fits = self.items.iter().map(|i| i.compact_up_to()).min();
+        self.compact_to = fits.unwrap_or(COMPACT_TO).clamp(FINE - 1, COMPACT_TO);
         let control: usize = strokes.iter().map(|s| s.points.len()).sum();
         // What the control points themselves take: position, and a width if it varies.
         let own = 8 + if tapered { WIDTH_BYTES } else { 0 };
@@ -858,9 +883,7 @@ impl LodRenderer {
             self.store_ready(&mut b);
         }
         let changed = in_parallel(changed, |(i, stroke)| (i, Item::new(stroke)));
-        for (_, item) in &changed {
-            self.check_extent(item)?;
-        }
+        self.make_room_for(changed.iter().map(|c| &c.1));
         let ids = changed.iter().map(|c| c.0);
         let Some((from, to)) = ids.clone().min().zip(ids.max()) else {
             return Ok(());
@@ -1139,6 +1162,14 @@ impl LodRenderer {
         if b.level < FINE && self.keep == Keep::Levels {
             self.coarse_pending -= b.keys.len();
         }
+        if b.compact != (self.arena(b.level) == COMPACT) {
+            // The level's format has changed since these were asked for.
+            let slots = &mut self.levels[Self::slots(b.level)].slots;
+            for &k in &b.keys {
+                slots[k as usize].requested = slots[k as usize].end != 0;
+            }
+            return;
+        }
         self.store(b);
     }
 
@@ -1192,7 +1223,8 @@ impl LodRenderer {
                     l.boxes[b.keys[i] as usize] = std::mem::take(boxes);
                 }
             }
-            l.free = room.start + end - begin..room.end;
+            // The point after them stays: it says that the stroke ends.
+            l.free = (room.start + end - begin + 1).min(room.end)..room.end;
             let arena = self.arena(b.level);
             let g = self.gpu.as_mut().expect("init");
             let block = &mut g.arenas[arena].blocks[(room.start / BLOCK) as usize];
@@ -1217,7 +1249,11 @@ impl LodRenderer {
             };
             copy(e, from * size, &to.points, at * size, count * size);
             copy(e, ids + from * 4, &to.ids, at * 4, count * 4);
-            e.copy_buffer_to_buffer(&g.none, 0, &to.ids.buffer, (at + count) * 4, Some(4));
+            // Nothing else may continue these strokes, not even another copy of the same one or
+            // what a block held before.
+            for i in [at - 1, at + count] {
+                e.copy_buffer_to_buffer(&g.none, 0, &to.ids.buffer, i * 4, Some(4));
+            }
             if g.tapered {
                 let all = u64::from(*b.ends.last().expect("units")) * (size + 4);
                 let words = (from + count).div_ceil(2) - from / 2;
@@ -1673,10 +1709,7 @@ pub(crate) fn in_parallel<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + 
 }
 
 fn piece_box(s: &Stroke, from: usize, to: usize) -> [f32; 4] {
-    bounds(
-        &s.points[from.saturating_sub(1)..(to + 2).min(s.points.len())],
-        s.width / 2.0,
-    )
+    cull::bbox_part(s, from, to)
 }
 
 /// Whether `b` lies completely within `v`.

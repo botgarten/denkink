@@ -483,6 +483,19 @@ pub fn check(
         step(&mut r, &mut free, HOME)?;
     }
     compare(&mut r, "appended", HOME)?;
+    // Tapped while zoomed out, so that a tile and a worker both build this level of the stroke.
+    // Only its two ends are visible, and each of them must be there.
+    let far = Camera { zoom: 0.27, ..HOME };
+    step(&mut r, &mut free, far)?;
+    r.finish_live(Stroke {
+        points: vec![[1200.0, 700.0], [1200.4, 700.0]],
+        width: 40.0,
+        color: [0, 0, 0, 255],
+        pressure: Vec::new(),
+        curve: true,
+    })?;
+    step(&mut r, &mut free, far)?;
+    compare(&mut r, "tapped-0.27x", far)?;
     r.delete(&nearest(&base, MID, strokes / 100));
     compare(&mut r, "deleted", HOME)?;
     compare(&mut r, "deleted-4x", off)?;

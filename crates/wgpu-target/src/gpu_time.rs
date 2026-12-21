@@ -40,8 +40,9 @@ impl Watch {
     }
 
     fn marker(&mut self, device: &wgpu::Device) -> wgpu::CommandBuffer {
+        #[cfg_attr(not(feature = "hal"), allow(unused_mut))]
         let mut encoder = device.create_command_encoder(&Default::default());
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", feature = "hal"))]
         // SAFETY: only takes another reference to the command buffer.
         unsafe {
             encoder.as_hal_mut::<wgpu::hal::api::Metal, _, _>(|e| {

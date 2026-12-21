@@ -62,3 +62,31 @@ Decided on 2026-12-21: the app uses Rune.
 - Two faults left strokes out: a shader function named `quad`, which Metal reserves (only a message
   on the console), and derived binding layouts (no message at all). So the app's checks compare
   pictures.
+
+### The app
+
+`app/` is a workspace of its own that builds the renderer's sources against `rune-gpu`. Results of the
+first runs on L are in `results/phase3-3`, made by `phase3-3.sh` before the faults below marked with *
+were fixed.
+
+- Median pan 5 % and zoom 9 % above offscreen, p95 of pan 17 % above: the limit of 10 % is met for the
+  medians and missed there. p99 at most 7.9 ms. One of 7,300 frames took longer than 16.7 ms.
+- A picture reaches the screen 24 ms after its frame started, whether one or two may wait for the
+  display.
+- While panning, a tile is missing in 9 to 11 % of the frames, offscreen in 3 %.
+
+Recordings in `app/traces` were made with the built-in trackpad, not with a mouse. It delivers a point
+every 8.3 ms. Merging of mouse events by macOS is off since the second recording.
+
+Faults that the app brought to light, all in the renderer, each with a test that fails without the fix
+or covers the case:
+
+- A stroke that a tile and a worker had built both could lose its first round end, because the shader
+  took the other copy for the stroke's previous part.
+- * A stroke wider than about 1,000 px on an empty canvas was refused, which ended the app.
+- * Curves swing out beyond their points. The boxes used for culling did not include that, so tiles cut
+  such a part off.
+- * A stroke with more points than a block holds ended the app.
+
+Still open: single edge pixels at 0.37x, up to 51 where 40 are allowed, and 41 at 1x in one of six
+variants.

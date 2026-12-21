@@ -8,9 +8,26 @@ const EMPTY: [f32; 4] = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
 
 /// Bounding box `[x0, y0, x1, y1]` including half the stroke width.
 pub fn bbox(s: &Stroke) -> [f32; 4] {
-    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-    for &[x, y] in &s.points {
+    bbox_part(s, 0, s.points.len() - 1)
+}
+
+/// The same for the part between control points `from` and `to`.
+pub fn bbox_part(s: &Stroke, from: usize, to: usize) -> [f32; 4] {
+    let mut b = EMPTY;
+    let mut add = |x: f32, y: f32| {
         b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    };
+    let last = s.points.len() - 1;
+    for i in from..=to {
+        let [x, y] = s.points[i];
+        add(x, y);
+        if s.curve {
+            // A curve swings out beyond its points, but stays within the handles of its Beziers.
+            let (p, n) = (s.points[i.saturating_sub(1)], s.points[(i + 1).min(last)]);
+            let (dx, dy) = ((n[0] - p[0]) / 6.0, (n[1] - p[1]) / 6.0);
+            add(x - dx, y - dy);
+            add(x + dx, y + dy);
+        }
     }
     let r = s.width / 2.0;
     [b[0] - r, b[1] - r, b[2] + r, b[3] + r]
@@ -164,6 +181,37 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn box_holds_the_whole_curve() {
+        // Points far apart with sharp turns, as from a fast hand.
+        let at = |i: i32| [(i * 37 % 11) as f32 * 90.0, (i * 53 % 13) as f32 * 70.0];
+        let s = Stroke {
+            points: (0..40).map(at).collect(),
+            width: 4.0,
+            color: [0, 0, 0, 255],
+            pressure: Vec::new(),
+            curve: true,
+        };
+        let hull = bbox(&Stroke {
+            curve: false,
+            ..s.clone()
+        });
+        let mut beyond = false;
+        crate::curve::flatten(&s, 1e-3, |p, _| {
+            let v = [p[0] - 2.0, p[1] - 2.0, p[0] + 2.0, p[1] + 2.0];
+            let within = |b: &[f32; 4]| {
+                (0..2).all(|k| v[k] >= f64::from(b[k]) - 1e-3)
+                    && (2..4).all(|k| v[k] <= f64::from(b[k]) + 1e-3)
+            };
+            assert!(within(&bbox(&s)));
+            beyond |= !within(&hull);
+        });
+        assert!(
+            beyond,
+            "the test needs a curve that leaves the hull of its points"
+        );
+    }
     use crate::{camera::*, workload::generate};
 
     #[test]

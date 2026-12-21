@@ -79,3 +79,20 @@ per point). Past that the picture is wrong and `render_to_texture` returns `Ok`.
 `vendor/vello_encoding` makes the sizes adjustable; that is its only change. Above 16.7 million
 lines (about 33,000 of these strokes) a dispatch exceeds WebGPU's 65,535 workgroups and nothing is
 drawn, so the adapter splits the frame into several scenes.
+
+### The app
+
+`app/` holds a window with one canvas and one brush, built on [rune](https://github.com/anomalyco/rune).
+
+```
+cd app && cargo build --release
+target/release/stroke-app --strokes 100000                 # draw, pan with two fingers, pinch to zoom
+target/release/stroke-app --record traces/new.csv          # 20 s from the first press on
+target/release/stroke-app --replay traces/sketching.csv --log out.csv --check
+python3 window.py out.csv                                  # frame times and latency
+python3 trace.py traces/*.csv                              # what a recording contains
+```
+
+`./phase3-2.sh` repeats the offscreen measurement (7 minutes), `./phase3-3.sh` the one in the window
+(4 minutes, opens windows). `scripts/width.py` compares variable with constant width, and
+`scripts/cost.py` fits the planner's cost constants.

@@ -1167,6 +1167,18 @@ impl TileRenderer {
         }
     }
 
+    /// Follows a window whose size changed.
+    pub fn resize(&mut self, width: u32, height: u32) {
+        let (Some(g), Some((.., size))) = (&mut self.lod.gpu, &self.composite) else {
+            return;
+        };
+        (g.target.width, g.target.height) = (width, height);
+        let data = [width as f32, height as f32, 0.0, 0.0];
+        g.target
+            .queue
+            .write_buffer(size, 0, bytemuck::cast_slice(&data));
+    }
+
     /// Overrides how much memory the levels may take.
     pub fn limit_levels(&mut self, bytes: usize) {
         self.lod.limit = bytes;
@@ -1194,7 +1206,7 @@ impl TileRenderer {
         trace::note("area", area);
         let waited = self.submitted.take().map(|t| t.elapsed().as_secs_f64());
         if let Some(ran) = ran.or(waited) {
-            self.learn(ran);
+            self.learn(self.estimate, ran);
         }
     }
 
@@ -1205,17 +1217,24 @@ impl TileRenderer {
         }
         let span = self.watch.take()?;
         if self.submitted.take().is_some() {
-            self.learn(span.end - span.start);
+            self.learn(self.estimate, span.end - span.start);
         }
         Some(span)
     }
 
-    fn learn(&mut self, ran: f64) {
+    /// GPU time that `prepare` planned for its frame, in ns at full clock.
+    pub fn estimate(&self) -> f64 {
+        self.estimate
+    }
+
+    /// Adapts the planning to a frame with this estimate that ran for so many seconds. For callers
+    /// that submit and measure themselves; `finish` and `finish_if_done` do it on their own.
+    pub fn learn(&mut self, estimate: f64, ran: f64) {
         // Nearly empty frames say little about full ones, unless the GPU's clock is low.
-        if self.estimate < 1e6 && self.slowdown < 1.2 {
+        if estimate < 1e6 && self.slowdown < 1.2 {
             return;
         }
-        let ratio = ran * 1e9 / (BASE_NS + self.estimate);
+        let ratio = ran * 1e9 / (BASE_NS + estimate);
         // A much longer frame was interrupted by other programs. Otherwise quick to slow down and
         // slow to speed up, because a long frame is worse than a late tile.
         let ratio = ratio.clamp(1.0, 2.0 * self.slowdown).min(6.0);
