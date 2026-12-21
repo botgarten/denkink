@@ -41,7 +41,10 @@ struct Meta {
 
 impl Meta {
     fn new(s: &Stroke) -> Self {
-        Self { points: s.points.len() as u32, bbox: cull::bbox(s) }
+        Self {
+            points: s.points.len() as u32,
+            bbox: cull::bbox(s),
+        }
     }
 
     /// 16 px tiles in the visible part of the bounding box.
@@ -75,10 +78,17 @@ fn encode(scene: &mut Scene, path: &mut BezPath, s: &Stroke, transform: Affine) 
     for p in pts {
         path.line_to(p);
     }
-    let style =
-        StrokeStyle::new(f64::from(s.width)).with_caps(Cap::Round).with_join(Join::Round);
+    let style = StrokeStyle::new(f64::from(s.width))
+        .with_caps(Cap::Round)
+        .with_join(Join::Round);
     let [r, g, b, a] = s.color;
-    scene.stroke(&style, transform, AlphaColor::from_rgba8(r, g, b, a), None, path);
+    scene.stroke(
+        &style,
+        transform,
+        AlphaColor::from_rgba8(r, g, b, a),
+        None,
+        path,
+    );
 }
 
 impl ClassicRenderer {
@@ -100,7 +110,15 @@ fn size_buffers(lines: f64, tiles: f64) {
     let lines = fit(lines, 1 << 21);
     // The command lists grow with the lines and with the tiles that thick strokes cover.
     let ptcl = lines.max(if tiles > 2e6 { 1 << 25 } else { 1 << 23 });
-    let sizes = [1 << 19, fit(tiles * 1.1, 1 << 21), lines, lines, lines, 1 << 20, ptcl];
+    let sizes = [
+        1 << 19,
+        fit(tiles * 1.1, 1 << 21),
+        lines,
+        lines,
+        lines,
+        1 << 20,
+        ptcl,
+    ];
     for (b, n) in vello_encoding::BUMP_SIZES.iter().zip(sizes) {
         b.store(n, Ordering::Relaxed);
     }
@@ -119,9 +137,18 @@ impl Renderer for ClassicRenderer {
         let mut o = vec![
             ("AaConfig".into(), "Area (analytic, vello's default)".into()),
             ("use_cpu".into(), "false".into()),
-            ("Stroke".into(), "round cap, round join, expanded on the GPU".into()),
-            ("dynamic buffers".into(), "sized per frame; upstream sizes are fixed".into()),
-            ("scene splitting".into(), "above 16.7 million lines (65,535 workgroups)".into()),
+            (
+                "Stroke".into(),
+                "round cap, round join, expanded on the GPU".into(),
+            ),
+            (
+                "dynamic buffers".into(),
+                "sized per frame; upstream sizes are fixed".into(),
+            ),
+            (
+                "scene splitting".into(),
+                "above 16.7 million lines (65,535 workgroups)".into(),
+            ),
         ];
         if let Some(s) = &self.state {
             o.push(("adapter".into(), s.target.adapter.clone()));
@@ -191,7 +218,14 @@ impl Renderer for ClassicRenderer {
                 resource: wgpu::BindingResource::TextureView(&layer),
             }],
         });
-        self.state = Some(State { target, renderer, scene: Scene::new(), layer, blend, blend_bind });
+        self.state = Some(State {
+            target,
+            renderer,
+            scene: Scene::new(),
+            layer,
+            blend,
+            blend_bind,
+        });
         Ok(())
     }
 
@@ -210,7 +244,8 @@ impl Renderer for ClassicRenderer {
         if let Some(from) = frame.changed_from {
             let from = from as usize;
             self.meta.truncate(from);
-            self.meta.extend(frame.strokes[from..].iter().map(Meta::new));
+            self.meta
+                .extend(frame.strokes[from..].iter().map(Meta::new));
             if self.retained {
                 self.fragments.truncate(from);
                 for s in &frame.strokes[from..] {
@@ -253,14 +288,24 @@ impl Renderer for ClassicRenderer {
             size_buffers(lines, tiles);
             let first = start == 0;
             let params = RenderParams {
-                base_color: if first { AlphaColor::WHITE } else { AlphaColor::TRANSPARENT },
+                base_color: if first {
+                    AlphaColor::WHITE
+                } else {
+                    AlphaColor::TRANSPARENT
+                },
                 width: st.target.width,
                 height: st.target.height,
                 antialiasing_method: AaConfig::Area,
             };
             let view = if first { &st.target.view } else { &st.layer };
             st.renderer
-                .render_to_texture(&st.target.device, &st.target.queue, &st.scene, view, &params)
+                .render_to_texture(
+                    &st.target.device,
+                    &st.target.queue,
+                    &st.scene,
+                    view,
+                    &params,
+                )
                 .map_err(|e| anyhow!("vello render failed: {e}"))?;
             if !first {
                 let mut encoder = st.target.device.create_command_encoder(&Default::default());
@@ -303,7 +348,11 @@ impl Renderer for ClassicRenderer {
     }
 
     fn read_pixels(&mut self) -> anyhow::Result<Vec<u8>> {
-        self.state.as_ref().context("init not called")?.target.read_pixels()
+        self.state
+            .as_ref()
+            .context("init not called")?
+            .target
+            .read_pixels()
     }
 
     fn gpu_memory_bytes(&self) -> Option<u64> {

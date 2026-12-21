@@ -13,8 +13,8 @@ use std::time::Instant;
 use vello_common::kurbo::{Affine, BezPath, Cap, Join, Stroke as StrokeStyle};
 use vello_common::peniko::color::AlphaColor;
 use vello_gpu::{
-    ClearSettings, RenderOptions, RenderSize, RenderTarget, RenderTargetConfig,
-    Resources, Scene, TargetInit, TextureBindings,
+    ClearSettings, RenderOptions, RenderSize, RenderTarget, RenderTargetConfig, Resources, Scene,
+    TargetInit, TextureBindings,
 };
 use wgpu_target::Target;
 
@@ -48,8 +48,15 @@ struct Meta {
 
 impl Meta {
     fn new(s: &Stroke) -> Self {
-        let len = s.points.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
-        Self { len, bbox: cull::bbox(s) }
+        let len = s
+            .points
+            .windows(2)
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum();
+        Self {
+            len,
+            bbox: cull::bbox(s),
+        }
     }
 
     /// Estimated mask bytes: 16 bytes for each 4x4 tile the outline crosses inside the view.
@@ -94,8 +101,13 @@ fn new_path(s: &Stroke) -> BezPath {
 
 impl VelloRenderer {
     pub fn new() -> Self {
-        let mib = std::env::var("VELLO_MASK_MIB").ok().and_then(|v| v.parse().ok());
-        Self { mask_limit: mib.unwrap_or(MASK_LIMIT_MIB) * 1024.0 * 1024.0, ..Default::default() }
+        let mib = std::env::var("VELLO_MASK_MIB")
+            .ok()
+            .and_then(|v| v.parse().ok());
+        Self {
+            mask_limit: mib.unwrap_or(MASK_LIMIT_MIB) * 1024.0 * 1024.0,
+            ..Default::default()
+        }
     }
 }
 
@@ -110,12 +122,27 @@ impl Renderer for VelloRenderer {
 
     fn options(&self) -> Vec<(String, String)> {
         let mut o = vec![
-            ("RenderSettings".into(), "default (SIMD level detected at runtime)".into()),
-            ("threads".into(), "1, vello_gpu 0.5.0 has no multithreading".into()),
-            ("depth buffer".into(), "on, as in the crate's headless example".into()),
-            ("device limits".into(), "adapter maximum instead of wgpu defaults".into()),
+            (
+                "RenderSettings".into(),
+                "default (SIMD level detected at runtime)".into(),
+            ),
+            (
+                "threads".into(),
+                "1, vello_gpu 0.5.0 has no multithreading".into(),
+            ),
+            (
+                "depth buffer".into(),
+                "on, as in the crate's headless example".into(),
+            ),
+            (
+                "device limits".into(),
+                "adapter maximum instead of wgpu defaults".into(),
+            ),
             ("Stroke".into(), "round cap, round join".into()),
-            ("scene splitting".into(), format!("at {} MiB of masks", self.mask_limit / 1048576.0)),
+            (
+                "scene splitting".into(),
+                format!("at {} MiB of masks", self.mask_limit / 1048576.0),
+            ),
         ];
         if let Some(s) = &self.state {
             o.push(("adapter".into(), s.target.adapter.clone()));
@@ -129,16 +156,33 @@ impl Renderer for VelloRenderer {
         let (renderer, resources) = vello_gpu::Renderer::new(
             &target.device,
             &target.queue,
-            &RenderTargetConfig { format: target.texture.format(), width: w, height: h },
+            &RenderTargetConfig {
+                format: target.texture.format(),
+                width: w,
+                height: h,
+            },
         );
-        let depth = renderer.create_depth_texture_view(&RenderSize { width: w, height: h });
-        self.state = Some(State { target, depth, renderer, resources, scene: Scene::new(w, h) });
+        let depth = renderer.create_depth_texture_view(&RenderSize {
+            width: w,
+            height: h,
+        });
+        self.state = Some(State {
+            target,
+            depth,
+            renderer,
+            resources,
+            scene: Scene::new(w, h),
+        });
         Ok(())
     }
 
     fn load(&mut self, strokes: &[Stroke], mode: Mode) {
         self.retained = mode == Mode::Retained;
-        self.paths = if self.retained { strokes.iter().map(new_path).collect() } else { Vec::new() };
+        self.paths = if self.retained {
+            strokes.iter().map(new_path).collect()
+        } else {
+            Vec::new()
+        };
         self.meta = strokes.iter().map(Meta::new).collect();
     }
 
@@ -149,16 +193,27 @@ impl Renderer for VelloRenderer {
         if let Some(from) = frame.changed_from {
             let from = from as usize;
             self.meta.truncate(from);
-            self.meta.extend(frame.strokes[from..].iter().map(Meta::new));
+            self.meta
+                .extend(frame.strokes[from..].iter().map(Meta::new));
             if self.retained {
                 self.paths.truncate(from);
-                self.paths.extend(frame.strokes[from..].iter().map(new_path));
+                self.paths
+                    .extend(frame.strokes[from..].iter().map(new_path));
             }
         }
         let m = frame.world_to_px;
-        let (zoom, w, h) = (m[0] as f32, f64::from(st.target.width), f64::from(st.target.height));
-        let view =
-            [-m[4] / m[0], -m[5] / m[3], (w - m[4]) / m[0], (h - m[5]) / m[3]].map(|v| v as f32);
+        let (zoom, w, h) = (
+            m[0] as f32,
+            f64::from(st.target.width),
+            f64::from(st.target.height),
+        );
+        let view = [
+            -m[4] / m[0],
+            -m[5] / m[3],
+            (w - m[4]) / m[0],
+            (h - m[5]) / m[3],
+        ]
+        .map(|v| v as f32);
 
         let calibration = calibration(m[0]);
         let mut start = 0;
@@ -167,8 +222,9 @@ impl Renderer for VelloRenderer {
             let scene = &mut st.scene;
             scene.reset();
             scene.set_transform(Affine::new(m));
-            let mut style =
-                StrokeStyle::new(1.0).with_caps(Cap::Round).with_join(Join::Round);
+            let mut style = StrokeStyle::new(1.0)
+                .with_caps(Cap::Round)
+                .with_join(Join::Round);
             let (mut end, mut bytes) = (start, 0.0);
             while end < frame.visible.len() {
                 let i = frame.visible[end] as usize;
@@ -195,7 +251,9 @@ impl Renderer for VelloRenderer {
 
             let mut options = RenderOptions::default();
             options.target_init = if start == 0 {
-                TargetInit::Clear(ClearSettings::Viewport { color: AlphaColor::WHITE })
+                TargetInit::Clear(ClearSettings::Viewport {
+                    color: AlphaColor::WHITE,
+                })
             } else {
                 TargetInit::SrcOver
             };
@@ -204,7 +262,10 @@ impl Renderer for VelloRenderer {
                 &st.scene,
                 &mut st.resources,
                 &mut encoder,
-                RenderTarget { view: &st.target.view, depth_view: Some(&st.depth) },
+                RenderTarget {
+                    view: &st.target.view,
+                    depth_view: Some(&st.depth),
+                },
                 &TextureBindings::new(),
                 options,
             );
@@ -229,7 +290,11 @@ impl Renderer for VelloRenderer {
     }
 
     fn read_pixels(&mut self) -> anyhow::Result<Vec<u8>> {
-        self.state.as_ref().context("init not called")?.target.read_pixels()
+        self.state
+            .as_ref()
+            .context("init not called")?
+            .target
+            .read_pixels()
     }
 
     fn gpu_memory_bytes(&self) -> Option<u64> {
@@ -251,7 +316,10 @@ mod tests {
         let mut grid = Grid::new(&strokes);
         let mut visible = Vec::new();
         for zoom in [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 64.0] {
-            let cam = Camera { center: [WORLD_W / 2.0, WORLD_H / 2.0], zoom };
+            let cam = Camera {
+                center: [WORLD_W / 2.0, WORLD_H / 2.0],
+                zoom,
+            };
             let v = cam.view(2560, 1600);
             grid.query(&v, &mut visible);
             let mut g = StripGenerator::new(2560, 1600, Level::baseline());
@@ -270,9 +338,14 @@ mod tests {
             let real = storage.alphas.len() as f64;
             println!(
                 "zoom {zoom:>7}: {:>6} strokes, real {:>7.2} MiB, estimate/real {:.3}",
-                visible.len(), real / 1048576.0, est / real
+                visible.len(),
+                real / 1048576.0,
+                est / real
             );
-            assert!(est >= real && est <= real * 1.2, "bad estimate at zoom {zoom}");
+            assert!(
+                est >= real && est <= real * 1.2,
+                "bad estimate at zoom {zoom}"
+            );
         }
     }
 }

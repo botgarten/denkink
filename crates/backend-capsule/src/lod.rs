@@ -1,0 +1,1678 @@
+//! Level of detail: strokes are curves, flattened per power of two of the zoom.
+//!
+//! Level `k` serves zoom factors up to 2^k with a tolerance of 0.25 px at 2^k. Up to level 1 a
+//! stroke is flattened as a whole and loses points when zoomed out. Above that it is cut into
+//! pieces of 16 control segments, so that only the visible pieces need to exist.
+//!
+//! The levels share two arenas of points on the GPU: a compact one (8 bytes per point) for the
+//! coarse levels, which hold nearly all points, and an exact one (12 bytes) for the fine levels. `Keep::Levels` builds on worker threads and
+//! draws the nearest existing level meanwhile. `Keep::Nothing` drops everything at each change of
+//! level and builds the visible strokes within the frame.
+
+use crate::{Growing, coverage_blends, pipeline};
+use anyhow::Context as _;
+use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke, curve};
+use std::{
+    cell::{Cell, RefCell},
+    collections::VecDeque,
+    ops::Range,
+    sync::{Arc, Condvar, Mutex, RwLock, mpsc},
+    thread::JoinHandle,
+    time::{Duration, Instant},
+};
+use wgpu_target::{Target, trace};
+
+const MIN_LEVEL: i32 = -4;
+const MAX_LEVEL: i32 = 12;
+const LEVELS: usize = (MAX_LEVEL - MIN_LEVEL + 1) as usize;
+/// First level that is built in pieces.
+const PIECES_FROM: i32 = 2;
+const PIECE: usize = 16;
+/// Levels below this one, coarser than 1x, are built when a stroke is added and never dropped, so
+/// that every stroke has something to show.
+const FINE: i32 = 0;
+/// The finest level that may use the compact format.
+const COMPACT_TO: i32 = 2;
+const TOLERANCE_PX: f64 = 0.25;
+
+/// Cameras per frame: the screen, tiles, live stroke and selection.
+pub(crate) const CAMERAS: u64 = 512;
+const CAMERA_STRIDE: u64 = 256;
+
+/// Segments per instance, see `lod.wgsl`. Longer ones mean fewer instances but more unused room.
+const CHUNK: u32 = 32;
+/// Longer runs of segments get draw calls of their own, up to what 16 bit indices reach. The GPU
+/// is faster with few large instances than with many small ones.
+const LONG: u32 = 1024;
+const QUADS: u32 = 1 << 14;
+/// Instances per buffer, 2 MiB.
+const CHUNK_BUFFER: usize = 1 << 18;
+
+const BLOCK: u32 = 1 << 14;
+/// Blocks per buffer at most, for the 128 MiB that WebGPU guarantees: 4 or 8 bytes per point.
+const MAX_PAGE_BLOCKS: [u32; 2] = [2048, 1024];
+/// Points plus stroke indices, per arena.
+const POINT_BYTES: [usize; 2] = [8, 12];
+/// A third arena, in the exact format, holds only the live stroke.
+const LIVE: usize = 2;
+const COMPACT: usize = 0;
+const EXACT: usize = 1;
+const GHOST: u32 = 1 << 31;
+const NONE: u32 = GHOST - 1;
+/// Control points per job, about 0.25 ms of work.
+const JOB: usize = 25_000;
+/// Time for taking over finished jobs in one frame.
+const UPLOAD_BUDGET: Duration = Duration::from_micros(800);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keep {
+    Levels,
+    Nothing,
+}
+
+/// A stroke in the levels up to 1, a piece of one above.
+#[derive(Clone, Copy)]
+struct Unit {
+    stroke: u32,
+    from: u16,
+    to: u16,
+}
+
+pub(crate) struct Item {
+    pub stroke: Stroke,
+    origin: [f32; 2],
+    bbox: [f32; 4],
+}
+
+impl Item {
+    fn new(stroke: Stroke) -> Self {
+        let b = bounds(&stroke.points, 0.0);
+        // The curve leaves the hull of its control points by less than their spacing / 6.
+        let r = stroke.width / 2.0 + 1.0;
+        Self {
+            origin: [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0],
+            bbox: [b[0] - r, b[1] - r, b[2] + r, b[3] + r],
+            stroke,
+        }
+    }
+
+    fn style(&self) -> [u32; 4] {
+        let s = &self.stroke;
+        let o = self.origin.map(f32::to_bits);
+        [s.width.to_bits(), u32::from_le_bytes(s.color), o[0], o[1]]
+    }
+
+    fn brief(&self) -> Brief {
+        Brief {
+            bbox: self.bbox,
+            width: self.stroke.width,
+            alpha: self.stroke.color[3],
+            points: self.stroke.points.len() as u32,
+        }
+    }
+
+    /// Largest distance of a point from the origin, per axis.
+    fn extent(&self) -> f32 {
+        let o = self.origin;
+        self.stroke
+            .points
+            .iter()
+            .map(|p| (p[0] - o[0]).abs().max((p[1] - o[1]).abs()))
+            .fold(0.0, f32::max)
+    }
+}
+
+/// The strokes as the workers see them, and the document they belong to.
+type Shared = Arc<RwLock<(u64, Vec<Arc<Item>>)>>;
+
+struct Job {
+    epoch: u64,
+    level: i32,
+    keys: Vec<u32>,
+    units: Vec<Unit>,
+    compact: bool,
+}
+
+/// What stroke drawing looks up for every stroke, side by side in memory.
+#[derive(Clone, Copy)]
+pub(crate) struct Brief {
+    bbox: [f32; 4],
+    pub width: f32,
+    alpha: u8,
+    pub points: u32,
+}
+
+struct Built {
+    epoch: u64,
+    level: i32,
+    keys: Vec<u32>,
+    /// End of each unit in `points`.
+    ends: Vec<u32>,
+    points: Vec<[f32; 2]>,
+    ids: Vec<u32>,
+    /// All points, then all ids, in memory that the GPU can copy from.
+    staging: Option<wgpu::Buffer>,
+    cpu: Duration,
+}
+
+fn build(device: &wgpu::Device, job: Job, items: &[Arc<Item>]) -> Built {
+    let t = Instant::now();
+    let tol = TOLERANCE_PX / f64::from(job.level).exp2();
+    let mut b = Built {
+        epoch: job.epoch,
+        level: job.level,
+        ends: Vec::with_capacity(job.units.len()),
+        points: Vec::new(),
+        ids: Vec::new(),
+        staging: None,
+        cpu: Duration::ZERO,
+        keys: job.keys,
+    };
+    for (u, item) in job.units.iter().zip(items) {
+        let pts = &item.stroke.points;
+        let o = item.origin.map(f64::from);
+        let local = |p: [f64; 2]| [(p[0] - o[0]) as f32, (p[1] - o[1]) as f32];
+        if job.level < PIECES_FROM {
+            curve::flatten(pts, tol, |p| b.points.push(local(p)));
+            b.ids.resize(b.points.len(), u.stroke);
+        } else {
+            let (from, to) = (u.from as usize, u.to as usize);
+            let [before, after] = curve::neighbours(pts, from, to, tol);
+            if let Some(p) = before {
+                b.points.push(local(p));
+                b.ids.push(u.stroke | GHOST);
+            }
+            curve::flatten_part(pts, from, to, tol, 0.0, |p| b.points.push(local(p)));
+            b.ids.resize(b.points.len(), u.stroke);
+            if let Some(p) = after {
+                b.points.push(local(p));
+                b.ids.push(u.stroke | GHOST);
+            }
+        }
+        b.ends.push(b.ids.len() as u32);
+    }
+    let mut compact: Vec<u32> = Vec::new();
+    if job.compact {
+        let scale = (f64::from(b.level) + 4.0).exp2() as f32;
+        let pack = |v: f32| (v * scale + 32768.5) as u32;
+        compact = b
+            .points
+            .iter()
+            .map(|p| pack(p[0]) | pack(p[1]) << 16)
+            .collect();
+        let tag = ((b.level + 4) as u32) << 26;
+        b.ids.iter_mut().for_each(|i| *i |= tag);
+    }
+    let points: &[u8] = if job.compact {
+        bytemuck::cast_slice(&compact)
+    } else {
+        bytemuck::cast_slice(&b.points)
+    };
+    if !points.is_empty() {
+        let ids: &[u8] = bytemuck::cast_slice(&b.ids);
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staging"),
+            size: (points.len() + ids.len()) as u64,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        {
+            let mut to = staging.slice(..).get_mapped_range_mut().expect("mapped");
+            to.slice(..points.len()).copy_from_slice(points);
+            to.slice(points.len()..).copy_from_slice(ids);
+        }
+        staging.unmap();
+        b.staging = Some(staging);
+    }
+    (b.points, b.ids) = (Vec::new(), Vec::new());
+    b.cpu = t.elapsed();
+    b
+}
+
+#[derive(Default)]
+struct Queue {
+    jobs: VecDeque<Job>,
+    stop: bool,
+}
+
+struct Workers {
+    queue: Arc<(Mutex<Queue>, Condvar)>,
+    results: mpsc::Receiver<Built>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl Workers {
+    fn new(n: usize, shared: &Shared, device: &wgpu::Device) -> Self {
+        let queue = Arc::new((Mutex::new(Queue::default()), Condvar::new()));
+        let (tx, results) = mpsc::channel();
+        let threads = (0..n)
+            .map(|_| {
+                let (queue, tx, shared) = (queue.clone(), tx.clone(), shared.clone());
+                let device = device.clone();
+                std::thread::spawn(move || {
+                    crate::set_priority(false);
+                    loop {
+                        let (lock, ready) = &*queue;
+                        let mut q = lock.lock().expect("queue");
+                        let job = loop {
+                            if q.stop {
+                                return;
+                            }
+                            if let Some(j) = q.jobs.pop_front() {
+                                break j;
+                            }
+                            q = ready.wait(q).expect("queue");
+                        };
+                        drop(q);
+                        let items = {
+                            let s = shared.read().expect("items");
+                            if s.0 == job.epoch {
+                                job.units
+                                    .iter()
+                                    .map(|u| s.1[u.stroke as usize].clone())
+                                    .collect()
+                            } else {
+                                // Of a document that is no longer open: gives an empty result.
+                                Vec::new()
+                            }
+                        };
+                        if tx.send(build(&device, job, &items)).is_err() {
+                            return;
+                        }
+                    }
+                })
+            })
+            .collect();
+        Self {
+            queue,
+            results,
+            threads,
+        }
+    }
+}
+
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.queue.0.lock().expect("queue").stop = true;
+        self.queue.1.notify_all();
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Where a unit lies in the arena. `end` = 0: not built.
+#[derive(Clone, Copy, Default)]
+struct Slot {
+    start: u32,
+    end: u32,
+    requested: bool,
+}
+
+/// Points to draw.
+#[derive(Clone, Copy)]
+pub(crate) struct Piece {
+    arena: usize,
+    start: u32,
+    end: u32,
+}
+
+/// Opaque strokes in draw order, or translucent ones that do not overlap each other.
+pub(crate) struct Group {
+    translucent: bool,
+    pieces: Vec<Piece>,
+}
+
+impl Group {
+    pub(crate) fn segments(&self) -> u64 {
+        self.pieces
+            .iter()
+            .map(|p| u64::from(p.end - p.start - 1))
+            .sum::<u64>()
+            * if self.translucent { 2 } else { 1 }
+    }
+}
+
+/// What a draw shows: `linear` is the zoom times an optional rotation and scale (column-major).
+pub(crate) struct LodCamera {
+    pub center: [f64; 2],
+    pub linear: [f64; 4],
+    pub size: [f64; 2],
+}
+
+/// The level whose tolerance is 0.25 px at this zoom or finer.
+pub(crate) fn level_for(zoom: f64) -> i32 {
+    ((zoom.log2() - 1e-9).ceil() as i32).clamp(MIN_LEVEL, MAX_LEVEL)
+}
+
+#[derive(Default)]
+struct Level {
+    slots: Vec<Slot>,
+    /// Free part of the last block.
+    free: Range<u32>,
+}
+
+pub(crate) struct Gpu {
+    pub target: Target,
+    layout: wgpu::BindGroupLayout,
+    camera: wgpu::Buffer,
+    /// Two triangles for each group of four vertices.
+    quads: wgpu::Buffer,
+    chunks: RefCell<Chunks>,
+    styles: Growing,
+    /// The id that ends a run of points.
+    none: wgpu::Buffer,
+    arenas: [Arena; 3],
+}
+
+/// Instances of all draw calls recorded since the last submit.
+#[derive(Default)]
+struct Chunks {
+    data: Vec<[u32; 2]>,
+    buffers: Vec<wgpu::Buffer>,
+}
+
+struct Arena {
+    /// Opaque, mask, cover.
+    pipelines: [wgpu::RenderPipeline; 3],
+    /// Buffers of `page_blocks` blocks each.
+    pages: Vec<ArenaPage>,
+    page_blocks: u32,
+    free: Vec<u32>,
+    blocks: Vec<Block>,
+}
+
+struct Block {
+    level: i32,
+    /// Units in here. Some may have been replaced since.
+    keys: Vec<u32>,
+    /// Last frame that drew something of it.
+    used: Cell<u64>,
+}
+
+struct ArenaPage {
+    points: Growing,
+    ids: Growing,
+    bind: wgpu::BindGroup,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Metrics {
+    segments: u64,
+    uploaded: u64,
+    build_cpu: Duration,
+    update: Duration,
+    fallback: u32,
+    draws: u32,
+}
+
+pub struct LodRenderer {
+    keep: Keep,
+    /// Added to the level that the zoom asks for. Positive values are finer than needed.
+    bias: i32,
+    pub(crate) gpu: Option<Gpu>,
+    pub(crate) items: Vec<Arc<Item>>,
+    pub(crate) briefs: Vec<Brief>,
+    shared: Shared,
+    /// Strokes on their way to the levels below `FINE`.
+    coarse_pending: usize,
+    uploads: Option<wgpu::CommandEncoder>,
+    /// Counts frames, for finding the blocks that were not used for the longest time.
+    clock: u64,
+    /// Finest level whose points all fit the compact format.
+    compact_to: i32,
+    /// First piece of each stroke, plus the end.
+    piece_start: Vec<u32>,
+    pieces: Vec<Unit>,
+    piece_boxes: Vec<[f32; 4]>,
+    levels: [Level; LEVELS],
+    /// Limit for both arenas together.
+    limit: usize,
+    epoch: u64,
+    pub(crate) target_level: i32,
+    workers: Option<Workers>,
+    in_flight: usize,
+    ready: VecDeque<Built>,
+    metrics: Metrics,
+    live: Live,
+}
+
+/// The live stroke on the GPU.
+#[derive(Default)]
+struct Live {
+    id: u32,
+    cut: f64,
+    /// Control points in the last call.
+    points: usize,
+    /// Vertices before each control segment.
+    starts: Vec<u32>,
+}
+
+impl LodRenderer {
+    pub fn new(keep: Keep, bias: i32) -> Self {
+        Self {
+            keep,
+            bias,
+            gpu: None,
+            items: Vec::new(),
+            briefs: Vec::new(),
+            shared: Default::default(),
+            coarse_pending: 0,
+            uploads: None,
+            clock: 1,
+            compact_to: 0,
+            piece_start: Vec::new(),
+            pieces: Vec::new(),
+            piece_boxes: Vec::new(),
+            levels: Default::default(),
+            limit: 0,
+            epoch: 0,
+            target_level: FINE,
+            workers: None,
+            in_flight: 0,
+            ready: VecDeque::new(),
+            metrics: Metrics::default(),
+            live: Live::default(),
+        }
+    }
+
+    fn arena(&self, level: i32) -> usize {
+        if level <= self.compact_to {
+            COMPACT
+        } else {
+            EXACT
+        }
+    }
+
+    /// Cuts the newest stroke into pieces.
+    fn add_pieces(&mut self, i: u32) {
+        let s = &self.items[i as usize].stroke;
+        let last = s.points.len() - 1;
+        for from in (0..last).step_by(PIECE) {
+            let to = (from + PIECE).min(last);
+            self.pieces.push(Unit {
+                stroke: i,
+                from: from as u16,
+                to: to as u16,
+            });
+            self.piece_boxes.push(piece_box(s, from, to));
+        }
+        self.piece_start.push(self.pieces.len() as u32);
+    }
+
+    /// Adds a stroke on top of all others. Its levels are built when they are needed.
+    pub(crate) fn add(&mut self, stroke: Stroke) -> anyhow::Result<u32> {
+        Ok(self.add_all(vec![stroke])?.start)
+    }
+
+    fn check_extent(&self, item: &Item) -> anyhow::Result<()> {
+        let limit = 32_000.0 / 16.0 / (self.compact_to as f32).exp2();
+        anyhow::ensure!(
+            item.extent() <= limit,
+            "stroke too large for the compact format"
+        );
+        Ok(())
+    }
+
+    fn write_style(&mut self, i: u32, style: [u32; 4]) {
+        self.write_styles(i, &[style]);
+    }
+
+    fn write_styles(&mut self, first: u32, styles: &[[u32; 4]]) {
+        let g = self.gpu.as_mut().expect("init");
+        if g.styles.write(
+            &g.target,
+            u64::from(first) * 16,
+            bytemuck::cast_slice(styles),
+        ) {
+            g.rebind();
+        }
+    }
+
+    /// Adds strokes on top. Every upload costs several µs, so there is only one for all of them.
+    pub(crate) fn add_all(&mut self, strokes: Vec<Stroke>) -> anyhow::Result<std::ops::Range<u32>> {
+        let first = self.items.len() as u32;
+        let items = in_parallel(strokes, Item::new);
+        for item in &items {
+            self.check_extent(item)?;
+        }
+        self.write_styles(first, &items.iter().map(Item::style).collect::<Vec<_>>());
+        {
+            let mut shared = self.shared.write().expect("items");
+            for item in items {
+                let item = Arc::new(item);
+                self.briefs.push(item.brief());
+                self.items.push(item.clone());
+                shared.1.push(item);
+            }
+        }
+        for i in first..self.items.len() as u32 {
+            self.add_pieces(i);
+        }
+        for k in MIN_LEVEL..=MAX_LEVEL {
+            let n = if k < PIECES_FROM {
+                self.items.len()
+            } else {
+                self.pieces.len()
+            };
+            self.levels[Self::slots(k)].slots.resize(n, Slot::default());
+        }
+        let new = first..self.items.len() as u32;
+        self.request_coarse(&new.clone().collect::<Vec<_>>());
+        Ok(new)
+    }
+
+    /// Has the workers build the levels that every stroke always has, coarsest first.
+    fn request_coarse(&mut self, ids: &[u32]) {
+        if self.keep == Keep::Nothing {
+            return;
+        }
+        for k in MIN_LEVEL..FINE {
+            let slots = &mut self.levels[Self::slots(k)].slots;
+            ids.iter().for_each(|&i| slots[i as usize].requested = true);
+            self.coarse_pending += ids.len();
+            self.request(k, ids);
+        }
+    }
+
+    /// Whether all strokes have this level, without looking at each one.
+    pub(crate) fn has_all(&self, level: i32) -> bool {
+        self.keep == Keep::Levels && level < FINE && self.coarse_pending == 0
+    }
+
+    /// Replaces the points of strokes, keeping their number, and forgets their old levels. The
+    /// arena space is only freed together with the level.
+    pub(crate) fn replace(&mut self, changed: Vec<(u32, Stroke)>) -> anyhow::Result<()> {
+        // Results that are under way belong to the old points.
+        self.cancel();
+        while self.in_flight > 0 {
+            self.wait_one();
+        }
+        while let Some(b) = self.ready.pop_front() {
+            self.store_ready(&b);
+        }
+        let changed = in_parallel(changed, |(i, stroke)| (i, Item::new(stroke)));
+        for (_, item) in &changed {
+            self.check_extent(item)?;
+        }
+        let ids = changed.iter().map(|c| c.0);
+        let Some((from, to)) = ids.clone().min().zip(ids.max()) else {
+            return Ok(());
+        };
+        let mut styles: Vec<_> = self.items[from as usize..=to as usize]
+            .iter()
+            .map(|i| i.style())
+            .collect();
+        for (i, item) in &changed {
+            styles[(i - from) as usize] = item.style();
+        }
+        self.write_styles(from, &styles);
+        let mut ids = Vec::with_capacity(changed.len());
+        for (i, item) in changed {
+            ids.push(i);
+            let pieces = self.piece_start[i as usize]..self.piece_start[i as usize + 1];
+            for p in pieces.clone() {
+                let u = self.pieces[p as usize];
+                self.piece_boxes[p as usize] =
+                    piece_box(&item.stroke, u.from as usize, u.to as usize);
+            }
+            let item = Arc::new(item);
+            self.briefs[i as usize] = item.brief();
+            self.items[i as usize] = item.clone();
+            self.shared.write().expect("items").1[i as usize] = item;
+            for k in MIN_LEVEL..=MAX_LEVEL {
+                let slots = &mut self.levels[Self::slots(k)].slots;
+                if k < PIECES_FROM {
+                    slots[i as usize] = Slot::default();
+                } else {
+                    slots[pieces.start as usize..pieces.end as usize].fill(Slot::default());
+                }
+            }
+        }
+        self.request_coarse(&ids);
+        Ok(())
+    }
+
+    /// Puts a growing stroke on the GPU, and only the part that changed. `unchanged` control points
+    /// are the same as in the last call.
+    pub(crate) fn live(&mut self, s: &Stroke, unchanged: usize, zoom: f64) -> Group {
+        let id = self.items.len() as u32;
+        let cut = TOLERANCE_PX / f64::from(level_for(zoom)).exp2();
+        let n = s.points.len();
+        let new = self.live.id != id || self.live.cut != cut || unchanged == 0;
+        // The curve between points i and i + 1 also depends on point i + 2.
+        let from = if new {
+            0
+        } else {
+            unchanged.min(self.live.points).saturating_sub(2).min(n - 1)
+        };
+        let origin = s.points[0];
+        if new {
+            let o = origin.map(f32::to_bits);
+            self.write_style(
+                id,
+                [s.width.to_bits(), u32::from_le_bytes(s.color), o[0], o[1]],
+            );
+            self.live = Live {
+                id,
+                cut,
+                points: 0,
+                starts: vec![1],
+            };
+        }
+        let live = &mut self.live;
+        live.points = n;
+        live.starts.truncate(from + 1);
+        let first = live.starts[from];
+        let mut points: Vec<[f32; 2]> = Vec::new();
+        let local = |p: [f64; 2]| [0, 1].map(|k| (p[k] - f64::from(origin[k])) as f32);
+        for i in from..n - 1 {
+            // Each part starts with the vertex that the previous one ended with.
+            curve::flatten_part(&s.points, i, i + 1, cut, 0.0, |p| points.push(local(p)));
+            points.pop();
+            live.starts.push(first + points.len() as u32);
+        }
+        points.push(local(s.points[n - 1].map(f64::from)));
+        let mut ids = vec![id; points.len()];
+        ids.extend([NONE; 2]);
+        let g = self.gpu.as_mut().expect("init");
+        let a = &mut g.arenas[LIVE].pages[0];
+        // Two points of slack: the shader looks ahead.
+        let end = first + points.len() as u32;
+        points.extend([[0.0; 2]; 2]);
+        let mut grown = a.points.write(
+            &g.target,
+            u64::from(first) * 8,
+            bytemuck::cast_slice(&points),
+        );
+        grown |= a
+            .ids
+            .write(&g.target, u64::from(first) * 4, bytemuck::cast_slice(&ids));
+        if first == 1 {
+            grown |= a.ids.write(&g.target, 0, bytemuck::bytes_of(&NONE));
+        }
+        if grown {
+            g.rebind();
+        }
+        Group {
+            translucent: s.color[3] < 255,
+            pieces: vec![Piece {
+                arena: LIVE,
+                start: 1,
+                end,
+            }],
+        }
+    }
+
+    /// Builds what `level` lacks and waits for it.
+    pub(crate) fn build_missing(&mut self, level: i32, visible: &[u32], view: &[f64; 4]) {
+        let mut keys = Vec::new();
+        let slots = &mut self.levels[Self::slots(level)].slots;
+        let mut need = |k: u32| {
+            if slots[k as usize].end == 0 {
+                slots[k as usize].requested = true;
+                keys.push(k);
+            }
+        };
+        for &i in visible {
+            if level < PIECES_FROM {
+                need(i);
+            } else {
+                (self.piece_start[i as usize]..self.piece_start[i as usize + 1])
+                    .filter(|&p| overlaps(&self.piece_boxes[p as usize], view))
+                    .for_each(&mut need);
+            }
+        }
+        if !keys.is_empty() {
+            self.build_now(level, &keys);
+        }
+    }
+
+    fn wait_one(&mut self) {
+        if let Some(b) = self.workers.as_ref().and_then(|w| w.results.recv().ok()) {
+            self.in_flight -= 1;
+            if b.epoch == self.epoch {
+                self.ready.push_back(b);
+            }
+        }
+    }
+
+    fn slots(level: i32) -> usize {
+        (level - MIN_LEVEL) as usize
+    }
+
+    /// The unit, and its control segments. Avoids a look at the stroke itself: this runs for
+    /// thousands of units within a frame.
+    fn unit(&self, level: i32, key: u32) -> (Unit, usize) {
+        if level < PIECES_FROM {
+            let n = self.briefs[key as usize].points - 1;
+            let unit = Unit {
+                stroke: key,
+                from: 0,
+                to: n as u16,
+            };
+            (unit, n as usize)
+        } else {
+            let u = self.pieces[key as usize];
+            (u, (u.to - u.from) as usize)
+        }
+    }
+
+    /// Bytes of the blocks in use.
+    fn held(&self) -> usize {
+        let Some(g) = &self.gpu else { return 0 };
+        (0..2)
+            .map(|i| {
+                (g.arenas[i].blocks.len() - g.arenas[i].free.len())
+                    * BLOCK as usize
+                    * POINT_BYTES[i]
+            })
+            .sum()
+    }
+
+    fn drop_level(&mut self, level: i32) {
+        let arena = self.arena(level);
+        let a = &self.gpu.as_ref().expect("init").arenas[arena];
+        let ids: Vec<u32> = (0..a.blocks.len() as u32)
+            .filter(|&id| {
+                a.blocks[id as usize].level == level && !a.blocks[id as usize].keys.is_empty()
+            })
+            .collect();
+        ids.into_iter().for_each(|id| self.drop_block(arena, id));
+    }
+
+    fn drop_block(&mut self, arena: usize, id: u32) {
+        let a = &mut self.gpu.as_mut().expect("init").arenas[arena];
+        let b = &mut a.blocks[id as usize];
+        let keys = std::mem::take(&mut b.keys);
+        let l = &mut self.levels[Self::slots(b.level)];
+        let range = id * BLOCK..(id + 1) * BLOCK;
+        for k in keys {
+            let s = &mut l.slots[k as usize];
+            if s.end != 0 && range.contains(&s.start) {
+                *s = Slot::default();
+            }
+        }
+        if !l.free.is_empty() && range.contains(&l.free.start) {
+            l.free = 0..0;
+        }
+        a.free.push(id);
+    }
+
+    /// A free block. Over the limit, it takes the one that was not used for the longest time.
+    /// Coarse levels stay, and so does everything that the current frame draws.
+    fn take_block(&mut self, level: i32) -> u32 {
+        let arena = self.arena(level);
+        let bytes = BLOCK as usize * POINT_BYTES[arena];
+        while self.held() + bytes > self.limit {
+            let g = self.gpu.as_ref().expect("init");
+            let victim = (0..2)
+                .flat_map(|a| {
+                    (0..)
+                        .zip(&g.arenas[a].blocks)
+                        .map(move |(id, b)| (a, id, b))
+                })
+                .filter(|(_, _, b)| !b.keys.is_empty() && b.used.get() < self.clock)
+                .filter(|(_, _, b)| b.level >= FINE || self.keep == Keep::Nothing)
+                .min_by_key(|(_, _, b)| b.used.get())
+                .map(|(a, id, _)| (a, id));
+            // The visible strokes alone may need more than the limit.
+            let Some((a, id)) = victim else { break };
+            self.drop_block(a, id);
+        }
+        let new = Block {
+            level,
+            keys: Vec::new(),
+            used: Cell::new(self.clock),
+        };
+        let a = &mut self.gpu.as_mut().expect("init").arenas[arena];
+        if let Some(id) = a.free.pop() {
+            a.blocks[id as usize] = new;
+            return id;
+        }
+        a.blocks.push(new);
+        a.blocks.len() as u32 - 1
+    }
+
+    /// Notes that the current frame needs these points.
+    fn mark_used(&self, groups: &[Group]) {
+        let g = self.gpu.as_ref().expect("init");
+        for p in groups
+            .iter()
+            .flat_map(|g| &g.pieces)
+            .filter(|p| p.arena != LIVE)
+        {
+            for id in p.start / BLOCK..=(p.end - 1) / BLOCK {
+                g.arenas[p.arena].blocks[id as usize].used.set(self.clock);
+            }
+        }
+    }
+
+    /// Copies the workers' results into the arena.
+    fn store_ready(&mut self, b: &Built) {
+        if b.level < FINE && self.keep == Keep::Levels {
+            self.coarse_pending -= b.keys.len();
+        }
+        self.store(b);
+    }
+
+    /// Copies finished units into the arena.
+    fn store(&mut self, b: &Built) {
+        let mut first = 0;
+        while first < b.keys.len() {
+            let begin = if first == 0 { 0 } else { b.ends[first - 1] };
+            let k = Self::slots(b.level);
+            let mut room = self.levels[k].free.clone();
+            // As many units as fit, leaving one point of padding at the end of the block.
+            let fits = |room: &Range<u32>| {
+                b.ends[first..]
+                    .partition_point(|&e| e - begin < room.end.saturating_sub(room.start))
+            };
+            let mut n = fits(&room);
+            if n == 0 {
+                let id = self.take_block(b.level);
+                // The first point of a page stays unused, see `vs_lod`.
+                let first = u32::from(
+                    id % self.gpu.as_ref().expect("init").arenas[self.arena(b.level)].page_blocks
+                        == 0,
+                );
+                room = id * BLOCK + first..(id + 1) * BLOCK;
+                n = fits(&room);
+                assert!(n > 0, "a unit is larger than a block");
+            }
+            let end = b.ends[first + n - 1];
+            let l = &mut self.levels[k];
+            let mut a = begin;
+            for i in first..first + n {
+                let offset = room.start - begin;
+                l.slots[b.keys[i] as usize] = Slot {
+                    start: a + offset,
+                    end: b.ends[i] + offset,
+                    requested: true,
+                };
+                a = b.ends[i];
+            }
+            l.free = room.start + end - begin..room.end;
+            let arena = self.arena(b.level);
+            let g = self.gpu.as_mut().expect("init");
+            let block = &mut g.arenas[arena].blocks[(room.start / BLOCK) as usize];
+            block.keys.extend(&b.keys[first..first + n]);
+            block.used.set(self.clock);
+            let size = g.arenas[arena].page_blocks * BLOCK;
+            let at = u64::from(room.start % size);
+            let page = (room.start / size) as usize;
+            while g.arenas[arena].pages.len() <= page {
+                g.add_page(arena);
+            }
+            let size = POINT_BYTES[arena] as u64 - 4;
+            let (from, count) = (u64::from(begin), u64::from(end - begin));
+            let ids = u64::from(*b.ends.last().expect("units")) * size;
+            let staging = b.staging.as_ref().expect("points");
+            let e = self
+                .uploads
+                .get_or_insert_with(|| g.target.device.create_command_encoder(&Default::default()));
+            let to = &g.arenas[arena].pages[page];
+            let copy = |e: &mut wgpu::CommandEncoder, from, to: &Growing, at, len| {
+                e.copy_buffer_to_buffer(staging, from, &to.buffer, at, Some(len));
+            };
+            copy(e, from * size, &to.points, at * size, count * size);
+            copy(e, ids + from * 4, &to.ids, at * 4, count * 4);
+            e.copy_buffer_to_buffer(&g.none, 0, &to.ids.buffer, (at + count) * 4, Some(4));
+            trace::uploaded((count * (size + 4)) as usize);
+            self.metrics.uploaded += u64::from(end - begin) * POINT_BYTES[arena] as u64;
+            first += n;
+        }
+        self.metrics.build_cpu += b.cpu;
+    }
+
+    fn jobs(&self, level: i32, keys: &[u32]) -> Vec<Job> {
+        let mut out = Vec::new();
+        let compact = self.arena(level) == COMPACT;
+        let (mut cost, mut job_keys, mut units) = (0, Vec::new(), Vec::new());
+        // Finer levels cut each control segment into more lines.
+        let weight = (f64::from(level) * 0.5).exp2().max(1.0) as usize;
+        for &key in keys {
+            let (u, segments) = self.unit(level, key);
+            cost += segments * weight;
+            job_keys.push(key);
+            units.push(u);
+            if cost >= JOB {
+                out.push(Job {
+                    epoch: self.epoch,
+                    level,
+                    keys: std::mem::take(&mut job_keys),
+                    units: std::mem::take(&mut units),
+                    compact,
+                });
+                cost = 0;
+            }
+        }
+        if !job_keys.is_empty() {
+            out.push(Job {
+                epoch: self.epoch,
+                level,
+                keys: job_keys,
+                units,
+                compact,
+            });
+        }
+        out
+    }
+
+    /// Builds on all cores and waits.
+    fn build_now(&mut self, level: i32, keys: &[u32]) {
+        let items = &self.items;
+        let device = &self.gpu.as_ref().expect("init").target.device;
+        let run = |job: Job| {
+            let of: Vec<_> = job
+                .units
+                .iter()
+                .map(|u| items[u.stroke as usize].clone())
+                .collect();
+            build(device, job, &of)
+        };
+        let mut jobs = self.jobs(level, keys);
+        if jobs.len() == 1 {
+            let b = run(jobs.remove(0));
+            self.store(&b);
+            return;
+        }
+        let jobs = Mutex::new(jobs.into_iter().enumerate().collect::<VecDeque<_>>());
+        let done = Mutex::new(Vec::new());
+        let n = jobs.lock().expect("jobs").len().min(8);
+        std::thread::scope(|s| {
+            for _ in 0..n {
+                s.spawn(|| {
+                    loop {
+                        let Some((i, j)) = jobs.lock().expect("jobs").pop_front() else {
+                            return;
+                        };
+                        let b = run(j);
+                        done.lock().expect("done").push((i, b));
+                    }
+                });
+            }
+        });
+        let mut done = done.into_inner().expect("done");
+        done.sort_by_key(|(i, _)| *i);
+        for (_, b) in &done {
+            self.store(b);
+        }
+    }
+
+    fn request(&mut self, level: i32, keys: &[u32]) {
+        let jobs = self.jobs(level, keys);
+        self.in_flight += jobs.len();
+        let device = &self.gpu.as_ref().expect("init").target.device;
+        let w = self
+            .workers
+            .get_or_insert_with(|| Workers::new(6, &self.shared, device));
+        let mut q = w.queue.0.lock().expect("queue");
+        q.jobs.extend(jobs);
+        w.queue.1.notify_all();
+    }
+
+    /// Forgets jobs that no worker has started, because the zoom has moved on.
+    fn cancel(&mut self) {
+        let Some(w) = &self.workers else { return };
+        let mut q = w.queue.0.lock().expect("queue");
+        let all = std::mem::take(&mut q.jobs);
+        // The coarse levels are needed in any case.
+        let stays = |j: &Job| j.epoch == self.epoch && j.level < FINE && self.keep == Keep::Levels;
+        let (stay, jobs): (VecDeque<_>, VecDeque<_>) = all.into_iter().partition(stays);
+        q.jobs = stay;
+        drop(q);
+        self.in_flight -= jobs.len();
+        for j in jobs {
+            if j.epoch == self.epoch {
+                for k in j.keys {
+                    self.levels[Self::slots(j.level)].slots[k as usize].requested = false;
+                }
+            }
+        }
+    }
+
+    /// Takes over finished jobs, for a limited time per frame.
+    pub(crate) fn receive(&mut self) {
+        self.clock += 1;
+        if let Some(w) = &self.workers {
+            while let Ok(b) = w.results.try_recv() {
+                self.in_flight -= 1;
+                if b.epoch == self.epoch {
+                    self.ready.push_back(b);
+                }
+            }
+        }
+        let t = Instant::now();
+        while t.elapsed() < UPLOAD_BUDGET
+            && let Some(b) = self.ready.pop_front()
+        {
+            self.store_ready(&b);
+        }
+    }
+
+    /// Adds the arena ranges of a stroke at one level to `out`, or nothing if a part is missing.
+    fn ranges(&self, level: i32, stroke: u32, view: &[f64; 4], out: &mut Vec<Piece>) -> bool {
+        let arena = self.arena(level);
+        let l = &self.levels[Self::slots(level)];
+        let before = out.len();
+        if level < PIECES_FROM {
+            let s = l.slots[stroke as usize];
+            match out.last_mut() {
+                _ if s.end == 0 => return false,
+                Some(r) if r.arena == arena && r.end == s.start => r.end = s.end,
+                _ => out.push(Piece {
+                    arena,
+                    start: s.start,
+                    end: s.end,
+                }),
+            }
+            return true;
+        }
+        for p in self.piece_start[stroke as usize]..self.piece_start[stroke as usize + 1] {
+            if overlaps(&self.piece_boxes[p as usize], view) {
+                let s = l.slots[p as usize];
+                if s.end == 0 {
+                    out.truncate(before);
+                    return false;
+                }
+                match out[before..].last_mut() {
+                    Some(r) if r.arena == arena && r.end == s.start => r.end = s.end,
+                    _ => out.push(Piece {
+                        arena,
+                        start: s.start,
+                        end: s.end,
+                    }),
+                }
+            }
+        }
+        true
+    }
+
+    /// The strokes in draw order, each at `level` or the nearest one that exists. Opaque neighbours
+    /// share draws. Also returns how many strokes are not at `level`.
+    pub(crate) fn groups(
+        &self,
+        level: i32,
+        zoom: f64,
+        visible: &[u32],
+        view: &[f64; 4],
+    ) -> (Vec<Group>, u32) {
+        let mut fallback = 0;
+        let mut groups: Vec<Group> = Vec::new();
+        // One batch draws its opaque strokes first and its translucent ones after them, all with
+        // two pipeline changes. That is right as long as no stroke overlaps an earlier translucent
+        // one of the same batch.
+        let (mut opaque, mut above) = (Vec::new(), Vec::new());
+        let mut boxes: Vec<[f32; 4]> = Vec::new();
+        let px = (1.0 / zoom) as f32;
+        for &i in visible {
+            let s = &self.briefs[i as usize];
+            let b = s.bbox;
+            let b = [b[0] - px, b[1] - px, b[2] + px, b[3] + px];
+            // Below one pixel of width, a stroke that blends over itself is not visible, and
+            // thousands of pipeline changes would cost more than everything else.
+            let translucent = s.alpha < 255 && f64::from(s.width) * zoom >= 1.0;
+            let hit = |c: &[f32; 4]| b[0] < c[2] && b[2] > c[0] && b[1] < c[3] && b[3] > c[1];
+            if boxes.len() == 64 || boxes.iter().any(hit) {
+                groups.push(Group {
+                    translucent: false,
+                    pieces: std::mem::take(&mut opaque),
+                });
+                groups.push(Group {
+                    translucent: true,
+                    pieces: std::mem::take(&mut above),
+                });
+                boxes.clear();
+            }
+            if translucent {
+                boxes.push(b);
+            }
+            let out = if translucent { &mut above } else { &mut opaque };
+            if !self.ranges(level, i, view, out) {
+                fallback += 1;
+                let _drawn = (1..LEVELS as i32)
+                    .flat_map(|d| [level + d, level - d])
+                    .filter(|k| (MIN_LEVEL..=MAX_LEVEL).contains(k))
+                    .any(|k| self.ranges(k, i, view, out));
+            }
+        }
+        groups.push(Group {
+            translucent: false,
+            pieces: opaque,
+        });
+        groups.push(Group {
+            translucent: true,
+            pieces: above,
+        });
+        groups.retain(|g| !g.pieces.is_empty());
+        self.mark_used(&groups);
+        (groups, fallback)
+    }
+
+    pub(crate) fn write_camera(&self, slot: u64, c: &LodCamera) {
+        let hi = c.center.map(|v| v as f32);
+        let lo = [0, 1].map(|i| (c.center[i] - f64::from(hi[i])) as f32);
+        let m = c.linear.map(|v| v as f32);
+        let data = [
+            m[0],
+            m[1],
+            m[2],
+            m[3],
+            hi[0],
+            hi[1],
+            lo[0],
+            lo[1],
+            c.size[0] as f32,
+            c.size[1] as f32,
+        ];
+        let g = self.gpu.as_ref().expect("init");
+        g.target
+            .queue
+            .write_buffer(&g.camera, slot * CAMERA_STRIDE, bytemuck::cast_slice(&data));
+        trace::uploaded(40);
+    }
+
+    /// Returns the number of draw calls.
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass, camera: u64, groups: &[Group]) -> u32 {
+        let g = self.gpu.as_ref().expect("init");
+        let mut chunks = g.chunks.borrow_mut();
+        let Chunks { data, buffers } = &mut *chunks;
+        let mut draws = 0;
+        pass.set_index_buffer(g.quads.slice(..), wgpu::IndexFormat::Uint16);
+        let steps = groups.iter().flat_map(|group| {
+            let steps = if group.translucent { 1..3 } else { 0..1 };
+            steps.flat_map(move |p| group.pieces.iter().map(move |r| (p, r)))
+        });
+        // One draw call per run of pieces with the same pipeline and buffers.
+        let mut current = (usize::MAX, 0, 0);
+        let mut begin = data.len();
+        let mut bound = usize::MAX;
+        let mut flush = |pass: &mut wgpu::RenderPass, from: usize, to: usize, quads: u32| {
+            let mut at = from;
+            while at < to {
+                let b = at / CHUNK_BUFFER;
+                let end = to.min((b + 1) * CHUNK_BUFFER);
+                while buffers.len() <= b {
+                    trace::created("buffer", "chunks", CHUNK_BUFFER as u64 * 8);
+                    buffers.push(g.target.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("chunks"),
+                        size: CHUNK_BUFFER as u64 * 8,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }));
+                }
+                if bound != b {
+                    pass.set_vertex_buffer(0, buffers[b].slice(..));
+                    bound = b;
+                }
+                let first = b * CHUNK_BUFFER;
+                pass.draw_indexed(0..quads * 6, 0, (at - first) as u32..(end - first) as u32);
+                draws += 1;
+                at = end;
+            }
+        };
+        for (p, r) in steps {
+            let size = g.arenas[r.arena].page_blocks * BLOCK;
+            let page = (r.start / size) as usize;
+            if (r.arena, page, p) != current {
+                flush(pass, begin, data.len(), CHUNK);
+                begin = data.len();
+                let a = &g.arenas[r.arena];
+                if (r.arena, p) != (current.0, current.2) {
+                    pass.set_pipeline(&a.pipelines[p]);
+                }
+                if (r.arena, page) != (current.0, current.1) {
+                    let camera = (camera * CAMERA_STRIDE) as u32;
+                    pass.set_bind_group(0, &a.pages[page].bind, &[camera]);
+                }
+                current = (r.arena, page, p);
+            }
+            // One segment fewer than points.
+            let start = r.start % size;
+            let end = start + (r.end - r.start - 1);
+            if end - start >= LONG {
+                flush(pass, begin, data.len(), CHUNK);
+                for at in (start..end).step_by(QUADS as usize) {
+                    let n = (end - at).min(QUADS);
+                    data.push([at, n]);
+                    flush(pass, data.len() - 1, data.len(), n);
+                }
+                begin = data.len();
+                continue;
+            }
+            let chunk = |at: u32| [at, (end - at).min(CHUNK)];
+            data.extend((start..end).step_by(CHUNK as usize).map(chunk));
+        }
+        flush(pass, begin, data.len(), CHUNK);
+        draws
+    }
+
+    /// Everything that must reach the GPU before the recorded passes run.
+    pub(crate) fn take_uploads(&mut self) -> Option<wgpu::CommandBuffer> {
+        let g = self.gpu.as_ref().expect("init");
+        let mut chunks = g.chunks.borrow_mut();
+        let Chunks { data, buffers } = &mut *chunks;
+        for (part, buffer) in data.chunks(CHUNK_BUFFER).zip(buffers.iter()) {
+            let bytes = bytemuck::cast_slice(part);
+            trace::uploaded(bytes.len());
+            g.target.queue.write_buffer(buffer, 0, bytes);
+        }
+        data.clear();
+        self.uploads.take().map(|e| e.finish())
+    }
+
+    /// Asks the workers for everything `level` lacks.
+    pub(crate) fn want(&mut self, level: i32, visible: &[u32], view: &[f64; 4]) {
+        let missing = self.missing(level, visible, view);
+        if !missing.is_empty() {
+            self.request(level, &missing);
+        }
+    }
+
+    pub(crate) fn complete(&self, level: i32, visible: &[u32], view: &[f64; 4]) -> bool {
+        let mut scratch = Vec::new();
+        visible.iter().all(|&i| {
+            scratch.clear();
+            self.ranges(level, i, view, &mut scratch)
+        })
+    }
+
+    fn missing(&mut self, level: i32, visible: &[u32], view: &[f64; 4]) -> Vec<u32> {
+        let mut keys = Vec::new();
+        let slots = &mut self.levels[Self::slots(level)].slots;
+        let mut want = |k: u32| {
+            let s = &mut slots[k as usize];
+            if !s.requested {
+                s.requested = true;
+                keys.push(k);
+            }
+        };
+        for &i in visible {
+            if level < PIECES_FROM {
+                want(i);
+            } else {
+                (self.piece_start[i as usize]..self.piece_start[i as usize + 1])
+                    .filter(|&p| overlaps(&self.piece_boxes[p as usize], view))
+                    .for_each(&mut want);
+            }
+        }
+        keys
+    }
+}
+
+/// The curve leaves the hull of its control points by less than their spacing / 6.
+/// Applies `f` to every element, on up to 8 threads if there are many.
+pub(crate) fn in_parallel<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let threads = (items.len() / 250).clamp(1, 8);
+    if threads == 1 {
+        return items.into_iter().map(f).collect();
+    }
+    let size = items.len().div_ceil(threads);
+    let mut items = items.into_iter();
+    std::thread::scope(|s| {
+        let f = &f;
+        let parts: Vec<_> = (0..threads)
+            .map(|_| items.by_ref().take(size).collect::<Vec<_>>())
+            .map(|part| s.spawn(move || part.into_iter().map(f).collect::<Vec<_>>()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|t| t.join().expect("worker thread"))
+            .collect()
+    })
+}
+
+fn piece_box(s: &Stroke, from: usize, to: usize) -> [f32; 4] {
+    bounds(
+        &s.points[from.saturating_sub(1)..(to + 2).min(s.points.len())],
+        s.width / 2.0,
+    )
+}
+
+fn overlaps(b: &[f32; 4], v: &[f64; 4]) -> bool {
+    f64::from(b[0]) <= v[2]
+        && f64::from(b[2]) >= v[0]
+        && f64::from(b[1]) <= v[3]
+        && f64::from(b[3]) >= v[1]
+}
+
+fn bounds(points: &[[f32; 2]], r: f32) -> [f32; 4] {
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for &[x, y] in points {
+        b = [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)];
+    }
+    [b[0] - r, b[1] - r, b[2] + r, b[3] + r]
+}
+
+impl Gpu {
+    fn page_bind(&self, points: &Growing, ids: &Growing) -> wgpu::BindGroup {
+        crate::bind_camera(
+            &self.target.device,
+            &self.layout,
+            &[
+                &self.camera,
+                &points.buffer,
+                &ids.buffer,
+                &self.styles.buffer,
+            ],
+        )
+    }
+
+    /// Adds a buffer of full size. Growing it later would copy it within a frame.
+    fn add_page(&mut self, arena: usize) {
+        let d = &self.target.device;
+        let (mut points, mut ids) = (Growing::new(d, "points"), Growing::new(d, "ids"));
+        if arena != LIVE {
+            let n = u64::from(self.arenas[arena].page_blocks * BLOCK);
+            points.reserve(&self.target, n * (POINT_BYTES[arena] as u64 - 4));
+            ids.reserve(&self.target, n * 4);
+        } else {
+            // Enough for a stroke of any practical length.
+            points.reserve(&self.target, 1 << 20);
+            ids.reserve(&self.target, 1 << 19);
+        }
+        // wgpu would fill them with zeros in the frame that first uses them.
+        let mut e = self
+            .target
+            .device
+            .create_command_encoder(&Default::default());
+        e.clear_buffer(&points.buffer, 0, None);
+        e.clear_buffer(&ids.buffer, 0, None);
+        self.target.queue.submit([e.finish()]);
+        let bind = self.page_bind(&points, &ids);
+        self.arenas[arena]
+            .pages
+            .push(ArenaPage { points, ids, bind });
+    }
+
+    fn rebind(&mut self) {
+        for i in 0..self.arenas.len() {
+            for j in 0..self.arenas[i].pages.len() {
+                let p = &self.arenas[i].pages[j];
+                let bind = self.page_bind(&p.points, &p.ids);
+                self.arenas[i].pages[j].bind = bind;
+            }
+        }
+    }
+}
+
+impl Renderer for LodRenderer {
+    fn name(&self) -> &'static str {
+        match (self.keep, self.bias) {
+            (Keep::Levels, 0) => "lod-keep",
+            (Keep::Nothing, 0) => "lod-rebuild",
+            _ => "lod-off",
+        }
+    }
+
+    fn version(&self) -> String {
+        "capsule renderer with flattened curves, wgpu 30.0.2/Metal".into()
+    }
+
+    fn options(&self) -> Vec<(String, String)> {
+        vec![
+            (
+                "tolerance".into(),
+                format!("{TOLERANCE_PX} px, {} levels finer", self.bias),
+            ),
+            ("levels".into(), format!("{:?}", self.keep)),
+            (
+                "threads".into(),
+                "6 workers (kept levels) or 8 (rebuild)".into(),
+            ),
+        ]
+    }
+
+    fn init(&mut self, width: u32, height: u32) -> anyhow::Result<()> {
+        // Only what every WebGPU device has.
+        let limits = Some(wgpu::Limits::default());
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let target = Target::with_limits(width, height, usage, limits)?;
+        let d = &target.device;
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("lod"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("capsule.wgsl"), include_str!("lod.wgsl")).into(),
+            ),
+        });
+        let layout = crate::bind_group_layout(d, 3, true);
+        let format = target.texture.format();
+        let (mask, cover) = coverage_blends();
+        let over = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+        use wgpu::ColorWrites as W;
+        let camera = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("camera"),
+            size: CAMERAS * CAMERA_STRIDE,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let quads = d.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("quads"),
+            size: u64::from(QUADS) * 12,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let indices: Vec<u16> = (0..QUADS)
+            .flat_map(|q| [0, 1, 2, 2, 1, 3].map(|c| (q * 4 + c) as u16))
+            .collect();
+        target
+            .queue
+            .write_buffer(&quads, 0, bytemuck::cast_slice(&indices));
+        let styles = Growing::new(d, "styles");
+        let none = Growing::new(d, "none");
+        none.write_first(&target, bytemuck::bytes_of(&NONE));
+        let none = none.buffer;
+        let arenas = ["vs_lod_compact", "vs_lod", "vs_lod"].map(|vs| Arena {
+            pipelines: [
+                ("fs", over, W::COLOR),
+                ("fs_mask", mask, W::ALPHA),
+                ("fs_cover", cover, W::ALL),
+            ]
+            .map(|(fs, blend, write)| {
+                pipeline(d, &shader, &layout, format, vs, fs, blend, write, None)
+            }),
+            pages: Vec::new(),
+            page_blocks: 64,
+            free: Vec::new(),
+            blocks: Vec::new(),
+        });
+        let mut gpu = Gpu {
+            target,
+            layout,
+            camera,
+            quads,
+            chunks: Default::default(),
+            styles,
+            none,
+            arenas,
+        };
+        gpu.add_page(LIVE);
+        self.gpu = Some(gpu);
+        Ok(())
+    }
+
+    fn load(&mut self, strokes: &[Stroke], _: Mode) {
+        self.cancel();
+        self.epoch += 1;
+        self.ready.clear();
+        self.levels = Default::default();
+        self.items = strokes
+            .iter()
+            .map(|s| Arc::new(Item::new(s.clone())))
+            .collect();
+        self.briefs = self.items.iter().map(|i| i.brief()).collect();
+        *self.shared.write().expect("items") = (self.epoch, self.items.clone());
+        self.coarse_pending = 0;
+        self.piece_start.clear();
+        self.piece_start.push(0);
+        self.pieces.clear();
+        self.piece_boxes.clear();
+        for i in 0..strokes.len() {
+            self.add_pieces(i as u32);
+        }
+        self.items.reserve(self.items.len() / 8 + 4096);
+        self.pieces.reserve(self.pieces.len() / 8 + 4096);
+        self.piece_boxes.reserve(self.pieces.len() / 8 + 4096);
+        self.piece_start.reserve(self.items.len() / 8 + 4096);
+        for k in MIN_LEVEL..=MAX_LEVEL {
+            let n = if k < PIECES_FROM {
+                strokes.len()
+            } else {
+                self.pieces.len()
+            };
+            // Room for new strokes, so that adding one does not copy these lists within a frame.
+            let slots = &mut self.levels[Self::slots(k)].slots;
+            slots.reserve_exact(n + n / 8 + 4096);
+            slots.resize(n, Slot::default());
+        }
+        let styles: Vec<[u32; 4]> = self.items.iter().map(|i| i.style()).collect();
+        let extent = self.items.iter().map(|i| i.extent()).fold(1.0, f32::max);
+        self.compact_to = ((32_000.0 / 16.0 / extent).log2().floor() as i32).min(COMPACT_TO);
+        let control: usize = strokes.iter().map(|s| s.points.len()).sum();
+        self.limit = (control * 8 * 2).max(16 << 20);
+        let g = self.gpu.as_mut().expect("init");
+        for a in &mut g.arenas[..LIVE] {
+            a.pages.clear();
+            a.free.clear();
+            a.blocks.clear();
+        }
+        // One buffer for everything, as far as possible: switching between buffers costs a draw
+        // call each time. Strokes that are added later need some more.
+        for (i, share) in [(COMPACT, 1), (EXACT, 4)] {
+            let blocks = self.limit * 5 / 4 / share / (BLOCK as usize * POINT_BYTES[i]);
+            g.arenas[i].page_blocks = (blocks as u32).clamp(16, MAX_PAGE_BLOCKS[i]);
+        }
+        g.styles.reserve(
+            &g.target,
+            (styles.len() + styles.len() / 8 + 4096) as u64 * 16,
+        );
+        g.styles.write(&g.target, 0, bytemuck::cast_slice(&styles));
+        g.rebind();
+        self.target_level = FINE;
+        self.uploads = None;
+        if self.keep == Keep::Levels && !strokes.is_empty() {
+            let all: Vec<u32> = (0..strokes.len() as u32).collect();
+            for k in MIN_LEVEL..FINE {
+                let slots = &mut self.levels[Self::slots(k)].slots;
+                slots.iter_mut().for_each(|s| s.requested = true);
+                self.build_now(k, &all);
+            }
+            // The next blocks lie in a buffer that exists already.
+            let g = self.gpu.as_mut().expect("init");
+            for a in [COMPACT, EXACT] {
+                let used = g.arenas[a]
+                    .blocks
+                    .len()
+                    .div_ceil(g.arenas[a].page_blocks as usize);
+                while g.arenas[a].pages.len() < used.max(1) {
+                    g.add_page(a);
+                }
+            }
+            let uploads = self.take_uploads();
+            self.gpu
+                .as_ref()
+                .expect("init")
+                .target
+                .queue
+                .submit(uploads);
+        }
+    }
+
+    fn render(&mut self, frame: &Frame) -> anyhow::Result<FrameStats> {
+        let t0 = Instant::now();
+        self.metrics = Metrics::default();
+        let m = frame.world_to_px;
+        let zoom = m[0];
+        let g = self.gpu.as_ref().context("init not called")?;
+        let size = [f64::from(g.target.width), f64::from(g.target.height)];
+        let center = [(size[0] / 2.0 - m[4]) / zoom, (size[1] / 2.0 - m[5]) / zoom];
+        let half = [size[0] / 2.0 / zoom, size[1] / 2.0 / zoom];
+        let view = [
+            center[0] - half[0],
+            center[1] - half[1],
+            center[0] + half[0],
+            center[1] + half[1],
+        ];
+        let level = ((zoom.log2() - 1e-9).ceil() as i32 + self.bias).clamp(MIN_LEVEL, MAX_LEVEL);
+        if level != self.target_level {
+            self.cancel();
+            self.target_level = level;
+            if self.keep == Keep::Nothing {
+                (MIN_LEVEL..=MAX_LEVEL)
+                    .filter(|&k| k != level)
+                    .for_each(|k| self.drop_level(k));
+            }
+        }
+        self.receive();
+        let missing = self.missing(level, frame.visible, &view);
+        if !missing.is_empty() {
+            match self.keep {
+                Keep::Levels => self.request(level, &missing),
+                Keep::Nothing => self.build_now(level, &missing),
+            }
+        }
+        self.metrics.update = t0.elapsed();
+
+        let (draws, fallback) = self.groups(level, zoom, frame.visible, &view);
+        self.metrics.fallback = fallback;
+        self.write_camera(
+            0,
+            &LodCamera {
+                center,
+                linear: [zoom, 0.0, 0.0, zoom],
+                size,
+            },
+        );
+        let g = self.gpu.as_ref().context("init not called")?;
+        let mut encoder = g.target.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = crate::begin(&mut encoder, &g.target.view, 0.0, None);
+            self.metrics.draws = self.draw(&mut pass, 0, &draws);
+        }
+        self.metrics.segments = draws.iter().map(Group::segments).sum();
+        let t1 = Instant::now();
+        let frame = encoder.finish();
+        let uploads = self.take_uploads();
+        let g = self.gpu.as_ref().context("init not called")?;
+        g.target.queue.submit(uploads.into_iter().chain([frame]));
+        Ok(FrameStats {
+            cpu_encode: t1 - t0,
+            cpu_submit: t1.elapsed(),
+            gpu: None,
+            batches: 1,
+        })
+    }
+
+    fn finish(&mut self) {
+        if let Some(g) = &self.gpu {
+            g.target.finish();
+        }
+    }
+
+    fn read_pixels(&mut self) -> anyhow::Result<Vec<u8>> {
+        crate::opaque_pixels(&self.gpu.as_ref().context("init not called")?.target)
+    }
+
+    fn gpu_memory_bytes(&self) -> Option<u64> {
+        self.gpu.as_ref()?.target.gpu_memory_bytes()
+    }
+
+    fn metrics(&self) -> Vec<(&'static str, f64)> {
+        let m = &self.metrics;
+        vec![
+            ("segments_drawn", m.segments as f64),
+            ("uploaded_bytes", m.uploaded as f64),
+            ("level_build_ms", m.build_cpu.as_secs_f64() * 1e3),
+            ("update_ms", m.update.as_secs_f64() * 1e3),
+            ("held_bytes", self.held() as f64),
+            ("fallback_strokes", f64::from(m.fallback)),
+            ("draws", f64::from(m.draws)),
+            ("level", f64::from(self.target_level)),
+        ]
+    }
+
+    fn busy(&self) -> bool {
+        self.in_flight > 0 || !self.ready.is_empty()
+    }
+}

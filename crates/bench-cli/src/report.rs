@@ -45,7 +45,10 @@ impl Cell {
 type Cells = BTreeMap<(String, u64, String, String), Cell>;
 
 fn jsonl(path: &Path) -> anyhow::Result<Vec<Value>> {
-    Ok(fs::read_to_string(path)?.lines().map(serde_json::from_str).collect::<Result<_, _>>()?)
+    Ok(fs::read_to_string(path)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?)
 }
 
 pub fn num(v: f64) -> String {
@@ -85,23 +88,42 @@ fn by_zoom(dir: &Path, backends: &[String]) -> anyhow::Result<String> {
     let mut buckets: BTreeMap<(i32, &str), Vec<f64>> = BTreeMap::new();
     for l in lines.iter().filter(|l| l["strokes"] == n) {
         for f in l["frames"].as_array().into_iter().flatten() {
-            let zoom = cams.at(Scenario::Zoom, f[0].as_u64().unwrap_or(0) as usize).zoom;
+            let zoom = cams
+                .at(Scenario::Zoom, f[0].as_u64().unwrap_or(0) as usize)
+                .zoom;
             let octave = (zoom.log2().floor() as i32).min(5);
             let ms = f[1].as_f64().unwrap_or(f64::NAN);
-            buckets.entry((octave, l["backend"].as_str().unwrap_or(""))).or_default().push(ms);
+            buckets
+                .entry((octave, l["backend"].as_str().unwrap_or("")))
+                .or_default()
+                .push(ms);
         }
     }
     let shown: Vec<&String> = backends.iter().filter(|b| *b != "null").collect();
-    let mut md = format!("\n## zoom by scale\n\n{n} strokes, retained, median frame time in ms.\n\n| Zoom |");
+    let mut md = format!(
+        "\n## zoom by scale\n\n{n} strokes, retained, median frame time in ms.\n\n| Zoom |"
+    );
     for b in &shown {
         write!(md, " {b} |")?;
     }
     md += &format!("\n|---|{}\n", "---:|".repeat(shown.len()));
-    let label = |o: i32| if o < 0 { format!("1/{}", 1 << -o) } else { (1 << o).to_string() };
+    let label = |o: i32| {
+        if o < 0 {
+            format!("1/{}", 1 << -o)
+        } else {
+            (1 << o).to_string()
+        }
+    };
     for o in -4..=5 {
         write!(md, "| {}–{}× |", label(o), label(o + 1))?;
         for b in &shown {
-            write!(md, " {} |", buckets.get(&(o, b.as_str())).map_or("–".into(), |v| num(median(v))))?;
+            write!(
+                md,
+                " {} |",
+                buckets
+                    .get(&(o, b.as_str()))
+                    .map_or("–".into(), |v| num(median(v)))
+            )?;
         }
         md.push('\n');
     }
@@ -133,7 +155,8 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
         c.submit.push(f("cpu_submit_ms", "p50"));
         c.wait.push(f("wait_ms", "p50"));
         c.load.push(l["load_ms"].as_f64().unwrap_or(f64::NAN));
-        c.load_mb.push(l["load_footprint_mb"].as_f64().unwrap_or(f64::NAN));
+        c.load_mb
+            .push(l["load_footprint_mb"].as_f64().unwrap_or(f64::NAN));
         let u = |k: &str| l[k].as_u64().unwrap_or(0);
         c.frames = (u("frames"), u("frames_full"));
         c.visible = (u("visible_min"), u("visible_max"));
@@ -149,19 +172,34 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
         env["gpu_cores"].as_str().unwrap_or("?"),
         env["ram_gb"],
         env["os"].as_str().unwrap_or("?"),
-        env["git_revision"].as_str().unwrap_or("").get(..10).unwrap_or("none"),
-        if env["git_dirty"] == true { " + uncommitted changes" } else { "" },
+        env["git_revision"]
+            .as_str()
+            .unwrap_or("")
+            .get(..10)
+            .unwrap_or("none"),
+        if env["git_dirty"] == true {
+            " + uncommitted changes"
+        } else {
+            ""
+        },
         env["args"]["runs"],
         env["args"]["size"][0],
         env["args"]["size"][1],
         env["args"]["seed"],
     )?;
     for b in env["backends"].as_array().into_iter().flatten() {
-        writeln!(md, "- `{}`: {}", b["name"].as_str().unwrap_or("?"), b["version"].as_str().unwrap_or("?"))?;
+        writeln!(
+            md,
+            "- `{}`: {}",
+            b["name"].as_str().unwrap_or("?"),
+            b["version"].as_str().unwrap_or("?")
+        )?;
     }
     md += "\nEach cell: median / 95th percentile frame time in ms (median of the runs' medians, worst of the runs' 95th percentiles). \
            Reference: 16.7 ms = 60 Hz, 8.3 ms = 120 Hz. ⚠ = the runs' medians differ by more than 10 %. ";
-    let with_ratio = ["skia", "vello"].iter().all(|b| backends.iter().any(|x| x == b));
+    let with_ratio = ["skia", "vello"]
+        .iter()
+        .all(|b| backends.iter().any(|x| x == b));
     if with_ratio {
         md += "Ratio = vello / skia, below 1 means Vello is faster.";
     }
@@ -192,14 +230,26 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
         md.push('\n');
         for (n, mode) in rows {
             let get = |b: &str| cells.get(&(sc.to_string(), n, mode.clone(), b.to_string()));
-            let any = backends.iter().find_map(|b| get(b).filter(|c| c.error.is_none()));
+            let any = backends
+                .iter()
+                .find_map(|b| get(b).filter(|c| c.error.is_none()));
             let vis = any.map_or((0, 0), |c| c.visible);
-            let vis = if vis.0 == vis.1 { vis.0.to_string() } else { format!("{}–{}", vis.0, vis.1) };
+            let vis = if vis.0 == vis.1 {
+                vis.0.to_string()
+            } else {
+                format!("{}–{}", vis.0, vis.1)
+            };
             write!(md, "| {n} | {mode} | {vis} |")?;
             for b in &backends {
                 match get(b) {
                     Some(Cell { error: Some(_), .. }) => md += " error |",
-                    Some(c) => write!(md, " {} / {}{} |", num(c.mid()), num(c.tail()), if c.unstable() { " ⚠" } else { "" })?,
+                    Some(c) => write!(
+                        md,
+                        " {} / {}{} |",
+                        num(c.mid()),
+                        num(c.tail()),
+                        if c.unstable() { " ⚠" } else { "" }
+                    )?,
                     None => md += " – |",
                 }
             }
@@ -210,7 +260,13 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
             let frames: Vec<String> = backends
                 .iter()
                 .filter_map(|b| get(b))
-                .map(|c| if c.frames.0 == c.frames.1 { "all".into() } else { c.frames.0.to_string() })
+                .map(|c| {
+                    if c.frames.0 == c.frames.1 {
+                        "all".into()
+                    } else {
+                        c.frames.0.to_string()
+                    }
+                })
                 .collect();
             if with_ratio {
                 write!(md, " {} | {} |", ratio(Cell::mid), ratio(Cell::tail))?;
@@ -222,12 +278,20 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
     md += &by_zoom(dir, &backends)?;
 
     md += "\n## Where the time goes\n\nMedians in ms: CPU encode / CPU submit / waiting for the GPU. Scenes = most scenes one frame had to be split into.\n\n| Scenario | Strokes | Mode | Backend | Encode | Submit | Wait | Scenes | p99 | Max |\n|---|---:|---|---|---:|---:|---:|---:|---:|---:|\n";
-    for ((sc, n, mode, b), c) in cells.iter().filter(|(k, c)| k.3 != "null" && c.error.is_none()) {
+    for ((sc, n, mode, b), c) in cells
+        .iter()
+        .filter(|(k, c)| k.3 != "null" && c.error.is_none())
+    {
         let worst = |v: &[f64]| num(v.iter().copied().fold(f64::NAN, f64::max));
         writeln!(
             md,
             "| {sc} | {n} | {mode} | {b} | {} | {} | {} | {} | {} | {} |",
-            num(median(&c.encode)), num(median(&c.submit)), num(median(&c.wait)), c.batches, worst(&c.p99), worst(&c.max)
+            num(median(&c.encode)),
+            num(median(&c.submit)),
+            num(median(&c.wait)),
+            c.batches,
+            worst(&c.p99),
+            worst(&c.max)
         )?;
     }
 
@@ -236,7 +300,12 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
     for ((_, n, mode, b), c) in cells.iter().filter(|(k, _)| k.3 != "null") {
         if mode == "retained" && !seen.contains(&(*n, b.clone())) && c.error.is_none() {
             seen.push((*n, b.clone()));
-            writeln!(md, "| {n} | {b} | {} | {} |", num(median(&c.load)), num(c.load_mb.iter().copied().fold(f64::NAN, f64::max)))?;
+            writeln!(
+                md,
+                "| {n} | {b} | {} | {} |",
+                num(median(&c.load)),
+                num(c.load_mb.iter().copied().fold(f64::NAN, f64::max))
+            )?;
         }
     }
 
@@ -246,7 +315,10 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
         let mut groups: BTreeMap<(u64, String, String), Vec<Value>> = BTreeMap::new();
         for l in jsonl(&cold)? {
             let s = |k: &str| l[k].as_str().unwrap_or_default().to_string();
-            groups.entry((l["strokes"].as_u64().unwrap_or(0), s("mode"), s("backend"))).or_default().push(l.clone());
+            groups
+                .entry((l["strokes"].as_u64().unwrap_or(0), s("mode"), s("backend")))
+                .or_default()
+                .push(l.clone());
         }
         for ((n, mode, b), ls) in groups {
             let v = |k: &str| ls.iter().filter_map(|l| l[k].as_f64()).collect::<Vec<_>>();
@@ -254,9 +326,15 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
             writeln!(
                 md,
                 "| {n} | {mode} | {b} | {} | {} ({}) | {} | {} | {} | {} | {} | {} |",
-                ls.len(), m("total_ms"), num(v("total_ms").into_iter().fold(0.0, f64::max)),
-                m("generate_ms"), m("init_ms"), m("load_ms"), m("first_frame_ms"),
-                m("footprint_peak_mb"), m("rss_peak_mb")
+                ls.len(),
+                m("total_ms"),
+                num(v("total_ms").into_iter().fold(0.0, f64::max)),
+                m("generate_ms"),
+                m("init_ms"),
+                m("load_ms"),
+                m("first_frame_ms"),
+                m("footprint_peak_mb"),
+                m("rss_peak_mb")
             )?;
         }
     }
@@ -265,7 +343,11 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
     let worst = |b: &str| {
         ["pan", "zoom"]
             .iter()
-            .map(|sc| cells.get(&((*sc).into(), 100_000, "retained".into(), b.into())).map(Cell::tail))
+            .map(|sc| {
+                cells
+                    .get(&((*sc).into(), 100_000, "retained".into(), b.into()))
+                    .map(Cell::tail)
+            })
             .collect::<Option<Vec<_>>>()
             .map(|v| v.into_iter().fold(f64::NAN, f64::max))
     };
@@ -276,14 +358,28 @@ pub fn report(dir: &Path) -> anyhow::Result<()> {
         }
     }
     if let (Some(v), Some(s)) = (worst("vello"), worst("skia")) {
-        writeln!(md, "\nVello / Skia ratio {}. **{}**", num(v / s), decide(v, s))?;
+        writeln!(
+            md,
+            "\nVello / Skia ratio {}. **{}**",
+            num(v / s),
+            decide(v, s)
+        )?;
     }
     let errors: Vec<String> = cells
         .iter()
-        .filter_map(|(k, c)| c.error.as_ref().map(|e| format!("- {} {} {} {}: {e}\n", k.3, k.0, k.1, k.2)))
+        .filter_map(|(k, c)| {
+            c.error
+                .as_ref()
+                .map(|e| format!("- {} {} {} {}: {e}\n", k.3, k.0, k.1, k.2))
+        })
         .collect();
     if !errors.is_empty() {
         md += &format!("\n## Errors\n\n{}", errors.concat());
+    }
+    // Hand-written findings, kept apart so that regenerating the report does not lose them.
+    let notes = dir.join("notes.md");
+    if notes.exists() {
+        md += &format!("\n{}", fs::read_to_string(notes)?);
     }
     fs::write(dir.join("report.md"), &md)?;
     println!("{}", dir.join("report.md").display());

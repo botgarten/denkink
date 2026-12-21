@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow.workspace = true
 backend-capsule.workspace = true
+wgpu-target.workspace = true
 backend-null.workspace = true
 backend-skia.workspace = true
 backend-vello.workspace = true

@@ -17,6 +17,9 @@ use std::{
 };
 
 const WARMUP: usize = 30;
+/// After a pause the GPU runs at a low clock for up to 0.2 s of light load, and frames of 1 ms
+/// take 2.7 ms. Fast backends therefore warm up for at least this long.
+const WARMUP_TIME: Duration = Duration::from_millis(500);
 
 struct Slot {
     r: Box<dyn Renderer>,
@@ -55,8 +58,11 @@ fn ms(d: Duration) -> f64 {
 }
 
 impl Scene {
-    fn new(n: usize, seed: u64, alpha: bool, size: (u32, u32)) -> Self {
-        let strokes = workload::generate(n, seed, alpha);
+    fn new(n: usize, seed: u64, alpha: bool, taper: bool, size: (u32, u32)) -> Self {
+        let mut strokes = workload::generate(n, seed, alpha);
+        if taper {
+            workload::taper(&mut strokes);
+        }
         let last = workload::append_state(Scenario::Append.frames()).0;
         Self {
             grid: Grid::new(&strokes),
@@ -122,8 +128,12 @@ fn pass(
         } else {
             std::mem::take(&mut slot.stale).then_some(scene.base as u32)
         };
-        let frame =
-            Frame { strokes: &scene.strokes, visible: &scene.visible, world_to_px, changed_from };
+        let frame = Frame {
+            strokes: &scene.strokes,
+            visible: &scene.visible,
+            world_to_px,
+            changed_from,
+        };
         let (stats, total) = autoreleasepool(|_| {
             let t = Instant::now();
             let stats = slot.r.render(&frame);
@@ -135,7 +145,8 @@ fn pass(
         out.frame.push(ms(total));
         out.encode.push(ms(stats.cpu_encode));
         out.submit.push(ms(stats.cpu_submit));
-        out.wait.push(ms(total.saturating_sub(stats.cpu_encode + stats.cpu_submit)));
+        out.wait
+            .push(ms(total.saturating_sub(stats.cpu_encode + stats.cpu_submit)));
         out.gpu.extend(stats.gpu.map(ms));
         out.batches = out.batches.max(stats.batches);
         let v = frame.visible.len();
@@ -149,15 +160,29 @@ fn pass(
 /// and a fresh load: once in the middle of `append`, once back on the base dataset.
 pub fn append_state_error(name: &str, strokes: usize, seed: u64) -> anyhow::Result<u8> {
     const SIZE: (u32, u32) = (2560, 1600);
-    let mut scene = Scene::new(strokes, seed, false, SIZE);
-    let mut slot = Slot { r: backend(name)?, load_ms: 0.0, load_mb: 0.0, stale: false };
+    let mut scene = Scene::new(strokes, seed, false, false, SIZE);
+    let mut slot = Slot {
+        r: backend(name)?,
+        load_ms: 0.0,
+        load_mb: 0.0,
+        stale: false,
+    };
     slot.r.init(SIZE.0, SIZE.1)?;
     slot.r.load(&scene.strokes, Mode::Retained);
     let mut worst = 0;
-    let steps: [(Scenario, &[usize]); 2] =
-        [(Scenario::Append, &[0, 1, 150, 198, 199, 200, 450]), (Scenario::Static, &[0])];
+    let steps: [(Scenario, &[usize]); 2] = [
+        (Scenario::Append, &[0, 1, 150, 198, 199, 200, 450]),
+        (Scenario::Static, &[0]),
+    ];
     for (scenario, frames) in steps {
-        pass(&mut slot, &mut scene, scenario, frames.iter().copied(), None, &mut Samples::default())?;
+        pass(
+            &mut slot,
+            &mut scene,
+            scenario,
+            frames.iter().copied(),
+            None,
+            &mut Samples::default(),
+        )?;
         let updated = slot.r.read_pixels()?;
         let mut fresh = backend(name)?;
         fresh.init(SIZE.0, SIZE.1)?;
@@ -172,7 +197,11 @@ pub fn append_state_error(name: &str, strokes: usize, seed: u64) -> anyhow::Resu
         autoreleasepool(|_| fresh.render(&frame))?;
         fresh.finish();
         let fresh = fresh.read_pixels()?;
-        worst = updated.iter().zip(&fresh).map(|(a, b)| a.abs_diff(*b)).fold(worst, u8::max);
+        worst = updated
+            .iter()
+            .zip(&fresh)
+            .map(|(a, b)| a.abs_diff(*b))
+            .fold(worst, u8::max);
     }
     Ok(worst)
 }
@@ -192,31 +221,57 @@ pub fn run(args: &RunArgs) -> anyhow::Result<()> {
     let mut slots = Vec::new();
     for name in &args.backend {
         let mut r = backend(name)?;
-        r.init(args.size.0, args.size.1).with_context(|| format!("init {name}"))?;
-        slots.push(Slot { r, load_ms: 0.0, load_mb: 0.0, stale: false });
+        r.init(args.size.0, args.size.1)
+            .with_context(|| format!("init {name}"))?;
+        slots.push(Slot {
+            r,
+            load_ms: 0.0,
+            load_mb: 0.0,
+            stale: false,
+        });
     }
 
     let stamp = sys::cmd("date", &["-u", "+%Y%m%dT%H%M%SZ"]);
     let dir = args.append_to.clone().unwrap_or_else(|| {
-        args.out.join(format!("{stamp}-{}", sys::cmd("hostname", &["-s"])))
+        args.out
+            .join(format!("{stamp}-{}", sys::cmd("hostname", &["-s"])))
     });
     fs::create_dir_all(&dir)?;
     let env = {
         let rs: Vec<_> = std::mem::take(&mut slots);
-        let (loads, rs): (Vec<_>, Vec<_>) =
-            rs.into_iter().map(|s| ((s.load_ms, s.load_mb), s.r)).unzip();
+        let (loads, rs): (Vec<_>, Vec<_>) = rs
+            .into_iter()
+            .map(|s| ((s.load_ms, s.load_mb), s.r))
+            .unzip();
         let env = env::describe(args, &rs);
         slots = rs
             .into_iter()
             .zip(loads)
-            .map(|(r, (load_ms, load_mb))| Slot { r, load_ms, load_mb, stale: false })
+            .map(|(r, (load_ms, load_mb))| Slot {
+                r,
+                load_ms,
+                load_mb,
+                stale: false,
+            })
             .collect();
         env
     };
     // An appended run keeps the first env.json and stores its own beside it.
-    let suffix = if dir.join("env.json").exists() { format!("-{stamp}") } else { String::new() };
-    fs::write(dir.join(format!("env{suffix}.json")), serde_json::to_string_pretty(&env)?)?;
-    let open = |name: &str| File::options().create(true).append(true).open(dir.join(name));
+    let suffix = if dir.join("env.json").exists() {
+        format!("-{stamp}")
+    } else {
+        String::new()
+    };
+    fs::write(
+        dir.join(format!("env{suffix}.json")),
+        serde_json::to_string_pretty(&env)?,
+    )?;
+    let open = |name: &str| {
+        File::options()
+            .create(true)
+            .append(true)
+            .open(dir.join(name))
+    };
     let mut raw = open("raw.jsonl")?;
     let mut series = open("frames.jsonl")?;
     println!("{}", dir.display());
@@ -224,7 +279,7 @@ pub fn run(args: &RunArgs) -> anyhow::Result<()> {
     let t0 = Instant::now();
     for run in 1..=args.runs {
         for &n in &args.strokes {
-            let mut scene = Scene::new(n, args.seed, args.alpha, args.size);
+            let mut scene = Scene::new(n, args.seed, args.alpha, args.taper, args.size);
             for &mode in &args.mode {
                 for s in &mut slots {
                     let before = sys::memory().footprint;
@@ -238,7 +293,17 @@ pub fn run(args: &RunArgs) -> anyhow::Result<()> {
                     if scenario == Scenario::Append && mode == Mode::Immediate {
                         continue; // Equals `static`.
                     }
-                    cell(args, run, n, mode, scenario, &mut slots, &mut scene, &mut raw, &mut series)?;
+                    cell(
+                        args,
+                        run,
+                        n,
+                        mode,
+                        scenario,
+                        &mut slots,
+                        &mut scene,
+                        &mut raw,
+                        &mut series,
+                    )?;
                     println!(
                         "[{:>5.0} s] run {run} {n:>6} {:<9} {}",
                         t0.elapsed().as_secs_f64(),
@@ -254,7 +319,10 @@ pub fn run(args: &RunArgs) -> anyhow::Result<()> {
         }
     }
     let end = json!({"seconds": t0.elapsed().as_secs_f64(), "thermal": sys::cmd("sh", &["-c", "pmset -g therm"]), "load_average": sys::cmd("sysctl", &["-n", "vm.loadavg"])});
-    fs::write(dir.join(format!("end{suffix}.json")), serde_json::to_string_pretty(&end)?)?;
+    fs::write(
+        dir.join(format!("end{suffix}.json")),
+        serde_json::to_string_pretty(&end)?,
+    )?;
     crate::report::report(&dir)
 }
 
@@ -284,12 +352,33 @@ fn cell(
             continue;
         }
         let slot = &mut slots[i];
-        let range = if half == 0 { 0..full / 2 } else { full / 2..full };
+        let range = if half == 0 {
+            0..full / 2
+        } else {
+            full / 2..full
+        };
         let mut warm = Samples::default();
         // The second pass finds warm caches, so one frame is enough when frames are very slow.
         let limit = budget.map(|b| (b / 4, 2 - half));
-        let mut result =
-            pass(slot, scene, scenario, spread(0..full, WARMUP), limit, &mut warm);
+        let start = Instant::now();
+        let mut result = pass(
+            slot,
+            scene,
+            scenario,
+            spread(0..full, WARMUP),
+            limit,
+            &mut warm,
+        );
+        while result.is_ok() && start.elapsed() < WARMUP_TIME && slot.r.name() != "null" {
+            result = pass(
+                slot,
+                scene,
+                scenario,
+                spread(0..full, WARMUP),
+                limit,
+                &mut warm,
+            );
+        }
         if result.is_ok() {
             if let Some(b) = budget.filter(|_| half == 0) {
                 // Skip the first warm-up frame: it may compile pipelines.
@@ -301,7 +390,14 @@ fn cell(
                 };
                 planned[i] = ((ms(b) / mean) as usize).clamp(min.min(full / 2), full / 2);
             }
-            result = pass(slot, scene, scenario, spread(range, planned[i]), None, &mut samples[i]);
+            result = pass(
+                slot,
+                scene,
+                scenario,
+                spread(range, planned[i]),
+                None,
+                &mut samples[i],
+            );
         }
         errors[i] = result.err().map(|e| format!("{e:#}"));
     }
@@ -310,7 +406,7 @@ fn cell(
         let s = &samples[i];
         let mut line = json!({
             "run": run, "backend": slot.r.name(), "scenario": scenario.name(), "mode": mode.name(),
-            "geometry": "stroke", "strokes": n,
+            "geometry": "stroke", "strokes": n, "alpha": args.alpha, "taper": args.taper,
         });
         let o = line.as_object_mut().expect("object");
         if let Some(e) = &errors[i] {
@@ -332,12 +428,20 @@ fn cell(
                 "gpu_mem_mb": slot.r.gpu_memory_bytes().map(|b| b as f64 / 1e6),
             });
             o.extend(extra.as_object().expect("object").clone());
-            let pts: Vec<(usize, f64)> =
-                s.index.iter().copied().zip(s.frame.iter().map(|v| (v * 1e3).round() / 1e3)).collect();
-            writeln!(series, "{}", json!({
-                "run": run, "backend": slot.r.name(), "scenario": scenario.name(),
-                "mode": mode.name(), "strokes": n, "frames": pts,
-            }))?;
+            let pts: Vec<(usize, f64)> = s
+                .index
+                .iter()
+                .copied()
+                .zip(s.frame.iter().map(|v| (v * 1e3).round() / 1e3))
+                .collect();
+            writeln!(
+                series,
+                "{}",
+                json!({
+                    "run": run, "backend": slot.r.name(), "scenario": scenario.name(),
+                    "mode": mode.name(), "strokes": n, "frames": pts,
+                })
+            )?;
         }
         writeln!(raw, "{line}")?;
     }

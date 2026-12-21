@@ -4,7 +4,8 @@ Skia (Ganesh/Metal) against `vello_gpu` on freehand strokes, after the spec
 "Stroke rendering benchmark: Skia vs vello_gpu" (2026-12-21).
 
 ```sh
-./measure.sh                                   # everything, about 45 minutes on an M1 Max
+./measure.sh                                   # everything, about an hour on an M1 Max
+GPU=skia-msaa4,vello,vello-classic,capsule ./measure.sh   # without the slow `skia`, 20 minutes
 cargo build --release
 ./target/release/stroke-bench run --help       # single dimensions
 ./target/release/stroke-bench check            # do all backends draw the same picture?
@@ -12,7 +13,37 @@ cargo build --release
 ```
 
 Backends: `skia` (sample count 1, as in the spec and InfiniPaint's default), `skia-msaa4`
-(4x MSAA target), `vello`, `null` (harness overhead).
+(4x MSAA target), `vello` (= `vello_gpu`), `vello-classic` (the compute renderer `vello`),
+`capsule` (custom, one shaded quad per segment, `crates/backend-capsule`), `null` (harness
+overhead).
+
+Results on the M1 Max: `results/20261221T104233Z-*/report.md` (with `skia`) and
+`results/20261221T115231Z-*/report.md` (with `vello-classic` and `capsule`). `skia-msaa4` and
+`vello` ran in both and show how well the two compare. The report appends `notes.md` from the
+results folder, which holds hand-written findings such as platform support.
+
+## Phase 2
+
+Transparent strokes, variable width, level of detail, tile cache, selection and one million strokes,
+only for the capsule renderer. Criteria: `PHASE2.md`. Results: `results/phase2-final/report.md`.
+
+```sh
+./phase2.sh                                    # everything, about 40 minutes
+./target/release/stroke-bench tiles-check --out /tmp/t   # does the tile cache draw the same picture?
+```
+
+## Phase 3
+
+In progress. Criteria: `PHASE3.md`. So far: long frames, levels at import, time until sharp.
+
+```sh
+./phase3-1.sh                                  # about 5 minutes
+python3 scripts/tsum.py results/phase3-1/tiles     # summary
+python3 scripts/causes.py results/phase3-1/tiles   # why frames were long
+```
+
+`results/phase3-1` was measured before long runs of segments got their own draw calls again, so its
+`lod` numbers are too high.
 
 ## Fixed before the first full run
 
@@ -21,6 +52,7 @@ most 8.3 ms or ratio at most 1.2; ratio at most 2 and Vello at most 16.7 ms; eve
 
 ## Differences from the spec
 
+- `vello-classic` is not in the spec. `capsule` is its optional custom `wgpu` renderer.
 - `skia-msaa4` is an extra backend. With sample count 1, Ganesh spends most of the frame on the CPU.
 - Slow cells measure fewer frames (`--pass-seconds`, `--min-frames`), spread evenly over the camera
   path. The report lists the count. With 6 to 20 frames the 95th percentile is close to the maximum.
@@ -29,7 +61,7 @@ most 8.3 ms or ratio at most 1.2; ratio at most 2 and Vello at most 16.7 ms; eve
 - Peak memory comes from `cold`, where each backend has its own process.
 - A view over the check's limits, but with at most 0.01 % of pixels off by more than 128, is
   reported as "anti-aliasing only" instead of failing. A missing or shifted stroke exceeds that.
-- Not built: `fill` geometry, dataset XL, Skia Graphite (no prebuilt binary), Windows and Linux.
+- Not built: `fill` geometry, dataset XL (only in phase 2), Skia Graphite (no prebuilt binary), Windows and Linux.
 
 ## vello_gpu 0.5.0 draws wrong pixels above 64 MiB of masks
 
@@ -39,3 +71,11 @@ crate itself only rejects a scene above 256 MiB. The adapter splits a frame into
 32 MiB. That costs nothing measurable: 16, 32 and 60 MiB limits are within about 1 % of each other.
 
 Reproduce: `VELLO_MASK_MIB=128 ./target/release/stroke-bench check --strokes 30000`
+
+## vello 0.12.1 draws wrong pixels above about 4,200 visible strokes
+
+Its dynamic buffers have fixed sizes (2^21 lines, and a round-joined stroke needs about 4 lines
+per point). Past that the picture is wrong and `render_to_texture` returns `Ok`.
+`vendor/vello_encoding` makes the sizes adjustable; that is its only change. Above 16.7 million
+lines (about 33,000 of these strokes) a dispatch exceeds WebGPU's 65,535 workgroups and nothing is
+drawn, so the adapter splits the frame into several scenes.

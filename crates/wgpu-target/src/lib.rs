@@ -2,6 +2,9 @@
 
 use anyhow::anyhow;
 
+pub mod gpu_time;
+pub mod trace;
+
 pub struct Target {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -15,6 +18,16 @@ pub struct Target {
 impl Target {
     /// `usage` is added to `COPY_SRC`. The device gets the adapter's maximum limits.
     pub fn new(width: u32, height: u32, usage: wgpu::TextureUsages) -> anyhow::Result<Self> {
+        Self::with_limits(width, height, usage, None)
+    }
+
+    /// `limits`: what to ask for instead of the adapter's maximum.
+    pub fn with_limits(
+        width: u32,
+        height: u32,
+        usage: wgpu::TextureUsages,
+        limits: Option<wgpu::Limits>,
+    ) -> anyhow::Result<Self> {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -23,13 +36,17 @@ impl Target {
         .map_err(|e| anyhow!("no wgpu adapter: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("stroke-bench"),
-            required_limits: adapter.limits(),
+            required_limits: limits.unwrap_or_else(|| adapter.limits()),
             ..Default::default()
         }))
         .map_err(|e| anyhow!("no wgpu device: {e}"))?;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("target"),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -52,7 +69,9 @@ impl Target {
     /// Blocks until all submitted work is done.
     pub fn finish(&self) {
         self.queue.on_submitted_work_done(|| {});
-        self.device.poll(wgpu::PollType::wait_indefinitely()).expect("wgpu poll failed");
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .expect("wgpu poll failed");
     }
 
     pub fn read_pixels(&self) -> anyhow::Result<Vec<u8>> {
@@ -78,13 +97,22 @@ impl Target {
             self.texture.size(),
         );
         self.queue.submit([enc.finish()]);
-        buf.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map failed"));
+        buf.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.expect("map failed"));
         self.device.poll(wgpu::PollType::wait_indefinitely())?;
-        let data = buf.slice(..).get_mapped_range().map_err(|e| anyhow!("map failed: {e:?}"))?;
-        Ok(data.chunks_exact(bpr as usize).flat_map(|r| r[..w as usize * 4].to_vec()).collect())
+        let data = buf
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| anyhow!("map failed: {e:?}"))?;
+        Ok(data
+            .chunks_exact(bpr as usize)
+            .flat_map(|r| r[..w as usize * 4].to_vec())
+            .collect())
     }
 
     pub fn gpu_memory_bytes(&self) -> Option<u64> {
-        self.device.generate_allocator_report().map(|r| r.total_allocated_bytes)
+        self.device
+            .generate_allocator_report()
+            .map(|r| r.total_allocated_bytes)
     }
 }

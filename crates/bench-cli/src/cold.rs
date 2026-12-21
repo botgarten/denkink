@@ -1,6 +1,11 @@
 use crate::{ColdArgs, ColdChildArgs, backend, sys};
 use anyhow::Context as _;
-use bench_core::{Frame, camera::{Cameras, Scenario}, cull::Grid, workload};
+use bench_core::{
+    Frame,
+    camera::{Cameras, Scenario},
+    cull::Grid,
+    workload,
+};
 use objc2::rc::autoreleasepool;
 use serde_json::{Value, json};
 use std::{fs::OpenOptions, io::Write as _, process::Command, time::Instant};
@@ -9,8 +14,10 @@ const SIZE: (u32, u32) = (2560, 1600);
 
 pub fn cold(args: &ColdArgs) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
-    let mut out =
-        OpenOptions::new().create(true).append(true).open(args.out.join("cold.jsonl"))?;
+    let mut out = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(args.out.join("cold.jsonl"))?;
     for launch in 0..args.launches {
         let mut order = args.backend.clone();
         if launch % 2 == 1 {
@@ -21,7 +28,11 @@ pub fn cold(args: &ColdArgs) -> anyhow::Result<()> {
                 .args(["cold-child", "--backend", b, "--mode", args.mode.name()])
                 .args(["--strokes", &args.strokes.to_string()])
                 .output()?;
-            anyhow::ensure!(o.status.success(), "{b}: {}", String::from_utf8_lossy(&o.stderr));
+            anyhow::ensure!(
+                o.status.success(),
+                "{b}: {}",
+                String::from_utf8_lossy(&o.stderr)
+            );
             let mut v: Value = serde_json::from_slice(&o.stdout).context("child output")?;
             v["launch"] = json!(launch + 1);
             writeln!(out, "{v}")?;
@@ -72,12 +83,15 @@ pub fn child(args: &ColdChildArgs) -> anyhow::Result<()> {
         draw()?;
     }
     let m = sys::memory();
-    println!("{}", json!({
-        "backend": args.backend, "strokes": args.strokes, "mode": args.mode.name(),
-        "total_ms": total_ms, "main_ms": main_ms, "generate_ms": generate_ms, "init_ms": init_ms,
-        "load_ms": load_ms, "first_frame_ms": first_frame_ms,
-        "dataset_mb": base_mb, "footprint_peak_mb": m.footprint_peak as f64 / 1e6,
-        "rss_peak_mb": m.rss_peak as f64 / 1e6,
-    }));
+    println!(
+        "{}",
+        json!({
+            "backend": args.backend, "strokes": args.strokes, "mode": args.mode.name(),
+            "total_ms": total_ms, "main_ms": main_ms, "generate_ms": generate_ms, "init_ms": init_ms,
+            "load_ms": load_ms, "first_frame_ms": first_frame_ms,
+            "dataset_mb": base_mb, "footprint_peak_mb": m.footprint_peak as f64 / 1e6,
+            "rss_peak_mb": m.rss_peak as f64 / 1e6,
+        })
+    );
     Ok(())
 }

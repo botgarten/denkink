@@ -26,7 +26,11 @@ impl Renderer for NullRenderer {
     fn render(&mut self, frame: &Frame) -> anyhow::Result<FrameStats> {
         let t = Instant::now();
         black_box(frame.visible.len());
-        Ok(FrameStats { cpu_encode: t.elapsed(), batches: 1, ..Default::default() })
+        Ok(FrameStats {
+            cpu_encode: t.elapsed(),
+            batches: 1,
+            ..Default::default()
+        })
     }
     fn finish(&mut self) {}
     fn read_pixels(&mut self) -> anyhow::Result<Vec<u8>> {

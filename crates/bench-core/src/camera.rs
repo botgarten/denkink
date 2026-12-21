@@ -9,11 +9,19 @@ pub enum Scenario {
     Zoom,
     ZoomedOut,
     Append,
+    /// 64x to 4096x at the center of the world. Not part of the phase 1 matrix.
+    ZoomInDeep,
 }
 
 impl Scenario {
-    pub const ALL: [Scenario; 5] =
-        [Self::Static, Self::Pan, Self::Zoom, Self::ZoomedOut, Self::Append];
+    pub const ALL: [Scenario; 6] = [
+        Self::Static,
+        Self::Pan,
+        Self::Zoom,
+        Self::ZoomedOut,
+        Self::Append,
+        Self::ZoomInDeep,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -22,6 +30,7 @@ impl Scenario {
             Self::Zoom => "zoom",
             Self::ZoomedOut => "zoomed-out",
             Self::Append => "append",
+            Self::ZoomInDeep => "zoom-in-deep",
         }
     }
 
@@ -34,6 +43,7 @@ impl Scenario {
             Self::Static | Self::ZoomedOut => 300,
             Self::Pan | Self::Append => 600,
             Self::Zoom => 1200,
+            Self::ZoomInDeep => 361,
         }
     }
 }
@@ -60,8 +70,16 @@ impl Camera {
 
     /// Visible world rectangle `[x0, y0, x1, y1]`.
     pub fn view(&self, w: u32, h: u32) -> [f64; 4] {
-        let (hw, hh) = (f64::from(w) / 2.0 / self.zoom, f64::from(h) / 2.0 / self.zoom);
-        [self.center[0] - hw, self.center[1] - hh, self.center[0] + hw, self.center[1] + hh]
+        let (hw, hh) = (
+            f64::from(w) / 2.0 / self.zoom,
+            f64::from(h) / 2.0 / self.zoom,
+        );
+        [
+            self.center[0] - hw,
+            self.center[1] - hh,
+            self.center[0] + hw,
+            self.center[1] + hh,
+        ]
     }
 }
 
@@ -79,7 +97,10 @@ impl Cameras {
         let ax = (WORLD_W - f64::from(w) / PAN_ZOOM).max(0.0) / 2.0;
         let ay = (WORLD_H - f64::from(h) / PAN_ZOOM).max(0.0) / 2.0;
         let at = |t: f64| {
-            [WORLD_W / 2.0 + ax * libm::sin(3.0 * t), WORLD_H / 2.0 + ay * libm::sin(2.0 * t)]
+            [
+                WORLD_W / 2.0 + ax * libm::sin(3.0 * t),
+                WORLD_H / 2.0 + ay * libm::sin(2.0 * t),
+            ]
         };
         let step = PAN_PX / PAN_ZOOM;
         let n = Scenario::Pan.frames();
@@ -103,14 +124,30 @@ impl Cameras {
     pub fn at(&self, scenario: Scenario, frame: usize) -> Camera {
         let mid = [WORLD_W / 2.0, WORLD_H / 2.0];
         match scenario {
-            Scenario::Static | Scenario::Append => Camera { center: mid, zoom: 1.0 },
-            Scenario::ZoomedOut => Camera { center: mid, zoom: 1.0 / 16.0 },
-            Scenario::Pan => Camera { center: self.pan[frame % self.pan.len()], zoom: PAN_ZOOM },
+            Scenario::Static | Scenario::Append => Camera {
+                center: mid,
+                zoom: 1.0,
+            },
+            Scenario::ZoomedOut => Camera {
+                center: mid,
+                zoom: 1.0 / 16.0,
+            },
+            Scenario::ZoomInDeep => Camera {
+                center: mid,
+                zoom: libm::exp2(frame as f64 / 60.0 + 6.0),
+            },
+            Scenario::Pan => Camera {
+                center: self.pan[frame % self.pan.len()],
+                zoom: PAN_ZOOM,
+            },
             Scenario::Zoom => {
                 // 10 doublings up, 10 down, 60 frames each.
                 let f = (frame % 1200) as f64;
                 let up = if f <= 600.0 { f } else { 1200.0 - f };
-                Camera { center: mid, zoom: libm::exp2(up / 60.0 - 4.0) }
+                Camera {
+                    center: mid,
+                    zoom: libm::exp2(up / 60.0 - 4.0),
+                }
             }
         }
     }
@@ -134,7 +171,9 @@ mod tests {
         for f in 0..600 {
             let cam = c.at(Scenario::Pan, f);
             let v = cam.view(2560, 1600);
-            assert!(v[0] >= -1e-6 && v[1] >= -1e-6 && v[2] <= WORLD_W + 1e-6 && v[3] <= WORLD_H + 1e-6);
+            assert!(
+                v[0] >= -1e-6 && v[1] >= -1e-6 && v[2] <= WORLD_W + 1e-6 && v[3] <= WORLD_H + 1e-6
+            );
             if f > 0 {
                 let p = c.at(Scenario::Pan, f - 1);
                 let d = (cam.center[0] - p.center[0]).hypot(cam.center[1] - p.center[1]) * 4.0;
@@ -145,7 +184,10 @@ mod tests {
 
     #[test]
     fn transform_maps_center_to_center() {
-        let cam = Camera { center: [100.0, 50.0], zoom: 8.0 };
+        let cam = Camera {
+            center: [100.0, 50.0],
+            zoom: 8.0,
+        };
         let m = cam.world_to_px(2560, 1600);
         assert_eq!([m[0] * 100.0 + m[4], m[3] * 50.0 + m[5]], [1280.0, 800.0]);
     }

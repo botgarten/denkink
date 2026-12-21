@@ -1,0 +1,90 @@
+// Flattened strokes in a shared arena. Appended to capsule.wgsl, whose fragment stages it uses.
+// Points are relative to an origin per stroke, so that they keep their precision at deep zoom.
+
+struct LodCamera {
+    // Zoom, times rotation and scale for a selection. Column-major.
+    linear: vec4<f32>,
+    // Center of the view in world space, as a sum of two floats.
+    center_hi: vec2<f32>,
+    center_lo: vec2<f32>,
+    size: vec2<f32>,
+}
+
+@group(0) @binding(0) var<uniform> lod_camera: LodCamera;
+@group(0) @binding(1) var<storage, read> lod_points: array<vec2<f32>>;
+// Stroke of each point. The upper bit marks a point that only shows its neighbour where the
+// stroke continues; the piece it belongs to is stored elsewhere.
+@group(0) @binding(2) var<storage, read> lod_stroke: array<u32>;
+// Width bits, rgba8, origin.
+@group(0) @binding(3) var<storage, read> lod_styles: array<vec4<u32>>;
+
+const GHOST = 0x80000000u;
+
+
+// Compact format of the coarse levels: two 16 bit offsets from the origin in steps of 1/16 px at
+// the level's largest zoom. The stroke index shares its word with the level.
+const STROKE = 0x03ffffffu;
+
+struct LodPoint {
+    position: vec2<f32>,
+    // Stroke, level and ghost bit.
+    tag: u32,
+}
+
+fn exact_point(i: u32) -> LodPoint {
+    return LodPoint(lod_points[i], lod_stroke[i]);
+}
+
+@group(0) @binding(1) var<storage, read> compact_points: array<u32>;
+
+fn compact_point(i: u32) -> LodPoint {
+    let tag = lod_stroke[i];
+    let word = compact_points[i];
+    let steps = vec2<f32>(vec2(word & 0xffffu, word >> 16u)) - 32768.0;
+    // 2^-level / 16, with the level stored plus 4: the exponent bits of a float.
+    let step = bitcast<f32>((127u - ((tag >> 26u) & 31u)) << 23u);
+    return LodPoint(steps * step, tag);
+}
+
+fn lod_quad(corner: u32, before: LodPoint, a: LodPoint, b: LodPoint, after: LodPoint) -> Varyings {
+    var out: Varyings;
+    if a.tag != b.tag || (a.tag & GHOST) != 0u {
+        out.position = vec4(2.0, 2.0, 0.0, 1.0);
+        return out;
+    }
+    let style = lod_styles[a.tag & STROKE];
+    let linear = mat2x2(lod_camera.linear.xy, lod_camera.linear.zw);
+    let prev = select(vec2(0.0), linear * (a.position - before.position), (before.tag & INDEX) == a.tag);
+    let next = select(vec2(0.0), linear * (after.position - b.position), (after.tag & INDEX) == a.tag);
+    let origin = bitcast<vec2<f32>>(style.zw);
+    let start = linear * ((origin - lod_camera.center_hi) - lod_camera.center_lo + a.position)
+        + lod_camera.size * 0.5;
+    out = quad(corner, start, linear * (b.position - a.position), prev, next,
+        bitcast<f32>(style.x) * 0.5 * length(linear[0]), lod_camera.size);
+    out.color = style.y;
+    return out;
+}
+
+// Four vertices per segment, joined by a shared index buffer. That is faster than an instance of
+// four vertices each. An instance is a chunk of up to 32 segments, given by its first point and its
+// length, so that one draw call covers any number of strokes. Segments start at 1, so that there is
+// always a point before the first one.
+@vertex
+fn vs_lod(@builtin(vertex_index) v: u32, @location(0) chunk: vec2<u32>) -> Varyings {
+    if (v >> 2u) >= chunk.y { return outside(); }
+    let i = chunk.x + (v >> 2u);
+    return lod_quad(v & 3u, exact_point(i - 1u), exact_point(i), exact_point(i + 1u), exact_point(i + 2u));
+}
+
+@vertex
+fn vs_lod_compact(@builtin(vertex_index) v: u32, @location(0) chunk: vec2<u32>) -> Varyings {
+    if (v >> 2u) >= chunk.y { return outside(); }
+    let i = chunk.x + (v >> 2u);
+    return lod_quad(v & 3u, compact_point(i - 1u), compact_point(i), compact_point(i + 1u), compact_point(i + 2u));
+}
+
+fn outside() -> Varyings {
+    var out: Varyings;
+    out.position = vec4(2.0, 2.0, 0.0, 1.0);
+    return out;
+}

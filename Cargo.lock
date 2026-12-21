@@ -199,6 +199,7 @@ dependencies = [
  "objc2",
  "png",
  "serde_json",
+ "wgpu-target",
 ]
 
 [[package]]
@@ -2368,6 +2369,9 @@ name = "wgpu-target"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "libc",
+ "objc2",
+ "objc2-metal",
  "pollster",
  "wgpu",
 ]

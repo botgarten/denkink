@@ -3,6 +3,9 @@
 
 pub mod camera;
 pub mod cull;
+pub mod curve;
+pub mod lasso;
+pub mod outline;
 pub mod stats;
 pub mod workload;
 
@@ -20,6 +23,16 @@ pub struct Stroke {
     pub width: f32,
     /// RGBA, straight alpha.
     pub color: [u8; 4],
+    /// Factor on `width` per point, at most 1. Empty = constant width.
+    pub pressure: Vec<f32>,
+    /// The points are control points of a curve (see `curve`), not corners of a polyline.
+    pub curve: bool,
+}
+
+impl Stroke {
+    pub fn pressure_at(&self, point: usize) -> f32 {
+        self.pressure.get(point).copied().unwrap_or(1.0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,4 +91,12 @@ pub trait Renderer {
     /// RGBA8 readback for the correctness check. Never called inside a timed loop.
     fn read_pixels(&mut self) -> anyhow::Result<Vec<u8>>;
     fn gpu_memory_bytes(&self) -> Option<u64>;
+    /// Backend-specific numbers about the last frame, such as `segments_drawn`.
+    fn metrics(&self) -> Vec<(&'static str, f64)> {
+        Vec::new()
+    }
+    /// Whether work continues in the background after `finish()`, so the next frame may differ.
+    fn busy(&self) -> bool {
+        false
+    }
 }

@@ -3,8 +3,15 @@ use bench_core::Renderer;
 use serde_json::{Value, json};
 
 const LOCK: &str = include_str!("../../../Cargo.lock");
-const CRATES: [&str; 7] =
-    ["skia-safe", "skia-bindings", "vello_gpu", "vello_common", "kurbo", "wgpu", "rand_chacha"];
+const CRATES: [&str; 7] = [
+    "skia-safe",
+    "skia-bindings",
+    "vello_gpu",
+    "vello_common",
+    "kurbo",
+    "wgpu",
+    "rand_chacha",
+];
 
 fn locked(name: &str) -> Vec<&'static str> {
     let key = format!("name = \"{name}\"");
@@ -24,7 +31,15 @@ pub fn describe(args: &RunArgs, backends: &[Box<dyn Renderer>]) -> Value {
     let sysctl = |k: &str| cmd("sysctl", &["-n", k]);
     let dir = env!("CARGO_MANIFEST_DIR");
     let git = |a: &[&str]| cmd("git", &[&["-C", dir], a].concat());
-    let dirty = !git(&["status", "--porcelain", "--", ":/crates", ":/Cargo.toml", ":/Cargo.lock"]).is_empty();
+    let dirty = !git(&[
+        "status",
+        "--porcelain",
+        "--",
+        ":/crates",
+        ":/Cargo.toml",
+        ":/Cargo.lock",
+    ])
+    .is_empty();
     json!({
         "machine": sysctl("hw.model"),
         "cpu": sysctl("machdep.cpu.brand_string"),

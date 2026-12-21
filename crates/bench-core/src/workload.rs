@@ -55,7 +55,13 @@ fn stroke(rng: &mut Rng, points: Option<usize>, alpha: bool) -> Stroke {
         y += STEP * libm::sin(heading);
         pts.push([x as f32, y as f32]);
     }
-    Stroke { points: pts, width, color: [r, g, b, a] }
+    Stroke {
+        points: pts,
+        width,
+        color: [r, g, b, a],
+        pressure: Vec::new(),
+        curve: false,
+    }
 }
 
 /// The first `n` strokes of the dataset. A smaller dataset is a prefix of a larger one.
@@ -64,10 +70,25 @@ pub fn generate(n: usize, seed: u64, alpha: bool) -> Vec<Stroke> {
     (0..n).map(|_| stroke(&mut rng, None, alpha)).collect()
 }
 
+/// Thin ends, full width in the middle: `0.4 + 0.6 * sin^2(pi t)`, with `t` along the stroke.
+pub fn taper(strokes: &mut [Stroke]) {
+    for s in strokes {
+        let last = (s.points.len() - 1) as f64;
+        s.pressure = (0..s.points.len())
+            .map(|i| {
+                let x = libm::sin(std::f64::consts::PI * i as f64 / last);
+                (0.4 + 0.6 * x * x) as f32
+            })
+            .collect();
+    }
+}
+
 /// Full-length strokes that the `append` scenario reveals point by point.
 pub fn generate_append(n: usize, seed: u64) -> Vec<Stroke> {
     let mut rng = Rng(ChaCha8Rng::seed_from_u64(seed ^ 0xA99E_4D00));
-    (0..n).map(|_| stroke(&mut rng, Some(APPEND_POINTS), false)).collect()
+    (0..n)
+        .map(|_| stroke(&mut rng, Some(APPEND_POINTS), false))
+        .collect()
 }
 
 /// State of the `append` scenario at `frame`: number of started strokes, and points in
@@ -114,7 +135,11 @@ mod tests {
         let b = generate(4_000, 42, true);
         let half = b.iter().filter(|s| s.color[3] == 128).count() as f64 / 4_000.0;
         assert!((half - 0.25).abs() < 0.03);
-        assert!(a.iter().zip(&b).all(|(a, b)| a.points == b.points && a.width == b.width));
+        assert!(
+            a.iter()
+                .zip(&b)
+                .all(|(a, b)| a.points == b.points && a.width == b.width)
+        );
     }
 
     #[test]

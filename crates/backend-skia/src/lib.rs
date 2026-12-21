@@ -1,15 +1,18 @@
 //! Skia Ganesh on Metal.
 
 use anyhow::{Context as _, anyhow};
-use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke};
+use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke, curve::cubic, outline::outline};
 use objc2::rc::Retained;
 use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice};
 use skia_safe::{
     AlphaType, Color, ColorType, ImageInfo, M44, Paint, PaintCap, PaintJoin, PaintStyle, Path,
-    Point, Surface,
+    PathBuilder, PathFillType, Point, Surface,
     gpu::{self, Budgeted, DirectContext, SurfaceOrigin},
 };
 use std::time::Instant;
+
+/// World units, 0.08 px at 16x.
+const OUTLINE_TOLERANCE: f64 = 0.005;
 
 struct State {
     surface: Surface,
@@ -30,10 +33,35 @@ pub struct SkiaRenderer {
 
 impl SkiaRenderer {
     pub fn new(msaa: bool) -> Self {
-        Self { msaa, state: None, mode: Mode::Immediate, paths: Vec::new(), scratch: Vec::new() }
+        Self {
+            msaa,
+            state: None,
+            mode: Mode::Immediate,
+            paths: Vec::new(),
+            scratch: Vec::new(),
+        }
     }
 
     fn path(scratch: &mut Vec<Point>, s: &Stroke, volatile: bool) -> Path {
+        if !s.pressure.is_empty() {
+            let mut b = PathBuilder::new_with_fill_type(PathFillType::Winding);
+            for c in outline(s, OUTLINE_TOLERANCE) {
+                scratch.clear();
+                scratch.extend(c.iter().map(|p| Point::new(p[0], p[1])));
+                b.add_polygon(scratch, true);
+            }
+            return b.detach();
+        }
+        if s.curve {
+            let point = |p: [f64; 2]| Point::new(p[0] as f32, p[1] as f32);
+            let mut b = PathBuilder::new();
+            b.move_to((s.points[0][0], s.points[0][1]));
+            for i in 0..s.points.len() - 1 {
+                let [_, p, q, r] = cubic(&s.points, i).map(point);
+                b.cubic_to(p, q, r);
+            }
+            return b.detach();
+        }
         scratch.clear();
         scratch.extend(s.points.iter().map(|p| Point::new(p[0], p[1])));
         Path::polygon(scratch, false, None, volatile)
@@ -52,14 +80,29 @@ impl Renderer for SkiaRenderer {
     fn options(&self) -> Vec<(String, String)> {
         let mut o = vec![
             ("ContextOptions".into(), "default".into()),
-            ("executor".into(), "none, all CPU work on the calling thread (default)".into()),
-            ("sample_count".into(), if self.msaa { "4" } else { "1" }.into()),
+            (
+                "executor".into(),
+                "none, all CPU work on the calling thread (default)".into(),
+            ),
+            (
+                "sample_count".into(),
+                if self.msaa { "4" } else { "1" }.into(),
+            ),
             ("SurfaceProps".into(), "default".into()),
-            ("Paint".into(), "anti_alias, stroke, round cap, round join".into()),
-            ("Path volatility".into(), "volatile in immediate mode, cacheable in retained mode".into()),
+            (
+                "Paint".into(),
+                "anti_alias, stroke, round cap, round join".into(),
+            ),
+            (
+                "Path volatility".into(),
+                "volatile in immediate mode, cacheable in retained mode".into(),
+            ),
         ];
         if let Some(s) = &self.state {
-            o.push(("resource_cache_limit".into(), format!("{} bytes (default)", s.context.resource_cache_limit())));
+            o.push((
+                "resource_cache_limit".into(),
+                format!("{} bytes (default)", s.context.resource_cache_limit()),
+            ));
         }
         o
     }
@@ -93,7 +136,11 @@ impl Renderer for SkiaRenderer {
             None,
         )
         .context("render target creation failed")?;
-        self.state = Some(State { surface, context, info });
+        self.state = Some(State {
+            surface,
+            context,
+            info,
+        });
         Ok(())
     }
 
@@ -137,7 +184,14 @@ impl Renderer for SkiaRenderer {
         for &i in frame.visible {
             let s = &frame.strokes[i as usize];
             let [r, g, b, a] = s.color;
-            paint.set_color(Color::from_argb(a, r, g, b)).set_stroke_width(s.width);
+            paint
+                .set_color(Color::from_argb(a, r, g, b))
+                .set_stroke_width(s.width);
+            paint.set_style(if s.pressure.is_empty() {
+                PaintStyle::Stroke
+            } else {
+                PaintStyle::Fill
+            });
             match self.mode {
                 Mode::Retained => canvas.draw_path(&self.paths[i as usize], &paint),
                 Mode::Immediate => {
@@ -146,13 +200,22 @@ impl Renderer for SkiaRenderer {
             };
         }
         let t1 = Instant::now();
-        st.context.flush_and_submit().map_err(|e| anyhow!("Skia flush failed: {e:?}"))?;
-        Ok(FrameStats { cpu_encode: t1 - t0, cpu_submit: t1.elapsed(), gpu: None, batches: 1 })
+        st.context
+            .flush_and_submit()
+            .map_err(|e| anyhow!("Skia flush failed: {e:?}"))?;
+        Ok(FrameStats {
+            cpu_encode: t1 - t0,
+            cpu_submit: t1.elapsed(),
+            gpu: None,
+            batches: 1,
+        })
     }
 
     fn finish(&mut self) {
         if let Some(st) = &mut self.state {
-            st.context.flush_submit_and_sync_cpu().expect("Skia sync failed");
+            st.context
+                .flush_submit_and_sync_cpu()
+                .expect("Skia sync failed");
         }
     }
 
@@ -160,12 +223,17 @@ impl Renderer for SkiaRenderer {
         let st = self.state.as_mut().context("init not called")?;
         let row = st.info.min_row_bytes();
         let mut px = vec![0; row * st.info.height() as usize];
-        anyhow::ensure!(st.surface.read_pixels(&st.info, &mut px, row, (0, 0)), "read_pixels failed");
+        anyhow::ensure!(
+            st.surface.read_pixels(&st.info, &mut px, row, (0, 0)),
+            "read_pixels failed"
+        );
         Ok(px)
     }
 
     fn gpu_memory_bytes(&self) -> Option<u64> {
         // Cache content only; the target itself is unbudgeted but still counted by Skia.
-        self.state.as_ref().map(|s| s.context.resource_cache_usage().resource_bytes as u64)
+        self.state
+            .as_ref()
+            .map(|s| s.context.resource_cache_usage().resource_bytes as u64)
     }
 }
