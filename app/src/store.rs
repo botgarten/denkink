@@ -86,6 +86,21 @@ fn try_back_up(folder: &Path, path: &Path) {
     }
 }
 
+/// The app's folder in `support`. The app was called Strokes once: what is in the folder of that time
+/// comes along.
+fn moved(support: &Path) -> PathBuf {
+    let (old, new) = (support.join("Strokes"), support.join("Denkink"));
+    if old.is_dir()
+        && !new.exists()
+        && let Err(e) = std::fs::rename(&old, &new)
+    {
+        // Better the old name than no drawings.
+        eprintln!("{} keeps its name: {e}", old.display());
+        return old;
+    }
+    new
+}
+
 type Saved = (anyhow::Result<()>, Duration);
 
 pub struct Store {
@@ -137,13 +152,16 @@ impl Store {
     /// In the home folder, where the system keeps the files of apps.
     pub fn default_folder() -> Option<PathBuf> {
         let home = PathBuf::from(std::env::var_os("HOME")?);
-        Some(home.join("Library/Application Support/Strokes"))
+        Some(moved(&home.join("Library/Application Support")))
     }
 
     /// The drawing of the last time.
     pub fn last(&self) -> Option<PathBuf> {
         let text = std::fs::read_to_string(self.folder.join("last")).ok()?;
-        Some(PathBuf::from(text)).filter(|p| p.exists())
+        let path = PathBuf::from(text);
+        // The folder may have got another name since, see `moved`.
+        let here = self.folder.join(path.file_name()?);
+        [path, here].into_iter().find(|p| p.exists())
     }
 
     /// A name for a new drawing.
@@ -298,7 +316,7 @@ mod tests {
 
     #[test]
     fn a_new_drawing_never_takes_an_old_ones_file() {
-        let dir = std::env::temp_dir().join(format!("strokes-store-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("denkink-store-{}", std::process::id()));
         let picture = || Picture {
             strokes: Vec::new(),
             at: Place::root(),
@@ -323,8 +341,29 @@ mod tests {
     }
 
     #[test]
+    fn drawings_from_before_the_app_was_renamed_come_along() {
+        let dir = std::env::temp_dir().join(format!("denkink-moved-{}", std::process::id()));
+        let (old, new) = (dir.join("Strokes"), dir.join("Denkink"));
+        assert_eq!(moved(&dir), new);
+        std::fs::create_dir_all(old.join(BACKUPS)).unwrap();
+        let drawing = old.join("Plan.strokes");
+        std::fs::write(&drawing, b"x").unwrap();
+        std::fs::write(old.join("last"), drawing.to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(moved(&dir), new);
+        assert!(!old.exists() && new.join(BACKUPS).is_dir());
+        let s = Store::new(new.clone());
+        assert_eq!(s.last(), Some(new.join("Plan.strokes")));
+        assert_eq!(s.all().len(), 1);
+        // A second folder of that name does not replace what is there.
+        std::fs::create_dir_all(&old).unwrap();
+        assert_eq!(moved(&dir), new);
+        assert!(old.exists() && new.join("Plan.strokes").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn the_last_of_several_saves_stays() {
-        let dir = std::env::temp_dir().join(format!("strokes-saves-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("denkink-saves-{}", std::process::id()));
         let picture = |x: f64| Picture {
             strokes: Vec::new(),
             at: Place::root(),
@@ -362,7 +401,7 @@ mod tests {
 
     #[test]
     fn drawings_are_listed_and_get_other_names() {
-        let dir = std::env::temp_dir().join(format!("strokes-list-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("denkink-list-{}", std::process::id()));
         let (own, other) = (dir.join("own"), dir.join("other"));
         let mut s = Store::new(own.clone());
         let picture = Picture {
@@ -410,7 +449,7 @@ mod tests {
 
     #[test]
     fn one_copy_a_day_of_what_was_there_before() {
-        let dir = std::env::temp_dir().join(format!("strokes-copies-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("denkink-copies-{}", std::process::id()));
         let backups = dir.join(BACKUPS);
         let (a, b) = (dir.join("a/Plan.strokes"), dir.join("b/Plan.strokes"));
         let day = |d: u64| UNIX_EPOCH + Duration::from_secs((20_000 + d) * 86_400);

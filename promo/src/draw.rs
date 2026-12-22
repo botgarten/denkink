@@ -599,9 +599,22 @@ impl<'a> Stage<'a> {
 
     /// Written by hand from left to right. `t`: 0 to 1.
     pub fn hand(&mut self, text: &Text, at: P, size: f64, weight: f64, c: Color, t: f64) {
+        self.hand_in(text, at, size, weight, |_| c, t);
+    }
+
+    /// The same with a color for each letter.
+    pub fn hand_in(
+        &mut self,
+        text: &Text,
+        at: P,
+        size: f64,
+        weight: f64,
+        c: impl Fn(usize) -> Color,
+        t: f64,
+    ) {
         let left = at[0] - text.wide * size / 2.0;
         let n = text.lines.len() as f64;
-        for (i, (_, line)) in text.lines.iter().enumerate() {
+        for (i, (letter, line)) in text.lines.iter().enumerate() {
             // Two or three lines at a time.
             let x = ((t * (n + 2.5) - i as f64) / 2.5).clamp(0.0, 1.0);
             if x <= 0.0 {
@@ -611,7 +624,7 @@ impl<'a> Stage<'a> {
                 .iter()
                 .map(|p| [left + p[0] * size, at[1] + p[1] * size])
                 .collect();
-            self.line(&part(&p, 0.0, soft(x)), weight * size, c);
+            self.line(&part(&p, 0.0, soft(x)), weight * size, c(*letter));
         }
     }
 }

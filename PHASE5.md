@@ -7,7 +7,7 @@ Fixed before the week and before InfiniPaint was started.
 | # | What | Criterion |
 |---|---|---|
 | 1 | Drawings lost or damaged | none |
-| 2 | Crashes and hangs | none. `~/Library/Logs/Strokes.log` and macOS's crash reports tell |
+| 2 | Crashes and hangs | none. `~/Library/Logs/Denkink.log` and macOS's crash reports tell |
 | 3 | Used without being asked to | on at least 5 of 7 days |
 | 4 | Moments that felt slow | each one noted: what was done, roughly how full the drawing was |
 | 5 | Things that were missed | each one noted when it happens, not collected at the end |
@@ -31,7 +31,7 @@ use while resting. Frame times and latency are not compared: only our app can lo
 
 From its readme, manual and source, not yet from use.
 
-| | InfiniPaint | Strokes |
+| | InfiniPaint | Denkink |
 |---|---|---|
 | Endless canvas and zoom | yes | yes |
 | Undo, choosing, moving, turning, scaling | yes | yes |
@@ -52,7 +52,7 @@ From its readme, manual and source, not yet from use.
 M1 Max. Both apps start with an empty canvas. The start has three rounds, in turns. "With a drawing" is
 the small sketch from the tasks below, three times 8 s at rest.
 
-| | InfiniPaint 0.6.3 | Strokes |
+| | InfiniPaint 0.6.3 | Denkink |
 |---|---|---|
 | Until the window is there | 445 to 491 ms | 310 to 338 ms, 602 ms the first time |
 | CPU use at rest, empty, of one core | 22 % | 0.1 to 0.2 % |
@@ -138,7 +138,7 @@ Times are for a drawing of 9,600 strokes, M1 Max.
 Done once by Claude, which moved the pointer. It jumps from corner to corner and has no hand, so this
 shows what works, not how it feels. The tasks by hand are still to be done.
 
-| Task | InfiniPaint | Strokes |
+| Task | InfiniPaint | Denkink |
 |---|---|---|
 | 1 Notes | the zigzag of a word became almost a flat line | every peak is there |
 | 2 Sketch | corners cut off, boxes and arrow hard to recognize | corners and arrow as drawn |

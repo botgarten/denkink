@@ -2,7 +2,7 @@
 # Item 8: latency, live-stroke and first-stroke in the window, on an empty canvas and on L. About
 # 12 minutes, because recordings are played in real time. Leave the machine alone and the window
 # visible. Not split up: two windows at once would share the GPU.
-cd ${0:A:h}; D=results/phase3-4; mkdir -p $D; A=app/target/release/stroke-app
+cd ${0:A:h}; D=results/phase3-4; mkdir -p $D; A=app/target/release/denkink
 python3 app/synthetic.py $D/synthetic
 run() { timeout 40 $A --replay $1 --log $D/$2.csv ${@:3} || echo "$2 failed"; }
 for k in 1 2 3; do

@@ -12,7 +12,7 @@ wgpu-target = { path = "renderer/wgpu-target" }
 wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 
 [package]
-name = "stroke-app"
+name = "denkink"
 version = "0.1.0"
 edition = "2024"
 publish = false

@@ -1,10 +1,10 @@
 # The film
 
-`strokes-promo.mp4`, 69 seconds. Every picture and every sound is made by the code in here: no clips, no
+`denkink-promo.mp4`, 69 seconds. Every picture and every sound is made by the code in here: no clips, no
 samples, no other fonts.
 
-    cargo run --release            # target/strokes-promo.mp4 in full quality, about 2.5 minutes
-    ./compact.sh                   # strokes-promo.mp4, small enough for the repository
+    cargo run --release            # target/denkink-promo.mp4 in full quality, about 2.5 minutes
+    ./compact.sh                   # denkink-promo.mp4, small enough for the repository
 
 It needs macOS (the system draws the emojis) and ffmpeg.
 

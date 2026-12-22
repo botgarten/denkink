@@ -87,20 +87,22 @@ drawn, so the adapter splits the frame into several scenes.
 
 ### The app
 
-`app/` holds a window with one canvas and one brush, built on [rune](https://github.com/anomalyco/rune).
+`app/` holds Denkink (German *denken*, to think, and *ink*), an endless canvas for notes and ideas, built on
+[rune](https://github.com/anomalyco/rune). It was called Strokes at first: drawings from then come along, and
+their files still end with `.strokes`.
 
 ```
-app/bundle.sh --install                                    # Strokes.app in ~/Applications, for daily use
+app/bundle.sh --install                                    # Denkink.app in ~/Applications, for daily use
 cd app && cargo build --release
-target/release/stroke-app --strokes 100000                 # draw, pan with two fingers, pinch to zoom
-target/release/stroke-app --record traces/new.csv          # 20 s from the first press on
-target/release/stroke-app --replay traces/sketching.csv --log out.csv --check
+target/release/denkink --strokes 100000                 # draw, pan with two fingers, pinch to zoom
+target/release/denkink --record traces/new.csv          # 20 s from the first press on
+target/release/denkink --replay traces/sketching.csv --log out.csv --check
 python3 window.py out.csv                                  # frame times and latency
 python3 trace.py traces/*.csv                              # what a recording contains
 ```
 
-Drawings are in `~/Library/Application Support/Strokes`, with a copy for each day on which one changed
-in `Backups` (the last 10). Messages of the installed app go to `~/Library/Logs/Strokes.log`.
+Drawings are in `~/Library/Application Support/Denkink`, with a copy for each day on which one changed
+in `Backups` (the last 10). Messages of the installed app go to `~/Library/Logs/Denkink.log`.
 [PHASE5.md](PHASE5.md) has the plan for the week of real use.
 
 `./phase3-2.sh` repeats the offscreen measurement (7 minutes), `./phase3-3.sh` the one in the window

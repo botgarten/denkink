@@ -2,7 +2,7 @@
 # Item 7: the app on L, in turns with the same scenarios offscreen. About 4 minutes, opens windows.
 # Leave the machine alone meanwhile. Not split up: two runs at once would share the GPU.
 cd ${0:A:h}; D=results/phase3-3; mkdir -p $D
-A=app/target/release/stroke-app; B=target/release/stroke-bench
+A=app/target/release/denkink; B=target/release/stroke-bench
 for k in 1 2 3; do
   for s in pan zoom append; do
     timeout 40 $A --strokes 100000 --run $s --log $D/app-$s-$k.csv ${${(M)k:#1}:+--check} | sed "s/^/$s: /"

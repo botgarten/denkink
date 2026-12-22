@@ -289,7 +289,7 @@ mod tests {
         r.load(&all);
         let strokes = r.document();
         let shot = Shot::new(&strokes, None).unwrap();
-        let folder = std::env::temp_dir().join(format!("strokes-picture-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("denkink-picture-{}", std::process::id()));
         let path = folder.join("a.png");
         let mut p = Painter::new(|| {});
         let t = r.target().unwrap();

@@ -217,7 +217,7 @@ fn dot_scene(s: &mut Stage, t: f64) {
         let c = blend(NIGHT, PAPER, 0.92);
         s.hand(&text(w, 0.02), at, 66.0, LIGHT, c, span(t, from, 1.0));
     };
-    words(s, "Every idea starts with a dot.", [0.0, 215.0], 0.75);
+    words(s, "It starts with a drop of ink.", [0.0, 215.0], 0.75);
     words(s, "Then a line.", [770.0, 215.0], 2.85);
     words(s, "Then a thought.", [1400.0, 215.0], 4.1);
     let born = spring(t - 0.5, 16.0, 7.0);
@@ -677,20 +677,68 @@ fn build_scene(s: &mut Stage, t: f64) {
 
 // --- 3. The name ---
 
-/// Colors of the picture on the beats of the second bar.
-const COATS: [(Color, Color); 5] = [
-    (PAPER, INK),
-    (BLUE, PAPER),
-    (YELLOW, INK),
-    (PINK, PAPER),
-    (PAPER, INK),
+/// Colors of the picture on the beats of the second bar: the paper, what is written, and the "ink"
+/// in the name.
+const COATS: [(Color, Inks); 5] = [
+    (PAPER, ON_PAPER),
+    (BLUE, [PAPER, YELLOW]),
+    (YELLOW, [INK, VIOLET]),
+    (PINK, [PAPER, INK]),
+    (PAPER, ON_PAPER),
 ];
+type Inks = [Color; 2];
+const ON_PAPER: Inks = [INK, BLUE];
+const NAME: &str = "Denkink";
+/// So many of its letters are from "denken", the others are "ink".
+const DENK: usize = 4;
 const TAGLINE: &str = "An infinite canvas for your ideas.";
 const TAG_AT: P = [0.0, 262.0];
 const TAG_SIZE: f64 = 72.0;
 
-fn name(s: &mut Stage, t: f64, ink: Color) {
-    let word = text("Strokes", 0.05);
+/// Where the name comes from, above its two halves.
+fn origin(s: &mut Stage, t: f64, inks: Inks) {
+    let word = text(NAME, 0.05);
+    let size = 400.0;
+    let x = |n: usize, side: f64| {
+        let [m, w] = word.letters[n];
+        (m + side * w / 2.0 - word.wide / 2.0) * size
+    };
+    let away = span(t, ZOOM - 0.55, 0.3);
+    let halves = [
+        (x(0, -1.0), x(DENK - 1, 1.0), "denken = to think", 0.5),
+        (
+            x(DENK, -1.0),
+            x(word.letters.len() - 1, 1.0),
+            "ink = ink",
+            1.0,
+        ),
+    ];
+    for (i, (a, b, words, from)) in halves.into_iter().enumerate() {
+        let (m, y) = ((a + b) / 2.0, -318.0);
+        let (a, b) = (a + 12.0, b - 12.0);
+        let come = |after: f64, long: f64| span(t, LOGO + from + after, long).min(1.0 - away);
+        // Both arms of the bracket grow from its middle.
+        for end in [a, b] {
+            let side = (end - m).signum();
+            let r = 26.0;
+            let mut arm = Path::new();
+            for i in 0..=8 {
+                let (sin, cos) = (TAU / 4.0 * f64::from(i) / 8.0).sin_cos();
+                arm.push([m + side * r * (1.0 - cos), y - r * (1.0 - sin)]);
+            }
+            for i in 0..=8 {
+                let (sin, cos) = (TAU / 4.0 * f64::from(i) / 8.0).sin_cos();
+                arm.push([end - side * r * (1.0 - sin), y + r * (1.0 - cos)]);
+            }
+            s.line(&part(&arm, 0.0, soft(come(0.0, 0.35))), 9.0, inks[i]);
+        }
+        let words = text(words, 0.02);
+        s.hand(&words, [m, y - 58.0], 72.0, 0.1, inks[i], come(0.15, 0.6));
+    }
+}
+
+fn name(s: &mut Stage, t: f64, inks: Inks) {
+    let word = text(NAME, 0.05);
     let (at, size) = ([0.0, 95.0], 400.0);
     let age = t - LOGO;
     let hit = thump(t);
@@ -731,7 +779,8 @@ fn name(s: &mut Stage, t: f64, ink: Color) {
             s.write(&word, by, size, 0.155, |_| c, f(k as f64 * 0.25));
         }
     }
-    s.write(&word, at, size, 0.155, |_| ink, f(0.0));
+    let c = |n| inks[usize::from(n >= DENK)];
+    s.write(&word, at, size, 0.155, c, f(0.0));
 }
 
 fn logo_scene(s: &mut Stage, t: f64) {
@@ -740,7 +789,7 @@ fn logo_scene(s: &mut Stage, t: f64) {
     s.cam.shake = shaken(t, 13.0 * (-age * 0.7).exp());
     s.cam.zoom = 1.0 + 0.25 * (-age * 7.0).exp();
     let corner = [[0.0, 0.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0], [0.0, 1.2]];
-    let mut ink = PAPER;
+    let mut inks = [PAPER, YELLOW];
     for (i, (back, front)) in COATS.into_iter().enumerate() {
         let from = if i == 0 {
             LOGO
@@ -750,12 +799,12 @@ fn logo_scene(s: &mut Stage, t: f64) {
         let x = out(span(t, from, if i == 0 { 0.4 } else { 0.24 }));
         if x > 0.9999 {
             // It covers everything, so nothing below it counts.
-            (s.back, ink) = (back, front);
+            (s.back, inks) = (back, front);
             s.all.clear();
         } else if x > 0.0 {
             let m = [corner[i][0] * RIGHT, corner[i][1] * DOWN];
             s.dot(m, 2350.0 * x, back);
-            ink = if x > 0.45 { front } else { ink };
+            inks = if x > 0.45 { front } else { inks };
         }
     }
     // A burst out of the dot.
@@ -773,14 +822,15 @@ fn logo_scene(s: &mut Stage, t: f64) {
             BRIGHT[k as usize % 7],
         );
     }
-    name(s, t, ink);
+    origin(s, t, inks);
+    name(s, t, inks);
     s.hand(
         &text(TAGLINE, 0.02),
         TAG_AT,
         TAG_SIZE,
         LIGHT,
-        ink,
-        span(t, LOGO + 0.9, 1.0),
+        inks[0],
+        span(t, LOGO + 1.7, 0.9),
     );
 }
 
@@ -898,7 +948,7 @@ fn zoom_scene(s: &mut Stage, t: f64) {
         );
     };
     if k == 0 {
-        name(s, t, INK);
+        name(s, t, ON_PAPER);
     }
     show(s, k, (f + if k == 0 { 1.0 } else { 0.24 }) * 1.0);
     // The world inside of the dot.
@@ -2211,21 +2261,30 @@ fn outro_scene(s: &mut Stage, t: f64) {
             );
         }
     }
-    s.hand(
-        &text("Strokes", 0.05),
+    s.hand_in(
+        &text(NAME, 0.05),
         [0.0, 255.0],
         230.0,
         0.14,
-        INK,
+        |n| ON_PAPER[usize::from(n >= DENK)],
         span(age, 1.25, 0.9),
     );
-    s.hand(
-        &text("Think without edges.", 0.02),
+    // The ink is in "think", too.
+    let words = "Think in ink. Without edges.";
+    let blue = |n| (2..5).contains(&n) || (9..12).contains(&n);
+    s.hand_in(
+        &text(words, 0.02),
         [0.0, 380.0],
         82.0,
         0.095,
-        blend(PAPER, INK, 0.72),
-        span(age, 2.1, 0.9),
+        |n| {
+            if blue(n) {
+                BLUE
+            } else {
+                blend(PAPER, INK, 0.72)
+            }
+        },
+        span(age, 2.1, 1.1),
     );
 }
 

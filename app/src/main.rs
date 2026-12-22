@@ -20,7 +20,7 @@
 //! T turns the trackpad into a drawing pad and back, Escape also ends it: one finger draws where it
 //! lies within the frame, two fingers move and zoom.
 //!
-//! stroke-app [FILE] [--strokes N] [--taper] [--log out.csv]
+//! denkink [FILE] [--strokes N] [--taper] [--log out.csv]
 //!   --record FILE     records 20 s of input from the first press on, then ends
 //!   --replay FILE     plays a recording with its original timing, then ends
 //!   --phase MS        how long before a frame the first event of a recording arrives
@@ -115,7 +115,7 @@ const HOME: Camera = Camera {
     center: [WORLD_W / 2.0, WORLD_H / 2.0],
     zoom: 1.0,
 };
-const TITLE: &str = "Strokes";
+const TITLE: &str = "Denkink";
 const PAD_TITLE: &str = "Drawing with the trackpad. Esc ends it";
 const PAD_SHARE: f64 = 0.7;
 /// Shape of a trackpad, until the first touch tells it.
@@ -2003,7 +2003,7 @@ fn keep_messages() -> anyhow::Result<()> {
     let file = std::fs::File::options()
         .create(true)
         .append(true)
-        .open(folder.join("Strokes.log"))?;
+        .open(folder.join("Denkink.log"))?;
     unsafe extern "C" {
         fn dup2(from: i32, to: i32) -> i32;
     }

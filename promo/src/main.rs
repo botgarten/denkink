@@ -1,4 +1,4 @@
-//! Makes the film about Strokes.
+//! Makes the film about Denkink.
 //!
 //!     promo film [out.mp4]      everything
 //!     promo music               only target/music.wav
@@ -164,7 +164,7 @@ fn main() -> anyhow::Result<()> {
         _ => {
             let out = args
                 .get(1)
-                .map_or_else(|| target.join("strokes-promo.mp4"), Into::into);
+                .map_or_else(|| target.join("denkink-promo.mp4"), Into::into);
             let n = (score::END * FPS as f64) as u64;
             let mut ffmpeg = Command::new("ffmpeg")
                 .args([

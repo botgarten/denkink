@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn the_last_of_many_changes_stays() {
-        let folder = std::env::temp_dir().join(format!("strokes-settings-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("denkink-settings-{}", std::process::id()));
         let mut s = Settings::default();
         for i in 0..40 {
             s.eraser = i % 3;
