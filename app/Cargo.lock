@@ -1131,6 +1131,7 @@ dependencies = [
  "backend-capsule",
  "bench-core",
  "block2",
+ "flate2",
  "objc2",
  "objc2-metal",
  "png",

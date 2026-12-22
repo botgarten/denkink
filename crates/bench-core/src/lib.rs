@@ -34,6 +34,18 @@ pub struct Stroke {
 }
 
 impl Stroke {
+    /// Rounds the points to a grid with 1,024 to 2,048 steps per width, so that they take little
+    /// space in a file. The steps are powers of two: every point of the grid is an f32, and doing it
+    /// again changes nothing.
+    pub fn tidy(&mut self) {
+        let step = (f64::from(self.width).log2().floor() - 10.0).exp2();
+        if step > 0.0 && step.is_finite() {
+            for v in self.points.iter_mut().flatten() {
+                *v = ((f64::from(*v) / step).round() * step) as f32;
+            }
+        }
+    }
+
     pub fn pressure_at(&self, point: usize) -> f32 {
         self.pressure.get(point).copied().unwrap_or(1.0)
     }
@@ -102,5 +114,34 @@ pub trait Renderer {
     /// Whether work continues in the background after `finish()`, so the next frame may differ.
     fn busy(&self) -> bool {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tidy_points_stay_where_they_are() {
+        for width in [1e-6, 0.7, 3.0, 4096.0f32] {
+            let mut s = Stroke {
+                points: (0..200)
+                    .map(|i| [i as f32 * 0.317, -1e4 + i as f32])
+                    .collect(),
+                width,
+                color: [0, 0, 0, 255],
+                pressure: Vec::new(),
+                curve: true,
+                handles: Vec::new(),
+            };
+            let before = s.clone();
+            s.tidy();
+            for (a, b) in before.points.iter().zip(&s.points) {
+                assert!((0..2).all(|i| (a[i] - b[i]).abs() <= width / 2048.0));
+            }
+            let once = s.clone();
+            s.tidy();
+            assert_eq!(s, once);
+        }
     }
 }

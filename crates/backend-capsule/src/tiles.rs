@@ -260,8 +260,9 @@ impl Drawn {
     }
 
     /// Turned and scaled around the middle of its world, then shifted and put into `place`, or into
-    /// one beside it if it is too far away there.
-    fn moved(&self, mut place: Place, m: &Motion, mut shift: [f64; 2]) -> Self {
+    /// one beside it if it is too far away there. `tidy`: rounds the points, see `Stroke::tidy`. Not
+    /// if details from a deeper world come along, which would see the difference.
+    fn moved(&self, mut place: Place, m: &Motion, mut shift: [f64; 2], tidy: bool) -> Self {
         let b = self.bbox().map(f64::from);
         let c = m.turn([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]);
         if place.depth != 0 && (0..2).any(|i| (c[i] + shift[i]).abs() > deep::CELL) {
@@ -280,6 +281,9 @@ impl Drawn {
                 *h = [from[0], from[1], to[0], to[1]].map(|v| v as f32);
             }
             s.width *= m.scale as f32;
+            if tidy {
+                s.tidy();
+            }
         });
         Self { place, ..moved }
     }
@@ -952,9 +956,11 @@ impl TileRenderer {
             });
             found.push((d, shift));
         }
+        let deepest = found.iter().map(|(d, _)| d.place.depth).max();
         crate::lod::in_parallel(found, |(d, shift)| {
             let place = d.place.clone();
-            d.moved(place, m, shift)
+            let tidy = Some(place.depth) == deepest;
+            d.moved(place, m, shift, tidy)
         })
     }
 
@@ -1000,9 +1006,10 @@ impl TileRenderer {
                 here.lead(origin, d.place.depth + deeper)
             });
         }
+        let deepest = clip.strokes.iter().map(|d| d.place.depth).max();
         let mut new = crate::lod::in_parallel(clip.strokes.iter().collect(), |d: &Drawn| {
             let (place, shift) = &places[&d.place];
-            d.moved(place.clone(), &m, *shift)
+            d.moved(place.clone(), &m, *shift, Some(d.place.depth) == deepest)
         });
         self.worlds.homes(&new, &mut self.lod);
         // A new stroke's key is its id.

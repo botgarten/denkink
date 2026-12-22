@@ -62,6 +62,18 @@ the small sketch from the tasks below, three times 8 s at rest.
 
 Up to 512 MB of ours is the tile cache.
 
+## Size of the files
+
+Strokes are rounded to 1/1,024 of their width when they are drawn or moved, or less. The file then holds
+exactly that, as differences from point to point, compressed. Older files are read as before and become
+small when they are saved next.
+
+| Drawing | Version 1 | Version 2 | Write | Read |
+|---|---|---|---|---|
+| 208 strokes by hand | 240 kB | 46 kB | 1.3 ms | 0.4 ms |
+| 9,630 strokes, most of them pasted copies | 28,398 kB | 1,650 kB | 86 ms | 31 ms |
+| 20,000 generated strokes, not smoothed | 20,426 kB | 7,785 kB | 242 ms | 49 ms |
+
 ## The five tasks, by a program
 
 Done once by Claude, which moved the pointer. It jumps from corner to corner and has no hand, so this

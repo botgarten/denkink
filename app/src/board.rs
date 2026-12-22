@@ -634,6 +634,8 @@ impl Board {
             // A dot: the shortest line that is not nothing at this zoom. `show_live` draws the same.
             s.points.push([p[0] + s.width * 0.01, p[1]]);
         }
+        // Now, and not when it is saved: what is drawn later beside it, however deep, sees it like this.
+        s.tidy();
         let id = r.finish_live(s)?;
         let new = r.drawn(id).into_iter();
         let more = std::mem::take(&mut self.goes_on);
