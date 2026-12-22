@@ -157,6 +157,8 @@ impl Page {
 
 struct Selection {
     ids: Vec<u32>,
+    /// They are only hidden, and where they were.
+    hidden: Vec<(u32, [f32; 4])>,
     pivot: [f64; 2],
     rotation: f64,
     scale: f64,
@@ -235,12 +237,53 @@ struct Shown {
 #[derive(Clone)]
 pub struct Drawn {
     pub place: Place,
+    /// Stays the same when the stroke is changed, and says what is above what.
+    pub key: u32,
     item: std::sync::Arc<Item>,
 }
 
 impl Drawn {
     pub fn stroke(&self) -> &Stroke {
         &self.item.stroke
+    }
+
+    pub(crate) fn bbox(&self) -> [f32; 4] {
+        self.item.bbox
+    }
+
+    /// The same stroke with something changed.
+    pub fn changed(&self, f: impl FnOnce(&mut Stroke)) -> Self {
+        let mut s = self.stroke().clone();
+        f(&mut s);
+        Self {
+            item: std::sync::Arc::new(Item::new(s)),
+            ..self.clone()
+        }
+    }
+}
+
+/// How strokes are moved: turned and scaled around `pivot`, then shifted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Motion {
+    pub pivot: [f64; 2],
+    pub rotation: f64,
+    pub scale: f64,
+    pub shift: [f64; 2],
+}
+
+impl Motion {
+    /// Without the shift, for a direction.
+    pub fn turn(&self, v: [f64; 2]) -> [f64; 2] {
+        let (sin, cos) = self.rotation.sin_cos();
+        [
+            (v[0] * cos - v[1] * sin) * self.scale,
+            (v[0] * sin + v[1] * cos) * self.scale,
+        ]
+    }
+
+    pub fn at(&self, p: [f64; 2]) -> [f64; 2] {
+        let v = self.turn([0, 1].map(|i| p[i] - self.pivot[i]));
+        [0, 1].map(|i| v[i] + self.pivot[i] + self.shift[i])
     }
 }
 
@@ -596,7 +639,8 @@ impl TileRenderer {
 
     fn scales(&self) -> Vec<u64> {
         let here = self.worlds.here as u32;
-        let own = self.tiles.keys().filter(|k| k.world == here);
+        let held = self.held.iter().flat_map(|h| h.keys());
+        let own = self.tiles.keys().chain(held).filter(|k| k.world == here);
         let mut s: BTreeSet<u64> = own.map(|k| k.scale).collect();
         s.extend(self.work.as_ref().map(|w| w.key.scale));
         s.into_iter().collect()
@@ -671,23 +715,38 @@ impl TileRenderer {
         Ok(id)
     }
 
-    /// Puts a deleted stroke back where it was drawn, on top of all others. Returns its new id.
-    pub fn restore(&mut self, s: &Drawn) -> anyhow::Result<u32> {
+    /// Deletes the strokes with the keys `old` and adds others: changed ones, or some that were
+    /// deleted before. Each gets the place in the draw order that its key had. Ends a selection.
+    pub fn replace(&mut self, old: &[u32], new: &[Drawn]) -> anyhow::Result<()> {
         self.finish_drop();
-        let stroke = s.stroke().clone();
-        let (id, news) = self.worlds.add_to(&s.place, stroke, &mut self.lod)?;
+        let old: Vec<u32> = old.iter().filter_map(|&k| self.worlds.id(k)).collect();
+        match self.selection.take() {
+            Some(s) if s.shown => self.freeze(Some(&s)),
+            Some(_) => {}
+            // What changes together appears together.
+            None if old.len() + new.len() > 1 => self.freeze(None),
+            None => {}
+        }
+        let news = self.worlds.replace(&old, new, &mut self.lod)?;
         if let Some(w) = &mut self.work {
             w.strokes.extend(&news.added);
         }
-        self.invalidate(&news.removed);
+        let here = self.worlds.here();
+        self.bake.retain(|&i| here.shows(i));
+        self.invalidate(&news.changed);
         self.bake.extend(news.added);
-        Ok(id)
+        Ok(())
     }
 
-    /// The stroke with this id, which must not be a copy.
-    pub fn drawn(&self, id: u32) -> Drawn {
+    /// The stroke with this key, unless it is deleted.
+    pub fn drawn(&self, key: u32) -> Option<Drawn> {
+        self.worlds.id(key).map(|i| self.drawn_as(i))
+    }
+
+    fn drawn_as(&self, id: u32) -> Drawn {
         Drawn {
-            place: self.worlds.home(id).clone(),
+            place: self.worlds.place(self.worlds.home(id)).clone(),
+            key: self.worlds.key(id),
             item: self.lod.items[id as usize].clone(),
         }
     }
@@ -695,13 +754,164 @@ impl TileRenderer {
     /// Everything that was drawn, bottom first. Cheap: the points are shared.
     pub fn document(&mut self) -> Vec<Drawn> {
         self.finish_drop();
-        let picked_up = self.selection.as_ref().map_or(&[][..], |s| &s.ids);
-        let all = self.worlds.document(picked_up);
-        all.map(|(i, place)| Drawn {
-            place: place.clone(),
-            item: self.lod.items[i as usize].clone(),
+        let ids = self.worlds.document();
+        ids.into_iter().map(|i| self.drawn_as(i)).collect()
+    }
+
+    /// What is shown in a box, bottom first, with the keys of the strokes. One from another depth
+    /// can consist of several parts, and only of what is near.
+    pub fn look(&mut self, view: &[f64; 4]) -> Vec<(u32, &Stroke)> {
+        let mut ids = Vec::new();
+        self.query(view, &mut ids);
+        let stroke = |i: u32| (self.worlds.key(i), &self.lod.items[i as usize].stroke);
+        ids.into_iter().map(stroke).collect()
+    }
+
+    /// The box around what these strokes show here.
+    pub fn bounds(&self, keys: &[u32]) -> Option<[f64; 4]> {
+        let here = self.worlds.here();
+        let ids = keys.iter().filter_map(|&k| self.worlds.id(k));
+        ids.flat_map(|i| here.parts(i))
+            .map(|i| here.bbox(i).map(f64::from))
+            .reduce(|a, b| {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    a[2].max(b[2]),
+                    a[3].max(b[3]),
+                ]
+            })
+    }
+
+    /// The middle and half the size of the box around these strokes that is turned by `angle`.
+    pub fn box_around(&self, keys: &[u32], angle: f64) -> Option<[[f64; 2]; 2]> {
+        let b = self.bounds(keys)?;
+        let pivot = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+        if angle == 0.0 {
+            return Some([pivot, [(b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0]]);
+        }
+        let turned = |angle: f64| Motion {
+            pivot: [0.0; 2],
+            rotation: angle,
+            scale: 1.0,
+            shift: [0.0; 2],
+        };
+        // Turned back around the middle, where the numbers are small.
+        let back = turned(-angle);
+        let here = self.worlds.here();
+        let ids = keys.iter().filter_map(|&k| self.worlds.id(k));
+        let items = ids.flat_map(|i| here.parts(i));
+        let items: Vec<_> = items.map(|i| &self.lod.items[i as usize].stroke).collect();
+        let boxes = crate::lod::in_parallel(items, |s| {
+            let mut s = s.clone();
+            for p in &mut s.points {
+                let v = [0, 1].map(|i| f64::from(p[i]) - pivot[i]);
+                *p = back.turn(v).map(|v| v as f32);
+            }
+            for h in &mut s.handles {
+                let [a, b, c, d] = h.map(f64::from);
+                let (from, to) = (back.turn([a, b]), back.turn([c, d]));
+                *h = [from[0], from[1], to[0], to[1]].map(|v| v as f32);
+            }
+            cull::bbox(&s).map(f64::from)
+        });
+        let b = boxes.into_iter().reduce(|a, b| {
+            [
+                a[0].min(b[0]),
+                a[1].min(b[1]),
+                a[2].max(b[2]),
+                a[3].max(b[3]),
+            ]
+        })?;
+        let middle = turned(angle).turn([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]);
+        Some([
+            [0, 1].map(|i| pivot[i] + middle[i]),
+            [(b[2] - b[0]) / 2.0, (b[3] - b[1]) / 2.0],
+        ])
+    }
+
+    /// Like `select`, for strokes from any depth, and the document stays as it is: `unpick` puts
+    /// them back, `replace` with what `moved` returns drops them.
+    pub fn pick(&mut self, keys: &[u32], pivot: [f64; 2]) {
+        self.finish_drop();
+        self.unpick();
+        self.freeze(None);
+        let sources: Vec<u32> = keys.iter().filter_map(|&k| self.worlds.id(k)).collect();
+        let hidden = self.worlds.hide(&sources);
+        let here = self.worlds.here();
+        self.bake.retain(|&i| here.shows(i));
+        self.invalidate(&hidden.iter().map(|h| h.1).collect::<Vec<_>>());
+        self.selection = Some(Selection {
+            ids: hidden.iter().map(|h| h.0).collect(),
+            hidden,
+            pivot,
+            rotation: 0.0,
+            scale: 1.0,
+            shift: [0.0; 2],
+            shown: self.held.is_none(),
+            cost: None,
+        });
+    }
+
+    pub fn unpick(&mut self) {
+        if let Some(s) = self.selection.take() {
+            if s.shown {
+                self.freeze(Some(&s));
+            }
+            self.worlds.show(&s.hidden);
+            self.invalidate(&s.hidden.iter().map(|h| h.1).collect::<Vec<_>>());
+        }
+    }
+
+    /// These strokes after a motion here, each still at its own depth.
+    pub fn moved(&self, keys: &[u32], m: &Motion) -> Vec<Drawn> {
+        let mut maps = HashMap::new();
+        let mut found = Vec::new();
+        for d in keys.iter().filter_map(|&k| self.drawn(k)) {
+            let home = self.worlds.home(self.worlds.id(d.key).expect("just found"));
+            // The same shift for all from one world. A power of two times what it is here, so
+            // that details keep their places to each other however deep they are.
+            let shift = *maps.entry(home).or_insert_with(|| {
+                let map = self.worlds.to_here(home);
+                let o = [0, 1].map(|i| map.offset[i] - m.pivot[i]);
+                let to = m.turn(o);
+                [0, 1].map(|i| (to[i] - o[i] + m.shift[i]) / map.scale)
+            });
+            found.push((d, shift));
+        }
+        crate::lod::in_parallel(found, |(d, mut shift)| {
+            let b = d.bbox().map(f64::from);
+            let c = m.turn([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]);
+            let mut place = d.place.clone();
+            if place.depth != 0 && (0..2).any(|i| (c[i] + shift[i]).abs() > deep::CELL) {
+                let cells = [0, 1].map(|i| ((c[i] + shift[i]) / deep::CELL).round() * deep::CELL);
+                place = place.beside(cells);
+                shift = [0, 1].map(|i| shift[i] - cells[i]);
+            }
+            let moved = d.changed(|s| {
+                for p in &mut s.points {
+                    let v = m.turn(p.map(f64::from));
+                    *p = [0, 1].map(|i| (v[i] + shift[i]) as f32);
+                }
+                for h in &mut s.handles {
+                    let [a, b, c, d] = h.map(f64::from);
+                    let (from, to) = (m.turn([a, b]), m.turn([c, d]));
+                    *h = [from[0], from[1], to[0], to[1]].map(|v| v as f32);
+                }
+                s.width *= m.scale as f32;
+            });
+            Drawn { place, ..moved }
         })
-        .collect()
+    }
+
+    /// Shows a line on top of everything that is not part of the drawing, such as a frame.
+    pub fn overlay(&mut self, line: Option<&Stroke>) {
+        let zoom = if self.last_zoom > 0.0 {
+            self.last_zoom
+        } else {
+            1.0
+        };
+        self.live = line.map(|s| self.lod.live(s, 0, zoom));
     }
 
     /// Replaces the document. `strokes` are in draw order, and the view starts in the world `at`.
@@ -759,6 +969,7 @@ impl TileRenderer {
         self.delete(&ids);
         self.selection = Some(Selection {
             ids,
+            hidden: Vec::new(),
             pivot: [(all[0] + all[2]) / 2.0, (all[1] + all[3]) / 2.0],
             rotation: 0.0,
             scale: 1.0,
@@ -1087,7 +1298,7 @@ impl TileRenderer {
         self.raster /= map.scale;
         self.last_center = map.at(self.last_center);
         self.shown_center = map.at(self.shown_center);
-        self.invalidate(&news.removed);
+        self.invalidate(&news.changed);
         self.bake = news.added;
         *cam = to;
         true

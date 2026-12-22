@@ -9,7 +9,7 @@ mod worlds;
 
 pub use lod::{Keep, LodRenderer};
 pub use resident::Resident;
-pub use tiles::{Drawn, FrameInfo, TileRenderer};
+pub use tiles::{Drawn, FrameInfo, Motion, TileRenderer};
 
 use anyhow::Context as _;
 use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke};

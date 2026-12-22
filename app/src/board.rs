@@ -1,12 +1,15 @@
 //! What the pointer does to the canvas. Knows nothing about windows or the GPU's frame.
 
+use crate::cursor::{COLORS, WIDTHS_PT};
 use crate::input::Input;
+use crate::select::{Done, Select};
 use crate::smooth::{Filter, Smoother};
 use backend_capsule::{Drawn, TileRenderer};
 use bench_core::{Stroke, camera::Camera};
 use std::time::Instant;
 
-const BRUSH_COLOR: [u8; 4] = [24, 24, 32, 255];
+/// What one step makes the width of chosen strokes.
+const THICKER: f64 = 1.25;
 /// The zoom has no limits, except while drawing: a stroke is drawn in one coordinate system.
 const ZOOM_DRAWING: [f64; 2] = [1.0 / 64.0, 4096.0];
 /// The renderer counts a stroke's points with 16 bits. A longer one goes on as a new stroke.
@@ -35,13 +38,42 @@ pub struct Board {
     undone: Vec<Step>,
     /// Counts what changed the drawing.
     pub changes: u64,
+    pub look: Look,
+    select: Select,
 }
 
-/// What one undo takes back: the ids of a stroke, which can have more than one part.
+/// What the pointer does, and what it looks like.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    pub selecting: bool,
+    /// Strokes are chosen.
+    pub chosen: bool,
+    /// Into `WIDTHS_PT` and `COLORS`.
+    pub width: usize,
+    pub color: usize,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            selecting: false,
+            chosen: false,
+            width: 2,
+            color: 0,
+        }
+    }
+}
+
+/// What one undo takes back: strokes as they were, and what became of them.
 struct Step {
-    ids: Vec<u32>,
-    /// Only once it is undone.
-    parts: Vec<Drawn>,
+    before: Vec<Drawn>,
+    after: Vec<Drawn>,
+    /// Of the frame around them, before and after.
+    angles: [f64; 2],
+}
+
+fn keys(all: &[Drawn]) -> Vec<u32> {
+    all.iter().map(|d| d.key).collect()
 }
 
 impl Board {
@@ -61,6 +93,8 @@ impl Board {
             done: Vec::new(),
             undone: Vec::new(),
             changes: 0,
+            look: Look::default(),
+            select: Select::default(),
         }
     }
 
@@ -73,32 +107,97 @@ impl Board {
             pointer: self.pointer,
             filter: self.filter,
             changes: self.changes,
+            look: Look {
+                chosen: false,
+                ..self.look
+            },
             ..new
         };
     }
 
-    fn undo(&mut self, r: &mut TileRenderer) {
-        if let Some(mut step) = self.done.pop() {
-            step.parts = step.ids.iter().map(|&i| r.drawn(i)).collect();
-            r.delete(&step.ids);
+    fn undo(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        if let Some(step) = self.done.pop() {
+            r.replace(&keys(&step.after), &step.before)?;
+            self.turn_frame(&step.before, step.angles[0]);
             self.undone.push(step);
-            self.changes += 1;
-        }
-    }
-
-    fn redo(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
-        if let Some(mut step) = self.undone.pop() {
-            let parts = std::mem::take(&mut step.parts);
-            let ids = parts.iter().map(|d| r.restore(d));
-            step.ids = ids.collect::<anyhow::Result<_>>()?;
-            self.done.push(step);
-            self.changes += 1;
+            self.changed(r);
         }
         Ok(())
     }
 
+    fn redo(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        if let Some(step) = self.undone.pop() {
+            r.replace(&keys(&step.before), &step.after)?;
+            self.turn_frame(&step.after, step.angles[1]);
+            self.done.push(step);
+            self.changed(r);
+        }
+        Ok(())
+    }
+
+    /// If these are the chosen strokes, their frame turns back with them.
+    fn turn_frame(&mut self, strokes: &[Drawn], angle: f64) {
+        if keys(strokes) == self.select.keys {
+            self.select.angle = angle;
+        }
+    }
+
+    fn changed(&mut self, r: &TileRenderer) {
+        self.changes += 1;
+        self.select.update(r);
+    }
+
+    /// Something new that can be undone. What was undone before cannot come back after it.
+    fn note(&mut self, step: Step, r: &TileRenderer) {
+        self.done.push(step);
+        self.undone.clear();
+        self.changed(r);
+    }
+
+    /// Changes the chosen strokes, or deletes them. `turn`: by how much that turns them.
+    fn edit(
+        &mut self,
+        r: &mut TileRenderer,
+        turn: f64,
+        f: impl Fn(&TileRenderer, &[Drawn]) -> Vec<Drawn>,
+    ) -> anyhow::Result<()> {
+        let old = &self.select.keys;
+        let before: Vec<Drawn> = old.iter().filter_map(|&k| r.drawn(k)).collect();
+        if before.is_empty() {
+            return Ok(());
+        }
+        let after = f(r, &before);
+        r.replace(&keys(&before), &after)?;
+        let angle = self.select.angle;
+        self.select.angle += turn;
+        let step = Step {
+            before,
+            after,
+            angles: [angle, angle + turn],
+        };
+        self.note(step, r);
+        Ok(())
+    }
+
+    /// A press is under way.
     pub fn drawing(&self) -> bool {
-        self.live.is_some()
+        self.live.is_some() || self.select.dragging()
+    }
+
+    /// Canvas units per point.
+    fn pt(&self) -> f64 {
+        self.scale / self.cam.zoom
+    }
+
+    /// Changes from drawing to choosing strokes or back.
+    fn use_select(&mut self, on: bool, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.smoother = None;
+        self.finish(r)?;
+        self.select.cancel(r);
+        self.select = Select::default();
+        r.overlay(None);
+        self.look.selecting = on;
+        Ok(())
     }
 
     pub fn live_points(&self) -> usize {
@@ -125,7 +224,12 @@ impl Board {
     /// Lets the renderer change to the coordinates of another depth. Between strokes only.
     pub fn travel(&mut self, r: &mut TileRenderer) {
         if !self.drawing() {
-            r.travel(&mut self.cam);
+            if self.look.selecting {
+                r.overlay(None);
+            }
+            if r.travel(&mut self.cam) {
+                self.select.update(r);
+            }
         }
     }
 
@@ -180,10 +284,25 @@ impl Board {
                 if self.panning {
                     self.pan_by([p[0] - from[0], p[1] - from[1]]);
                 }
+                if self.select.dragging() {
+                    let (at, pt) = (self.world(p), self.pt());
+                    self.select.drag(at, pt, r);
+                }
                 let t = self.seconds(at);
                 if let Some(f) = &mut self.smoother {
                     let p = f.push(t, p);
                     self.draw_to(p, r)?;
+                }
+            }
+            Input::Primary(true) if self.look.selecting => {
+                self.select.cancel(r);
+                self.travel(r);
+                self.select.press(self.world(self.pointer), self.pt());
+            }
+            Input::Primary(false) if self.look.selecting => {
+                let pt = self.pt();
+                if let Done::Move(m) = self.select.release(pt, r) {
+                    self.edit(r, m.rotation, |r, old| r.moved(&keys(old), &m))?;
                 }
             }
             Input::Primary(true) => {
@@ -191,8 +310,8 @@ impl Board {
                 self.travel(r);
                 self.live = Some(Stroke {
                     points: vec![self.world(self.pointer).map(|v| v as f32)],
-                    width: (crate::cursor::BRUSH_PT * self.scale / self.cam.zoom) as f32,
-                    color: BRUSH_COLOR,
+                    width: (WIDTHS_PT[self.look.width] * self.pt()) as f32,
+                    color: COLORS[self.look.color],
                     pressure: Vec::new(),
                     curve: true,
                     handles: Vec::new(),
@@ -213,17 +332,53 @@ impl Board {
                 if self.live.take().is_some() {
                     r.cancel_live();
                 }
+                self.select.cancel(r);
             }
             // While drawing, it is the stroke under the pointer that is taken back.
             Input::Undo if self.drawing() => self.handle(at, Input::Cancel, r)?,
-            Input::Undo => self.undo(r),
+            Input::Undo => self.undo(r)?,
             Input::Redo if self.drawing() => {}
             Input::Redo => self.redo(r)?,
+            Input::Select(on) => {
+                if on != self.look.selecting {
+                    self.use_select(on, r)?;
+                }
+            }
+            // Not in the middle of a stroke or a move.
+            Input::Delete | Input::Color(_) | Input::Width(_) | Input::Leave if self.drawing() => {}
+            Input::Delete => self.edit(r, 0.0, |_, _| Vec::new())?,
+            Input::Leave => {
+                if self.select.keys.is_empty() {
+                    self.use_select(false, r)?;
+                } else {
+                    self.select.set(Vec::new(), r);
+                }
+            }
+            Input::Color(i) => {
+                self.look.color = usize::from(i).min(COLORS.len() - 1);
+                let color = COLORS[self.look.color];
+                self.edit(r, 0.0, |_, old| {
+                    let new = |d: &Drawn| d.changed(|s| s.color = color);
+                    old.iter().map(new).collect()
+                })?;
+            }
+            Input::Width(up) if self.select.keys.is_empty() => {
+                let i = self.look.width as i32 + if up { 1 } else { -1 };
+                self.look.width = i.clamp(0, WIDTHS_PT.len() as i32 - 1) as usize;
+            }
+            Input::Width(up) => {
+                let by = if up { THICKER } else { 1.0 / THICKER } as f32;
+                self.edit(r, 0.0, |_, old| {
+                    let new = |d: &Drawn| d.changed(|s| s.width *= by);
+                    old.iter().map(new).collect()
+                })?;
+            }
             Input::Pan(on) => self.panning = on,
             Input::Scroll(d) => self.pan_by(d.map(|d| d * self.scale)),
             Input::Wheel(n) => self.zoom_by(NOTCH.powf(n)),
             Input::Pinch(d) => self.zoom_by((1.0 + d).max(0.1)),
         }
+        self.look.chosen = !self.select.keys.is_empty();
         Ok(())
     }
 
@@ -236,21 +391,28 @@ impl Board {
             s.points.push([p[0] + s.width * 0.01, p[1]]);
         }
         let id = r.finish_live(s)?;
+        let new = r.drawn(id).into_iter();
         let more = std::mem::take(&mut self.goes_on);
         match self.done.last_mut().filter(|_| more) {
-            Some(step) => step.ids.push(id),
-            None => self.done.push(Step {
-                ids: vec![id],
-                parts: Vec::new(),
-            }),
+            Some(step) => step.after.extend(new),
+            None => {
+                let (before, after) = (Vec::new(), new.collect());
+                let step = Step {
+                    before,
+                    after,
+                    angles: [0.0; 2],
+                };
+                self.note(step, r);
+            }
         }
-        self.undone.clear();
-        self.changes += 1;
         Ok(())
     }
 
     /// Hands the points that came since the last frame to the renderer.
     pub fn show_live(&mut self, r: &mut TileRenderer) {
+        if self.look.selecting {
+            r.overlay(self.select.line(self.pt()).as_ref());
+        }
         let Some(s) = &self.live else { return };
         if let [p] = s.points[..]
             && self.drawn == 0
@@ -348,6 +510,204 @@ mod tests {
         assert_eq!(play(&mut b, &mut r, &[Input::Redo]), 3);
         assert_eq!(play(&mut b, &mut r, &[Input::Undo; 5]), 0);
         assert_eq!(play(&mut b, &mut r, &[Input::Redo; 5]), 3);
+    }
+
+    /// Three lines, one below the other, and the tool to choose them.
+    fn three_lines() -> (Board, TileRenderer) {
+        let (mut b, mut r) = board();
+        r.init(200, 100).unwrap();
+        for y in [100.0, 200.0, 300.0] {
+            stroke(&mut b, &mut r, &[[100.0, y], [200.0, y], [300.0, y]]);
+        }
+        play(&mut b, &mut r, &[Input::Select(true)]);
+        (b, r)
+    }
+
+    fn play(b: &mut Board, r: &mut TileRenderer, all: &[Input]) {
+        for &e in all {
+            b.handle(Instant::now(), e, r).unwrap();
+            b.travel(r);
+            b.show_live(r);
+        }
+    }
+
+    fn stroke(b: &mut Board, r: &mut TileRenderer, points: &[[f64; 2]]) {
+        play(b, r, &[Input::Move(points[0]), Input::Primary(true)]);
+        points.iter().for_each(|&p| play(b, r, &[Input::Move(p)]));
+        play(b, r, &[Input::Primary(false)]);
+    }
+
+    /// Where the lines begin, in px.
+    fn begins(b: &Board, r: &mut TileRenderer) -> Vec<[i32; 2]> {
+        let px = |p: [f32; 2], i: usize| {
+            ((f64::from(p[i]) - b.cam.center[i]) * b.cam.zoom + b.size[i] / 2.0).round() as i32
+        };
+        let all = r.document();
+        all.iter()
+            .map(|d| [0, 1].map(|i| px(d.stroke().points[0], i)))
+            .collect()
+    }
+
+    #[test]
+    fn a_line_around_strokes_chooses_them() {
+        let (mut b, mut r) = three_lines();
+        // Around the upper two, crossing nothing. The third is only touched at its end.
+        let around = [
+            [60.0, 60.0],
+            [350.0, 60.0],
+            [350.0, 240.0],
+            [280.0, 320.0],
+            [60.0, 240.0],
+        ];
+        stroke(&mut b, &mut r, &around);
+        assert_eq!(b.select.keys, [0, 1]);
+        assert!(b.look.chosen);
+        // Dragged from inside the frame.
+        stroke(
+            &mut b,
+            &mut r,
+            &[[200.0, 150.0], [210.0, 160.0], [250.0, 170.0]],
+        );
+        let moved = [[150, 120], [150, 220], [100, 300]];
+        assert_eq!(begins(&b, &mut r), moved);
+        assert_eq!(b.select.keys, [0, 1], "still chosen");
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(begins(&b, &mut r), [[100, 100], [100, 200], [100, 300]]);
+        play(&mut b, &mut r, &[Input::Redo]);
+        assert_eq!(begins(&b, &mut r), moved);
+        // Outside: nothing is chosen any more.
+        stroke(&mut b, &mut r, &[[600.0, 500.0]]);
+        assert!(!b.look.chosen);
+    }
+
+    #[test]
+    fn chosen_strokes_change_and_come_back() {
+        let (mut b, mut r) = three_lines();
+        stroke(&mut b, &mut r, &[[150.0, 204.0]]);
+        assert_eq!(b.select.keys, [1], "a tap next to the line");
+        let of = |r: &mut TileRenderer| {
+            let d = r.document();
+            let all = d.iter().map(|d| (d.stroke().color, d.stroke().width));
+            all.collect::<Vec<_>>()
+        };
+        let before = of(&mut r);
+        play(&mut b, &mut r, &[Input::Color(2), Input::Width(true)]);
+        let after = of(&mut r);
+        assert_eq!((after[0], after[2]), (before[0], before[2]));
+        assert_eq!(after[1], (COLORS[2], before[1].1 * 1.25));
+        play(&mut b, &mut r, &[Input::Delete]);
+        assert_eq!(of(&mut r).len(), 2);
+        assert!(!b.look.chosen);
+        play(&mut b, &mut r, &[Input::Undo; 3]);
+        assert_eq!(of(&mut r), before, "also in the old order");
+        play(&mut b, &mut r, &[Input::Redo; 3]);
+        assert_eq!(of(&mut r).len(), 2);
+        // The first undo of all takes back drawing, which came before the changes.
+        play(&mut b, &mut r, &[Input::Undo; 6]);
+        assert_eq!(of(&mut r).len(), 0);
+    }
+
+    /// The frame's points in px.
+    fn frame(b: &Board) -> Vec<[f64; 2]> {
+        let line = b.select.line(b.pt()).expect("a frame");
+        let px = |p: &[f32; 2], i: usize| {
+            (f64::from(p[i]) - b.cam.center[i]) * b.cam.zoom + b.size[i] / 2.0
+        };
+        let points = line.points.iter();
+        points.map(|p| [px(p, 0), px(p, 1)]).collect()
+    }
+
+    fn same(a: &[[f64; 2]], b: &[[f64; 2]]) -> bool {
+        let near = |(a, b): (&[f64; 2], &[f64; 2])| (a[0] - b[0]).hypot(a[1] - b[1]) < 0.1;
+        a.len() == b.len() && a.iter().zip(b).all(near)
+    }
+
+    #[test]
+    fn the_frame_stays_turned_with_its_strokes() {
+        let (mut b, mut r) = three_lines();
+        let around = [[60.0, 60.0], [350.0, 60.0], [350.0, 240.0], [60.0, 240.0]];
+        stroke(&mut b, &mut r, &around);
+        assert_eq!(b.select.keys, [0, 1]);
+        let upright = frame(&b);
+        let knob = upright[1];
+        let (press, to) = (Input::Primary(true), [knob[0] + 90.0, knob[1] + 50.0]);
+        play(&mut b, &mut r, &[Input::Move(knob), press, Input::Move(to)]);
+        let held = frame(&b);
+        assert!(!same(&held, &upright));
+        play(&mut b, &mut r, &[Input::Primary(false)]);
+        assert!(same(&frame(&b), &held), "nothing jumps when it is let go");
+        // It can be held at its new place, and goes on from there.
+        let knob = held[1];
+        let to = [knob[0] + 40.0, knob[1] + 90.0];
+        play(&mut b, &mut r, &[Input::Move(knob), press, Input::Move(to)]);
+        let further = frame(&b);
+        play(&mut b, &mut r, &[Input::Primary(false)]);
+        assert!(same(&frame(&b), &further) && !same(&further, &held));
+        play(&mut b, &mut r, &[Input::Color(3)]);
+        assert!(same(&frame(&b), &further));
+        play(&mut b, &mut r, &[Input::Undo, Input::Undo]);
+        assert!(same(&frame(&b), &held));
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert!(same(&frame(&b), &upright));
+        play(&mut b, &mut r, &[Input::Redo]);
+        assert!(same(&frame(&b), &held));
+    }
+
+    #[test]
+    fn a_second_finger_or_undo_ends_a_move() {
+        let (mut b, mut r) = three_lines();
+        stroke(&mut b, &mut r, &[[150.0, 200.0]]);
+        let start = begins(&b, &mut r);
+        for end in [Input::Cancel, Input::Undo, Input::Select(false)] {
+            play(&mut b, &mut r, &[Input::Select(true)]);
+            stroke(&mut b, &mut r, &[[150.0, 200.0]]);
+            let drag = [
+                Input::Move([200.0, 200.0]),
+                Input::Primary(true),
+                Input::Move([400.0, 400.0]),
+                end,
+                Input::Primary(false),
+            ];
+            play(&mut b, &mut r, &drag);
+            assert_eq!(begins(&b, &mut r), start, "{end:?}");
+            assert!(!b.drawing());
+        }
+    }
+
+    #[test]
+    fn strokes_are_chosen_and_moved_from_another_depth() {
+        let (mut b, mut r) = three_lines();
+        // Out by 2^10: the lines are tiny, and what is drawn now belongs to the depth above.
+        play(&mut b, &mut r, &[Input::Move([200.0, 200.0])]);
+        for _ in 0..90 {
+            play(&mut b, &mut r, &[Input::Wheel(-1.0)]);
+        }
+        assert_eq!(r.depth(), -1);
+        let small = begins_here(&b, &mut r);
+        let around = [
+            [150.0, 150.0],
+            [250.0, 150.0],
+            [250.0, 250.0],
+            [150.0, 250.0],
+        ];
+        stroke(&mut b, &mut r, &around);
+        assert_eq!(b.select.keys.len(), 3);
+        stroke(
+            &mut b,
+            &mut r,
+            &[[200.0, 200.0], [230.0, 220.0], [300.0, 260.0]],
+        );
+        let to = begins_here(&b, &mut r);
+        assert!((to[0] - small[0] - 100.0).abs() < 0.5 && (to[1] - small[1] - 60.0).abs() < 0.5);
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(begins_here(&b, &mut r), small);
+    }
+
+    /// The upper left corner of everything, in px.
+    fn begins_here(b: &Board, r: &mut TileRenderer) -> [f64; 2] {
+        let keys: Vec<u32> = r.document().iter().map(|d| d.key).collect();
+        let f = r.bounds(&keys).unwrap();
+        [0, 1].map(|i| (f[i] - b.cam.center[i]) * b.cam.zoom + b.size[i] / 2.0)
     }
 
     #[test]

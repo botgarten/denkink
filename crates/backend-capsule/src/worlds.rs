@@ -1,10 +1,13 @@
 //! The worlds of a document, see `bench_core::deep`: which strokes each one shows.
 //!
 //! A stroke belongs to the world it was drawn in. Other worlds get copies of it, once they are
-//! entered: they follow a list of everything that changed. All ids are those of the renderer, and
-//! a stroke that came later has a larger one, in every world.
+//! entered: they follow a list of everything that changed. All ids are those of the renderer.
+//!
+//! A changed stroke is a new one with a new id. What stays is its key: the first id it had. Keys are
+//! also the draw order, in every world.
 
 use crate::lod::{Item, LodRenderer};
+use crate::tiles::Drawn;
 use bench_core::{
     Stroke,
     cull::Grid,
@@ -17,6 +20,12 @@ pub(crate) struct World {
     grid: Grid,
     /// Strokes in here, ascending. Their position is their index in the grid.
     ids: Vec<u32>,
+    /// Their keys.
+    keys: Vec<u32>,
+    /// The largest key so far.
+    top: u32,
+    /// Some key is smaller than the one before it.
+    mixed: bool,
     /// What stands for a stroke of another world.
     copies: HashMap<u32, Vec<u32>>,
     /// Changes that are in here already.
@@ -31,6 +40,9 @@ impl World {
             place,
             grid: Grid::new(strokes),
             ids: (first..first + strokes.len() as u32).collect(),
+            keys: (first..first + strokes.len() as u32).collect(),
+            top: first + (strokes.len() as u32).saturating_sub(1),
+            mixed: false,
             copies: HashMap::new(),
             seen,
             untold: News::default(),
@@ -50,13 +62,24 @@ impl World {
             .bbox(self.index(id).expect("a stroke of this world"))
     }
 
-    /// Adds a stroke, which must be the newest one, or moves it.
-    pub fn insert(&mut self, id: u32, b: [f32; 4]) {
+    /// Adds a stroke, which must be the newest one, or moves it. True if it is above all others.
+    pub fn insert(&mut self, id: u32, key: u32, b: [f32; 4]) -> bool {
         let i = self.index(id).unwrap_or_else(|| {
             self.ids.push(id);
+            self.keys.push(key);
             self.ids.len() as u32 - 1
         });
         self.grid.insert(i, b);
+        let above = key >= self.top;
+        self.mixed |= !above;
+        self.top = self.top.max(key);
+        above
+    }
+
+    /// The strokes that show a stroke in here: itself or its copies.
+    pub fn parts(&self, source: u32) -> impl Iterator<Item = u32> {
+        let copies = self.copies.get(&source).into_iter().flatten().copied();
+        copies.chain([source]).filter(|&i| self.shows(i))
     }
 
     /// False for a stroke that was removed.
@@ -72,6 +95,9 @@ impl World {
     /// Strokes whose box touches `view`, in draw order.
     pub fn query(&mut self, view: &[f64; 4], out: &mut Vec<u32>) {
         self.grid.query(view, out);
+        if self.mixed {
+            out.sort_by_key(|&i| (self.keys[i as usize], i));
+        }
         out.iter_mut().for_each(|i| *i = self.ids[*i as usize]);
     }
 
@@ -98,13 +124,33 @@ pub(crate) struct Worlds {
     source: Vec<(u32, u32)>,
     /// Strokes that were removed. Their own world may not have heard of it yet.
     removed: HashSet<u32>,
+    /// Keys of the strokes that have another id than their key, and the other way round.
+    keys: HashMap<u32, u32>,
+    current: HashMap<u32, u32>,
 }
 
-/// What entering a world changed in it.
+/// What changed in a world.
 #[derive(Default)]
 pub(crate) struct News {
+    /// New strokes above all others.
     pub added: Vec<u32>,
-    pub removed: Vec<[f32; 4]>,
+    /// Where something is gone or has come between others.
+    pub changed: Vec<[f32; 4]>,
+}
+
+impl News {
+    fn add(&mut self, id: u32, b: [f32; 4], above: bool) {
+        if above {
+            self.added.push(id);
+        } else {
+            self.changed.push(b);
+        }
+    }
+
+    fn extend(&mut self, more: Self) {
+        self.added.extend(more.added);
+        self.changed.extend(more.changed);
+    }
 }
 
 impl Worlds {
@@ -117,6 +163,8 @@ impl Worlds {
             changes: Vec::new(),
             source: (0..strokes.len() as u32).map(|i| (i, 0)).collect(),
             removed: HashSet::new(),
+            keys: HashMap::new(),
+            current: HashMap::new(),
         }
     }
 
@@ -137,57 +185,116 @@ impl Worlds {
     pub fn add(&mut self, id: u32, b: [f32; 4]) {
         debug_assert_eq!(id as usize, self.source.len());
         self.source.push((id, self.here as u32));
-        self.here_mut().insert(id, b);
+        self.here_mut().insert(id, id, b);
         self.note(id, true);
     }
 
-    /// All strokes that are not copies and where they were drawn, in draw order. `picked_up` are
-    /// those of a selection, which are in no world at the moment.
-    pub fn document<'a>(&'a self, picked_up: &'a [u32]) -> impl Iterator<Item = (u32, &'a Place)> {
-        let own = self.source.iter().zip(0..).filter(|((s, _), i)| s == i);
-        own.filter(|(_, i)| !self.removed.contains(i) || picked_up.binary_search(i).is_ok())
-            .map(|(&(_, w), i)| (i, &self.all[w as usize].place))
+    /// What stays the same when a stroke is changed.
+    pub fn key(&self, id: u32) -> u32 {
+        let source = self.source[id as usize].0;
+        self.keys.get(&source).copied().unwrap_or(source)
     }
 
-    /// Adds a stroke to the world it belongs to, on top, and what is visible of it to this one.
-    pub fn add_to(
-        &mut self,
-        place: &Place,
-        stroke: Stroke,
-        lod: &mut LodRenderer,
-    ) -> anyhow::Result<(u32, News)> {
-        let w = self.at[place];
-        // Before the stroke gets its id: what is new there is below it.
-        self.follow(w, lod);
-        let b = bench_core::cull::bbox(&stroke);
-        let id = lod.add(stroke)?;
-        debug_assert_eq!(id as usize, self.source.len());
-        if w == self.here {
-            self.add(id, b);
-            let news = News {
-                added: vec![id],
-                removed: Vec::new(),
-            };
-            return Ok((id, news));
+    /// The stroke that has this key now, or None if it is deleted.
+    pub fn id(&self, key: u32) -> Option<u32> {
+        let id = self.current.get(&key).copied().unwrap_or(key);
+        Some(id).filter(|i| !self.removed.contains(i))
+    }
+
+    /// The world a stroke was drawn in, by its number.
+    pub fn home(&self, id: u32) -> usize {
+        self.source[id as usize].1 as usize
+    }
+
+    pub fn place(&self, world: usize) -> &Place {
+        &self.all[world].place
+    }
+
+    /// All strokes that are not copies, in draw order.
+    pub fn document(&self) -> Vec<u32> {
+        let own = self.source.iter().zip(0..).filter(|((s, _), i)| s == i);
+        let mut ids: Vec<u32> = own
+            .map(|(_, i)| i)
+            .filter(|i| !self.removed.contains(i))
+            .collect();
+        if !self.keys.is_empty() {
+            ids.sort_by_key(|&i| self.key(i));
         }
-        self.source.push((id, w as u32));
-        self.all[w].insert(id, b);
-        self.changes.push(Change {
-            stroke: id,
-            added: true,
-        });
-        self.all[w].seen = self.changes.len();
-        self.all[w].untold.added.push(id);
-        Ok((id, self.update(self.here, lod)))
+        ids
+    }
+
+    /// Takes strokes away and adds others, which can have the same keys. Returns what that changes
+    /// here.
+    pub fn replace(
+        &mut self,
+        old: &[u32],
+        new: &[Drawn],
+        lod: &mut LodRenderer,
+    ) -> anyhow::Result<News> {
+        let mut news = News {
+            added: Vec::new(),
+            changed: self.remove(old),
+        };
+        let mut homes = Vec::with_capacity(new.len());
+        for d in new {
+            let w = match self.at.get(&d.place) {
+                Some(&w) => w,
+                None => self.make(&d.place, lod),
+            };
+            // Before the strokes get their ids: copies that come now have smaller ones.
+            if w != self.here {
+                self.follow(w, lod);
+            }
+            homes.push(w);
+        }
+        let ids = lod.add_all(new.iter().map(|d| d.stroke().clone()).collect())?;
+        for ((d, w), id) in new.iter().zip(homes).zip(ids) {
+            debug_assert_eq!(id as usize, self.source.len());
+            self.source.push((id, w as u32));
+            self.keys.insert(id, d.key);
+            self.current.insert(d.key, id);
+            let b = d.bbox();
+            let above = self.all[w].insert(id, d.key, b);
+            if w == self.here {
+                news.add(id, b, above);
+            } else {
+                self.all[w].untold.add(id, b, above);
+            }
+            self.changes.push(Change {
+                stroke: id,
+                added: true,
+            });
+        }
+        news.extend(self.update(self.here, lod));
+        Ok(news)
+    }
+
+    /// Hides strokes in this world, only until `show` or `replace`. Returns what is hidden and
+    /// where it was.
+    pub fn hide(&mut self, sources: &[u32]) -> Vec<(u32, [f32; 4])> {
+        let here = self.here();
+        let ids = sources.iter().flat_map(|&s| here.parts(s));
+        let mut hidden: Vec<_> = ids.map(|i| (i, here.bbox(i))).collect();
+        hidden.sort_by_key(|&(i, _)| (self.key(i), i));
+        let ids: Vec<u32> = hidden.iter().map(|h| h.0).collect();
+        self.here_mut().remove_all(&ids);
+        hidden
+    }
+
+    pub fn show(&mut self, hidden: &[(u32, [f32; 4])]) {
+        for &(id, b) in hidden {
+            let key = self.key(id);
+            self.here_mut().insert(id, key, b);
+        }
     }
 
     /// Removes the strokes that these ids show, from this world and all others. Returns where they
     /// were in this one.
     pub fn remove(&mut self, ids: &[u32]) -> Vec<[f32; 4]> {
         let sources: HashSet<u32> = ids.iter().map(|&i| self.source[i as usize].0).collect();
-        let mut boxes = Vec::new();
+        let sources: Vec<u32> = sources.into_iter().collect();
+        let boxes = self.take(self.here, &sources);
         for source in sources {
-            boxes.extend(self.take(self.here, source));
             self.removed.insert(source);
             self.note(source, false);
         }
@@ -196,7 +303,8 @@ impl Worlds {
 
     /// A stroke of this world has moved.
     pub fn moved(&mut self, id: u32, b: [f32; 4]) {
-        self.here_mut().insert(id, b);
+        let key = self.key(id);
+        self.here_mut().insert(id, key, b);
         self.removed.remove(&id);
         self.note(id, false);
         self.note(id, true);
@@ -212,21 +320,17 @@ impl Worlds {
         }
     }
 
-    /// Hides a stroke or its copies in a world.
-    fn take(&mut self, world: usize, source: u32) -> Vec<[f32; 4]> {
+    /// Hides strokes or their copies in a world. All at once: that goes through the grid only once.
+    fn take(&mut self, world: usize, sources: &[u32]) -> Vec<[f32; 4]> {
         let w = &mut self.all[world];
-        let mut ids = w.copies.remove(&source).unwrap_or_default();
-        if w.index(source).is_some() {
-            ids.push(source);
-        }
+        // Those of a selection are hidden already.
+        let ids: Vec<u32> = sources.iter().flat_map(|&s| w.parts(s)).collect();
         let boxes = ids.iter().map(|&i| w.bbox(i)).collect();
         w.remove_all(&ids);
+        for s in sources {
+            w.copies.remove(s);
+        }
         boxes
-    }
-
-    /// Where the stroke that this id shows was drawn.
-    pub fn home(&self, id: u32) -> &Place {
-        &self.all[self.source[id as usize].1 as usize].place
     }
 
     fn home_depth(&self, id: u32) -> i32 {
@@ -282,7 +386,7 @@ impl Worlds {
             }
         }
         // Copies of one stroke stay in their order.
-        found.sort_by_key(|f| (f.0, f.1));
+        found.sort_by_key(|f| (self.key(f.0), f.1));
         let mut made: Vec<(Vec<Stroke>, bool)> = Vec::new();
         made.resize_with(found.len(), Default::default);
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
@@ -318,23 +422,24 @@ impl Worlds {
         w
     }
 
-    /// Adds copies on top of what a world shows.
-    fn put(&mut self, w: usize, parts: Vec<(u32, Stroke)>, lod: &mut LodRenderer) -> Vec<u32> {
+    /// Adds copies to what a world shows.
+    fn put(&mut self, w: usize, parts: Vec<(u32, Stroke)>, lod: &mut LodRenderer) -> News {
+        let mut news = News::default();
         if parts.is_empty() {
-            return Vec::new();
+            return news;
         }
         let (sources, items): (Vec<u32>, Vec<Item>) =
             parts.into_iter().map(|(i, s)| (i, Item::new(s))).unzip();
         let boxes: Vec<_> = items.iter().map(|i| i.bbox).collect();
-        let ids: Vec<u32> = lod.add_items(items).collect();
-        for ((&id, source), b) in ids.iter().zip(sources).zip(boxes) {
+        for ((id, source), b) in lod.add_items(items).zip(sources).zip(boxes) {
             debug_assert_eq!(id as usize, self.source.len());
             self.source.push((source, self.source[source as usize].1));
+            let key = self.key(source);
             let world = &mut self.all[w];
-            world.insert(id, b);
+            news.add(id, b, world.insert(id, key, b));
             world.copies.entry(source).or_default().push(id);
         }
-        ids
+        news
     }
 
     /// Brings a world up to date, for copying from it only.
@@ -355,13 +460,22 @@ impl Worlds {
         if let Some(a) = above {
             self.follow(a, lod);
         }
+        let mut gone = Vec::new();
         for k in from..self.changes.len() {
             let Change { stroke, added } = self.changes[k];
             if !added {
-                news.removed.extend(self.take(w, stroke));
+                gone.push(stroke);
                 continue;
             }
+            // Before a stroke that has moved is added again.
+            if !gone.is_empty() {
+                news.changed.extend(self.take(w, &gone));
+                gone.clear();
+            }
             let home = self.source[stroke as usize].1 as usize;
+            if home == w {
+                continue;
+            }
             let deeper = self.all[home].place.depth - place.depth;
             let (from, ids) = match (deeper, above) {
                 (0..=1, _) => (home, vec![stroke]),
@@ -378,8 +492,9 @@ impl Worlds {
                 let (made, _) = derive(&lod.items[id as usize].stroke, &map, place.reach());
                 parts.extend(made.into_iter().map(|s| (stroke, s)));
             }
-            news.added.extend(self.put(w, parts, lod));
+            news.extend(self.put(w, parts, lod));
         }
+        news.changed.extend(self.take(w, &gone));
         self.all[w].seen = self.changes.len();
         news
     }

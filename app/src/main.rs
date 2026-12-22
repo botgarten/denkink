@@ -6,6 +6,10 @@
 //! U or Command-Z takes back the last stroke, with Shift it comes back. Drawings are saved on their
 //! own. Command-S gives one a name and a place, Command-O opens one, Command-N starts a new one.
 //!
+//! V chooses strokes: draw around them or click one, then drag the frame, a corner or the knob above
+//! it. Backspace deletes them, B goes back to the brush. 1 to 6 are colors, + and - the width, of
+//! the chosen strokes or the brush.
+//!
 //! T turns the trackpad into a drawing pad and back, Escape also ends it: one finger draws where it
 //! lies within the frame, two fingers move and zoom.
 //!
@@ -31,6 +35,7 @@ mod file;
 mod input;
 mod log;
 mod pad;
+mod select;
 mod smooth;
 mod store;
 mod warm;
@@ -39,7 +44,7 @@ use anyhow::Context as _;
 use backend_capsule::TileRenderer;
 use bench_core::camera::{Camera, Cameras, Scenario};
 use bench_core::{Stroke, WORLD_H, WORLD_W, workload};
-use board::Board;
+use board::{Board, Look};
 use input::{Input, Recorder, Trace};
 use log::{GpuClock, Log, Row};
 use rune::compose::{Compositor, Frame};
@@ -173,6 +178,8 @@ struct Shared {
     /// For the window's title: the drawing, or what went wrong.
     title: String,
     shown_title: String,
+    look: Look,
+    shown_look: Look,
 }
 
 struct PadMode {
@@ -254,6 +261,11 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         s.shown_title = s.title.clone();
         tx.set_title(s.title.clone());
     }
+    if s.look != s.shown_look {
+        s.shown_look = s.look;
+        // At once, not only when the pointer moves.
+        tx.set_cursor(Some(cursor::of(s.look)));
+    }
     s.due.swap(false, Ordering::Relaxed)
 }
 
@@ -306,12 +318,13 @@ fn wake_at(times: Vec<Instant>, waker: Waker, due: Arc<AtomicBool>) {
 }
 
 fn view(state: &State, _: &mut Cx<State>) -> El {
+    let shared = state.0.borrow();
     let page = el()
         .w_full()
         .h_full()
         .fill(Color::WHITE)
-        .child(cursor::canvas(SLOT));
-    let pad = &state.0.borrow().pad;
+        .child(cursor::canvas(SLOT, shared.look));
+    let pad = &shared.pad;
     if !pad.on {
         return page;
     }
@@ -445,8 +458,31 @@ fn push(state: &State, e: Input) {
 
 /// True if the key means something.
 fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool {
-    let on = state.0.borrow().pad.on;
+    let (on, look) = {
+        let s = state.0.borrow();
+        (s.pad.on, s.look)
+    };
+    if let LogicalKey::Character(c) = key {
+        let input = match &*c.to_lowercase() {
+            "v" => Some(Input::Select(true)),
+            "b" => Some(Input::Select(false)),
+            "+" | "=" | "]" => Some(Input::Width(true)),
+            "-" | "[" => Some(Input::Width(false)),
+            n => n
+                .parse::<u8>()
+                .ok()
+                .filter(|n| (1..=cursor::COLORS.len() as u8).contains(n))
+                .map(|n| Input::Color(n - 1)),
+        };
+        if let Some(e) = input {
+            push(state, e);
+            return true;
+        }
+    }
     match key {
+        LogicalKey::Named(n) if n == "Backspace" || n == "Delete" => push(state, Input::Delete),
+        // First what is chosen, then the tool, then the drawing pad.
+        LogicalKey::Named(n) if n == "Escape" && look.selecting => push(state, Input::Leave),
         LogicalKey::Character(c) if c.eq_ignore_ascii_case("u") => {
             push(state, if shift { Input::Redo } else { Input::Undo });
         }
@@ -494,7 +530,8 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
     state.0.borrow_mut().queue.push((Instant::now(), input));
     // Rune does not see these events, so it would not show the canvas's cursor on its own. It
     // keeps one set here until the pointer leaves the window.
-    tx.set_cursor(Some(cursor::ring()));
+    let look = state.0.borrow().look;
+    tx.set_cursor(Some(cursor::of(look)));
     tx.live_only();
     true
 }
@@ -863,6 +900,14 @@ impl Canvas {
             self.board.handle(at, e, &mut r)?;
         }
         self.keep(&mut shared, &mut r);
+        if self.board.look != shared.look {
+            shared.look = self.board.look;
+            // The window sees the pointer's new look.
+            shared.due.store(true, Ordering::Relaxed);
+            if let Some(wake) = &shared.waker {
+                wake();
+            }
+        }
         self.board.travel(&mut r);
         self.board.show_live(&mut r);
         *self.last_cam.borrow_mut() = Some(self.board.cam);

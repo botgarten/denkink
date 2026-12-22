@@ -1,6 +1,6 @@
 //! Strokes at different depths of the zoom: drawn, seen and changed from one another.
 
-use backend_capsule::TileRenderer;
+use backend_capsule::{Motion, TileRenderer};
 use bench_core::{Stroke, camera::Camera, workload};
 use std::time::Duration;
 
@@ -183,9 +183,10 @@ fn a_moved_stroke_is_moved_at_other_depths() {
     picture(&mut r, down);
     let id = *all(&mut r).last().unwrap();
     r.select(vec![id]);
-    assert_eq!(r.document().len(), 1);
+    assert_eq!(r.document().len(), 0);
     r.transform(0.0, 1.0, [0.0, 200.0]);
     r.drop_selection(false).unwrap();
+    assert_eq!(r.document().len(), 1);
     picture(&mut r, down);
     r.travel(&mut Camera { zoom: 0.1, ..down });
     let new = ink(&picture(&mut r, up));
@@ -263,8 +264,9 @@ fn undo_and_redo_from_any_depth() {
     // Two levels below the start, all of it backwards, some right after another without a frame.
     let mut gone = Vec::new();
     for (n, &id) in ids.iter().rev().enumerate() {
-        gone.push(r.drawn(id));
-        r.delete(&[id]);
+        gone.push(r.drawn(id).unwrap());
+        r.replace(&[id], &[]).unwrap();
+        assert!(r.drawn(id).is_none());
         if n % 7 == 0 {
             r.frame(cam).unwrap();
             r.finish();
@@ -275,7 +277,7 @@ fn undo_and_redo_from_any_depth() {
         assert_eq!(differ(a, b), 0);
     }
     for (n, s) in gone.iter().rev().enumerate() {
-        r.restore(s).unwrap();
+        r.replace(&[], std::slice::from_ref(s)).unwrap();
         if n % 7 == 0 {
             r.frame(cam).unwrap();
             r.finish();
@@ -320,5 +322,166 @@ fn an_opened_document_looks_the_same() {
     let mut there = cam;
     for (a, b) in pictures(&mut other, &mut there).iter().zip(&full) {
         assert_eq!(differ(a, b), 0);
+    }
+}
+
+const STILL: Motion = Motion {
+    pivot: [0.0; 2],
+    rotation: 0.0,
+    scale: 1.0,
+    shift: [0.0; 2],
+};
+
+/// Deleted and brought back, strokes are below what was above them, at every depth.
+#[test]
+fn the_draw_order_survives_changes() {
+    let mut r = renderer(&[]);
+    let mut cam = HOME;
+    let ids = scribble(&mut r, &mut cam);
+    let full = pictures(&mut r, &mut cam);
+    let some: Vec<u32> = ids.iter().copied().step_by(3).collect();
+    let old: Vec<_> = some.iter().map(|&k| r.drawn(k).unwrap()).collect();
+    r.replace(&some, &[]).unwrap();
+    pictures(&mut r, &mut cam);
+    r.replace(&[], &old).unwrap();
+    // One after another, too, and a second time.
+    for d in old.iter().rev() {
+        r.replace(&[d.key], std::slice::from_ref(d)).unwrap();
+    }
+    let keys: Vec<u32> = r.document().iter().map(|d| d.key).collect();
+    assert_eq!(keys, ids);
+    for (a, b) in pictures(&mut r, &mut cam).iter().zip(&full) {
+        assert_eq!(differ(a, b), 0);
+    }
+}
+
+/// What is moved on top of the tiles must look like what is dropped, whatever depth it is from,
+/// and moving back must give the old picture.
+#[test]
+fn strokes_from_every_depth_move_together() {
+    let mut r = renderer(&[]);
+    let mut cam = HOME;
+    let mut ids = Vec::new();
+    // Drawn at 1x, 1,024x and 1/1,024x, and of similar size on the screen that they are moved on.
+    for (step, zoom) in [(8, 1.0), (4, 0.3), (-4, 1.0)] {
+        go(&mut r, &mut cam, step);
+        for s in around(
+            Camera {
+                zoom: cam.zoom * zoom,
+                ..cam
+            },
+            20,
+            3 + ids.len() as u64,
+        ) {
+            ids.push(r.finish_live(s).unwrap());
+        }
+    }
+    assert_eq!(r.depth(), 1);
+    let mut homes: Vec<i32> = r.document().iter().map(|d| d.place.depth).collect();
+    homes.dedup();
+    assert_eq!(homes, [0, 1]);
+    let before = picture(&mut r, cam);
+    let b = r.bounds(&ids).unwrap();
+    let pivot = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+    let old: Vec<_> = ids.iter().map(|&k| r.drawn(k).unwrap()).collect();
+
+    r.pick(&ids, pivot);
+    assert_eq!(
+        r.document().len(),
+        ids.len(),
+        "a picked stroke is still saved"
+    );
+    assert_eq!(differ(&picture(&mut r, cam), &before), 0);
+    let (rotation, scale, shift) = (0.4, 0.7, [90.0 / cam.zoom, -40.0 / cam.zoom]);
+    r.transform(rotation, scale, shift);
+    let shown = picture(&mut r, cam);
+    assert!(differ(&shown, &before) > 1_000);
+    let new = r.moved(
+        &ids,
+        &Motion {
+            pivot,
+            rotation,
+            scale,
+            shift,
+        },
+    );
+    r.replace(&ids, &new).unwrap();
+    let dropped = picture(&mut r, cam);
+    assert!(
+        differ(&dropped, &shown) < 60,
+        "{}",
+        differ(&dropped, &shown)
+    );
+    let fresh = |r: &mut TileRenderer, cam: Camera| {
+        r.clear_cache();
+        picture(r, cam)
+    };
+    assert_eq!(differ(&fresh(&mut r, cam), &dropped), 0);
+
+    r.replace(&ids, &old).unwrap();
+    assert_eq!(differ(&picture(&mut r, cam), &before), 0);
+    // Picked up and let go.
+    r.pick(&ids, pivot);
+    r.transform(1.0, 1.0, [0.0; 2]);
+    r.frame(cam).unwrap();
+    r.unpick();
+    assert_eq!(differ(&picture(&mut r, cam), &before), 0);
+}
+
+/// Details far below stay where they are in what is moved around them.
+#[test]
+fn details_far_below_come_along() {
+    let mut r = renderer(&[]);
+    let mut cam = HOME;
+    go(&mut r, &mut cam, 30);
+    assert_eq!(r.depth(), 3);
+    let strokes = around(cam, 30, 8);
+    draw(&mut r, strokes);
+    let ids: Vec<u32> = r.document().iter().map(|d| d.key).collect();
+    let there = picture(&mut r, cam);
+    let mut up = cam;
+    home(&mut r, &mut up);
+    let shift = [300.0, -20_000.0];
+    let new = r.moved(&ids, &Motion { shift, ..STILL });
+    r.replace(&ids, &new).unwrap();
+    up.center = [0, 1].map(|i| up.center[i] + shift[i]);
+    go(&mut r, &mut up, 30);
+    // The view is at the same place to within a pixel, which 53 bits cannot promise down here.
+    let ink = |p: &[u8]| p.chunks_exact(4).filter(|p| p[0] < 128).count() as f64;
+    let (a, b) = (ink(&there), ink(&picture(&mut r, up)));
+    assert!(a > 1_000.0 && (a / b - 1.0).abs() < 0.05, "{a} {b}");
+}
+
+/// New tiles wait behind the old picture until all are there. A change in that time counts for
+/// them, too, also right after a zoom, when no others of their size exist.
+#[test]
+fn undo_reaches_tiles_that_are_not_shown_yet() {
+    let near = Camera { zoom: 3.0, ..HOME };
+    let strokes = workload::generate(2_000, 4, false);
+    let keys: Vec<u32> = (0..500).map(|i| i * 3).collect();
+    // The view must rest for some frames before it gets tiles of its own size.
+    for resting in 0..8 {
+        // So little time that a frame finishes one tile at most.
+        let mut r = TileRenderer::new(512, [Duration::from_micros(300); 2], 128 << 20);
+        r.init(SIZE[0], SIZE[1]).unwrap();
+        r.load(&strokes);
+        picture(&mut r, HOME);
+        let old: Vec<_> = keys.iter().map(|&k| r.drawn(k).unwrap()).collect();
+        for _ in 0..=resting {
+            r.frame(near).unwrap();
+        }
+        r.replace(&keys, &[]).unwrap();
+        let first = (0..500).find_map(|_| {
+            r.finish();
+            let info = r.frame(near).unwrap();
+            (info.tiles_rendered > 0).then_some(info)
+        });
+        let first = first.expect("a tile");
+        assert!(first.tiles_rendered < first.visible, "{first:?}");
+        r.replace(&[], &old).unwrap();
+        let after = picture(&mut r, near);
+        r.clear_cache();
+        let wrong = differ(&after, &picture(&mut r, near));
+        assert_eq!(wrong, 0, "after resting for {resting} frames");
     }
 }

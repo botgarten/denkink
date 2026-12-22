@@ -17,6 +17,15 @@ pub enum Input {
     /// Takes back the last stroke, or brings it back.
     Undo,
     Redo,
+    /// The tool that chooses strokes, or the brush.
+    Select(bool),
+    /// Chooses nothing any more, and without a choice goes back to the brush.
+    Leave,
+    /// Of the chosen strokes, or the brush.
+    Color(u8),
+    /// One step thicker or thinner.
+    Width(bool),
+    Delete,
     /// Moves the canvas: right or middle button.
     Pan(bool),
     /// Trackpad, in points.
@@ -65,6 +74,11 @@ impl Input {
             Self::Cancel => "cancel,0,0".into(),
             Self::Undo => "undo,0,0".into(),
             Self::Redo => "redo,0,0".into(),
+            Self::Select(on) => format!("select,{},0", u8::from(on)),
+            Self::Leave => "leave,0,0".into(),
+            Self::Color(i) => format!("color,{i},0"),
+            Self::Width(up) => format!("width,{},0", u8::from(up)),
+            Self::Delete => "delete,0,0".into(),
             Self::Pan(on) => format!("pan,{},0", u8::from(on)),
             Self::Scroll([x, y]) => format!("scroll,{x:.3},{y:.3}"),
             Self::Wheel(n) => format!("wheel,{n:.4},0"),
@@ -79,6 +93,11 @@ impl Input {
             "cancel" => Self::Cancel,
             "undo" => Self::Undo,
             "redo" => Self::Redo,
+            "select" => Self::Select(a != 0.0),
+            "leave" => Self::Leave,
+            "color" => Self::Color(a as u8),
+            "width" => Self::Width(a != 0.0),
+            "delete" => Self::Delete,
             "pan" => Self::Pan(a != 0.0),
             "scroll" => Self::Scroll([a, b]),
             "wheel" => Self::Wheel(a),
@@ -213,6 +232,11 @@ mod tests {
             (ms(6), Input::Cancel),
             (ms(6), Input::Undo),
             (ms(6), Input::Redo),
+            (ms(6), Input::Select(true)),
+            (ms(6), Input::Leave),
+            (ms(6), Input::Color(3)),
+            (ms(6), Input::Width(false)),
+            (ms(6), Input::Delete),
             (ms(7), Input::Primary(false)),
         ]);
         assert_eq!(Trace::parse(&t.text()).unwrap(), t);

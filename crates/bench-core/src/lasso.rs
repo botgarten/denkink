@@ -92,6 +92,15 @@ impl Lasso {
         })
     }
 
+    /// Whether most of the stroke is inside. Looks at some of its points.
+    pub fn holds(&self, s: &Stroke) -> bool {
+        let n = s.points.len().min(24);
+        let last = (s.points.len() - 1) as f64;
+        let at = |k: usize| (k as f64 / (n - 1).max(1) as f64 * last).round() as usize;
+        let inside = (0..n).filter(|&k| self.contains(s.points[at(k)].map(f64::from)));
+        inside.count() * 2 > n
+    }
+
     /// Touches the stroke's axis: its first point is inside, or some segment crosses the outline.
     pub fn hits(&self, s: &Stroke) -> bool {
         let p = |i: usize| s.points[i].map(f64::from);
