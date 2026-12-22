@@ -447,6 +447,14 @@ fn dialog(shared: &Link) -> FileDialogOptions {
     .filter("Drawing", &[store::EXTENSION])
 }
 
+/// Files that the system wants opened: from the Finder, or dropped onto the app's icon. There is one
+/// window, so the last one is shown.
+fn on_open_files(state: &mut State, paths: &[PathBuf], _: &mut Tx) {
+    if let Some(path) = paths.last() {
+        ask(&state.0, Command::Open(path.clone()));
+    }
+}
+
 /// The answer of a dialog. Nothing happens if it was cancelled.
 fn chosen(shared: &Link, answer: FileDialogResult, c: fn(PathBuf) -> Command) {
     match answer {
@@ -841,6 +849,8 @@ impl Canvas {
                     self.board.reset(HOME);
                     Ok(())
                 }
+                // Undoing and the view stay as they are.
+                Command::Open(path) if path == store.path => Ok(()),
                 Command::Open(path) => {
                     self.open(&path, r)?;
                     store.use_file(path);
@@ -1300,6 +1310,7 @@ fn main() -> anyhow::Result<()> {
     App::new(spec)
         .frame_latency(queue)
         .on_window_event(on_event)
+        .on_open_files(on_open_files)
         .on_close(save_at_the_end)
         .on_quit(save_at_the_end)
         .on_frame_encoded(move |f| encoded.borrow_mut().log.encoded(f))
