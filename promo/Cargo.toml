@@ -1,0 +1,22 @@
+# The film about Strokes: every picture and every sound is made here. Its own workspace, so that
+# nothing of it gets into the app.
+[package]
+name = "promo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bench-core = { path = "../crates/bench-core" }
+bytemuck = { version = "1", features = ["derive"] }
+objc2 = "0.6"
+png = "0.18"
+pollster = "0.4"
+unicode-segmentation = "1"
+wgpu = "=30.0.2"
+
+[workspace]
+
+[profile.release]
+debug = false
