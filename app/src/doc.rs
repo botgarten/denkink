@@ -60,6 +60,14 @@ impl Doc {
             .is_none_or(|l| l.visible)
     }
 
+    /// The visible layer that is closest to the active one, rather above it than below.
+    pub fn nearest_visible(&self) -> Option<u16> {
+        let active = usize::from(self.rank(self.active));
+        let shown = self.layers.iter().enumerate().filter(|(_, l)| l.visible);
+        let nearest = shown.min_by_key(|(i, _)| (i.abs_diff(active), *i < active));
+        nearest.map(|(_, l)| l.id)
+    }
+
     pub fn layer(&mut self, id: u16) -> Option<&mut Layer> {
         self.layers.iter_mut().find(|l| l.id == id)
     }
@@ -99,6 +107,37 @@ impl Doc {
             self.layers.remove(at);
             if self.active == id {
                 self.active = self.layers[at.saturating_sub(1)].id;
+            }
+        }
+    }
+
+    /// Up or down by one. The first one is the uppermost.
+    pub fn move_mark(&mut self, i: usize, up: bool) {
+        let to = if up { i.wrapping_sub(1) } else { i + 1 };
+        if i < self.marks.len() && to < self.marks.len() {
+            self.marks.swap(i, to);
+        }
+    }
+
+    /// After an undo or a redo that led to `then`. `marks`: it was about places, otherwise about
+    /// layers. The other ones stay as they are now, and so do
+    /// names and what is hidden.
+    pub fn back_to(&mut self, then: Self, marks: bool) {
+        if marks {
+            let now = std::mem::replace(&mut self.marks, then.marks);
+            for m in &mut self.marks {
+                if let Some(n) = now.iter().find(|n| n.at == m.at && n.cam == m.cam) {
+                    m.name.clone_from(&n.name);
+                }
+            }
+            return;
+        }
+        let now = std::mem::replace(&mut self.layers, then.layers);
+        self.active = then.active;
+        for l in &mut self.layers {
+            if let Some(n) = now.iter().find(|n| n.id == l.id) {
+                l.name.clone_from(&n.name);
+                l.visible = n.visible;
             }
         }
     }

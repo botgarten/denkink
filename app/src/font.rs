@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 type P = [f64; 2];
 
@@ -262,6 +263,8 @@ fn accent(name: &str) -> &'static str {
 pub struct Line {
     pub points: Vec<P>,
     pub handles: Vec<[f64; 4]>,
+    /// Not a line but a picture with the points as its corners, from the upper left one on around.
+    pub emoji: Option<Box<str>>,
 }
 
 impl Line {
@@ -307,12 +310,14 @@ fn read(path: &str, at: P) -> Vec<Line> {
             ("m", _) => lines.push(Line {
                 points: vec![p],
                 handles: vec![[0.0; 4]],
+                emoji: None,
             }),
             ("o", _) => {
                 let r = raw();
                 let mut l = Line {
                     points: vec![[p[0], p[1] + r[1]]],
                     handles: vec![[0.0; 4]],
+                    emoji: None,
                 };
                 l.quarter([p[0] - r[0], p[1]], true);
                 l.quarter([p[0], p[1] - r[1]], false);
@@ -399,6 +404,33 @@ fn missing() -> &'static Glyph {
     })
 }
 
+/// The side of an emoji, and how far it reaches below the line the letters stand on.
+const EMOJI: f64 = 1.12;
+const BELOW: f64 = 0.2;
+
+/// What the system draws as a colored picture. `g` is what one sees as one letter.
+fn is_emoji(g: &str) -> bool {
+    let mut chars = g.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    // Asks for a picture, or is a key with a digit on it.
+    if chars.any(|c| c == '\u{fe0f}' || c == '\u{20e3}') {
+        return true;
+    }
+    let pictures = matches!(first, '\u{1f000}'..='\u{1faff}' | '\u{2600}'..='\u{27bf}'
+        | '\u{2300}'..='\u{23ff}' | '\u{2b00}'..='\u{2bff}' | '\u{3297}' | '\u{3299}');
+    pictures && !glyphs().contains_key(&first)
+}
+
+fn width_of(g: &str) -> f64 {
+    if is_emoji(g) {
+        EMOJI + BESIDE
+    } else {
+        g.chars().map(width).sum()
+    }
+}
+
 fn width(c: char) -> f64 {
     match c {
         ' ' | '\u{a0}' => SPACE,
@@ -444,33 +476,35 @@ impl Layout {
                     word + e + space.unwrap_or(after.len())
                 });
                 let (part, more) = rest.split_at(end);
-                let long: f64 = part.trim_end().chars().map(width).sum();
+                let long: f64 = part.trim_end().graphemes(true).map(width_of).sum();
                 if x > 0.0 && x + long > wrap {
                     (x, y) = (0.0, y + LINE);
                 }
-                for c in part.chars() {
-                    let w = width(c);
+                for g in part.graphemes(true) {
+                    let w = width_of(g);
                     // A word that is longer than a line.
-                    if x > 0.0 && x + w > wrap && !c.is_whitespace() {
+                    if x > 0.0 && x + w > wrap && !g.starts_with(char::is_whitespace) {
                         (x, y) = (0.0, y + LINE);
                     }
-                    out.carets.push((at, [x, y]));
-                    if !c.is_whitespace() && w > 0.0 {
-                        let g = glyphs().get(&c).unwrap_or(missing());
-                        let left = x + BESIDE + WIDTH / 2.0 - g.from;
-                        out.lines.extend(g.lines.iter().map(|l| {
-                            Line {
-                                points: l.points.iter().map(|p| [p[0] + left, y - p[1]]).collect(),
-                                handles: l
-                                    .handles
-                                    .iter()
-                                    .map(|h| [h[0], -h[1], h[2], -h[3]])
-                                    .collect(),
-                            }
-                        }));
+                    if is_emoji(g) {
+                        out.carets.push((at, [x, y]));
+                        let (l, r) = (x + BESIDE / 2.0, x + BESIDE / 2.0 + EMOJI);
+                        let (t, b) = (y + BELOW - EMOJI, y + BELOW);
+                        out.lines.push(Line {
+                            points: vec![[l, t], [r, t], [r, b], [l, b]],
+                            handles: Vec::new(),
+                            emoji: Some(g.into()),
+                        });
+                        x += w;
+                        at += g.len();
+                    } else {
+                        for c in g.chars() {
+                            out.carets.push((at, [x, y]));
+                            out.letter(c, [x, y]);
+                            x += width(c);
+                            at += c.len_utf8();
+                        }
                     }
-                    x += w;
-                    at += c.len_utf8();
                     out.size[0] = out.size[0].max(x);
                 }
                 rest = more;
@@ -481,6 +515,25 @@ impl Layout {
             y += LINE;
         }
         out
+    }
+
+    fn letter(&mut self, c: char, [x, y]: P) {
+        if c.is_whitespace() || width(c) == 0.0 {
+            return;
+        }
+        let g = glyphs().get(&c).unwrap_or(missing());
+        let left = x + BESIDE + WIDTH / 2.0 - g.from;
+        self.lines.extend(g.lines.iter().map(|l| {
+            Line {
+                points: l.points.iter().map(|p| [p[0] + left, y - p[1]]).collect(),
+                handles: l
+                    .handles
+                    .iter()
+                    .map(|h| [h[0], -h[1], h[2], -h[3]])
+                    .collect(),
+                emoji: None,
+            }
+        }));
     }
 
     /// Where the caret stands before a byte.
@@ -541,5 +594,34 @@ mod tests {
         // Even a word that does not fit.
         assert!(Layout::new("wwwwwwwwww", 2.0).size[1] > 2.0);
         assert!(Layout::new("", 5.0).lines.is_empty());
+    }
+
+    #[test]
+    fn emojis_are_one_picture_each() {
+        // A plain one, a family of several, a flag, a skin color, a key, and hearts of both kinds.
+        for e in ["😀", "👨‍👩‍👧", "🇩🇪", "👍🏽", "1️⃣", "❤️", "🧑‍🚀", "⭐", "☀️"]
+        {
+            let l = Layout::new(e, 0.0);
+            assert_eq!(l.lines.len(), 1, "{e}");
+            assert_eq!(l.lines[0].emoji.as_deref(), Some(e));
+        }
+        for plain in ["♥", "✓", "☐", "1", "→", "ä"] {
+            assert!(
+                Layout::new(plain, 0.0)
+                    .lines
+                    .iter()
+                    .all(|l| l.emoji.is_none()),
+                "{plain}"
+            );
+        }
+        // The caret only stands beside it.
+        let text = "a👨‍👩‍👧b";
+        let l = Layout::new(text, 0.0);
+        let end = text.len() - 1;
+        assert!(l.caret(end)[0] > l.caret(1)[0] + 1.0);
+        assert_eq!(l.byte_at(l.caret(end)), end);
+        assert_eq!(l.byte_at(l.caret(1)), 1);
+        // They break like words that are too long.
+        assert_eq!(Layout::new(&"😀".repeat(10), 6.0).size[1], LINE);
     }
 }

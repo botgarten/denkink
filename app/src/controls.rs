@@ -2,11 +2,12 @@
 //! here, so that it is clear at once whether the pointer draws or presses a button. What is in them
 //! is in `panels`.
 
-use crate::board::Look;
+use crate::board::{Act, Look};
 use crate::doc::Doc;
 use crate::input::{Input, Tool};
 use crate::panels::{self, ITEMS, Skin};
 use rune::{El, TextEdit};
+use std::time::{Duration, Instant};
 
 pub const CELL: f32 = 36.0;
 pub const GAP: f32 = 2.0;
@@ -24,10 +25,28 @@ pub const LIST: f32 = 292.0;
 pub const ROW: f32 = 34.0;
 const ROWS: usize = 9;
 pub const HEAD: f32 = 36.0;
+/// The keys below a list.
+pub const FOOT: f32 = 24.0;
 /// Where any color can be chosen.
 pub const FIELD: [f32; 2] = [226.0, 132.0];
 /// The tools, undoing, and the menu.
-const CELLS: usize = 7;
+const CELLS: usize = 8;
+
+/// Of the search: how wide it is, the field, a hit, and the most hits without scrolling. It lies in the
+/// upper left corner, below the buttons of the window.
+pub const FIND: [f32; 2] = [420.0, 44.0];
+pub const HIT: f32 = 36.0;
+const HITS: usize = 7;
+const TOP: f32 = 40.0;
+
+/// How much of a window this wide the search takes on its left side, if enough is left beside it.
+pub fn beside_search(window: f64) -> Option<f64> {
+    let taken = f64::from(MARGIN + FIND[0]);
+    (window - taken > 380.0).then_some(taken)
+}
+
+/// So long after the pointer has gone back to the canvas, the settings of a tool close.
+pub const LINGER: Duration = Duration::from_millis(1500);
 
 /// What the bar can open.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +58,7 @@ pub enum Open {
     Paper,
     Layers,
     Marks,
+    Search,
     /// All drawings, over the whole window.
     Gallery,
 }
@@ -72,12 +92,18 @@ pub enum Naming {
 pub struct Controls {
     pub open: Option<Open>,
     pub naming: Option<Naming>,
+    /// The place that was visited last.
+    pub mark: Option<usize>,
+    /// Hits of the search.
+    pub found: usize,
     /// Hidden with the keyboard.
     pub hidden: bool,
     /// Out of the way of the stroke that is being drawn there.
     aside: bool,
     press: Press,
     pub over: bool,
+    /// Since when the pointer is over the canvas while something is open.
+    outside: Option<Instant>,
     /// Points.
     at: [f32; 2],
 }
@@ -87,10 +113,13 @@ impl Default for Controls {
         Self {
             open: None,
             naming: None,
+            mark: None,
+            found: 0,
             hidden: false,
             aside: false,
             press: Press::None,
             over: false,
+            outside: None,
             at: [-1e6; 2],
         }
     }
@@ -136,6 +165,8 @@ pub enum Panel {
     Paper,
     Layers,
     Marks,
+    /// With so many hits.
+    Search(usize),
     Gallery,
 }
 
@@ -152,6 +183,7 @@ impl Panel {
             Self::Paper => "paper-panel",
             Self::Layers => "layers-panel",
             Self::Marks => "marks-panel",
+            Self::Search(_) => "search-panel",
             Self::Gallery => "gallery",
         }
     }
@@ -159,7 +191,7 @@ impl Panel {
     fn area(self, window: [f32; 2], doc: &Doc) -> Rect {
         let list = |rows: usize| {
             let rows = rows.clamp(1, ROWS) as f32;
-            [LIST, HEAD + rows * ROW + 2.0 * PADDING]
+            [LIST, HEAD + rows * ROW + FOOT + 2.0 * PADDING]
         };
         let size = match self {
             Self::Brush | Self::Chosen => [length(6), length(3)],
@@ -179,6 +211,13 @@ impl Panel {
             Self::Paper => [length(5), length(1)],
             Self::Layers => list(doc.layers.len()),
             Self::Marks => list(doc.marks.len()),
+            Self::Search(hits) => {
+                // One row says that there is nothing.
+                let rows = hits.clamp(1, HITS) as f32;
+                let w = FIND[0].min(window[0] - 2.0 * MARGIN);
+                let h = FIND[1] + GAP + rows * HIT + FOOT + 2.0 * PADDING;
+                return [MARGIN, TOP, w, h];
+            }
             Self::Gallery => return [0.0, 0.0, window[0], window[1]],
         };
         above(window, size)
@@ -194,11 +233,13 @@ impl Controls {
             Panel::Chosen
         });
         match self.open {
+            // These need no pointer.
+            Some(Open::Layers) => Some(Panel::Layers),
+            Some(Open::Marks) => Some(Panel::Marks),
+            Some(Open::Search) => Some(Panel::Search(self.found)),
             _ if pad => None,
             Some(Open::Menu) => Some(Panel::Menu),
             Some(Open::Paper) => Some(Panel::Paper),
-            Some(Open::Layers) => Some(Panel::Layers),
-            Some(Open::Marks) => Some(Panel::Marks),
             Some(Open::Gallery) => Some(Panel::Gallery),
             Some(Open::Colors) => Some(Panel::Colors),
             _ if of_choice.is_some() => of_choice,
@@ -207,7 +248,7 @@ impl Controls {
                 Tool::Brush | Tool::Arrow => Some(Panel::Brush),
                 Tool::Eraser => Some(Panel::Eraser),
                 Tool::Text => Some(Panel::Letters),
-                Tool::Select | Tool::Pipette => None,
+                Tool::Select | Tool::Pipette | Tool::Hand => None,
             },
             None => None,
         }
@@ -279,19 +320,68 @@ impl Controls {
         (goes, before != after)
     }
 
+    /// Lists stay: they are used with keys, and to go back and forth.
+    fn is_short(&self) -> bool {
+        use Open::{Colors, Menu, Paper, Tool};
+        matches!(self.open, Some(Tool | Colors | Menu | Paper))
+    }
+
+    /// Notes where the pointer is. True if somebody has to call `tidy` after `LINGER`.
+    pub fn watch(&mut self, now: Instant) -> bool {
+        if self.over || !self.is_short() {
+            self.outside = None;
+            return false;
+        }
+        let new = self.outside.is_none();
+        self.outside.get_or_insert(now);
+        new
+    }
+
+    /// Closes what the pointer has left for long enough. True if that changed something.
+    pub fn tidy(&mut self, now: Instant) -> bool {
+        let long = |t: Instant| now.saturating_duration_since(t) >= LINGER;
+        let done = self.is_short() && self.outside.is_some_and(long);
+        if done {
+            self.close();
+            self.outside = None;
+        }
+        done
+    }
+
     /// Forgets the pointer, and closes what is open.
     pub fn start_over(&mut self) {
         *self = Self {
             hidden: self.hidden,
+            mark: self.mark,
             ..Self::default()
         };
     }
 
     pub fn toggle(&mut self, what: Open) {
+        self.outside = None;
         self.open = (self.open != Some(what)).then_some(what);
         self.naming = None;
         // Asked for with the keyboard, too.
         self.hidden = false;
+    }
+
+    /// Keeps the last visited place in mind when the places change.
+    pub fn follow(&mut self, a: &Act, marks: usize) {
+        match *a {
+            Act::AddMark => self.mark = Some(marks),
+            Act::GoToMark(i) => self.mark = Some(i),
+            Act::MoveMark(i, up) if self.mark == Some(i) => {
+                let to = if up { i.wrapping_sub(1) } else { i + 1 };
+                self.mark = Some(if to < marks { to } else { i });
+            }
+            Act::RemoveMark(i) => {
+                self.mark = self.mark.map(|m| if m > i { m - 1 } else { m });
+                self.mark = self.mark.map(|m| m.min(marks.saturating_sub(2)));
+                self.naming = None;
+            }
+            Act::MoveMark(..) | Act::RemoveLayer(_) => self.naming = None,
+            _ => {}
+        }
     }
 
     pub fn close(&mut self) {
@@ -311,6 +401,8 @@ pub struct Seen<'a> {
     pub doc: &'a Doc,
     pub gallery: &'a crate::gallery::Gallery,
     pub name: &'a TextEdit,
+    pub search: &'a crate::search::Search,
+    pub find: &'a TextEdit,
 }
 
 impl Controls {
@@ -326,8 +418,9 @@ impl Controls {
         let surface = |key: &'static str, area: Rect| skin.surface(key, area).opacity(seen);
         let mut all = vec![surface("bar", bar(s.window)).child(panels::tools(s.look, skin))];
         if let Some(p) = self.panel(s.look, s.pad) {
-            let inside = panels::panel(p, s, self.naming.as_ref(), skin);
-            all.push(surface(p.key(), p.area(s.window, s.doc)).child(inside));
+            let inside = panels::panel(p, s, self, skin);
+            let panel = surface(p.key(), p.area(s.window, s.doc)).child(inside);
+            all.push(panel.transition(rune::Transition::opacity()));
         }
         all
     }
@@ -336,7 +429,6 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::board::Act;
     use crate::input::View;
     use crate::{Fields, State};
     use backend_capsule::Pattern;
@@ -413,6 +505,33 @@ mod tests {
     }
 
     #[test]
+    fn settings_close_when_the_pointer_stays_away() {
+        let (mut c, look) = (Controls::default(), Look::default());
+        let start = Instant::now();
+        let ms = |v: u64| start + Duration::from_millis(v);
+        let away = [5.0, 5.0];
+        let on = middle(bar(WINDOW));
+        let to = |c: &mut Controls, p: [f64; 2], t: u64| {
+            go(c, look, Input::Move(p));
+            c.watch(ms(t))
+        };
+        for what in [Open::Tool, Open::Menu] {
+            c.toggle(what);
+            assert!(!to(&mut c, on, 0));
+            // One call is enough for one stay.
+            assert!(to(&mut c, away, 100) && !to(&mut c, away, 900));
+            assert!(!c.tidy(ms(1500)));
+            // Back in time, so it begins anew.
+            assert!(!to(&mut c, on, 1550) && !c.tidy(ms(1700)));
+            assert!(to(&mut c, away, 1800) && !c.tidy(ms(3200)) && c.tidy(ms(3300)));
+            assert_eq!(c.open, None);
+        }
+        c.toggle(Open::Layers);
+        assert!(!to(&mut c, away, 5000) && !c.tidy(ms(9000)));
+        assert_eq!(c.open, Some(Open::Layers));
+    }
+
+    #[test]
     fn hidden_controls_take_nothing() {
         let mut c = Controls {
             hidden: true,
@@ -463,6 +582,7 @@ mod tests {
             ("text", Tool::Text),
             ("arrow", Tool::Arrow),
             ("select", Tool::Select),
+            ("hand", Tool::Hand),
         ] {
             assert_eq!(press(&mut rt, key), [Input::Use(tool)]);
         }
@@ -586,6 +706,267 @@ mod tests {
             matches!(&acts[..], [Act::Type(t, 2, 2)] if t == "axb"),
             "{acts:?}"
         );
+    }
+
+    fn place(name: &str) -> crate::doc::Mark {
+        crate::doc::Mark {
+            name: name.into(),
+            at: bench_core::deep::Place::root(),
+            cam: bench_core::camera::Camera {
+                center: [0.0; 2],
+                zoom: 1.0,
+            },
+        }
+    }
+
+    /// What these keys ask for, one after the other. The canvas does nothing in between.
+    fn keys(state: &mut State, all: &[(&str, bool, bool)]) -> Vec<Act> {
+        for &(key, shift, alt) in all {
+            let key = if key.chars().count() == 1 {
+                rune::LogicalKey::Character(key.into())
+            } else {
+                rune::LogicalKey::Named(key.into())
+            };
+            let tx = &mut rune::Tx::default();
+            let done = crate::on_list(state, &key, shift, alt, tx)
+                || crate::on_key(state, &key, shift, tx);
+            assert!(done, "{key:?} does nothing");
+        }
+        std::mem::take(&mut state.0.borrow_mut().acts)
+    }
+
+    #[test]
+    fn places_are_used_with_keys_alone() {
+        let shared = crate::Link::default();
+        for pad in [false, true] {
+            shared.borrow_mut().pad.on = pad;
+            shared.borrow_mut().doc.marks = ["A", "B", "C"].map(place).to_vec();
+            shared.borrow_mut().controls = Controls::default();
+            let mut state = State(shared.clone(), Fields::default());
+            let s = &mut state;
+            let to = |acts: Vec<Act>| -> Vec<usize> {
+                let one = |a: &Act| match a {
+                    Act::GoToMark(i) => *i,
+                    other => panic!("{other:?}"),
+                };
+                acts.iter().map(one).collect()
+            };
+            // Round and round, with nothing open.
+            let (left, right) = (("ArrowLeft", false, false), ("ArrowRight", false, false));
+            assert_eq!(
+                to(keys(s, &[right, right, right, right, left])),
+                [0, 1, 2, 0, 2]
+            );
+            assert_eq!(shared.borrow().controls.open, None);
+            let (up, down) = (("ArrowUp", false, false), ("ArrowDown", false, false));
+            assert_eq!(
+                to(keys(
+                    s,
+                    &[("k", false, false), up, down, ("2", false, false)]
+                )),
+                [1, 2, 1]
+            );
+            let look = shared.borrow().look;
+            assert_eq!(
+                shared.borrow().controls.panel(look, pad),
+                Some(Panel::Marks)
+            );
+            // What is chosen stays chosen when it moves.
+            let acts = keys(s, &[("ArrowUp", false, true), ("Backspace", false, false)]);
+            assert!(
+                matches!(acts[..], [Act::MoveMark(1, true), Act::RemoveMark(0)]),
+                "{acts:?}"
+            );
+            let acts = keys(
+                s,
+                &[
+                    ("+", false, false),
+                    ("Escape", false, false),
+                    ("K", true, false),
+                ],
+            );
+            assert!(matches!(acts[..], [Act::AddMark, Act::AddMark]), "{acts:?}");
+            assert_eq!(shared.borrow().controls.open, Some(Open::Marks));
+        }
+    }
+
+    #[test]
+    fn layers_are_used_with_keys_alone() {
+        let shared = crate::Link::default();
+        for _ in 0..2 {
+            shared.borrow_mut().doc.add_layer();
+        }
+        let mut state = State(shared.clone(), Fields::default());
+        let s = &mut state;
+        // The uppermost is active, so there is nothing above it.
+        let (up, down) = (("ArrowUp", false, false), ("ArrowDown", false, false));
+        let acts = keys(s, &[("l", false, false), up, down, down, down, up]);
+        assert!(
+            matches!(
+                acts[..],
+                [Act::UseLayer(1), Act::UseLayer(0), Act::UseLayer(1)]
+            ),
+            "{acts:?}"
+        );
+        let acts = keys(
+            s,
+            &[
+                ("ArrowUp", false, true),
+                ("Space", false, false),
+                ("Enter", true, false),
+                ("Backspace", false, false),
+                ("L", true, false),
+                ("Enter", false, false),
+            ],
+        );
+        assert!(
+            matches!(
+                acts[..],
+                [
+                    Act::MoveLayer(1, true),
+                    Act::ShowLayer(1, false),
+                    Act::IntoLayer(1),
+                    Act::RemoveLayer(1),
+                    Act::AddLayer
+                ]
+            ),
+            "{acts:?}"
+        );
+        assert_eq!(shared.borrow().controls.naming, Some(Naming::Layer(1)));
+        // Tools still have their keys.
+        keys(s, &[("Escape", false, false), ("e", false, false)]);
+        assert!(!shared.borrow().queue.is_empty());
+    }
+
+    #[test]
+    fn the_search_is_used_with_keys_alone() {
+        use crate::search::{Entry, Kind};
+        use rune::{Env, Key, KeyEvent, Runtime};
+        let shared = crate::Link::default();
+        shared.borrow_mut().pad.window = WINDOW.map(f64::from);
+        let state = State(shared.clone(), Fields::default());
+        let size = (WINDOW[0], WINDOW[1]);
+        let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.update(crate::open_search);
+        let names = ["Garten", "Einkauf", "Gartenplan"];
+        let one = |(i, n): (usize, &&str)| Entry::new(Kind::Place(i), n.to_string(), false);
+        shared
+            .borrow_mut()
+            .search
+            .begin(names.iter().enumerate().map(one).collect());
+        let mut now = 0.0;
+        let mut frame = |rt: &mut Runtime<State>| {
+            for _ in 0..2 {
+                now += 1.0;
+                rt.update(|_, _| {});
+                rt.frame(now);
+            }
+        };
+        frame(&mut rt);
+        assert_eq!(shared.borrow().controls.found, 3);
+        for c in ["p", "l", "a", "n"] {
+            rt.key(KeyEvent {
+                key: Key::Text(c.into()),
+                mods: Default::default(),
+            });
+            frame(&mut rt);
+        }
+        assert_eq!(shared.borrow().search.hits.len(), 1);
+        assert!(rt.find("hit-0").is_some() && rt.find("hit-1").is_none());
+        let (x, y) = rt.find("hit-0").expect("the hit");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        frame(&mut rt);
+        let s = &mut shared.borrow_mut();
+        let acts = std::mem::take(&mut s.acts);
+        assert!(
+            matches!(
+                &acts[..],
+                [
+                    Act::Search,
+                    Act::LookAt(Kind::Place(2), true),
+                    Act::EndSearch(true)
+                ]
+            ),
+            "{acts:?}"
+        );
+        assert_eq!(s.controls.open, None);
+    }
+
+    /// However the field is left: what was typed is the name.
+    #[test]
+    fn a_name_needs_no_enter() {
+        use rune::{Env, Key, KeyEvent, Runtime};
+        let shared = crate::Link::default();
+        shared.borrow_mut().pad.window = WINDOW.map(f64::from);
+        shared.borrow_mut().doc.marks = vec![place("Old")];
+        shared.borrow_mut().controls.open = Some(Open::Marks);
+        let size = (WINDOW[0], WINDOW[1]);
+        let state = State(shared.clone(), Fields::default());
+        let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+        let mut now = 0.0;
+        let mut frame = |rt: &mut Runtime<State>| {
+            now += 1.0;
+            rt.update(|_, _| {});
+            rt.frame(now);
+        };
+        let names = || -> Vec<String> {
+            let one = |a: Act| match a {
+                Act::NameMark(0, n) => n,
+                other => panic!("{other:?}"),
+            };
+            let acts = std::mem::take(&mut shared.borrow_mut().acts);
+            acts.into_iter().map(one).collect()
+        };
+        let begin = |rt: &mut Runtime<State>, frame: &mut dyn FnMut(&mut Runtime<State>)| {
+            shared.borrow_mut().controls.open = Some(Open::Marks);
+            frame(rt);
+            let (x, y) = rt.find("mark-name-0").expect("the pen");
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            frame(rt);
+            frame(rt);
+        };
+        let press = |rt: &mut Runtime<State>, key: Key| {
+            rt.key(KeyEvent {
+                key,
+                mods: Default::default(),
+            });
+        };
+        begin(&mut rt, &mut frame);
+        for c in ["H", "o", "f"] {
+            press(&mut rt, Key::Text(c.into()));
+            frame(&mut rt);
+        }
+        assert_eq!(names(), ["H", "Ho", "Hof"]);
+        // A press on the canvas closes everything, and the name is there already.
+        let outside = |shared: &crate::Link| {
+            let look = shared.borrow().look;
+            let c = &mut shared.borrow_mut().controls;
+            for e in [
+                Input::Move([5.0, 5.0]),
+                Input::Primary(true),
+                Input::Primary(false),
+            ] {
+                c.route(e, WINDOW, look, &Doc::default());
+            }
+            assert_eq!((c.open, &c.naming), (None, &None));
+        };
+        outside(&shared);
+        frame(&mut rt);
+        assert!(names().is_empty());
+        // Left empty, it keeps the old one.
+        begin(&mut rt, &mut frame);
+        press(&mut rt, Key::Text("X".into()));
+        frame(&mut rt);
+        press(&mut rt, Key::Backspace);
+        frame(&mut rt);
+        outside(&shared);
+        frame(&mut rt);
+        assert_eq!(names().last().map(String::as_str), Some("Old"));
     }
 
     #[test]

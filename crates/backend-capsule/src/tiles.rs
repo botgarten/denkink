@@ -6,6 +6,7 @@
 //! scales show through. Rendering tiles takes a limited time per frame; a tile that needs more
 //! continues in the next frame. The live stroke and the selection are drawn on top.
 
+use crate::images::Face;
 use crate::{
     Growing, Resident,
     lod::{CAMERAS, Group, Item, Keep, LodCamera, LodRenderer, Paper, boxed, level_for},
@@ -69,6 +70,15 @@ const EVERYWHERE: [f64; 4] = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
 
 /// Tiles of other worlds stand in for missing ones if their scale differs by at most this factor.
 const FAR: f64 = 16.0;
+
+/// Lines of one kind that are not a part of the drawing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lines {
+    /// Each one goes straight from point to point, which are at least two.
+    pub runs: Vec<Vec<[f64; 2]>>,
+    pub width: f64,
+    pub color: [u8; 4],
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Key {
@@ -402,6 +412,8 @@ pub struct TileRenderer {
     /// Finished live strokes that still have to be drawn onto existing tiles.
     bake: Vec<u32>,
     live: Option<Group>,
+    /// What `above` shows.
+    above: Vec<Group>,
     shown: Shown,
     selection: Option<Selection>,
     dropping: Option<Dropping>,
@@ -479,6 +491,7 @@ impl TileRenderer {
             frame: 0,
             bake: Vec::new(),
             live: None,
+            above: Vec::new(),
             selection: None,
             dropping: None,
             frozen: None,
@@ -882,6 +895,14 @@ impl TileRenderer {
         self.replace(&[], &[new])
     }
 
+    /// The live stroke becomes this one, which can belong to another depth.
+    pub fn finish_live_as(&mut self, new: &Drawn) -> anyhow::Result<()> {
+        self.finish_drop();
+        self.freeze_with_live();
+        self.live = None;
+        self.replace(&[], std::slice::from_ref(new))
+    }
+
     /// Keeps the picture with the live stroke on top until the new one is ready.
     fn freeze_with_live(&mut self) {
         let camera = LodCamera {
@@ -1164,12 +1185,20 @@ impl TileRenderer {
 
     /// Shows a line on top of everything that is not part of the drawing, such as a frame.
     pub fn overlay(&mut self, line: Option<&Stroke>) {
+        self.above.clear();
         let zoom = if self.last_zoom > 0.0 {
             self.last_zoom
         } else {
             1.0
         };
         self.live = line.map(|s| self.lod.live(s, 0, zoom));
+    }
+
+    /// The same with any number of faces and lines, for a frame around something or a line that is
+    /// not a part of the drawing.
+    pub fn above(&mut self, faces: &[Face], lines: &[Lines]) {
+        self.live = None;
+        self.above = self.lod.above(faces, lines);
     }
 
     /// Replaces the document. `strokes` are in draw order, and the view starts in the world `at`.
@@ -1345,6 +1374,7 @@ impl TileRenderer {
             self.lod.groups(level_for(z), z, &s.ids, &EVERYWHERE).0
         });
         let live = if with_live { None } else { self.live.take() };
+        let above = std::mem::take(&mut self.above);
         let before = std::mem::replace(
             &mut self.shown,
             Shown {
@@ -1365,6 +1395,7 @@ impl TileRenderer {
         target.queue.submit(commands.into_iter().flatten());
         self.shown = before;
         self.live = self.live.take().or(live);
+        self.above = above;
         self.frozen = Some(Frozen { page, center, zoom });
         self.held = Some(HashMap::new());
     }
@@ -1598,7 +1629,7 @@ impl TileRenderer {
     /// returns is in the units of the current world, too. A live stroke or a selection cannot
     /// change worlds, so the caller must wait for their end. True if the world changed.
     pub fn travel(&mut self, cam: &mut Camera) -> bool {
-        if self.selection.is_some() || self.live.is_some() {
+        if self.selection.is_some() || self.live.is_some() || !self.above.is_empty() {
             return false;
         }
         let from = &self.worlds.here().place;
@@ -1913,6 +1944,9 @@ impl TileRenderer {
         }
         if let Some(live) = &self.live {
             self.lod.draw(pass, 0, std::slice::from_ref(live));
+        }
+        if !self.above.is_empty() {
+            self.lod.draw(pass, 0, &self.above);
         }
     }
 

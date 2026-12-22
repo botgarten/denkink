@@ -2,6 +2,8 @@
 
 use anyhow::ensure;
 use bench_core::ImageData;
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -38,6 +40,43 @@ fn smaller(mut size: [u32; 2], mut rgba: Vec<u8>) -> ([u32; 2], Vec<u8>, bool) {
         (size, rgba, changed) = ([nw as u32, nh as u32], to, true);
     }
     (size, rgba, changed)
+}
+
+/// An emoji, which can consist of many characters, as the system draws it. None if it cannot.
+pub fn emoji(text: &str) -> Option<Arc<ImageData>> {
+    thread_local! {
+        static KNOWN: RefCell<HashMap<String, Option<Arc<ImageData>>>> = RefCell::default();
+    }
+    KNOWN.with_borrow_mut(|known| {
+        if let Some(e) = known.get(text) {
+            return e.clone();
+        }
+        let made = draw_emoji(text);
+        known.insert(text.into(), made.clone());
+        made
+    })
+}
+
+/// As large as the pictures in the system's font are.
+const EMOJI: u32 = 160;
+
+#[cfg(target_os = "macos")]
+fn draw_emoji(text: &str) -> Option<Arc<ImageData>> {
+    let rgba = mac::letters(text, EMOJI).ok()?;
+    // Nothing but empty space: the system does not know it either.
+    rgba.as_chunks::<4>().0.iter().find(|p| p[3] > 0)?;
+    let file = encode(&rgba, EMOJI, EMOJI).ok()?;
+    Some(Arc::new(ImageData {
+        width: EMOJI,
+        height: EMOJI,
+        rgba,
+        file,
+    }))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn draw_emoji(_: &str) -> Option<Arc<ImageData>> {
+    None
 }
 
 /// Keeps the file as it is if that is reasonable.
@@ -146,6 +185,24 @@ pub mod mac {
         );
     }
 
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Size([f64; 2]);
+
+    // SAFETY: the layout of NSSize on 64 bit systems.
+    unsafe impl Encode for Size {
+        const ENCODING: Encoding = Encoding::Struct("CGSize", &[f64::ENCODING, f64::ENCODING]);
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point([f64; 2]);
+
+    // SAFETY: the layout of NSPoint on 64 bit systems.
+    unsafe impl Encode for Point {
+        const ENCODING: Encoding = Encoding::Struct("CGPoint", &[f64::ENCODING, f64::ENCODING]);
+    }
+
     unsafe fn string(s: &str) -> Retained<AnyObject> {
         // SAFETY: NSString copies the bytes. 4 is NSUTF8StringEncoding.
         unsafe {
@@ -179,19 +236,14 @@ pub mod mac {
         }
     }
 
-    /// Draws the image into memory of the kind that is needed here.
-    pub fn decode(file: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>)> {
+    /// Runs `draw`, and returns what it has drawn into an image of this size: straight RGBA.
+    ///
+    /// # Safety
+    /// `draw` may only draw into the current graphics context.
+    unsafe fn paint([w, h]: [isize; 2], draw: impl FnOnce() -> bool) -> anyhow::Result<Vec<u8>> {
         // SAFETY: the types match NSBitmapImageRep.h and NSGraphicsContext.h. This may run on any
         // thread, and the context is only set on this one.
-        autoreleasepool(|_| unsafe {
-            let rep: Option<Retained<AnyObject>> =
-                msg_send![class!(NSBitmapImageRep), imageRepWithData: &*data(file)];
-            let rep = rep.context("this is no image that can be read")?;
-            let (w, h): (isize, isize) = (msg_send![&rep, pixelsWide], msg_send![&rep, pixelsHigh]);
-            ensure!(
-                w > 0 && h > 0 && (w as u64).saturating_mul(h as u64) <= super::MOST,
-                "the image is too large"
-            );
+        unsafe {
             let space = string("NSDeviceRGBColorSpace");
             let new: *mut AnyObject = msg_send![class!(NSBitmapImageRep), alloc];
             let new: *mut AnyObject = msg_send![
@@ -213,10 +265,10 @@ pub mod mac {
             let context = context.context("the image cannot be drawn")?;
             let () = msg_send![class!(NSGraphicsContext), saveGraphicsState];
             let () = msg_send![class!(NSGraphicsContext), setCurrentContext: &*context];
-            let drawn: Bool = msg_send![&rep, drawInRect: Rect([0.0, 0.0, w as f64, h as f64])];
+            let drawn = draw();
             let () = msg_send![&context, flushGraphics];
             let () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
-            ensure!(drawn.as_bool(), "the image cannot be drawn");
+            ensure!(drawn, "the image cannot be drawn");
             let px: *const u8 = msg_send![&to, bitmapData];
             ensure!(!px.is_null(), "the image is empty");
             let mut rgba = std::slice::from_raw_parts(px, (w * h * 4) as usize).to_vec();
@@ -229,7 +281,54 @@ pub mod mac {
                     }
                 }
             }
+            Ok(rgba)
+        }
+    }
+
+    /// Draws the image into memory of the kind that is needed here.
+    pub fn decode(file: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>)> {
+        // SAFETY: the types match NSBitmapImageRep.h.
+        autoreleasepool(|_| unsafe {
+            let rep: Option<Retained<AnyObject>> =
+                msg_send![class!(NSBitmapImageRep), imageRepWithData: &*data(file)];
+            let rep = rep.context("this is no image that can be read")?;
+            let (w, h): (isize, isize) = (msg_send![&rep, pixelsWide], msg_send![&rep, pixelsHigh]);
+            ensure!(
+                w > 0 && h > 0 && (w as u64).saturating_mul(h as u64) <= super::MOST,
+                "the image is too large"
+            );
+            let all = Rect([0.0, 0.0, w as f64, h as f64]);
+            let rgba = paint([w, h], || {
+                let drawn: Bool = msg_send![&rep, drawInRect: all];
+                drawn.as_bool()
+            })?;
             Ok(([w as u32, h as u32], rgba))
+        })
+    }
+
+    /// Letters in the middle of a square image, as large as fits.
+    pub fn letters(text: &str, side: u32) -> anyhow::Result<Vec<u8>> {
+        let all = f64::from(side);
+        // SAFETY: the types match NSFont.h, NSDictionary.h and NSStringDrawing.h. "NSFont" is the
+        // value of NSFontAttributeName.
+        autoreleasepool(|_| unsafe {
+            let (text, key) = (string(text), string("NSFont"));
+            let style = |size: f64| -> Retained<AnyObject> {
+                let font: Retained<AnyObject> = msg_send![class!(NSFont), systemFontOfSize: size];
+                msg_send![class!(NSDictionary), dictionaryWithObject: &*font, forKey: &*key]
+            };
+            let measure = |size: f64| -> [f64; 2] {
+                let s: Size = msg_send![&text, sizeWithAttributes: &*style(size)];
+                s.0
+            };
+            let [w, _] = measure(all);
+            let size = all * (all / w.max(1.0)).min(0.8);
+            let [w, h] = measure(size);
+            let at = Point([(all - w) / 2.0, (all - h) / 2.0]);
+            paint([side as isize; 2], || {
+                let () = msg_send![&text, drawAtPoint: at, withAttributes: &*style(size)];
+                true
+            })
         })
     }
 

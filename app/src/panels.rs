@@ -2,19 +2,19 @@
 
 use crate::board::{Act, Look};
 use crate::controls::{
-    CELL, FIELD, GAP, HEAD, ITEM, LIST, Naming, Open, PADDING, Panel, ROW, RULE,
+    CELL, Controls, FIELD, FIND, FOOT, GAP, HEAD, HIT, ITEM, LIST, Naming, Open, PADDING, Panel,
+    ROW, RULE,
 };
 use crate::controls::{Rect, Seen};
 use crate::cursor::ERASERS_PT;
-use crate::doc::Doc;
 use crate::icons;
 use crate::input::{Input, Tool, View};
 use crate::{State, act, push};
 use backend_capsule::Pattern;
 use rune::tok::type_;
 use rune::{
-    Color, Cursor, El, Icon, Pixels, ScrollSpec, TextEdit, Tx, col, el, icon, oklch, oklcha, row,
-    text, text_input,
+    Color, Cursor, El, Icon, Pixels, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, icon,
+    oklch, oklcha, row, text, text_input,
 };
 use std::sync::OnceLock;
 
@@ -104,8 +104,8 @@ impl Skin {
             .on_press(move |s: &mut State| push(s, e))
     }
 
-    fn small(self, key: String, help: &str, i: &'static Icon) -> El {
-        let e = self.button(key, [help, ""], false, icon(i, 17.0).color(self.pale()));
+    fn small(self, key: String, help: [&str; 2], i: &'static Icon) -> El {
+        let e = self.button(key, help, false, icon(i, 17.0).color(self.pale()));
         e.size(26.0, 26.0).radius(7.0)
     }
 }
@@ -148,7 +148,7 @@ pub fn tools(look: Look, skin: Skin) -> El {
                 if look.tool != tool || look.typing {
                     s.0.borrow_mut().controls.close();
                     push(s, Input::Use(tool));
-                } else if tool != Tool::Select {
+                } else if !matches!(tool, Tool::Select | Tool::Hand) {
                     s.0.borrow_mut().controls.toggle(Open::Tool);
                 }
             })
@@ -184,6 +184,12 @@ pub fn tools(look: Look, skin: Skin) -> El {
             Tool::Select,
             skin.sign(&icons::SELECT),
         ))
+        .child(tool(
+            "hand",
+            ["Move and bend", "D"],
+            Tool::Hand,
+            skin.sign(&icons::HAND),
+        ))
         .child(
             undo.opacity(if look.can_undo { 1.0 } else { 0.3 })
                 .on_press(|s: &mut State| push(s, Input::Undo)),
@@ -194,7 +200,7 @@ pub fn tools(look: Look, skin: Skin) -> El {
         )
 }
 
-pub fn panel(p: Panel, s: &Seen, naming: Option<&Naming>, skin: Skin) -> El {
+pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
     match p {
         Panel::Brush => brush(s.look, skin),
         Panel::Letters => col()
@@ -212,8 +218,9 @@ pub fn panel(p: Panel, s: &Seen, naming: Option<&Naming>, skin: Skin) -> El {
         Panel::Colors => field(),
         Panel::Menu => menu(s, skin),
         Panel::Paper => paper(s.look, skin),
-        Panel::Layers => layers(s, naming, skin),
-        Panel::Marks => marks(s.doc, naming, s.name, skin),
+        Panel::Layers => layers(s, c.naming.as_ref(), skin),
+        Panel::Marks => marks(s, c, skin),
+        Panel::Search(_) => search(s, skin),
         Panel::Gallery => el(),
     }
 }
@@ -460,7 +467,8 @@ fn open(s: &mut State, what: Open) {
 }
 
 /// Name, keys, whether it needs a file, and what it does. None: a line between groups.
-pub const ITEMS: [Option<(&str, &str, bool, Action)>; 17] = [
+pub const ITEMS: [Option<(&str, &str, bool, Action)>; 18] = [
+    Some(("Search…", "⌘F", false, crate::open_search)),
     Some(("Show everything", "F", false, |s, _| {
         push(s, Input::Go(View::All))
     })),
@@ -469,7 +477,7 @@ pub const ITEMS: [Option<(&str, &str, bool, Action)>; 17] = [
     })),
     Some(("Places", "K", false, |s, _| open(s, Open::Marks))),
     Some(("Layers", "L", false, |s, _| open(s, Open::Layers))),
-    Some(("Paper", "", false, |s, _| open(s, Open::Paper))),
+    Some(("Paper", "P", false, |s, _| open(s, Open::Paper))),
     None,
     Some(("All drawings", "G", true, |s, _| crate::gallery::open(s))),
     Some(("New drawing", "⌘N", true, |s, _| {
@@ -591,14 +599,14 @@ fn paper(look: Look, skin: Skin) -> El {
 }
 
 /// The head of a list: back to the menu, its name, and a button that adds something.
-fn head(skin: Skin, name: &'static str, key: &'static str, help: &'static str, add: Act) -> El {
+fn head(skin: Skin, name: &'static str, key: &'static str, help: [&str; 2], add: Act) -> El {
     row()
         .w_full()
         .h(HEAD)
         .items_center()
         .gap(2.0)
         .child(
-            skin.small(format!("{key}-back"), "Back", &icons::BEFORE)
+            skin.small(format!("{key}-back"), ["Back", ""], &icons::BEFORE)
                 .on_press(|s: &mut State| open(s, Open::Menu)),
         )
         .child(text(name).font(type_::LABEL).color(skin.pale()).grow(1.0))
@@ -626,7 +634,7 @@ fn name_or_field(shown: &str, naming: bool, edit: &TextEdit, on: bool, skin: Ski
                     .w_full()
                     .single_line()
                     .on_edit(|s: &mut State| &mut s.1.name)
-                    .on_submit(|s: &mut State, _| crate::end_naming(s, true)),
+                    .on_submit(|s: &mut State, _| crate::end_naming(s)),
             );
     }
     let ink = if on { skin.ink() } else { skin.pale() };
@@ -647,6 +655,16 @@ fn list(rows: Vec<El>) -> El {
             stick_bottom: false,
         })
         .children(rows)
+}
+
+/// The keys that do the same as the buttons.
+fn foot(keys: &'static str, skin: Skin) -> El {
+    row().w_full().h(FOOT).items_center().center().child(
+        text(keys)
+            .font(type_::LABEL)
+            .color(skin.pale())
+            .max_lines(1),
+    )
 }
 
 fn line(key: String, on: bool, skin: Skin) -> El {
@@ -679,18 +697,18 @@ fn layers(s: &Seen, naming: Option<&Naming>, skin: Skin) -> El {
                 }
             })
             .child(
-                skin.small(format!("eye-{id}"), help, eye)
+                skin.small(format!("eye-{id}"), [help, "Space"], eye)
                     .on_press(move |s: &mut State| act(s, Act::ShowLayer(id, !seen))),
             )
             .child(name_or_field(&l.name, named, s.name, seen, skin));
-        let button = |key: &str, help: &str, i: &'static Icon, a: Act| {
+        let button = |key: &str, help: [&str; 2], i: &'static Icon, a: Act| {
             skin.small(format!("layer-{key}-{id}"), help, i)
                 .on_press(move |s: &mut State| act(s, a.clone()))
         };
         if look.chosen && !look.locked {
             e = e.child(button(
                 "into",
-                "Put what is chosen here",
+                ["Put what is chosen here", if on { "⇧↩" } else { "" }],
                 &icons::INTO,
                 Act::IntoLayer(id),
             ));
@@ -698,23 +716,28 @@ fn layers(s: &Seen, naming: Option<&Naming>, skin: Skin) -> El {
         if on && !named {
             let name = l.name.clone();
             e = e.child(
-                skin.small(format!("layer-name-{id}"), "Rename", &icons::PEN)
+                skin.small(format!("layer-name-{id}"), ["Rename", "↩"], &icons::PEN)
                     .on_press(move |s: &mut State, tx: &mut Tx| {
                         crate::begin_naming(s, Naming::Layer(id), &name, tx);
                     }),
             );
             if doc.layers.len() > 1 {
                 e = e
-                    .child(button("up", "Up", &icons::UP, Act::MoveLayer(id, true)))
+                    .child(button(
+                        "up",
+                        ["Up", "⌥↑"],
+                        &icons::UP,
+                        Act::MoveLayer(id, true),
+                    ))
                     .child(button(
                         "down",
-                        "Down",
+                        ["Down", "⌥↓"],
                         &icons::DOWN,
                         Act::MoveLayer(id, false),
                     ))
                     .child(button(
                         "remove",
-                        "Delete with its strokes",
+                        ["Delete with its strokes", "⌫"],
                         &icons::DELETE,
                         Act::RemoveLayer(id),
                     ));
@@ -729,18 +752,31 @@ fn layers(s: &Seen, naming: Option<&Naming>, skin: Skin) -> El {
             skin,
             "Layers",
             "add-layer",
-            "New layer",
+            ["New layer", "+"],
             Act::AddLayer,
         ))
         // The uppermost first, as they lie.
         .child(list(doc.layers.iter().rev().map(row).collect()))
+        .child(foot("⌥↑↓ sort  ↩ name  Space hide  ⌫ delete", skin))
 }
 
-fn marks(doc: &Doc, naming: Option<&Naming>, name: &TextEdit, skin: Skin) -> El {
+fn marks(s: &Seen, c: &Controls, skin: Skin) -> El {
+    let doc = s.doc;
     let row = |(i, m): (usize, &crate::doc::Mark)| {
-        let named = naming == Some(&Naming::Mark(i));
+        let named = c.naming == Some(Naming::Mark(i));
+        let on = c.mark == Some(i);
         let old = m.name.clone();
-        line(format!("mark-{i}"), false, skin)
+        let button = |key: &str, help: [&str; 2], sign: &'static Icon, a: Act| {
+            skin.small(format!("mark-{key}-{i}"), help, sign)
+                .on_press(move |s: &mut State| act(s, a.clone()))
+        };
+        let number = if i < 9 {
+            (i + 1).to_string()
+        } else {
+            String::new()
+        };
+        let number = text(number).font(type_::LABEL).color(skin.pale());
+        let mut e = line(format!("mark-{i}"), on, skin)
             .role("button")
             .label(m.name.clone())
             .on_press(move |s: &mut State| {
@@ -748,18 +784,25 @@ fn marks(doc: &Doc, naming: Option<&Naming>, name: &TextEdit, skin: Skin) -> El 
                     act(s, Act::GoToMark(i));
                 }
             })
-            .child(el().w(6.0))
-            .child(name_or_field(&m.name, named, name, true, skin))
-            .child(
-                skin.small(format!("mark-name-{i}"), "Rename", &icons::PEN)
-                    .on_press(move |s: &mut State, tx: &mut Tx| {
-                        crate::begin_naming(s, Naming::Mark(i), &old, tx);
-                    }),
-            )
-            .child(
-                skin.small(format!("mark-remove-{i}"), "Forget", &icons::DELETE)
-                    .on_press(move |s: &mut State| act(s, Act::RemoveMark(i))),
-            )
+            .child(el().w(20.0).center().child(number))
+            .child(name_or_field(&m.name, named, s.name, true, skin));
+        if named {
+            return e;
+        }
+        e = e.child(
+            skin.small(format!("mark-name-{i}"), ["Rename", "↩"], &icons::PEN)
+                .on_press(move |s: &mut State, tx: &mut Tx| {
+                    crate::begin_naming(s, Naming::Mark(i), &old, tx);
+                }),
+        );
+        if on && doc.marks.len() > 1 {
+            let (up, down) = (Act::MoveMark(i, true), Act::MoveMark(i, false));
+            e = e
+                .child(button("up", ["Up", "⌥↑"], &icons::UP, up))
+                .child(button("down", ["Down", "⌥↓"], &icons::DOWN, down));
+        }
+        let forget = Act::RemoveMark(i);
+        e.child(button("remove", ["Forget", "⌫"], &icons::DELETE, forget))
     };
     let rows: Vec<El> = if doc.marks.is_empty() {
         let hint = "Press + to remember what you see now.";
@@ -779,8 +822,114 @@ fn marks(doc: &Doc, naming: Option<&Naming>, name: &TextEdit, skin: Skin) -> El 
             skin,
             "Places",
             "add-mark",
-            "Remember this place",
+            ["Remember this place", "+"],
             Act::AddMark,
         ))
         .child(list(rows))
+        .child(foot("↑↓ fly   ⌥↑↓ sort   ↩ name   ⌫ forget", skin))
+}
+
+/// The field, and below it what fits best.
+fn search(s: &Seen, skin: Skin) -> El {
+    let found = s.search;
+    let blue = if skin.dark {
+        oklch(0.72, 0.15, 259.0)
+    } else {
+        oklch(0.55, 0.20, 259.0)
+    };
+    let asked = !s.find.text.trim().is_empty();
+    let count = match found.count {
+        n if asked && n > 0 && found.seen => format!("{} of {n}", found.at + 1),
+        n if asked && n > 0 => n.to_string(),
+        _ => String::new(),
+    };
+    let field = row()
+        .w_full()
+        .h(FIND[1])
+        .items_center()
+        .gap(8.0)
+        .px(8.0)
+        .child(icon(&icons::SEARCH, 19.0).color(skin.pale()))
+        .child(
+            text_input(s.find, TextStyle::new(16.0, 400.0))
+                .key("find")
+                .label("Search")
+                .color(skin.ink())
+                .placeholder("Search texts, places and layers", skin.pale())
+                .grow(1.0)
+                .min_w(0.0)
+                .single_line()
+                .on_edit(|s: &mut State| &mut s.1.find),
+        )
+        .child(text(count).font(type_::LABEL).color(skin.pale()));
+    let hit = |(i, h): (usize, &crate::search::Hit)| {
+        use crate::search::Kind;
+        let e = &found.entries[h.entry];
+        let (sign, mut about) = match &e.kind {
+            Kind::Text(_, layer) => (&icons::TEXT, layer.clone().unwrap_or_default()),
+            Kind::Place(_) => (&icons::PLACE, "Place".into()),
+            Kind::Layer(_) => (&icons::LAYERS, "Layer".into()),
+        };
+        if e.hidden {
+            about += if about.is_empty() {
+                "hidden"
+            } else {
+                ", hidden"
+            };
+        }
+        let on = i == found.at;
+        let marks = h.marks.iter();
+        let marks = marks.map(|m| Span::new(m.start, m.end).bold().color(blue));
+        let ink = if e.hidden { skin.pale() } else { skin.ink() };
+        let name = text(h.shown.clone())
+            .font(TextStyle::new(14.0, 400.0))
+            .color(ink)
+            .spans(marks.collect::<Vec<_>>())
+            .grow(1.0)
+            .min_w(0.0)
+            .max_lines(1);
+        let e = row()
+            .key(format!("hit-{i}"))
+            .role("button")
+            .label(h.shown.clone())
+            .w_full()
+            .h(HIT)
+            .items_center()
+            .gap(8.0)
+            .px(8.0)
+            .radius(9.0)
+            .cursor(Cursor::Default)
+            .hover(skin.quiet())
+            .on_press(move |s: &mut State| crate::go_to_hit(s, i))
+            .child(icon(sign, 17.0).color(if on { blue } else { skin.pale() }))
+            .child(name)
+            .child(
+                text(about)
+                    .font(type_::LABEL)
+                    .color(skin.pale())
+                    .max_lines(1),
+            );
+        if on { e.fill(skin.quiet()) } else { e }
+    };
+    let rows = if found.hits.is_empty() {
+        let nothing = if !found.ready {
+            ""
+        } else if asked {
+            "Nothing like this in the drawing"
+        } else {
+            "No texts, places or layers yet"
+        };
+        let nothing = text(nothing).font(type_::BODY).color(skin.pale());
+        vec![row().w_full().h(HIT).center().child(nothing)]
+    } else {
+        found.hits.iter().enumerate().map(hit).collect()
+    };
+    col()
+        .w_full()
+        .h_full()
+        .child(field)
+        .child(el().w_full().h(1.0).fill(skin.edge()))
+        .child(el().h(GAP - 1.0))
+        .child(list(rows))
+        .child(foot("↑↓ look around  ↩ go there  Esc back", skin))
 }

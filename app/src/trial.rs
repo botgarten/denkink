@@ -143,7 +143,9 @@ impl Trial {
         // The frame around what is chosen, too. Its curves depend on the zoom of the last frame.
         fresh.frame(self.b.cam).unwrap();
         fresh.finish();
-        fresh.overlay(self.b.overlay().as_ref());
+        self.b.show_choice(&mut fresh);
+        self.b.show_hand(&mut fresh);
+        self.b.show_glow(&mut fresh);
         let mut tries = 0;
         while !fresh.frame(self.b.cam).unwrap().sharp {
             fresh.finish();
@@ -392,7 +394,7 @@ impl Dice {
 
 fn anything(t: &mut Trial, d: &mut Dice) {
     let (a, b, c) = (d.place(), d.place(), d.place());
-    match d.next(34) {
+    match d.next(43) {
         0..=3 => {
             t.input(Input::Marker(d.next(4) == 0));
             t.drag(&[a, b, c]);
@@ -439,6 +441,23 @@ fn anything(t: &mut Trial, d: &mut Dice) {
                 _ => Act::RemoveLayer(id),
             });
         }
+        36..=39 => {
+            t.input(Input::Use(Tool::Hand));
+            t.input(Input::Move(a));
+            t.drag(&[a, b, c]);
+        }
+        40..=41 => {
+            t.act(Act::Search);
+            let all = t.b.entries.take().unwrap();
+            for _ in 0..d.next(3) {
+                let e = &all[d.next(all.len() as u64) as usize];
+                t.act(Act::LookAt(e.kind.clone(), d.next(2) == 0));
+                (0..d.next(80)).for_each(|_| {
+                    t.frame();
+                });
+            }
+            t.act(Act::EndSearch(d.next(2) == 0));
+        }
         27 => {
             t.input(Input::Use(Tool::Arrow));
             t.drag(&[a, b]);
@@ -452,7 +471,14 @@ fn anything(t: &mut Trial, d: &mut Dice) {
             t.input(Input::Copy);
             t.input(Input::Paste(true));
         }
-        30 => {
+        30 => t.input(
+            [
+                Input::Also(crate::input::Also::Add),
+                Input::Also(crate::input::Also::No),
+                Input::Nudge([3.0, -5.0]),
+            ][d.next(3) as usize],
+        ),
+        35 => {
             t.input(Input::UsePressure(d.next(2) == 0));
             t.input(Input::Pressure(0.4));
         }
@@ -460,6 +486,15 @@ fn anything(t: &mut Trial, d: &mut Dice) {
             [Input::Group(true), Input::Front(true), Input::Front(false)][d.next(3) as usize],
         ),
         32 => t.input([Input::Delete, Input::Color(2), Input::Width(true)][d.next(3) as usize]),
+        33..=34 => {
+            let i = d.next(4) as usize;
+            t.act(match d.next(6) {
+                0 | 1 => Act::AddMark,
+                2 | 3 if i < t.b.doc.marks.len() => Act::GoToMark(i),
+                4 => Act::MoveMark(i, d.next(2) == 0),
+                _ => Act::RemoveMark(i),
+            });
+        }
         _ => t.act(Act::Dark(d.next(2) == 0)),
     }
 }
@@ -686,6 +721,8 @@ fn images_that_nobody_can_bring_back_are_freed() {
         t.check();
         t.act(Act::GoToMark(0));
         t.check();
+        // The place, and the image.
+        t.input(Input::Undo);
         t.input(Input::Undo);
         t.check();
     }

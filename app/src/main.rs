@@ -52,6 +52,8 @@ mod pad;
 mod panels;
 mod photo;
 mod picture;
+mod pull;
+mod search;
 mod select;
 mod settings;
 mod shapes;
@@ -69,7 +71,7 @@ use bench_core::{Stroke, WORLD_H, WORLD_W, workload};
 use board::{Act, Board, Look, Rest};
 use controls::{Controls, Goes, Naming, Open, Seen};
 use doc::Doc;
-use input::{Input, Recorder, Tool, Trace, View};
+use input::{Also, Input, Recorder, Tool, Trace, View};
 
 use log::{GpuClock, Log, Row};
 use picture::{Gpu, Job, Painter, Take, To, clipboard};
@@ -233,6 +235,9 @@ struct Shared {
     /// The clipboard's count when something was copied here.
     copied_at: Option<isize>,
     gallery: gallery::Gallery,
+    search: search::Search,
+    /// There is something else to search in.
+    new_search: bool,
     settings: Settings,
     controls: Controls,
     /// Something is being drawn, moved or erased.
@@ -309,6 +314,18 @@ struct Fields {
     name: TextEdit,
     /// What the canvas was told last.
     told: RefCell<(String, usize, usize)>,
+    /// What had a field for its name in the last picture, and what was in there.
+    named: RefCell<Option<Named>>,
+    /// What is looked for, and what the search was told last. None: it is not open.
+    find: TextEdit,
+    asked: RefCell<Option<String>>,
+}
+
+struct Named {
+    what: Naming,
+    text: String,
+    /// Before anything was typed.
+    old: String,
 }
 
 thread_local! {
@@ -359,7 +376,8 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         *state.1.told.borrow_mut() = (text, at, at);
         tx.focus_when_shown("typing", false);
     }
-    let new_look = new_look || new_pictures || std::mem::take(&mut s.new_view);
+    let tidied = s.controls.tidy(Instant::now());
+    let new_look = new_look || new_pictures || tidied || std::mem::take(&mut s.new_view);
     s.due.swap(false, Ordering::Relaxed) || new_look
 }
 
@@ -433,6 +451,8 @@ fn wake_at(times: Vec<Instant>, waker: Waker, due: Arc<AtomicBool>) {
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
     tell_text(state);
+    tell_name(state);
+    tell_search(state);
     let shared = state.0.borrow();
     let pad = &shared.pad;
     let look = shared.look;
@@ -444,6 +464,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         doc: &shared.doc,
         gallery: &shared.gallery,
         name: &state.1.name,
+        search: &shared.search,
+        find: &state.1.find,
     });
     let [r, g, b, _] = look.shown([255; 4]);
     let mut page = el()
@@ -490,8 +512,132 @@ fn tell_text(state: &State) {
     }
 }
 
+/// Keeps every change of a name at once, however the field is left. Only a file gets its name at the
+/// end.
+fn tell_name(state: &State) {
+    let now = state.0.borrow().controls.naming.clone();
+    let text = state.1.name.text.clone();
+    let mut named = state.1.named.borrow_mut();
+    let name = |what: &Naming, name: String| match *what {
+        Naming::Layer(id) => act(state, Act::NameLayer(id, name)),
+        Naming::Mark(i) => act(state, Act::NameMark(i, name)),
+        Naming::Drawing(_) => {}
+    };
+    if let Some(n) = named.as_mut().filter(|n| Some(&n.what) == now.as_ref()) {
+        if n.text != text {
+            name(&n.what, text.clone());
+            n.text = text;
+        }
+        return;
+    }
+    // The field is gone, or it is one for something else.
+    let old = text.clone();
+    let next = now.map(|what| Named { what, text, old });
+    let Some(n) = std::mem::replace(&mut *named, next) else {
+        return;
+    };
+    match n.what {
+        Naming::Drawing(path) => {
+            if !n.text.trim().is_empty() && n.text != n.old {
+                ask(&state.0, Command::Rename(path, n.text));
+            }
+        }
+        // Nothing is left of the name but its last letter.
+        what if n.text.trim().is_empty() => name(&what, n.old),
+        _ => {}
+    }
+}
+
+/// Looks for what is in the field, with every letter. If the search was left by a press beside it,
+/// the view stays.
+fn tell_search(state: &State) {
+    let mut asked = state.1.asked.borrow_mut();
+    let Some(before) = &mut *asked else { return };
+    if state.0.borrow().controls.open != Some(Open::Search) {
+        *asked = None;
+        act(state, Act::EndSearch(true));
+        return;
+    }
+    let mut s = state.0.borrow_mut();
+    if std::mem::take(&mut s.new_search) || *before != state.1.find.text {
+        before.clone_from(&state.1.find.text);
+        s.search.look_for(before);
+    }
+    s.controls.found = s.search.hits.len();
+}
+
+/// With what was looked for last, marked, so that typing replaces it.
+fn open_search(state: &mut State, tx: &mut Tx) {
+    let text = &mut state.1.find;
+    (text.anchor, text.focus) = (0, text.text.len());
+    *state.1.asked.borrow_mut() = Some(text.text.clone());
+    {
+        let c = &mut state.0.borrow_mut().controls;
+        c.toggle(Open::Search);
+        c.open = Some(Open::Search);
+    }
+    act(state, Act::Search);
+    tx.focus_when_shown("find", false);
+}
+
+fn close_search(state: &State, stay: bool) {
+    *state.1.asked.borrow_mut() = None;
+    state.0.borrow_mut().controls.close();
+    act(state, Act::EndSearch(stay));
+}
+
+fn go_to_hit(state: &State, i: usize) {
+    let kind = {
+        let mut s = state.0.borrow_mut();
+        s.search.at = i;
+        s.search.chosen().map(|e| e.kind.clone())
+    };
+    if let Some(kind) = kind {
+        act(state, Act::LookAt(kind, true));
+        close_search(state, true);
+    }
+}
+
+/// Keys while the search is open. The rest belongs to its field.
+fn on_search(state: &mut State, k: &rune::RawKeyEvent, tx: &mut Tx) -> bool {
+    let named = |n: &str| matches!(&k.logical_key, LogicalKey::Named(k) if k == n);
+    let typed =
+        |c: &str| matches!(&k.logical_key, LogicalKey::Character(k) if k.eq_ignore_ascii_case(c));
+    if !k.pressed {
+        return false;
+    }
+    if named("Escape") || k.mods.cmd && typed("f") {
+        close_search(state, false);
+        return true;
+    }
+    if named("Enter") {
+        let at = state.0.borrow().search.at;
+        go_to_hit(state, at);
+        return true;
+    }
+    let next = match way(&k.logical_key) {
+        Some([0, y]) => Some(y > 0),
+        _ if named("Tab") || k.mods.cmd && typed("g") => Some(!k.mods.shift),
+        _ => None,
+    };
+    let Some(next) = next else { return false };
+    let found = {
+        let search = &mut state.0.borrow_mut().search;
+        search.step(next);
+        search.seen = true;
+        search.chosen().map(|e| (search.at, e.kind.clone()))
+    };
+    if let Some((at, kind)) = found {
+        act(state, Act::LookAt(kind, false));
+        tx.scroll_into_view(format!("hit-{at}"));
+    }
+    true
+}
+
 fn act(state: &State, a: Act) {
     let mut s = state.0.borrow_mut();
+    let marks = s.doc.marks.len();
+    s.controls.follow(&a, marks);
     s.acts.push(a);
     s.due.store(true, Ordering::Relaxed);
     if let Some(wake) = &s.waker {
@@ -507,15 +653,9 @@ fn begin_naming(state: &mut State, what: Naming, old: &str, tx: &mut Tx) {
     tx.focus_when_shown("name", false);
 }
 
-fn end_naming(state: &mut State, keep: bool) {
-    let what = state.0.borrow_mut().controls.naming.take();
-    let name = state.1.name.text.clone();
-    match what.filter(|_| keep) {
-        Some(Naming::Layer(id)) => act(state, Act::NameLayer(id, name)),
-        Some(Naming::Mark(i)) => act(state, Act::NameMark(i, name)),
-        Some(Naming::Drawing(path)) => ask(&state.0, Command::Rename(path, name)),
-        None => {}
-    }
+/// What is in the field has been told already, see `tell_name`.
+fn end_naming(state: &mut State) {
+    state.0.borrow_mut().controls.naming = None;
 }
 
 fn on_drop(state: &mut State, paths: &[PathBuf], _: &mut Tx) {
@@ -792,6 +932,170 @@ fn push(state: &State, e: Input) {
     state.0.borrow_mut().queue.push((Instant::now(), e));
 }
 
+/// As in most programs: shift adds to what is chosen, and option takes away.
+fn also(shift: bool, alt: bool) -> Also {
+    match (shift, alt) {
+        (_, true) => Also::Remove,
+        (true, _) => Also::Add,
+        _ => Also::No,
+    }
+}
+
+/// Where an arrow key points.
+fn way(key: &LogicalKey) -> Option<[i32; 2]> {
+    let LogicalKey::Named(n) = key else {
+        return None;
+    };
+    match n.as_str() {
+        "ArrowUp" => Some([0, -1]),
+        "ArrowDown" => Some([0, 1]),
+        "ArrowLeft" => Some([-1, 0]),
+        "ArrowRight" => Some([1, 0]),
+        _ => None,
+    }
+}
+
+/// A new layer or place.
+fn add_to(state: &mut State, list: Open, tx: &mut Tx) {
+    if list == Open::Marks {
+        let n = state.0.borrow().doc.marks.len();
+        act(state, Act::AddMark);
+        tx.scroll_into_view(format!("mark-{n}"));
+    } else {
+        act(state, Act::AddLayer);
+    }
+}
+
+/// Flies to the next or the previous place, round and round.
+fn fly_on(state: &mut State, next: bool, tx: &mut Tx) -> bool {
+    let (n, mark) = {
+        let s = state.0.borrow();
+        (s.doc.marks.len(), s.controls.mark)
+    };
+    if n == 0 {
+        return false;
+    }
+    let to = match (mark.filter(|&m| m < n), next) {
+        (Some(m), true) => (m + 1) % n,
+        (Some(m), false) => (m + n - 1) % n,
+        (None, true) => 0,
+        (None, false) => n - 1,
+    };
+    act(state, Act::GoToMark(to));
+    tx.scroll_into_view(format!("mark-{to}"));
+    true
+}
+
+/// Keys for the list of layers or places, if it is open, and the arrows that lead to places. True
+/// if the key means something here.
+fn on_list(state: &mut State, key: &LogicalKey, shift: bool, alt: bool, tx: &mut Tx) -> bool {
+    let (open, marks, mark, active, layers) = {
+        let s = state.0.borrow();
+        let layers: Vec<_> = s.doc.layers.iter().map(|l| (l.id, l.visible)).collect();
+        let marks = s.doc.marks.len();
+        let mark = s.controls.mark.filter(|&m| m < marks);
+        (s.controls.open, marks, mark, s.doc.active, layers)
+    };
+    if open == Some(Open::Gallery) {
+        return false;
+    }
+    let list = matches!(open, Some(Open::Layers | Open::Marks));
+    let chosen = {
+        let look = state.0.borrow().look;
+        look.chosen && look.tool == Tool::Select
+    };
+    if let Some(w) = way(key).filter(|_| chosen && !list && !alt) {
+        let far = if shift { 10.0 } else { 1.0 };
+        push(state, Input::Nudge(w.map(|v| f64::from(v) * far)));
+        return true;
+    }
+    if let Some([x, _]) = way(key).filter(|w| w[0] != 0) {
+        return !alt && !shift && fly_on(state, x > 0, tx);
+    }
+    let named = |names: &[&str]| matches!(key, LogicalKey::Named(n) if names.contains(&&**n));
+    let typed = |c: &str| matches!(key, LogicalKey::Character(k) if &**k == c);
+    let plus = typed("+") || typed("=");
+    match open {
+        Some(Open::Marks) => {
+            if let Some([_, y]) = way(key) {
+                if !alt {
+                    return fly_on(state, y > 0, tx);
+                }
+                if let Some(m) = mark {
+                    act(state, Act::MoveMark(m, y < 0));
+                    let to = m.saturating_add_signed(y as isize).min(marks - 1);
+                    tx.scroll_into_view(format!("mark-{to}"));
+                }
+                return true;
+            }
+            if alt {
+                return false;
+            }
+            if plus {
+                add_to(state, Open::Marks, tx);
+                return true;
+            }
+            if let LogicalKey::Character(c) = key
+                && let Some(i @ 1..=9) = c.parse::<usize>().ok()
+            {
+                if i <= marks {
+                    act(state, Act::GoToMark(i - 1));
+                }
+                return true;
+            }
+            let Some(m) = mark else {
+                return named(&["Enter", "Backspace", "Delete"]);
+            };
+            if named(&["Enter", "F2"]) {
+                let old = state.0.borrow().doc.marks[m].name.clone();
+                begin_naming(state, Naming::Mark(m), &old, tx);
+            } else if named(&["Backspace", "Delete"]) {
+                act(state, Act::RemoveMark(m));
+            } else {
+                return false;
+            }
+        }
+        Some(Open::Layers) => {
+            // The list shows the uppermost first.
+            let at = layers.iter().position(|l| l.0 == active).unwrap_or(0);
+            if let Some([_, y]) = way(key) {
+                if alt {
+                    act(state, Act::MoveLayer(active, y < 0));
+                    tx.scroll_into_view(format!("layer-{active}"));
+                    return true;
+                }
+                let to = at.checked_add_signed(-y as isize);
+                if let Some(&(id, _)) = to.and_then(|to| layers.get(to)) {
+                    act(state, Act::UseLayer(id));
+                    // The next key can come before the next picture.
+                    state.0.borrow_mut().doc.active = id;
+                    tx.scroll_into_view(format!("layer-{id}"));
+                }
+                return true;
+            }
+            if alt {
+                return false;
+            }
+            if plus {
+                add_to(state, Open::Layers, tx);
+            } else if named(&["Enter"]) && shift {
+                act(state, Act::IntoLayer(active));
+            } else if named(&["Enter", "F2"]) {
+                let old = state.0.borrow().doc.layers[at].name.clone();
+                begin_naming(state, Naming::Layer(active), &old, tx);
+            } else if named(&["Backspace", "Delete"]) {
+                act(state, Act::RemoveLayer(active));
+            } else if named(&["Space"]) || typed(" ") {
+                act(state, Act::ShowLayer(active, !layers[at].1));
+            } else {
+                return false;
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// True if the key means something.
 fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool {
     let (on, look) = {
@@ -808,6 +1112,7 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
             "m" => Some(Input::Marker(true)),
             "w" => Some(Input::Use(Tool::Text)),
             "a" => Some(Input::Use(Tool::Arrow)),
+            "d" => Some(Input::Use(Tool::Hand)),
             "i" => Some(Input::Use(Tool::Pipette)),
             "f" => Some(Input::Go(View::All)),
             "0" => Some(Input::Go(View::Full)),
@@ -826,10 +1131,18 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
         let panel = match c.as_str() {
             "k" => Some(Open::Marks),
             "l" => Some(Open::Layers),
+            // With buttons only, so not while the trackpad is drawn on.
+            "p" if !on => Some(Open::Paper),
             _ => None,
         };
-        if let Some(p) = panel.filter(|_| !on) {
-            state.0.borrow_mut().controls.toggle(p);
+        if let Some(p) = panel {
+            if shift && p != Open::Paper {
+                state.0.borrow_mut().controls.open = Some(p);
+                state.0.borrow_mut().controls.hidden = false;
+                add_to(state, p, tx);
+            } else {
+                state.0.borrow_mut().controls.toggle(p);
+            }
             return true;
         }
         if c == "n" {
@@ -878,6 +1191,14 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         let (m, key) = (k.mods, &k.logical_key);
         let undo =
             matches!(key, LogicalKey::Character(c) if matches!(&*c.to_lowercase(), "u" | "z"));
+        if state.0.borrow().controls.open == Some(Open::Search) {
+            return on_search(state, k, tx);
+        }
+        let find = matches!(key, LogicalKey::Character(c) if c.eq_ignore_ascii_case("f"));
+        if k.pressed && !k.repeat && m.cmd && find {
+            open_search(state, tx);
+            return true;
+        }
         // Holding the key down only repeats undoing.
         // A field gets everything that has a meaning in it.
         let (typing, naming) = {
@@ -887,8 +1208,13 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         if typing || naming {
             let escape = matches!(key, LogicalKey::Named(n) if n == "Escape");
             if k.pressed && escape && naming {
-                end_naming(state, false);
+                end_naming(state);
                 return true;
+            }
+            // On to the next one.
+            if k.pressed && naming && matches!(way(key), Some([0, _])) {
+                end_naming(state);
+                return on_list(state, key, false, false, tx);
             }
             if k.pressed && escape {
                 push(state, Input::Leave);
@@ -900,6 +1226,10 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
                 return false;
             }
         }
+        let calm = k.pressed && !m.ctrl && !m.cmd && (!k.repeat || way(key).is_some());
+        if calm && on_list(state, key, m.shift, m.alt, tx) {
+            return true;
+        }
         if !k.pressed || k.repeat && !undo || m.ctrl || m.alt {
             return false;
         }
@@ -909,7 +1239,23 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
             on_key(state, key, m.shift, tx)
         };
     }
+    // From the system's window with emojis, while no text is being typed.
+    if let WindowEvent::Ime(rune::Ime::Commit(text)) = e {
+        let s = state.0.borrow();
+        let search = s.controls.open == Some(Open::Search);
+        let field = s.look.typing || s.controls.naming.is_some() || search;
+        drop(s);
+        if !field && !text.trim().is_empty() {
+            act(state, Act::PasteText(text.clone(), true));
+            return true;
+        }
+    }
+    if let WindowEvent::ModifiersChanged(m) = e {
+        push(state, Input::Also(also(m.shift, m.alt)));
+        return false;
+    }
     if matches!(e, WindowEvent::Focused(false) | WindowEvent::Occluded(true)) {
+        push(state, Input::Also(Also::No));
         save_when_left(&state.0);
     }
     if matches!(e, WindowEvent::Focused(true)) && state.0.borrow().pad.wanted {
@@ -940,6 +1286,14 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         other => other,
     };
     let (goes, changed) = s.controls.route(points, window, look, &s.doc);
+    if s.controls.watch(Instant::now())
+        && let Some(wake) = s.waker.clone()
+    {
+        std::thread::spawn(move || {
+            std::thread::sleep(controls::LINGER + Duration::from_millis(20));
+            wake();
+        });
+    }
     // The canvas always knows where the pointer is, for zooming.
     if goes == Goes::Canvas || matches!(input, Input::Move(_)) {
         #[cfg(target_os = "macos")]
@@ -1183,12 +1537,14 @@ impl Canvas {
                         ..Doc::default()
                     };
                     self.board.reset(HOME, doc, r);
+                    shared.controls.mark = None;
                     Ok(())
                 }
                 // Undoing and the view stay as they are.
                 Command::Open(path) if path == store.path => Ok(()),
                 Command::Open(path) => {
                     self.open(&path, r)?;
+                    shared.controls.mark = None;
                     store.use_file(path);
                     store.remember()
                 }
@@ -1437,10 +1793,16 @@ impl Canvas {
         shared.pressed = self.board.pressed();
         self.keep(&mut shared, &mut r, f);
         let caret = self.board.caret_pt();
+        if let Some(entries) = self.board.entries.take() {
+            shared.search.begin(entries);
+            // The window asks again for what is in its field.
+            shared.new_search = true;
+        }
         let opened = self.board.opened.take();
         let new = self.board.look != shared.look
             || self.board.doc != shared.doc
             || caret != shared.caret
+            || shared.new_search
             || opened.is_some();
         if new {
             shared.look = self.board.look;
@@ -1448,7 +1810,7 @@ impl Canvas {
                 shared.doc = self.board.doc.clone();
                 shared.new_view = true;
             }
-            shared.new_view |= caret != shared.caret;
+            shared.new_view |= caret != shared.caret || shared.new_search;
             shared.caret = caret;
             shared.opened = opened.or(shared.opened.take());
             // The window sees the pointer's new look.

@@ -79,9 +79,11 @@ small when they are saved next.
 | What | How it works |
 |---|---|
 | Show everything, actual size | F and 0. The view flies there, except across more than two depths |
-| Places | K. Kept in the drawing |
+| Places | K, and ← → fly from one to the next at any time. Kept in the drawing |
 | All drawings | G. Small pictures, other names, the trash |
 | Text | W. Letters are single strokes with round ends, so they are sharp at any zoom. Latin, Greek in part, Cyrillic |
+| Emojis | In texts, drawn by the system as small pictures. They move, turn and go with their text |
+| Hand | D. Corners and edges of straight shapes move alone, and a rectangle pulled at an edge stays one. Curves give way like a wire. Inside of a shape, on texts and images, or with ⇧ it moves the whole thing, on the ends of an arrow it aims anew, and beside everything it moves the canvas |
 | Images | From files, the clipboard and other apps |
 | Shapes | Resting at the end of a stroke makes a line, rectangle, triangle, circle or ellipse |
 | Arrows | A. They hold on to what they point at |
@@ -90,8 +92,12 @@ small when they are saved next.
 | Erasing parts | In the panel of the eraser, with three sizes. A text goes as a whole. An image goes if nothing drawn on it was hit |
 | Pressure | In the panel of the pen. Without a sensor, as when a finger draws on the trackpad, quick lines get thinner |
 | Groups, locking, front and back | For what is chosen |
+| Choosing | The line is smoothed like one of the pen and shown as walking dashes, then a tinted frame with round handles. ⇧ adds, ⌥ takes away, arrow keys move by 1 pt, with ⇧ by 10 |
+| Settings of a tool, menu, paper, colors | Close when the pointer has been over the canvas for 1.5 s |
 | Layers | L |
-| Dark paper, dots, lines, squares | N, and Paper in the menu. Pictures always have white paper |
+| Search | ⌘F, over texts, places and layers. Forgives wrong, missing and swapped letters, accents and capitals. ↑↓ fly from find to find, ↩ stays there, Esc goes back. 5,000 texts take 1 to 11 ms |
+| Lists with keys alone | In both lists: ↑↓ choose, ⌥↑↓ sort, ↩ name, ⌫ delete, + add. Space hides a layer, ⇧↩ puts what is chosen into it, 1 to 9 fly to a place. ⇧K and ⇧L add without opening the list first. Names are kept as they are typed |
+| Dark paper, dots, lines, squares | N, and P for the pattern. Pictures always have white paper |
 | PDF and SVG | Export |
 
 The file is version 3 now. Versions 1 and 2 can still be read.

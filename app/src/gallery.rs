@@ -145,7 +145,7 @@ pub fn view(s: &Seen, naming: Option<&Naming>, skin: Skin) -> El {
                         .w_full()
                         .single_line()
                         .on_edit(|s: &mut State| &mut s.1.name)
-                        .on_submit(|s: &mut State, _| crate::end_naming(s, true)),
+                        .on_submit(|s: &mut State, _| crate::end_naming(s)),
                 )
         } else {
             col()

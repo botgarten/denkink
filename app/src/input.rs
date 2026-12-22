@@ -17,16 +17,19 @@ pub enum Tool {
     Arrow,
     /// Takes the color of what it touches, then goes back to the tool before it.
     Pipette,
+    /// Takes hold of things and moves or bends them. Beside them it moves the canvas.
+    Hand,
 }
 
 impl Tool {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Brush,
         Self::Select,
         Self::Eraser,
         Self::Text,
         Self::Arrow,
         Self::Pipette,
+        Self::Hand,
     ];
 }
 
@@ -37,6 +40,15 @@ pub enum View {
     All,
     /// One pixel of the canvas on one of the screen.
     Full,
+}
+
+/// What a choice does with the one before.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Also {
+    #[default]
+    No,
+    Add,
+    Remove,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,6 +93,9 @@ pub enum Input {
     Paste(bool),
     /// Chooses everything.
     All,
+    Also(Also),
+    /// Moves what is chosen by so many points.
+    Nudge([f64; 2]),
     /// Moves the canvas: right or middle button.
     Pan(bool),
     /// Trackpad, in points.
@@ -148,6 +163,8 @@ impl Input {
             Self::Cut => "cut,0,0".into(),
             Self::Paste(here) => format!("paste,{},0", u8::from(here)),
             Self::All => "all,0,0".into(),
+            Self::Also(a) => format!("also,{},0", a as u8),
+            Self::Nudge([x, y]) => format!("nudge,{x:.3},{y:.3}"),
             Self::Pan(on) => format!("pan,{},0", u8::from(on)),
             Self::Scroll([x, y]) => format!("scroll,{x:.3},{y:.3}"),
             Self::Wheel(n) => format!("wheel,{n:.4},0"),
@@ -181,6 +198,8 @@ impl Input {
             "cut" => Self::Cut,
             "paste" => Self::Paste(a != 0.0),
             "all" => Self::All,
+            "also" => Self::Also(*[Also::No, Also::Add, Also::Remove].get(a as usize)?),
+            "nudge" => Self::Nudge([a, b]),
             "pan" => Self::Pan(a != 0.0),
             "scroll" => Self::Scroll([a, b]),
             "wheel" => Self::Wheel(a),

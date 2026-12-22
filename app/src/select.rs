@@ -3,11 +3,13 @@
 //! Drawing around strokes chooses them, and so does a tap on one. Everything here is in the units
 //! of the canvas; `pt` is how long a point of the screen is in them.
 
-use backend_capsule::{Motion, TileRenderer};
+use crate::input::Also;
+use crate::smooth::Line;
+use backend_capsule::{Face, Lines, Motion, TileRenderer};
 use bench_core::{
     Stroke,
     curve::{self, Tolerance},
-    lasso::Lasso,
+    lasso::Lasso as Area,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -16,10 +18,24 @@ type P = [f64; 2];
 
 pub const COLOR: [u8; 4] = [38, 118, 255, 255];
 const LINE_PT: f64 = 1.5;
+/// Inside the frame.
+const FACE: [u8; 4] = [38, 118, 255, 26];
+const LIGHT: [u8; 4] = [255, 255, 255, 255];
+const DARK: [u8; 4] = [24, 24, 32, 255];
+/// The line around what is being chosen: dark dashes that walk along a light line.
+const LASSO_PT: f64 = 2.0;
+const DASH_PT: f64 = 5.0;
+const GAP_PT: f64 = 7.0;
+/// Points per second.
+const WALK: f64 = 36.0;
+/// From its end back to its beginning, where nothing was drawn.
+const CLOSING: [u8; 4] = [120, 124, 140, 110];
+/// A new frame is there after so many seconds.
+const APPEAR: f64 = 0.14;
 /// Between the strokes and their frame.
 const MARGIN_PT: f64 = 8.0;
-/// Half a corner's square, and the distance at which it can still be grabbed.
-const HANDLE_PT: f64 = 4.0;
+/// Half a corner's dot, and the distance at which it can still be grabbed.
+const HANDLE_PT: f64 = 5.5;
 const GRAB_PT: f64 = 13.0;
 /// How far the knob for turning is above the frame.
 const KNOB_PT: f64 = 26.0;
@@ -49,8 +65,33 @@ enum Grip {
     Turn,
 }
 
+/// The line that chooses, as smooth as one of the pen.
+struct Lasso {
+    line: Line,
+    /// Where it began, and canvas units per point then.
+    from: P,
+    pt: f64,
+}
+
+impl Lasso {
+    fn new(from: P, pt: f64) -> Self {
+        // As smooth as it gets: nobody means the trembling.
+        let line = Line::new([0.0; 2], 12.0);
+        Self { line, from, pt }
+    }
+
+    fn push(&mut self, at: P) {
+        self.line.push(sub(at, self.from).map(|v| v / self.pt));
+    }
+
+    fn way(&self) -> Vec<P> {
+        let at = |p: &P| [0, 1].map(|i| self.from[i] + p[i] * self.pt);
+        self.line.out.iter().map(at).collect()
+    }
+}
+
 enum Drag {
-    Lasso(Vec<P>),
+    Lasso(Lasso),
     Grip { grip: Grip, from: P, to: P },
 }
 
@@ -105,6 +146,12 @@ pub struct Select {
     drag: Option<Drag>,
     /// The pointer has left the place of the press.
     moved: bool,
+    /// What the next choice does with this one.
+    pub also: Also,
+    /// When this frame came, in seconds.
+    since: f64,
+    /// The last time that was asked for.
+    now: f64,
 }
 
 /// What the end of a press asks for.
@@ -121,7 +168,26 @@ impl Select {
         self.drag.is_some()
     }
 
+    /// Chooses nothing. The time and the keys that are held stay.
+    pub fn forget(&mut self) {
+        *self = Self {
+            also: self.also,
+            now: self.now,
+            ..Self::default()
+        };
+    }
+
+    /// Still changes on its own.
+    pub fn appears(&self) -> bool {
+        self.frame.is_some() && self.now - self.since < APPEAR
+    }
+
+    pub fn tick(&mut self, now: f64) {
+        self.now = now;
+    }
+
     pub fn set(&mut self, keys: Vec<u64>, r: &TileRenderer) {
+        self.since = self.now;
         self.keys = keys;
         self.angle = 0.0;
         let extra = |k: &u64| {
@@ -151,7 +217,7 @@ impl Select {
         self.moved = false;
         let grip = self
             .frame
-            .filter(|_| !self.locked)
+            .filter(|_| !self.locked && self.also == Also::No)
             .and_then(|f| f.grip(at, pt));
         self.drag = Some(match grip {
             Some(grip) => Drag::Grip {
@@ -159,7 +225,17 @@ impl Select {
                 from: at,
                 to: at,
             },
-            None => Drag::Lasso(vec![at]),
+            None => Drag::Lasso(Lasso::new(at, pt)),
+        });
+    }
+
+    /// Holds what is chosen, wherever the pointer is.
+    pub fn hold(&mut self, at: P) {
+        self.moved = false;
+        self.drag = self.frame.map(|_| Drag::Grip {
+            grip: Grip::Move,
+            from: at,
+            to: at,
         });
     }
 
@@ -167,16 +243,12 @@ impl Select {
         let first = !self.moved;
         let Some(drag) = &mut self.drag else { return };
         let start = match drag {
-            Drag::Lasso(points) => points[0],
+            Drag::Lasso(l) => l.from,
             Drag::Grip { from, .. } => *from,
         };
         self.moved |= far(start, at) > TAP_PT * pt;
         match drag {
-            Drag::Lasso(points) => {
-                if points.last().is_some_and(|&l| far(l, at) > pt) {
-                    points.push(at);
-                }
-            }
+            Drag::Lasso(l) => l.push(at),
             Drag::Grip { to, .. } => *to = at,
         }
         if let Some(m) = self.motion().filter(|_| self.moved) {
@@ -215,6 +287,13 @@ impl Select {
         Some(m)
     }
 
+    /// The end of `hold`: a move, or nothing.
+    pub fn finish_hold(&mut self) -> Done {
+        let motion = self.motion().filter(|_| self.moved);
+        self.drag = None;
+        motion.map_or(Done::Nothing, Done::Move)
+    }
+
     pub fn release(&mut self, pt: f64, r: &mut TileRenderer) -> Done {
         let motion = self.motion();
         let Some(drag) = self.drag.take() else {
@@ -226,12 +305,12 @@ impl Select {
                 return Done::Tap;
             }
             Drag::Grip { .. } => return motion.map_or(Done::Nothing, Done::Move),
-            Drag::Lasso(points) if !self.moved => {
-                self.tap(points[0], pt, r);
+            Drag::Lasso(l) if !self.moved => {
+                self.tap(l.from, pt, r);
                 return Done::Tap;
             }
-            Drag::Lasso(points) => {
-                let lasso = Lasso::new(points);
+            Drag::Lasso(l) => {
+                let lasso = Area::new(l.way());
                 // A stroke from another depth can have several parts.
                 let mut parts: Vec<(u64, bool)> = Vec::new();
                 for (key, s) in r.look(&lasso.bbox) {
@@ -253,7 +332,7 @@ impl Select {
                     let key = found.map(|f| f.0);
                     keys = key.map_or(Vec::new(), |k| with_group(k, r));
                 }
-                self.set(keys, r);
+                self.add(keys, r);
             }
         }
         Done::Nothing
@@ -272,33 +351,101 @@ impl Select {
             Some(k) => with_group(k, r),
             None => Vec::new(),
         };
-        self.set(keys, r);
+        // Another tap takes it away again.
+        if self.also == Also::Add && !keys.is_empty() && keys.iter().all(|k| self.keys.contains(k))
+        {
+            self.keys.retain(|k| !keys.contains(k));
+            let rest = std::mem::take(&mut self.keys);
+            self.set(rest, r);
+            return;
+        }
+        self.add(keys, r);
     }
 
-    /// The frame with its handles, or the line around what is being chosen.
-    pub fn line(&self, pt: f64) -> Option<Stroke> {
-        let mut handles = Vec::new();
-        let points = match (&self.drag, self.frame) {
-            (Some(Drag::Lasso(points)), _) if points.len() > 1 => points.clone(),
-            (_, Some(f)) => {
-                let m = self.motion().filter(|_| self.moved);
-                let points = outline(&f, m.as_ref(), pt);
-                // Straight from point to point.
-                handles = vec![[0.0; 4]; points.len()];
-                points
+    /// Chooses these instead, or in addition, or no longer.
+    fn add(&mut self, keys: Vec<u64>, r: &TileRenderer) {
+        let mut all = std::mem::take(&mut self.keys);
+        match self.also {
+            Also::No => all = keys,
+            Also::Add => {
+                all.extend(keys);
+                all.sort_unstable();
+                all.dedup();
             }
-            _ => return None,
-        };
-        Some(Stroke {
-            points: points.iter().map(|p| p.map(|v| v as f32)).collect(),
-            width: (LINE_PT * pt) as f32,
-            color: COLOR,
-            pressure: Vec::new(),
-            curve: true,
-            handles,
-            extra: None,
-        })
+            Also::Remove => {
+                let gone: HashSet<u64> = keys.into_iter().collect();
+                all.retain(|k| !gone.contains(k));
+            }
+        }
+        self.set(all, r);
     }
+
+    /// The frame with its handles, and the line around what is being chosen.
+    pub fn shape(&self, pt: f64) -> (Vec<Face>, Vec<Lines>) {
+        let (mut faces, mut lines) = (Vec::new(), Vec::new());
+        let lasso = match &self.drag {
+            Some(Drag::Lasso(l)) if self.moved => Some(l),
+            _ => None,
+        };
+        if let Some(f) = self.frame
+            && (lasso.is_none() || self.also != Also::No)
+        {
+            // Out of the middle, and slower towards the end.
+            let t = ((self.now - self.since) / APPEAR).clamp(0.0, 1.0);
+            let grown = 1.0 - (1.0 - t).powi(3);
+            let m = self.motion().filter(|_| self.moved);
+            frame_shape(&f, m.as_ref(), pt, grown, &mut faces, &mut lines);
+        }
+        if let Some(l) = lasso {
+            let way = l.way();
+            let line = |runs, width: f64, color| Lines {
+                runs,
+                width: width * pt,
+                color,
+            };
+            if let ([first, ..], Some(last)) = (&way[..], way.last())
+                && far(*first, *last) > GAP_PT * pt
+            {
+                lines.push(line(vec![vec![*last, *first]], 1.0, CLOSING));
+            }
+            let walked = self.now * WALK % (DASH_PT + GAP_PT);
+            let dashes = dashes(&way, walked * pt, [DASH_PT * pt, GAP_PT * pt]);
+            lines.push(line(vec![way], LASSO_PT, LIGHT));
+            lines.push(line(dashes, LASSO_PT, DARK));
+        }
+        (faces, lines)
+    }
+}
+
+/// Parts of a way, `long` with `gap` between them. `walked`: how far they have come.
+fn dashes(way: &[P], walked: f64, [long, gap]: [f64; 2]) -> Vec<Vec<P>> {
+    let mut out: Vec<Vec<P>> = Vec::new();
+    // Where in a dash or the gap after it the way is, and whether a dash is open.
+    let mut at = (long + gap - walked).rem_euclid(long + gap);
+    let mut open = false;
+    for w in way.windows(2) {
+        let (whole, mut gone) = (far(w[0], w[1]), 0.0);
+        while gone < whole {
+            let left = if at < long { long } else { long + gap } - at;
+            let step = left.min(whole - gone);
+            let place = |v: f64| [0, 1].map(|i| w[0][i] + (w[1][i] - w[0][i]) * v / whole);
+            if at < long {
+                if !open {
+                    out.push(vec![place(gone)]);
+                }
+                out.last_mut().expect("open").push(place(gone + step));
+            }
+            open = at < long && step < left;
+            gone += step;
+            at += step;
+            if step == left && at >= (long + gap) * (1.0 - 1e-9) {
+                at = 0.0;
+            } else if step == left {
+                at = at.max(long);
+            }
+        }
+    }
+    out
 }
 
 /// The topmost stroke or image at a place. What is locked only if there is nothing else.
@@ -313,7 +460,7 @@ pub fn topmost(at: P, pt: f64, r: &mut TileRenderer) -> Option<u64> {
 }
 
 /// This stroke and those of its group.
-fn with_group(key: u64, r: &mut TileRenderer) -> Vec<u64> {
+pub fn with_group(key: u64, r: &mut TileRenderer) -> Vec<u64> {
     match r.drawn(key).map(|d| d.stroke().extra().group) {
         Some(g) if g != 0 => members(&HashSet::from([g]), r),
         _ => vec![key],
@@ -381,32 +528,82 @@ fn grip(f: [f64; 4], at: P, pt: f64) -> Option<Grip> {
     inside.then_some(Grip::Move)
 }
 
-/// One line that draws the frame, a square at each corner and the knob.
-fn outline(frame: &Frame, m: Option<&Motion>, pt: f64) -> Vec<P> {
+/// The frame, a dot at each corner and one for turning.
+fn frame_shape(
+    frame: &Frame,
+    m: Option<&Motion>,
+    pt: f64,
+    grown: f64,
+    faces: &mut Vec<Face>,
+    lines: &mut Vec<Lines>,
+) {
     let (f, turned) = (frame.upright(MARGIN_PT * pt), frame.turned());
     let scale = m.map_or(1.0, |m| m.scale);
     let at = |p: P| m.map_or(turned.at(p), |m| m.at(turned.at(p)));
-    // Handles keep their size on the screen.
-    let h = HANDLE_PT * pt / scale;
-    let square =
-        |c: P| [[-h, -h], [h, -h], [h, h], [-h, h], [-h, -h]].map(|d| [c[0] + d[0], c[1] + d[1]]);
     let c = corners(f);
     let top = [(f[0] + f[2]) / 2.0, f[1]];
-    let knob = [top[0], top[1] - KNOB_PT * pt / scale];
-    let mut out = vec![top, knob];
-    let round = (0..=16).map(|k| {
-        let (sin, cos) = (f64::from(k) / 16.0 * std::f64::consts::TAU).sin_cos();
-        [knob[0] + sin * h, knob[1] + cos * h]
+    // The knob keeps its distance on the screen.
+    let knob = at([top[0], top[1] - KNOB_PT * pt / scale]);
+    let shown = c.map(at);
+    let faint = |[r, g, b, a]: [u8; 4]| [r, g, b, (f64::from(a) * grown) as u8];
+    faces.push(Face {
+        corners: shown,
+        color: faint(FACE),
     });
-    out.extend(round);
-    out.extend([knob, top]);
-    for c in [c[1], c[2], c[3], c[0]] {
-        out.push(c);
-        out.extend(square(c));
-        out.push(c);
-    }
-    out.push(top);
-    out.into_iter().map(at).collect()
+    let around = shown.iter().chain([&shown[0]]).copied().collect();
+    lines.push(Lines {
+        runs: vec![around, vec![at(top), knob]],
+        width: LINE_PT * pt,
+        color: faint(COLOR),
+    });
+    let dots: Vec<P> = shown.into_iter().chain([knob]).collect();
+    lines.extend(round_dots(&dots, pt * grown.max(0.05), LIGHT));
+}
+
+/// Blue rings around light dots.
+fn round_dots(at: &[P], pt: f64, inside: [u8; 4]) -> [Lines; 2] {
+    let dot = |p: &P| vec![*p, [p[0] + pt * 0.01, p[1]]];
+    let runs: Vec<Vec<P>> = at.iter().map(dot).collect();
+    [(2.0 * HANDLE_PT, COLOR), (2.0 * HANDLE_PT - 3.5, inside)].map(|(width, color)| Lines {
+        runs: runs.clone(),
+        width: width * pt,
+        color,
+    })
+}
+
+/// A frame that says: here it is. It comes from a little farther outside.
+pub fn glow(middle: P, half: P, angle: f64, pt: f64, there: f64, left: f64) -> (Face, Lines) {
+    let room = (9.0 + 16.0 * (1.0 - there).powi(2)) * pt;
+    let frame = Frame {
+        middle,
+        half,
+        angle,
+    };
+    let turned = frame.turned();
+    let corners = corners(frame.upright(room)).map(|p| turned.at(p));
+    let shown = |a: f64| (a * there.min(left)) as u8;
+    let around = corners.iter().chain([&corners[0]]).copied().collect();
+    let face = Face {
+        corners,
+        color: [255, 190, 20, shown(52.0)],
+    };
+    let line = Lines {
+        runs: vec![around],
+        width: 2.5 * pt,
+        color: [250, 170, 0, shown(255.0)],
+    };
+    (face, line)
+}
+
+/// Where something can be held. The first dot is full: that is what a press takes now.
+pub fn dots(at: &[P], pt: f64) -> Vec<Lines> {
+    let Some((now, others)) = at.split_first() else {
+        return Vec::new();
+    };
+    let mut lines = round_dots(others, pt * 0.8, LIGHT).to_vec();
+    lines.extend(round_dots(&[*now], pt, COLOR));
+    lines.retain(|l| !l.runs.is_empty());
+    lines
 }
 
 /// From a point to the line from `a` to `b`.
@@ -527,8 +724,6 @@ mod tests {
 
     fn held(grip: Grip, from: P, to: P) -> Motion {
         let s = Select {
-            grouped: false,
-            locked: false,
             keys: vec![1],
             angle: 0.0,
             frame: Some(Frame {
@@ -538,6 +733,7 @@ mod tests {
             }),
             drag: Some(Drag::Grip { grip, from, to }),
             moved: true,
+            ..Select::default()
         };
         s.motion().unwrap()
     }
@@ -553,5 +749,53 @@ mod tests {
         near(m.at([200.0, 100.0]), [250.0, 150.0]);
         let m = held(Grip::Move, [200.0, 150.0], [210.0, 140.0]);
         near(m.at([0.0; 2]), [10.0, -10.0]);
+    }
+
+    #[test]
+    fn dashes_walk_along_a_way() {
+        let way: Vec<P> = (0..=40).map(|i| [f64::from(i) * 2.5, 0.0]).collect();
+        let long = |d: &[P]| far(d[0], d[d.len() - 1]);
+        let still = dashes(&way, 0.0, [6.0, 4.0]);
+        assert_eq!(still.len(), 10);
+        for (i, d) in still.iter().enumerate() {
+            assert!((d[0][0] - i as f64 * 10.0).abs() < 1e-6, "{d:?}");
+            assert!((long(d) - 6.0).abs() < 1e-6, "{d:?}");
+        }
+        // A little later all of them are a little farther.
+        let later = dashes(&way, 3.0, [6.0, 4.0]);
+        assert!((later[0][0][0] - 3.0).abs() < 1e-6, "{:?}", later[0]);
+        assert!((later[1][0][0] - 13.0).abs() < 1e-6);
+        // One round later it looks the same, and in between something is always shown.
+        assert_eq!(dashes(&way, 10.0, [6.0, 4.0]).len(), 10);
+        for k in 0..100 {
+            let all = dashes(&way, f64::from(k) * 0.1, [6.0, 4.0]);
+            let sum: f64 = all.iter().map(|d| long(d)).sum();
+            assert!((54.0..=66.0).contains(&sum), "{k}: {sum}");
+            assert!(all.iter().all(|d| d.len() > 1 && long(d) < 6.0 + 1e-6));
+        }
+    }
+
+    #[test]
+    fn the_line_that_chooses_is_smooth() {
+        // A circle by a trembling hand, in whole pixels.
+        let mut l = Lasso::new([100.0, 0.0], 0.5);
+        for i in 1..=300 {
+            let a = f64::from(i) / 300.0 * std::f64::consts::TAU;
+            let r = 100.0 + if i % 2 == 0 { 0.4 } else { -0.4 };
+            l.push([a.cos() * r, a.sin() * r].map(|v| (v * 2.0).round() / 2.0));
+        }
+        let way = l.way();
+        let bend = |w: &[P]| {
+            let (a, b) = (sub(w[1], w[0]), sub(w[2], w[1]));
+            (a[0] * b[1] - a[1] * b[0]).atan2(dot(a, b)).abs()
+        };
+        let inner = &way[20..way.len() - 40];
+        let most = inner.windows(3).map(bend).fold(0.0, f64::max);
+        assert!(most < 0.12, "{most}");
+        assert!(
+            inner
+                .iter()
+                .all(|p| (far(*p, [0.0; 2]) - 100.0).abs() < 2.0)
+        );
     }
 }

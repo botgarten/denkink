@@ -9,7 +9,8 @@
 //! draws the nearest existing level meanwhile. `Keep::Nothing` drops everything at each change of
 //! level and builds the visible strokes within the frame.
 
-use crate::images::Images;
+use crate::images::{Face, Images};
+use crate::tiles::Lines;
 use crate::{Growing, coverage_blends, pipeline};
 use anyhow::Context as _;
 use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke, cull, curve, curve::Tolerance};
@@ -1031,6 +1032,65 @@ impl LodRenderer {
         self.write_styles(from, &styles[from as usize..=to as usize]);
         self.styles = styles;
         self.request_coarse(ids);
+    }
+
+    /// Puts faces and lines on the GPU that lie over everything, in this order. They take the place
+    /// of a live stroke.
+    pub(crate) fn above(&mut self, faces: &[Face], lines: &[Lines]) -> Vec<Group> {
+        // A live stroke has to begin from its first point again.
+        self.live = Live::default();
+        let g = self.gpu.as_mut().expect("init");
+        let faces = g.images.show(&g.target, faces);
+        let mut groups: Vec<Group> = faces
+            .map(|i| Group {
+                translucent: false,
+                pieces: Vec::new(),
+                image: Some(i),
+            })
+            .collect();
+        // The first point stays unused, and one after every run says that it ends.
+        let (mut points, mut ids) = (vec![[0f32; 2]], vec![NONE]);
+        let first = self.items.len() as u32;
+        for (id, l) in (first..).zip(lines) {
+            let Some(origin) = l.runs.iter().flatten().next() else {
+                continue;
+            };
+            let origin = origin.map(|v| v as f32);
+            let o = origin.map(f32::to_bits);
+            let width = (l.width as f32).to_bits();
+            self.write_style(id, [width, u32::from_le_bytes(l.color), o[0], o[1]]);
+            let start = points.len() as u32;
+            for run in &l.runs {
+                let local = |p: &[f64; 2]| [0, 1].map(|k| (p[k] - f64::from(origin[k])) as f32);
+                points.extend(run.iter().map(local));
+                ids.resize(points.len(), id);
+                points.push([0.0; 2]);
+                ids.push(NONE);
+            }
+            groups.push(Group {
+                translucent: l.color[3] < 255,
+                pieces: vec![Piece {
+                    arena: LIVE,
+                    start,
+                    end: points.len() as u32 - 1,
+                }],
+                image: None,
+            });
+        }
+        points.extend([[0.0; 2]; 2]);
+        ids.extend([NONE; 2]);
+        let widths = pack_widths(&vec![1.0; points.len()]);
+        let g = self.gpu.as_mut().expect("init");
+        let a = &mut g.arenas[LIVE].pages[0];
+        let mut grown = a.points.write(&g.target, 0, bytemuck::cast_slice(&points));
+        grown |= a.ids.write(&g.target, 0, bytemuck::cast_slice(&ids));
+        if g.tapered {
+            grown |= a.widths.write(&g.target, 0, bytemuck::cast_slice(&widths));
+        }
+        if grown {
+            g.rebind();
+        }
+        groups
     }
 
     /// Puts a growing stroke on the GPU, and only the part that changed. `unchanged` control points

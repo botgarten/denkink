@@ -82,6 +82,8 @@ pub fn of(look: Look) -> Cursor {
     let (width, color) = match look.tool {
         Tool::Select | Tool::Arrow | Tool::Pipette => return Cursor::Crosshair,
         Tool::Text => return Cursor::Text,
+        Tool::Hand if look.holding => return Cursor::Grabbing,
+        Tool::Hand => return Cursor::Grab,
         Tool::Eraser => (ERASERS_PT[look.eraser], ERASER),
         Tool::Brush => (look.width_pt(), look.shown(look.color)),
     };

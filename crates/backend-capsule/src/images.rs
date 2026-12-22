@@ -19,6 +19,40 @@ pub(crate) struct Images {
     textures: HashMap<usize, (Weak<ImageData>, wgpu::BindGroup)>,
     /// By the number of the stroke.
     quads: HashMap<u32, Quad>,
+    /// Plain ones over everything: their corners, and the texture for each color.
+    faces: Vec<(wgpu::Buffer, [u8; 4])>,
+    colors: HashMap<[u8; 4], wgpu::BindGroup>,
+}
+
+/// Numbers from here on are not strokes but faces.
+const FACES: u32 = u32::MAX - 64;
+
+/// A plain face over everything, with four corners in the order of their way around it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Face {
+    pub corners: [[f64; 2]; 4],
+    pub color: [u8; 4],
+}
+
+fn corners(
+    target: &Target,
+    [a, b, c, e]: [[f32; 2]; 4],
+    [u0, v0, u1, v1]: [f32; 4],
+    o: [f32; 2],
+) -> wgpu::Buffer {
+    let corners: Vec<f32> = [(a, u0, v0), (b, u1, v0), (e, u0, v1), (c, u1, v1)]
+        .into_iter()
+        .flat_map(|(p, u, v)| [p[0] - o[0], p[1] - o[1], u, v, o[0], o[1]])
+        .collect();
+    let buffer = target.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("corners"),
+        size: 96,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let bytes = bytemuck::cast_slice(&corners);
+    target.queue.write_buffer(&buffer, 0, bytes);
+    buffer
 }
 
 /// Premultiplied, and every following size half as large.
@@ -156,6 +190,8 @@ impl Images {
             camera,
             textures: HashMap::new(),
             quads: HashMap::new(),
+            faces: Vec::new(),
+            colors: HashMap::new(),
         }
     }
 
@@ -184,28 +220,29 @@ impl Images {
         let [a, b, c, e] = item.stroke.points[..] else {
             return;
         };
-        let [u0, v0, u1, v1] = image.uv;
-        let o = item.origin;
-        let corners: Vec<f32> = [(a, u0, v0), (b, u1, v0), (e, u0, v1), (c, u1, v1)]
-            .into_iter()
-            .flat_map(|(p, u, v)| [p[0] - o[0], p[1] - o[1], u, v, o[0], o[1]])
-            .collect();
-        let buffer = target.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("corners"),
-            size: 96,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        target
-            .queue
-            .write_buffer(&buffer, 0, bytemuck::cast_slice(&corners));
-        self.quads.insert(
-            id,
-            Quad {
-                corners: buffer,
-                of,
-            },
-        );
+        let corners = corners(target, [a, b, c, e], image.uv, item.origin);
+        self.quads.insert(id, Quad { corners, of });
+    }
+
+    /// Shows plain faces instead of those from before. Returns the numbers to draw them with.
+    pub fn show(&mut self, target: &Target, faces: &[Face]) -> std::ops::Range<u32> {
+        self.faces.clear();
+        for f in faces {
+            if !self.colors.contains_key(&f.color) {
+                let one = ImageData {
+                    width: 1,
+                    height: 1,
+                    rgba: f.color.to_vec(),
+                    file: Vec::new(),
+                };
+                let bind = self.texture(target, &one);
+                self.colors.insert(f.color, bind);
+            }
+            let p = f.corners.map(|p| p.map(|v| v as f32));
+            let corners = corners(target, p, [0.0, 0.0, 1.0, 1.0], p[0]);
+            self.faces.push((corners, f.color));
+        }
+        FACES..FACES + faces.len() as u32
     }
 
     fn texture(&self, target: &Target, d: &ImageData) -> wgpu::BindGroup {
@@ -260,14 +297,18 @@ impl Images {
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass, camera: u32, id: u32) {
-        let Some(q) = self.quads.get(&id) else { return };
-        let Some((_, bind)) = self.textures.get(&q.of) else {
-            return;
+        let found = if id >= FACES {
+            let face = self.faces.get((id - FACES) as usize);
+            face.and_then(|(corners, color)| Some((corners, self.colors.get(color)?)))
+        } else {
+            let q = self.quads.get(&id);
+            q.and_then(|q| Some((&q.corners, &self.textures.get(&q.of)?.1)))
         };
+        let Some((corners, bind)) = found else { return };
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.camera, &[camera]);
         pass.set_bind_group(1, bind, &[]);
-        pass.set_vertex_buffer(0, q.corners.slice(..));
+        pass.set_vertex_buffer(0, corners.slice(..));
         pass.draw(0..4, 0..1);
     }
 }

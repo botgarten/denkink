@@ -6,6 +6,10 @@ pub static SELECT: Icon = Icon::svg(
     "strokes-select",
     r#"<svg viewBox="0 0 20 20"><path d="M10 3.5c4 0 7 2.2 7 5.2s-3 5.3-7 5.3-7-2.3-7-5.3 3-5.2 7-5.2z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="2.6 2.6"/><path d="M6.6 13.6c-1.4.6-1.9 1.6-1.2 2.4.6.7 1.900.7 2.6.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
 );
+pub static HAND: Icon = Icon::svg(
+    "strokes-hand",
+    r#"<svg viewBox="0 0 20 20"><path d="M7 11V5.200A1.150 1.150 0 0 1 9.300 5.200V9.500M9.300 9V3.900A1.150 1.150 0 0 1 11.600 3.900V9.500M11.600 9.200V4.900A1.150 1.150 0 0 1 13.900 4.900V10M13.900 9.500V7A1.100 1.100 0 0 1 16.100 7V11.800C16.100 14.900 14.200 17 11.300 17C9 17 7.700 16.200 6.600 14.400L4 10.700A1.150 1.150 0 0 1 5.900 9.400L7 10.800" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
 pub static ERASER: Icon = Icon::svg(
     "strokes-eraser",
     r#"<svg viewBox="0 0 20 20"><path d="M8 16L3.800 11.800A1.400 1.400 0 0 1 3.800 9.800L9.800 3.800A1.400 1.400 0 0 1 11.800 3.800L16.200 8.200A1.400 1.400 0 0 1 16.200 10.200L10.400 16H8M7 6.600L13.400 13M10.400 16H16.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
@@ -130,4 +134,16 @@ pub static PARTS: Icon = Icon::svg(
 pub static COLORS: Icon = Icon::svg(
     "strokes-colors",
     r##"<svg viewBox="0 0 20 20"><path d="M10 3.500A6.500 6.500 0 0 1 15.600 6.750" fill="none" stroke="#f0a020" stroke-width="3"/><path d="M15.600 6.750A6.500 6.500 0 0 1 15.600 13.250" fill="none" stroke="#40b060" stroke-width="3"/><path d="M15.600 13.250A6.500 6.500 0 0 1 10 16.500" fill="none" stroke="#30a0d0" stroke-width="3"/><path d="M10 16.500A6.500 6.500 0 0 1 4.400 13.250" fill="none" stroke="#4060e0" stroke-width="3"/><path d="M4.400 13.250A6.500 6.500 0 0 1 4.400 6.750" fill="none" stroke="#a050d0" stroke-width="3"/><path d="M4.400 6.750A6.500 6.500 0 0 1 10 3.500" fill="none" stroke="#e04050" stroke-width="3"/></svg>"##,
+);
+pub static SEARCH: Icon = Icon::svg(
+    "strokes-search",
+    r#"<svg viewBox="0 0 20 20"><path d="M9 3.800A5.200 5.200 0 1 1 9 14.200A5.200 5.200 0 1 1 9 3.800M12.800 12.800L16.500 16.500" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static PLACE: Icon = Icon::svg(
+    "strokes-place",
+    r#"<svg viewBox="0 0 20 20"><path d="M10 17C7 13.500 5 11.200 5 8.500A5 5 0 0 1 15 8.500C15 11.200 13 13.500 10 17M10 6.800A1.700 1.700 0 1 1 10 10.200A1.700 1.700 0 1 1 10 6.800" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static LAYERS: Icon = Icon::svg(
+    "strokes-layers",
+    r#"<svg viewBox="0 0 20 20"><path d="M10 3.500L16.500 7L10 10.500L3.500 7ZM4 10.300L10 13.500L16 10.300M4 13.300L10 16.500L16 13.300" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
