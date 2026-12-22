@@ -133,6 +133,11 @@ impl Grid {
     }
 
     /// Like `remove`, but goes through each cell only once.
+    /// False for a stroke that was removed.
+    pub fn has(&self, i: u32) -> bool {
+        self.boxes[i as usize] != EMPTY
+    }
+
     pub fn remove_all(&mut self, ids: &[u32]) {
         let mut cells = std::collections::BTreeSet::new();
         for &i in ids {

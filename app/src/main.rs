@@ -3,10 +3,13 @@
 //! Draw with the left button. Move the canvas with two fingers or the right button, zoom by
 //! pinching or with the wheel.
 //!
+//! U or Command-Z takes back the last stroke, with Shift it comes back. Drawings are saved on their
+//! own. Command-S gives one a name and a place, Command-O opens one, Command-N starts a new one.
+//!
 //! T turns the trackpad into a drawing pad and back, Escape also ends it: one finger draws where it
 //! lies within the frame, two fingers move and zoom.
 //!
-//! stroke-app [--strokes N] [--taper] [--log out.csv]
+//! stroke-app [FILE] [--strokes N] [--taper] [--log out.csv]
 //!   --record FILE     records 20 s of input from the first press on, then ends
 //!   --replay FILE     plays a recording with its original timing, then ends
 //!   --phase MS        how long before a frame the first event of a recording arrives
@@ -24,10 +27,12 @@
 
 mod board;
 mod cursor;
+mod file;
 mod input;
 mod log;
 mod pad;
 mod smooth;
+mod store;
 mod warm;
 
 use anyhow::Context as _;
@@ -39,15 +44,17 @@ use input::{Input, Recorder, Trace};
 use log::{GpuClock, Log, Row};
 use rune::compose::{Compositor, Frame};
 use rune::{
-    App, AppSpec, Color, Cx, El, LogicalKey, PointerGrab, PointerMode, Tx, Waker, WindowEvent, el,
+    App, AppSpec, Color, Cx, El, FileDialogOptions, LogicalKey, PointerGrab, PointerMode, Tx,
+    Waker, WindowEvent, el,
 };
 use smooth::Filter;
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use store::{Picture, Store};
 use warm::Warmer;
 
 const SLOT: u32 = 1;
@@ -66,6 +73,10 @@ const WARM_MS: u64 = 250;
 const KEEP_WARM: Duration = Duration::from_secs(10);
 /// Frames after the last measured one, until its time on the screen is known.
 const TAIL: usize = 12;
+const HOME: Camera = Camera {
+    center: [WORLD_W / 2.0, WORLD_H / 2.0],
+    zoom: 1.0,
+};
 const TITLE: &str = "Strokes";
 const PAD_TITLE: &str = "Drawing with the trackpad. Esc ends it";
 const PAD_SHARE: f64 = 0.7;
@@ -74,6 +85,7 @@ const PAD_SHAPE: [f64; 2] = [1.6, 1.0];
 
 #[derive(Default)]
 struct Args {
+    file: Option<PathBuf>,
     strokes: usize,
     taper: bool,
     check: bool,
@@ -125,11 +137,26 @@ impl Args {
                 }
                 "--taper" => a.taper = true,
                 "--check" => a.check = true,
+                _ if !name.starts_with('-') && a.file.is_none() => a.file = Some(name.into()),
                 _ => anyhow::bail!("unknown option {name}"),
             }
         }
         Ok(a)
     }
+
+    /// Benchmarks and recordings do not touch anybody's drawings.
+    fn keeps_drawings(&self) -> bool {
+        let tests = self.record.is_some() || self.replay.is_some() || self.run.is_some();
+        self.file.is_some() || !(tests || self.strokes > 0)
+    }
+}
+
+/// What the keyboard asks of the drawing as a whole.
+enum Command {
+    New,
+    Open(PathBuf),
+    SaveAs(PathBuf),
+    Save,
 }
 
 /// What the window's callbacks share.
@@ -141,6 +168,11 @@ struct Shared {
     /// A recorded event is due while the window rests.
     due: Arc<AtomicBool>,
     pad: PadMode,
+    commands: Vec<Command>,
+    store: Option<Store>,
+    /// For the window's title: the drawing, or what went wrong.
+    title: String,
+    shown_title: String,
 }
 
 struct PadMode {
@@ -200,12 +232,15 @@ impl PadMode {
 }
 
 type Link = Rc<RefCell<Shared>>;
+type Renderer = Rc<RefCell<Option<TileRenderer>>>;
 
 struct State(Link);
 
 thread_local! {
     /// The window makes its state with a plain function, which can only find it here.
     static SHARED: Link = Link::default();
+    /// The renderer and the camera of the last frame, for saving when the app ends.
+    static DRAWING: (Renderer, Rc<RefCell<Option<Camera>>>) = Default::default();
 }
 
 fn state() -> State {
@@ -213,8 +248,43 @@ fn state() -> State {
 }
 
 /// Called when a thread has woken the window. True asks for a frame.
-fn poll(state: &mut State, _: f64, _: &mut Tx) -> bool {
-    state.0.borrow().due.swap(false, Ordering::Relaxed)
+fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
+    let mut s = state.0.borrow_mut();
+    if !s.pad.on && s.title != s.shown_title {
+        s.shown_title = s.title.clone();
+        tx.set_title(s.title.clone());
+    }
+    s.due.swap(false, Ordering::Relaxed)
+}
+
+/// The end of the window or the app: nothing drawn may be lost.
+fn save_at_the_end(state: &mut State, _: &mut Tx) {
+    let mut s = state.0.borrow_mut();
+    let (r, cam) = DRAWING.with(Clone::clone);
+    let (Some(store), Ok(mut r), Some(cam)) = (&mut s.store, r.try_borrow_mut(), *cam.borrow())
+    else {
+        return;
+    };
+    // Also without changes, for the view, but not for a drawing that is still empty.
+    if let Some(r) = r.as_mut()
+        && (store.path.exists() || store.has_changes())
+        && let Err(e) = store.save_now(&picture(r, cam))
+    {
+        eprintln!("could not save {}: {e:#}", store.path.display());
+    }
+}
+
+fn picture(r: &mut TileRenderer, cam: Camera) -> Picture {
+    Picture {
+        strokes: r.document(),
+        at: r.place().clone(),
+        cam,
+    }
+}
+
+fn title_of(path: &Path) -> String {
+    path.file_stem()
+        .map_or(TITLE.into(), |n| n.to_string_lossy().into())
 }
 
 fn setup(state: &mut State, waker: Waker) {
@@ -298,13 +368,88 @@ fn use_pad(state: &mut State, on: bool, tx: &mut Tx) {
     } else {
         PointerMode::FREE
     });
-    tx.set_title(if on { PAD_TITLE } else { TITLE });
+    // The other title comes back with the next `poll`.
+    if on {
+        tx.set_title(PAD_TITLE);
+        state.0.borrow_mut().shown_title.clear();
+    }
+}
+
+fn ask(shared: &Link, c: Command) {
+    let mut s = shared.borrow_mut();
+    s.commands.push(c);
+    s.due.store(true, Ordering::Relaxed);
+    if let Some(wake) = &s.waker {
+        wake();
+    }
+}
+
+fn dialog(shared: &Link) -> FileDialogOptions {
+    let s = shared.borrow();
+    let path = s.store.as_ref().map(|s| s.path.clone()).unwrap_or_default();
+    FileDialogOptions {
+        directory: path.parent().map(Path::to_path_buf),
+        ..Default::default()
+    }
+    .filter("Drawing", &[store::EXTENSION])
+}
+
+fn save_as(state: &mut State, tx: &mut Tx) {
+    let mut options = dialog(&state.0);
+    let name = state.0.borrow().title.clone();
+    options.file_name = Some(format!("{name}.{}", store::EXTENSION));
+    // Not next to the app's own files, where nobody would look for it.
+    options.directory = None;
+    tx.save_file(options, |s: &mut State, path, _| {
+        if let Ok(Some(path)) = path {
+            ask(&s.0, Command::SaveAs(path));
+        }
+    });
+}
+
+/// Command and a letter.
+fn on_shortcut(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool {
+    let LogicalKey::Character(c) = key else {
+        return false;
+    };
+    let c = c.to_lowercase();
+    if c == "z" {
+        push(state, if shift { Input::Redo } else { Input::Undo });
+        return true;
+    }
+    let Some(named) = state.0.borrow().store.as_ref().map(Store::is_named) else {
+        return false;
+    };
+    match c.as_str() {
+        "n" => ask(&state.0, Command::New),
+        "s" if named && !shift => ask(&state.0, Command::Save),
+        "s" | "o" if state.0.borrow().pad.on => {
+            // A dialog needs the pointer.
+            use_pad(state, false, tx);
+            return on_shortcut(state, key, shift, tx);
+        }
+        "s" => save_as(state, tx),
+        "o" => tx.open_file(dialog(&state.0), |s: &mut State, path, _| {
+            if let Ok(Some(path)) = path {
+                ask(&s.0, Command::Open(path));
+            }
+        }),
+        _ => return false,
+    }
+    true
+}
+
+fn push(state: &State, e: Input) {
+    state.0.borrow_mut().queue.push((Instant::now(), e));
 }
 
 /// True if the key means something.
-fn on_key(state: &mut State, key: &LogicalKey, tx: &mut Tx) -> bool {
+fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool {
     let on = state.0.borrow().pad.on;
     match key {
+        LogicalKey::Character(c) if c.eq_ignore_ascii_case("u") => {
+            push(state, if shift { Input::Redo } else { Input::Undo });
+        }
         LogicalKey::Character(c) if c.eq_ignore_ascii_case("t") => use_pad(state, !on, tx),
         LogicalKey::Named(n) if n == "Escape" && on => use_pad(state, false, tx),
         _ => return false,
@@ -314,8 +459,18 @@ fn on_key(state: &mut State, key: &LogicalKey, tx: &mut Tx) -> bool {
 
 fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
     if let WindowEvent::Key(k) = e {
-        let plain = !(k.mods.cmd || k.mods.ctrl || k.mods.alt);
-        return k.pressed && !k.repeat && plain && on_key(state, &k.logical_key, tx);
+        let (m, key) = (k.mods, &k.logical_key);
+        let undo =
+            matches!(key, LogicalKey::Character(c) if matches!(&*c.to_lowercase(), "u" | "z"));
+        // Holding the key down only repeats undoing.
+        if !k.pressed || k.repeat && !undo || m.ctrl || m.alt {
+            return false;
+        }
+        return if m.cmd {
+            on_shortcut(state, key, m.shift, tx)
+        } else {
+            on_key(state, key, m.shift, tx)
+        };
     }
     if matches!(e, WindowEvent::Focused(true)) && state.0.borrow().pad.wanted {
         use_pad(state, true, tx);
@@ -364,7 +519,10 @@ enum Script {
 struct Canvas {
     args: Args,
     shared: Link,
-    r: Option<TileRenderer>,
+    r: Renderer,
+    last_cam: Rc<RefCell<Option<Camera>>>,
+    /// `Board::changes` when the store last heard of them.
+    told: u64,
     board: Board,
     script: Script,
     recorder: Option<Recorder>,
@@ -383,6 +541,21 @@ struct Canvas {
     tail: usize,
     sharp: bool,
     busy: bool,
+    /// A thread will wake the window to see if something has to be saved.
+    ticking: Flag,
+}
+
+#[derive(Clone, Default)]
+struct Flag(Arc<AtomicBool>);
+
+impl Flag {
+    fn get(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    fn set(&self, on: bool) {
+        self.0.store(on, Ordering::Relaxed);
+    }
 }
 
 impl Canvas {
@@ -411,16 +584,16 @@ impl Canvas {
         };
         let warm = args.warm.unwrap_or(WARM_MS);
         let steps = args.steps;
-        let mut board = Board::new(Camera {
-            center: [WORLD_W / 2.0, WORLD_H / 2.0],
-            zoom: 1.0,
-        });
+        let mut board = Board::new(HOME);
         board.filter = args.smooth.unwrap_or(Filter::None);
+        let (r, last_cam) = DRAWING.with(Clone::clone);
         Ok(Self {
             recorder: args.record.is_some().then(|| Recorder::new(RECORDING)),
             args,
             shared,
-            r: None,
+            r,
+            last_cam,
+            told: 0,
             board,
             script,
             clock: GpuClock::new(steps),
@@ -433,6 +606,7 @@ impl Canvas {
             tail: 0,
             sharp: false,
             busy: true,
+            ticking: Flag::default(),
         })
     }
 
@@ -456,6 +630,81 @@ impl Canvas {
         }
         r.load(&strokes);
         Ok(r)
+    }
+
+    fn open(&mut self, path: &Path, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let d = file::read(path)?;
+        r.open(d.strokes, &d.at)?;
+        self.board.reset(d.cam);
+        Ok(())
+    }
+
+    /// What was asked for with the keyboard, and saving on its own.
+    fn keep(&mut self, shared: &mut Shared, r: &mut TileRenderer) {
+        let Some(store) = &mut shared.store else {
+            return;
+        };
+        for c in std::mem::take(&mut shared.commands) {
+            // The drawing that is left, or the one that goes on elsewhere, is saved first.
+            let changed = store.has_changes() || self.board.changes != self.told;
+            let result = match &c {
+                Command::SaveAs(_) => Ok(()),
+                Command::Save => store.save_now(&picture(r, self.board.cam)),
+                _ if changed => store.save_now(&picture(r, self.board.cam)),
+                _ => Ok(()),
+            };
+            let result = result.and_then(|()| match c {
+                Command::Save => Ok(()),
+                Command::New => {
+                    store.use_file(store.unused());
+                    r.load(&[]);
+                    self.board.reset(HOME);
+                    Ok(())
+                }
+                Command::Open(path) => {
+                    self.open(&path, r)?;
+                    store.use_file(path);
+                    store.remember()
+                }
+                Command::SaveAs(mut path) => {
+                    path.set_extension(store::EXTENSION);
+                    let old = std::mem::replace(&mut store.path, path);
+                    let saved = store.save_now(&picture(r, self.board.cam));
+                    if saved.is_err() {
+                        store.path = old;
+                    }
+                    saved
+                }
+            });
+            self.told = self.board.changes;
+            shared.title = match result {
+                Ok(()) => title_of(&store.path),
+                Err(e) => format!("That did not work: {e:#}"),
+            };
+            shared.due.store(true, Ordering::Relaxed);
+        }
+        if let Some(Err(e)) = store.finished() {
+            shared.title = format!("Not saved: {e:#}");
+            shared.due.store(true, Ordering::Relaxed);
+        }
+        if self.board.changes != self.told {
+            self.told = self.board.changes;
+            store.note_change();
+        }
+        if store.due() && !self.board.drawing() {
+            store.save(picture(r, self.board.cam));
+        }
+        // Whether the window rests or not, it looks again in time.
+        if let (true, Some(w)) = (store.has_changes() && !self.ticking.get(), &shared.waker) {
+            let (w, due, ticking) = (w.clone(), shared.due.clone(), self.ticking.clone());
+            ticking.set(true);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(500));
+                ticking.set(false);
+                due.store(true, Ordering::Relaxed);
+                w();
+            });
+        }
     }
 
     /// Plays the script's next step. Returns the events that are due.
@@ -530,7 +779,10 @@ impl Canvas {
 
     fn draw(&mut self, f: &mut Frame<'_, State>) -> anyhow::Result<()> {
         let mut row = Row::new(Instant::now());
-        let mut r = match self.r.take() {
+        let slot = self.r.clone();
+        let r = slot.borrow_mut().take();
+        let first_frame = r.is_none();
+        let mut r = match r {
             Some(r) => r,
             None => self.renderer(f)?,
         };
@@ -569,6 +821,29 @@ impl Canvas {
             self.free_at = Some(at);
         }
 
+        let state = &mut *shared;
+        if first_frame && let Some(store) = &mut state.store {
+            let old = self.args.file.clone().or_else(|| store.last());
+            state.title = title_of(&store.path);
+            if let Some(path) = old {
+                match self.open(&path, &mut r) {
+                    Ok(()) => {
+                        state.title = title_of(&path);
+                        store.use_file(path);
+                    }
+                    // A drawing that cannot be read stays as it is, and a new one begins.
+                    Err(e) => {
+                        eprintln!("could not open {}: {e:#}", path.display());
+                        state.title = format!("Could not open {}: {e:#}", title_of(&path));
+                    }
+                }
+            }
+            state.due.store(true, Ordering::Relaxed);
+            if let Some(wake) = &state.waker {
+                wake();
+            }
+        }
+
         // Every event since the last frame, not only the latest position.
         let frame = shared.log.rows.len();
         let mut events = std::mem::take(&mut shared.queue);
@@ -587,8 +862,10 @@ impl Canvas {
         for (at, e) in events {
             self.board.handle(at, e, &mut r)?;
         }
+        self.keep(&mut shared, &mut r);
         self.board.travel(&mut r);
         self.board.show_live(&mut r);
+        *self.last_cam.borrow_mut() = Some(self.board.cam);
 
         let mut encoder = f.device.create_command_encoder(&Default::default());
         let info = r.prepare(self.board.cam, &mut encoder)?;
@@ -660,7 +937,7 @@ impl Canvas {
             }
             std::process::exit(0);
         }
-        self.r = Some(r);
+        *slot.borrow_mut() = Some(r);
         Ok(())
     }
 
@@ -779,6 +1056,11 @@ fn main() -> anyhow::Result<()> {
     {
         let mut s = shared.borrow_mut();
         s.pad.wanted = args.pad;
+        s.title = title.clone();
+        s.shown_title = title.clone();
+        s.store = Store::default_folder()
+            .filter(|_| args.keeps_drawings())
+            .map(Store::new);
         s.pad.share = args.pad_size.unwrap_or(PAD_SHARE);
     }
     #[cfg(target_os = "macos")]
@@ -795,6 +1077,8 @@ fn main() -> anyhow::Result<()> {
     App::new(spec)
         .frame_latency(queue)
         .on_window_event(on_event)
+        .on_close(save_at_the_end)
+        .on_quit(save_at_the_end)
         .on_frame_encoded(move |f| encoded.borrow_mut().log.encoded(f))
         .on_frame_presented(move |p| presented.borrow_mut().log.presented(p))
         .compositor(canvas)

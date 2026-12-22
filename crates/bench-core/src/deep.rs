@@ -37,6 +37,9 @@ const EDGE: f64 = 64.0;
 /// Up to this radius a stroke is copied as it is.
 const NARROW: f64 = 2.0 * EDGE;
 const MAX_POINTS: usize = 20_000;
+/// From this radius on, a stroke that cannot be put together from several covers a world or it does
+/// not: its edge can no longer be placed.
+const GIANT: f64 = (1u64 << 40) as f64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Place {
@@ -87,6 +90,25 @@ impl Place {
         } else {
             Self { depth, cell }
         }
+    }
+
+    /// The whole numbers of its cell, for files.
+    pub fn cell_bytes(&self) -> [Vec<u8>; 2] {
+        [0, 1].map(|i| self.cell[i].to_signed_bytes_le())
+    }
+
+    /// None for a place that no zoom leads to within reason.
+    pub fn from_bytes(depth: i32, cell: [&[u8]; 2]) -> Option<Self> {
+        const DEEPEST: i32 = 10_000;
+        if depth.abs() > DEEPEST {
+            return None;
+        }
+        // The number has about ten bits per level, on top of how far out the root was used.
+        let longest = 32 + depth.unsigned_abs() as usize * BITS as usize / 8;
+        if cell.iter().any(|c| c.len() > longest) {
+            return None;
+        }
+        Some(Self::new(depth, cell.map(BigInt::from_signed_bytes_le)))
     }
 
     /// The world one level deeper around `p`.
@@ -313,6 +335,10 @@ struct Cutter<'a> {
     of: &'a Stroke,
     radius: f64,
     reach: f64,
+    /// Both grow with the radius. A wide stroke has points far away, which f32 cannot place
+    /// better, and there would be more of them at every level.
+    tolerance: f64,
+    longest: f64,
     points: Vec<P>,
     handles: Vec<[P; 2]>,
     pressure: Vec<f64>,
@@ -325,6 +351,8 @@ impl<'a> Cutter<'a> {
             of,
             radius,
             reach,
+            tolerance: TOLERANCE.max(radius / f64::from(1 << 22)),
+            longest: reach.max(radius / 4.0),
             points: Vec::new(),
             handles: Vec::new(),
             pressure: Vec::new(),
@@ -377,10 +405,10 @@ impl<'a> Cutter<'a> {
             let fit = Beside { q, aside: 0.0 };
             [0.25, 0.5, 0.75].iter().all(|&t| {
                 let real = path.at(t0 + (t1 - t0) * t).0;
-                len(sub(fit.at(t).0, real)) <= TOLERANCE
+                len(sub(fit.at(t).0, real)) <= self.tolerance
             })
         };
-        if depth < 48 && (bound > self.reach || !fits()) {
+        if depth < 48 && (bound > self.longest || !fits()) {
             self.span(path, pressure, t0, mid, depth + 1);
             self.span(path, pressure, mid, t1, depth + 1);
             return;
@@ -388,7 +416,7 @@ impl<'a> Cutter<'a> {
         let joins = self
             .points
             .last()
-            .is_some_and(|&l| len(sub(l, a)) <= TOLERANCE);
+            .is_some_and(|&l| len(sub(l, a)) <= self.tolerance);
         if !joins || self.points.len() >= MAX_POINTS {
             self.end();
             self.points.push(a);
@@ -490,13 +518,7 @@ fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
         cutter.end();
         cutter.out
     };
-    // A translucent stroke cannot be put together from several, and neither can one whose width
-    // varies.
-    if !s.pressure.is_empty() || s.color[3] < 255 || radius <= NARROW {
-        return (along(radius), false);
-    }
-    let corner = reach * 2f64.sqrt();
-    if radius > corner && cubics.iter().any(|q| comes_within(q, radius - corner, 0)) {
+    let all = || {
         let all = Stroke {
             points: vec![[-1.0, 0.0], [1.0, 0.0]],
             width: (8.0 * reach) as f32,
@@ -505,7 +527,25 @@ fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
             curve: false,
             handles: Vec::new(),
         };
-        return (vec![all], true);
+        (vec![all], s.color[3] == 255)
+    };
+    let corner = reach * 2f64.sqrt();
+    // Of a stroke whose width varies, the narrower end of each part counts.
+    let covered = cubics.iter().zip(&pressures).any(|(q, p)| {
+        let radius = radius * p[0].min(p[1]);
+        radius > corner && comes_within(q, radius - corner, 0)
+    });
+    if covered {
+        return all();
+    }
+    // A translucent stroke cannot be put together from several, and neither can one whose width
+    // varies.
+    let single = !s.pressure.is_empty() || s.color[3] < 255;
+    if single && radius > GIANT {
+        return (Vec::new(), false);
+    }
+    if single || radius <= NARROW {
+        return (along(radius), false);
     }
     let around = |aside: f64, radius: f64| {
         let mut cutter = Cutter::new(s, radius, reach);
@@ -696,5 +736,43 @@ mod tests {
             })
         });
         assert!(checked.iter().all(|&n| n > 5_000), "{checked:?}");
+    }
+
+    /// Translucent strokes and those of varying width stay few, however wide they become.
+    #[test]
+    fn single_strokes_stay_small_at_any_depth() {
+        for (color, pressure) in [
+            (200, vec![]),
+            (255, vec![0.5, 1.0, 0.1]),
+            (90, vec![1.0; 3]),
+        ] {
+            let s = Stroke {
+                color: [0, 0, 0, color],
+                pressure,
+                ..stroke(vec![[0.0, 0.0], [300.0, 0.0], [400.0, 900.0]], 3.0, false)
+            };
+            // In the middle of the line, at its edge and just next to it.
+            for y in [0.0, 1.0, 1.5, 1.6, 40.0] {
+                for level in 1..=30 {
+                    let scale = STEP.powi(level);
+                    let map = Map {
+                        scale,
+                        offset: [-150.0 * scale, -y * scale],
+                    };
+                    let (made, covers) = derive(&s, &map, REACH);
+                    let points: usize = made.iter().map(|s| s.points.len()).sum();
+                    assert!(points < 2000, "{points} points at level {level}, y {y}");
+                    assert!(!covers || color == 255);
+                    let finite = made.iter().flat_map(|s| &s.points).flatten();
+                    assert!(finite.copied().all(f32::is_finite));
+                }
+            }
+            let deep = Map {
+                scale: STEP.powi(9),
+                offset: [-150.0 * STEP.powi(9), 0.0],
+            };
+            assert_eq!(derive(&s, &deep, REACH).0.len(), 1);
+            assert_eq!(derive(&s, &deep, REACH).0[0].color, s.color);
+        }
     }
 }

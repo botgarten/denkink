@@ -2,7 +2,7 @@
 
 use crate::input::Input;
 use crate::smooth::{Filter, Smoother};
-use backend_capsule::TileRenderer;
+use backend_capsule::{Drawn, TileRenderer};
 use bench_core::{Stroke, camera::Camera};
 use std::time::Instant;
 
@@ -29,6 +29,19 @@ pub struct Board {
     start: Instant,
     /// Points of the live stroke that the renderer has already.
     drawn: usize,
+    /// The live stroke goes on from one that became too long.
+    goes_on: bool,
+    done: Vec<Step>,
+    undone: Vec<Step>,
+    /// Counts what changed the drawing.
+    pub changes: u64,
+}
+
+/// What one undo takes back: the ids of a stroke, which can have more than one part.
+struct Step {
+    ids: Vec<u32>,
+    /// Only once it is undone.
+    parts: Vec<Drawn>,
 }
 
 impl Board {
@@ -44,7 +57,44 @@ impl Board {
             smoother: None,
             start: Instant::now(),
             drawn: 0,
+            goes_on: false,
+            done: Vec::new(),
+            undone: Vec::new(),
+            changes: 0,
         }
+    }
+
+    /// Starts over with another drawing.
+    pub fn reset(&mut self, cam: Camera) {
+        let new = Self::new(cam);
+        *self = Self {
+            size: self.size,
+            scale: self.scale,
+            pointer: self.pointer,
+            filter: self.filter,
+            changes: self.changes,
+            ..new
+        };
+    }
+
+    fn undo(&mut self, r: &mut TileRenderer) {
+        if let Some(mut step) = self.done.pop() {
+            step.parts = step.ids.iter().map(|&i| r.drawn(i)).collect();
+            r.delete(&step.ids);
+            self.undone.push(step);
+            self.changes += 1;
+        }
+    }
+
+    fn redo(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        if let Some(mut step) = self.undone.pop() {
+            let parts = std::mem::take(&mut step.parts);
+            let ids = parts.iter().map(|d| r.restore(d));
+            step.ids = ids.collect::<anyhow::Result<_>>()?;
+            self.done.push(step);
+            self.changes += 1;
+        }
+        Ok(())
     }
 
     pub fn drawing(&self) -> bool {
@@ -104,6 +154,7 @@ impl Board {
             };
             self.finish(r)?;
             (self.live, self.drawn) = (Some(rest), 0);
+            self.goes_on = true;
         }
         Ok(())
     }
@@ -158,10 +209,16 @@ impl Board {
             }
             Input::Cancel => {
                 self.smoother = None;
+                self.goes_on = false;
                 if self.live.take().is_some() {
                     r.cancel_live();
                 }
             }
+            // While drawing, it is the stroke under the pointer that is taken back.
+            Input::Undo if self.drawing() => self.handle(at, Input::Cancel, r)?,
+            Input::Undo => self.undo(r),
+            Input::Redo if self.drawing() => {}
+            Input::Redo => self.redo(r)?,
             Input::Pan(on) => self.panning = on,
             Input::Scroll(d) => self.pan_by(d.map(|d| d * self.scale)),
             Input::Wheel(n) => self.zoom_by(NOTCH.powf(n)),
@@ -178,7 +235,18 @@ impl Board {
             // A dot: the shortest line that is not nothing at this zoom. `show_live` draws the same.
             s.points.push([p[0] + s.width * 0.01, p[1]]);
         }
-        r.finish_live(s)
+        let id = r.finish_live(s)?;
+        let more = std::mem::take(&mut self.goes_on);
+        match self.done.last_mut().filter(|_| more) {
+            Some(step) => step.ids.push(id),
+            None => self.done.push(Step {
+                ids: vec![id],
+                parts: Vec::new(),
+            }),
+        }
+        self.undone.clear();
+        self.changes += 1;
+        Ok(())
     }
 
     /// Hands the points that came since the last frame to the renderer.
@@ -208,6 +276,7 @@ mod tests {
     use std::time::Duration;
 
     fn board() -> (Board, TileRenderer) {
+        rune::gpu::register_wgsl_compiler();
         let mut b = Board::new(Camera {
             center: [100.0, 50.0],
             zoom: 2.0,
@@ -245,6 +314,58 @@ mod tests {
         }
         assert!(!b.drawing());
         assert_eq!(r.stroke_count(), 0);
+    }
+
+    #[test]
+    fn undo_takes_back_one_stroke_at_a_time() {
+        let (mut b, mut r) = board();
+        r.init(200, 100).unwrap();
+        let now = Instant::now();
+        let play = |b: &mut Board, r: &mut TileRenderer, all: &[Input]| {
+            all.iter().for_each(|&e| b.handle(now, e, r).unwrap());
+            r.document().len()
+        };
+        let line = |y: f64| {
+            [
+                Input::Move([10.0, y]),
+                Input::Primary(true),
+                Input::Move([90.0, y]),
+                Input::Primary(false),
+            ]
+        };
+        play(&mut b, &mut r, &line(10.0));
+        play(&mut b, &mut r, &line(20.0));
+        assert_eq!(play(&mut b, &mut r, &line(30.0)), 3);
+        let first = r.document()[0].stroke().clone();
+        assert_eq!(play(&mut b, &mut r, &[Input::Undo, Input::Undo]), 1);
+        assert_eq!(r.document()[0].stroke(), &first);
+        assert_eq!(play(&mut b, &mut r, &[Input::Redo]), 2);
+        // Undo while drawing only ends that stroke, and the release does nothing.
+        let part = [&line(40.0)[..3], &[Input::Undo, Input::Primary(false)]].concat();
+        assert_eq!(play(&mut b, &mut r, &part), 2);
+        // A new stroke ends what could be brought back.
+        play(&mut b, &mut r, &line(50.0));
+        assert_eq!(play(&mut b, &mut r, &[Input::Redo]), 3);
+        assert_eq!(play(&mut b, &mut r, &[Input::Undo; 5]), 0);
+        assert_eq!(play(&mut b, &mut r, &[Input::Redo; 5]), 3);
+    }
+
+    #[test]
+    fn a_very_long_stroke_is_one_step() {
+        let (mut b, mut r) = board();
+        r.init(200, 100).unwrap();
+        let now = Instant::now();
+        b.handle(now, Input::Primary(true), &mut r).unwrap();
+        for i in 0..MAX_POINTS + 100 {
+            let at = [(i % 700) as f64, (i / 700) as f64];
+            b.handle(now, Input::Move(at), &mut r).unwrap();
+        }
+        b.handle(now, Input::Primary(false), &mut r).unwrap();
+        assert_eq!(r.document().len(), 2);
+        b.handle(now, Input::Undo, &mut r).unwrap();
+        assert_eq!(r.document().len(), 0);
+        b.handle(now, Input::Redo, &mut r).unwrap();
+        assert_eq!(r.document().len(), 2);
     }
 
     /// Down to 2^350x and back, with a stroke on every stop.

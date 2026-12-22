@@ -66,7 +66,9 @@ fn around(cam: Camera, n: usize, seed: u64) -> Vec<Stroke> {
 }
 
 fn draw(r: &mut TileRenderer, strokes: Vec<Stroke>) {
-    strokes.into_iter().for_each(|s| r.finish_live(s).unwrap());
+    for s in strokes {
+        r.finish_live(s).unwrap();
+    }
 }
 
 fn all(r: &mut TileRenderer) -> Vec<u32> {
@@ -181,6 +183,7 @@ fn a_moved_stroke_is_moved_at_other_depths() {
     picture(&mut r, down);
     let id = *all(&mut r).last().unwrap();
     r.select(vec![id]);
+    assert_eq!(r.document().len(), 1);
     r.transform(0.0, 1.0, [0.0, 200.0]);
     r.drop_selection(false).unwrap();
     picture(&mut r, down);
@@ -222,4 +225,100 @@ fn far_out_and_back() {
     let first = &after[..4];
     assert!(after.chunks_exact(4).all(|p| p == first));
     assert!(differ(&after, &before) > 1_000);
+}
+
+/// Draws at several depths, going back and forth. Returns the ids.
+fn scribble(r: &mut TileRenderer, cam: &mut Camera) -> Vec<u32> {
+    let mut ids = Vec::new();
+    for (seed, step) in [(1, 10), (2, 10), (3, -20), (4, 10), (5, 0)] {
+        for s in around(*cam, 30, seed) {
+            ids.push(r.finish_live(s).unwrap());
+        }
+        go(r, cam, step);
+    }
+    ids
+}
+
+/// Pictures at 1x at three depths, starting from any place.
+fn pictures(r: &mut TileRenderer, cam: &mut Camera) -> Vec<Vec<u8>> {
+    home(r, cam);
+    *cam = HOME;
+    let mut all = vec![picture(r, *cam)];
+    for _ in 0..2 {
+        go(r, cam, 10);
+        all.push(picture(r, *cam));
+    }
+    all
+}
+
+#[test]
+fn undo_and_redo_from_any_depth() {
+    let mut r = renderer(&[]);
+    let mut cam = HOME;
+    let blank = pictures(&mut r, &mut cam);
+    home(&mut r, &mut cam);
+    let ids = scribble(&mut r, &mut cam);
+    let full = pictures(&mut r, &mut cam);
+    assert!(full.iter().zip(&blank).all(|(a, b)| differ(a, b) > 500));
+    // Two levels below the start, all of it backwards, some right after another without a frame.
+    let mut gone = Vec::new();
+    for (n, &id) in ids.iter().rev().enumerate() {
+        gone.push(r.drawn(id));
+        r.delete(&[id]);
+        if n % 7 == 0 {
+            r.frame(cam).unwrap();
+            r.finish();
+        }
+    }
+    assert!(r.document().is_empty());
+    for (a, b) in pictures(&mut r, &mut cam).iter().zip(&blank) {
+        assert_eq!(differ(a, b), 0);
+    }
+    for (n, s) in gone.iter().rev().enumerate() {
+        r.restore(s).unwrap();
+        if n % 7 == 0 {
+            r.frame(cam).unwrap();
+            r.finish();
+        }
+    }
+    assert_eq!(r.document().len(), ids.len());
+    for (a, b) in pictures(&mut r, &mut cam).iter().zip(&full) {
+        assert_eq!(differ(a, b), 0);
+    }
+}
+
+#[test]
+fn a_stroke_undone_at_once_leaves_nothing() {
+    let mut r = renderer(&workload::generate(50, 1, false));
+    let before = picture(&mut r, HOME);
+    for s in around(HOME, 20, 9) {
+        let id = r.finish_live(s).unwrap();
+        r.delete(&[id]);
+    }
+    assert_eq!(differ(&picture(&mut r, HOME), &before), 0);
+}
+
+#[test]
+fn an_opened_document_looks_the_same() {
+    let mut r = renderer(&[]);
+    let mut cam = HOME;
+    let ids = scribble(&mut r, &mut cam);
+    r.delete(&ids[40..50]);
+    let full = pictures(&mut r, &mut cam);
+    let parts = |r: &mut TileRenderer| -> Vec<_> {
+        r.document()
+            .into_iter()
+            .map(|d| (d.place.clone(), d.stroke().clone()))
+            .collect()
+    };
+    let saved = parts(&mut r);
+    let at = r.place().clone();
+    let mut other = renderer(&workload::generate(50, 7, false));
+    other.open(saved.clone(), &at).unwrap();
+    assert_eq!(other.depth(), 2);
+    assert_eq!(parts(&mut other), saved);
+    let mut there = cam;
+    for (a, b) in pictures(&mut other, &mut there).iter().zip(&full) {
+        assert_eq!(differ(a, b), 0);
+    }
 }

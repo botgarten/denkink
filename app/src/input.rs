@@ -14,6 +14,9 @@ pub enum Input {
     Primary(bool),
     /// Takes back what has been drawn since the press.
     Cancel,
+    /// Takes back the last stroke, or brings it back.
+    Undo,
+    Redo,
     /// Moves the canvas: right or middle button.
     Pan(bool),
     /// Trackpad, in points.
@@ -60,6 +63,8 @@ impl Input {
             Self::Move([x, y]) => format!("move,{x:.3},{y:.3}"),
             Self::Primary(on) => format!("primary,{},0", u8::from(on)),
             Self::Cancel => "cancel,0,0".into(),
+            Self::Undo => "undo,0,0".into(),
+            Self::Redo => "redo,0,0".into(),
             Self::Pan(on) => format!("pan,{},0", u8::from(on)),
             Self::Scroll([x, y]) => format!("scroll,{x:.3},{y:.3}"),
             Self::Wheel(n) => format!("wheel,{n:.4},0"),
@@ -72,6 +77,8 @@ impl Input {
             "move" => Self::Move([a, b]),
             "primary" => Self::Primary(a != 0.0),
             "cancel" => Self::Cancel,
+            "undo" => Self::Undo,
+            "redo" => Self::Redo,
             "pan" => Self::Pan(a != 0.0),
             "scroll" => Self::Scroll([a, b]),
             "wheel" => Self::Wheel(a),
@@ -204,6 +211,8 @@ mod tests {
             (ms(5), Input::Pinch(0.0125)),
             (ms(6), Input::Pan(false)),
             (ms(6), Input::Cancel),
+            (ms(6), Input::Undo),
+            (ms(6), Input::Redo),
             (ms(7), Input::Primary(false)),
         ]);
         assert_eq!(Trace::parse(&t.text()).unwrap(), t);

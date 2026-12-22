@@ -12,7 +12,7 @@ use crate::{
     worlds::Worlds,
 };
 use anyhow::Context as _;
-use bench_core::{Mode, Renderer, Stroke, camera::Camera, cull, deep};
+use bench_core::{Mode, Renderer, Stroke, camera::Camera, cull, deep, deep::Place};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     ops::RangeInclusive,
@@ -229,6 +229,19 @@ struct Shown {
     runs: Vec<(u32, std::ops::Range<u32>)>,
     direct: Option<Vec<Group>>,
     selected: Option<Vec<Group>>,
+}
+
+/// A stroke of the document and the world it was drawn in.
+#[derive(Clone)]
+pub struct Drawn {
+    pub place: Place,
+    item: std::sync::Arc<Item>,
+}
+
+impl Drawn {
+    pub fn stroke(&self) -> &Stroke {
+        &self.item.stroke
+    }
 }
 
 pub struct TileRenderer {
@@ -619,6 +632,9 @@ impl TileRenderer {
     pub fn delete(&mut self, ids: &[u32]) {
         self.finish_drop();
         let boxes = self.worlds.remove(ids);
+        // One that was drawn a moment ago may still wait to be drawn onto the tiles.
+        let here = self.worlds.here();
+        self.bake.retain(|&i| here.shows(i));
         self.invalidate(&boxes);
     }
 
@@ -641,7 +657,8 @@ impl TileRenderer {
     }
 
     /// Turns the live stroke into a finished one, drawn onto the tiles it touches.
-    pub fn finish_live(&mut self, stroke: Stroke) -> anyhow::Result<()> {
+    /// Returns its id, which stays the same as long as the document is loaded.
+    pub fn finish_live(&mut self, stroke: Stroke) -> anyhow::Result<u32> {
         let b = cull::bbox(&stroke);
         let id = self.lod.add(stroke)?;
         self.worlds.add(id, b);
@@ -651,7 +668,70 @@ impl TileRenderer {
         self.asked.clear();
         self.bake.push(id);
         self.live = None;
+        Ok(id)
+    }
+
+    /// Puts a deleted stroke back where it was drawn, on top of all others. Returns its new id.
+    pub fn restore(&mut self, s: &Drawn) -> anyhow::Result<u32> {
+        self.finish_drop();
+        let stroke = s.stroke().clone();
+        let (id, news) = self.worlds.add_to(&s.place, stroke, &mut self.lod)?;
+        if let Some(w) = &mut self.work {
+            w.strokes.extend(&news.added);
+        }
+        self.invalidate(&news.removed);
+        self.bake.extend(news.added);
+        Ok(id)
+    }
+
+    /// The stroke with this id, which must not be a copy.
+    pub fn drawn(&self, id: u32) -> Drawn {
+        Drawn {
+            place: self.worlds.home(id).clone(),
+            item: self.lod.items[id as usize].clone(),
+        }
+    }
+
+    /// Everything that was drawn, bottom first. Cheap: the points are shared.
+    pub fn document(&mut self) -> Vec<Drawn> {
+        self.finish_drop();
+        let picked_up = self.selection.as_ref().map_or(&[][..], |s| &s.ids);
+        let all = self.worlds.document(picked_up);
+        all.map(|(i, place)| Drawn {
+            place: place.clone(),
+            item: self.lod.items[i as usize].clone(),
+        })
+        .collect()
+    }
+
+    /// Replaces the document. `strokes` are in draw order, and the view starts in the world `at`.
+    pub fn open(&mut self, strokes: Vec<(Place, Stroke)>, at: &Place) -> anyhow::Result<()> {
+        let root = Place::root();
+        let mut runs: Vec<(Place, Vec<Stroke>)> = Vec::new();
+        for (place, s) in strokes {
+            match runs.last_mut() {
+                Some((p, run)) if *p == place => run.push(s),
+                _ => runs.push((place, vec![s])),
+            }
+        }
+        let mut runs = runs.into_iter().peekable();
+        let first = runs.next_if(|(p, _)| *p == root);
+        self.load(&first.map(|(_, s)| s).unwrap_or_default());
+        // In the order they were drawn: a world then gets its copies of others in the right order.
+        for (place, run) in runs {
+            self.worlds.enter(&place, &mut self.lod);
+            let boxes: Vec<_> = run.iter().map(cull::bbox).collect();
+            for (id, b) in self.lod.add_all(run)?.zip(boxes) {
+                self.worlds.add(id, b);
+            }
+        }
+        self.worlds.enter(at, &mut self.lod);
         Ok(())
+    }
+
+    /// Where the coordinates given to and returned by this renderer belong.
+    pub fn place(&self) -> &Place {
+        &self.worlds.here().place
     }
 
     /// Takes strokes out of the tiles and draws them on their own. That needs new tiles, and until
