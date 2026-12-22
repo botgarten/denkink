@@ -4,7 +4,7 @@ use crate::cursor::{COLORS, ERASER, ERASER_PT, WIDTHS_PT};
 use crate::input::{Input, Tool};
 use crate::select::{self, Done, Select};
 use crate::smooth::{Filter, Line, Smoother};
-use backend_capsule::{Drawn, TileRenderer};
+use backend_capsule::{Clip, Drawn, TileRenderer};
 use bench_core::{Stroke, camera::Camera, deep::BITS};
 use std::time::Instant;
 
@@ -14,6 +14,8 @@ const THICKER: f64 = 1.25;
 const ZOOM_DRAWING: [f64; 2] = [1.0 / 64.0, 4096.0];
 /// The renderer counts a stroke's points with 16 bits. A longer one goes on as a new stroke.
 const MAX_POINTS: usize = 60_000;
+/// Between copies that are pasted at the same place.
+const PASTE_PT: f64 = 16.0;
 /// Zoom per notch of the wheel.
 const NOTCH: f64 = 1.1;
 
@@ -42,6 +44,10 @@ pub struct Board {
     pub look: Look,
     select: Select,
     erasing: Option<Erasing>,
+    /// What was copied. It outlives the drawing.
+    clip: Option<Clip>,
+    /// Where it was pasted last, and how often.
+    pasted: ([f64; 2], u32),
     /// The trackpad is drawn on, so no pointer shows where the finger is.
     pub pad: bool,
 }
@@ -74,6 +80,7 @@ pub struct Look {
     pub width: usize,
     pub color: usize,
     pub can_undo: bool,
+    pub can_paste: bool,
 }
 
 impl Default for Look {
@@ -84,6 +91,7 @@ impl Default for Look {
             width: 2,
             color: 0,
             can_undo: false,
+            can_paste: false,
         }
     }
 }
@@ -121,6 +129,8 @@ impl Board {
             look: Look::default(),
             select: Select::default(),
             erasing: None,
+            clip: None,
+            pasted: ([0.0; 2], 0),
             pad: false,
         }
     }
@@ -134,6 +144,7 @@ impl Board {
             pointer: self.pointer,
             filter: self.filter,
             changes: self.changes,
+            clip: self.clip.take(),
             look: Look {
                 chosen: false,
                 can_undo: false,
@@ -261,6 +272,48 @@ impl Board {
             };
             self.note(step, r);
         }
+        Ok(())
+    }
+
+    fn copy(&mut self, r: &TileRenderer) {
+        if let Some(c) = r.copy(&self.select.keys, self.cam.zoom) {
+            self.clip = Some(c);
+            self.pasted.1 = 0;
+        }
+    }
+
+    /// Adds what was copied and chooses it, so that it can be moved at once.
+    fn paste(&mut self, at_pointer: bool, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.travel(r);
+        if self.clip.is_none() {
+            return Ok(());
+        }
+        let inside = (0..2).all(|i| (0.0..self.size[i]).contains(&self.pointer[i]));
+        let at = if at_pointer && inside {
+            self.pointer
+        } else {
+            self.size.map(|v| v / 2.0)
+        };
+        // Again at the same place: a little beside the last one, so that both are seen.
+        self.pasted = match self.pasted {
+            (last, n) if last == at => (at, n + 1),
+            _ => (at, 1),
+        };
+        let beside = f64::from(self.pasted.1 - 1) * PASTE_PT * self.scale;
+        let to = self.world(at.map(|v| v + beside));
+        self.use_tool(Tool::Select, r)?;
+        let Some(clip) = &self.clip else {
+            return Ok(());
+        };
+        let after = r.paste(clip, to, self.cam.zoom)?;
+        let keys = keys_of(&after);
+        let step = Step {
+            before: Vec::new(),
+            after,
+            angles: [0.0; 2],
+        };
+        self.note(step, r);
+        self.select.set(keys, r);
         Ok(())
     }
 
@@ -487,8 +540,27 @@ impl Board {
                 }
             }
             // Not in the middle of a stroke or a move.
-            Input::Delete | Input::Color(_) | Input::Width(_) | Input::Size(_) | Input::Leave
+            Input::Delete
+            | Input::Color(_)
+            | Input::Width(_)
+            | Input::Size(_)
+            | Input::Leave
+            | Input::Copy
+            | Input::Cut
+            | Input::Paste(_)
+            | Input::All
                 if self.drawing() => {}
+            Input::Copy => self.copy(r),
+            Input::Cut => {
+                self.copy(r);
+                self.edit(r, 0.0, |_, _| Vec::new())?;
+            }
+            Input::Paste(at_pointer) => self.paste(at_pointer, r)?,
+            Input::All => {
+                self.use_tool(Tool::Select, r)?;
+                let all = keys_of(&r.document());
+                self.select.set(all, r);
+            }
             Input::Delete => self.edit(r, 0.0, |_, _| Vec::new())?,
             Input::Leave => {
                 if self.select.keys.is_empty() {
@@ -531,6 +603,7 @@ impl Board {
         }
         self.look.chosen = !self.select.keys.is_empty();
         self.look.can_undo = !self.done.is_empty();
+        self.look.can_paste = self.clip.is_some();
         Ok(())
     }
 
@@ -696,6 +769,41 @@ mod tests {
         }
         play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
         (b, r)
+    }
+
+    #[test]
+    fn copies_come_out_at_the_pointer_and_are_chosen() {
+        let (mut b, mut r) = three_lines();
+        // The first line, from 100 to 300.
+        let tap = [
+            Input::Move([200.0, 100.0]),
+            Input::Primary(true),
+            Input::Primary(false),
+        ];
+        play(&mut b, &mut r, &tap);
+        play(&mut b, &mut r, &[Input::Copy, Input::Move([400.0, 400.0])]);
+        assert_eq!(r.document().len(), 3);
+        play(&mut b, &mut r, &[Input::Paste(true), Input::Paste(true)]);
+        let old = [[100, 100], [100, 200], [100, 300]];
+        assert_eq!(begins(&b, &mut r)[..3], old);
+        // 16 pt at a scale of 2.
+        assert_eq!(begins(&b, &mut r)[3..], [[300, 400], [332, 432]]);
+        assert_eq!(b.select.keys.len(), 1);
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(r.document().len(), 4);
+        play(&mut b, &mut r, &[Input::Redo]);
+        assert_eq!(r.document().len(), 5);
+        // Without a choice nothing is copied, and what was copied stays.
+        play(&mut b, &mut r, &[Input::Copy, Input::All, Input::Cut]);
+        assert_eq!((r.document().len(), b.look.can_undo), (0, true));
+        // In another drawing, and in the middle of the window.
+        r.load(&[]);
+        b.reset(b.cam);
+        play(&mut b, &mut r, &[Input::Paste(false)]);
+        assert_eq!(b.select.keys.len(), 5);
+        let left = begins(&b, &mut r).iter().map(|p| p[0]).min();
+        // From 100 to 532 before.
+        assert_eq!(left, Some(184));
     }
 
     /// Three lines, and one sweep across the second and the third.

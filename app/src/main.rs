@@ -12,6 +12,9 @@
 //!
 //! E erases every stroke that is touched. One sweep is one step for undoing.
 //!
+//! Command-C, X and V copy, cut and paste what is chosen, also from one drawing to another. It
+//! comes out at the pointer, as large on the screen as it was. Command-A chooses everything.
+//!
 //! T turns the trackpad into a drawing pad and back, Escape also ends it: one finger draws where it
 //! lies within the frame, two fingers move and zoom.
 //!
@@ -452,6 +455,18 @@ fn on_shortcut(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) ->
     let c = c.to_lowercase();
     if c == "z" {
         push(state, if shift { Input::Redo } else { Input::Undo });
+        return true;
+    }
+    let input = match c.as_str() {
+        "c" => Some(Input::Copy),
+        "x" => Some(Input::Cut),
+        // While the trackpad is drawn on, the pointer stands still somewhere.
+        "v" => Some(Input::Paste(!state.0.borrow().pad.on)),
+        "a" => Some(Input::All),
+        _ => None,
+    };
+    if let Some(e) = input {
+        push(state, e);
         return true;
     }
     let Some(named) = state.0.borrow().store.as_ref().map(Store::is_named) else {

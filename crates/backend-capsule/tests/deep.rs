@@ -428,6 +428,58 @@ fn strokes_from_every_depth_move_together() {
     assert_eq!(differ(&picture(&mut r, cam), &before), 0);
 }
 
+/// What was copied looks the same wherever it is pasted: far in, far out and in another document,
+/// also its details.
+#[test]
+fn a_copy_looks_the_same_at_any_depth() {
+    let mut r = renderer(&[]);
+    let mut cam = HOME;
+    for (step, zoom) in [(8, 1.0), (4, 0.3), (-4, 1.0)] {
+        go(&mut r, &mut cam, step);
+        let at = Camera {
+            zoom: cam.zoom * zoom,
+            ..cam
+        };
+        draw(&mut r, around(at, 20, 3 + step as u64));
+    }
+    let keys: Vec<u32> = r.document().iter().map(|d| d.key).collect();
+    let [middle, _] = r.box_around(&keys, 0.0).unwrap();
+    // At rest the view snaps to whole pixels. Everything lies in the same way between them.
+    let snap = |c: &mut Camera| c.center = c.center.map(|v| (v * c.zoom).round() / c.zoom);
+    cam.center = middle;
+    snap(&mut cam);
+    let part = [0, 1].map(|i| (middle[i] - cam.center[i]) * cam.zoom);
+    let (seen, clip) = (picture(&mut r, cam), r.copy(&keys, cam.zoom).unwrap());
+    go(&mut r, &mut cam, 6);
+    let detail = picture(&mut r, cam);
+    for doublings in [-45, -12, -3, 0, 5, 11, 23, 45] {
+        let mut r = renderer(&workload::generate(3, 9, false));
+        r.delete(&[0, 1, 2]);
+        let mut cam = HOME;
+        go(&mut r, &mut cam, doublings);
+        snap(&mut cam);
+        let to = [0, 1].map(|i| cam.center[i] + part[i] / cam.zoom);
+        let new = r.paste(&clip, to, cam.zoom).unwrap();
+        assert_eq!(new.len(), 60);
+        let off = differ(&picture(&mut r, cam), &seen);
+        assert_eq!(off, 0, "{doublings} doublings");
+        let near = |d: &&backend_capsule::Drawn| d.place.depth != 0;
+        for d in new.iter().filter(near) {
+            let points = d.stroke().points.iter().flatten();
+            assert!(points.into_iter().all(|v| v.abs() < 1e5));
+        }
+        // Above what is there, in the same order, and with keys of their own.
+        let now: Vec<u32> = r.document().iter().map(|d| d.key).collect();
+        assert_eq!(now, new.iter().map(|d| d.key).collect::<Vec<_>>());
+        go(&mut r, &mut cam, 6);
+        let off = differ(&picture(&mut r, cam), &detail);
+        assert_eq!(off, 0, "{doublings} doublings, detail");
+        r.replace(&now, &[]).unwrap();
+        r.replace(&[], &new).unwrap();
+        assert_eq!(r.document().len(), 60);
+    }
+}
+
 /// Details far below stay where they are in what is moved around them.
 #[test]
 fn details_far_below_come_along() {

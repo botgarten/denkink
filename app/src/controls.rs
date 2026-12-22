@@ -44,6 +44,10 @@ static THICKER: Icon = Icon::svg(
     "strokes-thicker",
     r#"<svg viewBox="0 0 20 20"><path d="M5 10H15M10 5V15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
 );
+static COPY: Icon = Icon::svg(
+    "strokes-copy",
+    r#"<svg viewBox="0 0 20 20"><path d="M8.500 7H15A1.500 1.500 0 0 1 16.500 8.500V15A1.500 1.500 0 0 1 15 16.500H8.500A1.500 1.500 0 0 1 7 15V8.500A1.500 1.500 0 0 1 8.500 7M4.500 13A1 1 0 0 1 3.500 12V5A1.500 1.500 0 0 1 5 3.500H12A1 1 0 0 1 13 4.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
 static DELETE: Icon = Icon::svg(
     "strokes-delete",
     r#"<svg viewBox="0 0 20 20"><path d="M4 6H16M8 6V4H12V6M5.500 6L6.200 16H13.800L14.500 6M8.500 9V13M11.500 9V13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
@@ -207,7 +211,7 @@ impl Controls {
         let mut all = vec![surface("bar", bar(window)).opacity(seen).child(tools(look))];
         if let Some(p) = self.panel(look, pad) {
             let inside = match p {
-                Panel::Menu => menu(files),
+                Panel::Menu => menu(files, look.can_paste),
                 Panel::Brush => brush(look),
                 Panel::Chosen => chosen(look),
             };
@@ -386,14 +390,16 @@ fn chosen(look: Look) -> El {
                 Input::Width(true),
             ))
             .child(el().grow(1.0))
+            .child(action("copy", ["Copy", "⌘C"], &COPY, Input::Copy))
             .child(action("delete", ["Delete", "⌫"], &DELETE, Input::Delete)),
     )
 }
 
 type Action = fn(&mut State, &mut Tx);
 /// Name, keys, whether it needs a file, and what it does.
-const ITEMS: [(&str, &str, bool, Action); 6] = [
+const ITEMS: [(&str, &str, bool, Action); 7] = [
     ("Redo", "⇧U", false, |s, _| push(s, Input::Redo)),
+    ("Paste", "⌘V", false, |s, _| push(s, Input::Paste(false))),
     ("Draw with the trackpad", "T", false, |s, tx| {
         use_pad(s, true, tx)
     }),
@@ -405,7 +411,7 @@ const ITEMS: [(&str, &str, bool, Action); 6] = [
     ("Save as…", "⇧⌘S", true, save_as),
 ];
 
-fn menu(files: bool) -> El {
+fn menu(files: bool, can_paste: bool) -> El {
     let item = |&(name, keys, file, action): &(&'static str, &'static str, bool, Action)| {
         let e = row()
             .key(name)
@@ -422,7 +428,7 @@ fn menu(files: bool) -> El {
                     .font(type_::LABEL)
                     .color(oklch(0.55, 0.01, 280.0)),
             );
-        if file && !files {
+        if file && !files || name == "Paste" && !can_paste {
             return e.opacity(0.35);
         }
         e.hover(oklcha(0.2, 0.01, 280.0, 0.06))
@@ -547,8 +553,16 @@ mod tests {
         assert!(shared.borrow().controls.open.is_none());
         shared.borrow_mut().look.chosen = true;
         assert_eq!(press(&mut rt, "select"), [Input::Use(Tool::Select)]);
+        assert_eq!(press(&mut rt, "copy"), [Input::Copy]);
         assert_eq!(press(&mut rt, "delete"), [Input::Delete]);
         assert_eq!(press(&mut rt, "thicker"), [Input::Width(true)]);
+        assert_eq!(press(&mut rt, "more"), []);
+        // Nothing has been copied yet.
+        assert_eq!(press(&mut rt, "Paste"), []);
+        shared.borrow_mut().look.can_paste = true;
+        assert_eq!(press(&mut rt, "more"), []);
+        assert_eq!(press(&mut rt, "more"), []);
+        assert_eq!(press(&mut rt, "Paste"), [Input::Paste(false)]);
         assert_eq!(press(&mut rt, "more"), []);
         assert_eq!(press(&mut rt, "Hide controls"), []);
         assert!(rt.find("bar").is_none());

@@ -36,6 +36,12 @@ pub enum Input {
     /// Of the brush: which of its widths.
     Size(u8),
     Delete,
+    Copy,
+    Cut,
+    /// At the pointer, or in the middle of the window.
+    Paste(bool),
+    /// Chooses everything.
+    All,
     /// Moves the canvas: right or middle button.
     Pan(bool),
     /// Trackpad, in points.
@@ -90,6 +96,10 @@ impl Input {
             Self::Width(up) => format!("width,{},0", u8::from(up)),
             Self::Size(i) => format!("size,{i},0"),
             Self::Delete => "delete,0,0".into(),
+            Self::Copy => "copy,0,0".into(),
+            Self::Cut => "cut,0,0".into(),
+            Self::Paste(here) => format!("paste,{},0", u8::from(here)),
+            Self::All => "all,0,0".into(),
             Self::Pan(on) => format!("pan,{},0", u8::from(on)),
             Self::Scroll([x, y]) => format!("scroll,{x:.3},{y:.3}"),
             Self::Wheel(n) => format!("wheel,{n:.4},0"),
@@ -114,6 +124,10 @@ impl Input {
             "width" => Self::Width(a != 0.0),
             "size" => Self::Size(a as u8),
             "delete" => Self::Delete,
+            "copy" => Self::Copy,
+            "cut" => Self::Cut,
+            "paste" => Self::Paste(a != 0.0),
+            "all" => Self::All,
             "pan" => Self::Pan(a != 0.0),
             "scroll" => Self::Scroll([a, b]),
             "wheel" => Self::Wheel(a),

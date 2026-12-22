@@ -268,18 +268,9 @@ impl Worlds {
         ids
     }
 
-    /// Takes strokes away and adds others, which can have the same keys. Returns what that changes
-    /// here.
-    pub fn replace(
-        &mut self,
-        old: &[u32],
-        new: &[Drawn],
-        lod: &mut LodRenderer,
-    ) -> anyhow::Result<News> {
-        let mut news = News {
-            added: Vec::new(),
-            changed: self.remove(old),
-        };
+    /// The worlds that strokes belong to, ready to get them. Everything that has to be copied for
+    /// that has its ids afterwards.
+    pub fn homes(&mut self, new: &[Drawn], lod: &mut LodRenderer) -> Vec<usize> {
         let mut homes = Vec::with_capacity(new.len());
         for d in new {
             let w = match self.at.get(&d.place) {
@@ -292,6 +283,22 @@ impl Worlds {
             }
             homes.push(w);
         }
+        homes
+    }
+
+    /// Takes strokes away and adds others, which can have the same keys. Returns what that changes
+    /// here.
+    pub fn replace(
+        &mut self,
+        old: &[u32],
+        new: &[Drawn],
+        lod: &mut LodRenderer,
+    ) -> anyhow::Result<News> {
+        let mut news = News {
+            added: Vec::new(),
+            changed: self.remove(old),
+        };
+        let homes = self.homes(new, lod);
         let ids = lod.add_all(new.iter().map(|d| d.stroke().clone()).collect())?;
         for ((d, w), id) in new.iter().zip(homes).zip(ids) {
             debug_assert_eq!(id as usize, self.source.len());

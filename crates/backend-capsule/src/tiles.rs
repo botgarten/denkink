@@ -259,6 +259,31 @@ impl Drawn {
         self.item.bbox
     }
 
+    /// Turned and scaled around the middle of its world, then shifted and put into `place`, or into
+    /// one beside it if it is too far away there.
+    fn moved(&self, mut place: Place, m: &Motion, mut shift: [f64; 2]) -> Self {
+        let b = self.bbox().map(f64::from);
+        let c = m.turn([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]);
+        if place.depth != 0 && (0..2).any(|i| (c[i] + shift[i]).abs() > deep::CELL) {
+            let cells = [0, 1].map(|i| ((c[i] + shift[i]) / deep::CELL).round() * deep::CELL);
+            place = place.beside(cells);
+            shift = [0, 1].map(|i| shift[i] - cells[i]);
+        }
+        let moved = self.changed(|s| {
+            for p in &mut s.points {
+                let v = m.turn(p.map(f64::from));
+                *p = [0, 1].map(|i| (v[i] + shift[i]) as f32);
+            }
+            for h in &mut s.handles {
+                let [a, b, c, d] = h.map(f64::from);
+                let (from, to) = (m.turn([a, b]), m.turn([c, d]));
+                *h = [from[0], from[1], to[0], to[1]].map(|v| v as f32);
+            }
+            s.width *= m.scale as f32;
+        });
+        Self { place, ..moved }
+    }
+
     /// The same stroke with something changed.
     pub fn changed(&self, f: impl FnOnce(&mut Stroke)) -> Self {
         let mut s = self.stroke().clone();
@@ -268,6 +293,15 @@ impl Drawn {
             ..self.clone()
         }
     }
+}
+
+/// Strokes that were copied.
+pub struct Clip {
+    strokes: Vec<Drawn>,
+    /// Where they were seen: the world, their middle in it and the zoom.
+    at: Place,
+    middle: [f64; 2],
+    zoom: f64,
 }
 
 /// How strokes are moved: turned and scaled around `pivot`, then shifted.
@@ -911,29 +945,66 @@ impl TileRenderer {
             });
             found.push((d, shift));
         }
-        crate::lod::in_parallel(found, |(d, mut shift)| {
-            let b = d.bbox().map(f64::from);
-            let c = m.turn([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]);
-            let mut place = d.place.clone();
-            if place.depth != 0 && (0..2).any(|i| (c[i] + shift[i]).abs() > deep::CELL) {
-                let cells = [0, 1].map(|i| ((c[i] + shift[i]) / deep::CELL).round() * deep::CELL);
-                place = place.beside(cells);
-                shift = [0, 1].map(|i| shift[i] - cells[i]);
-            }
-            let moved = d.changed(|s| {
-                for p in &mut s.points {
-                    let v = m.turn(p.map(f64::from));
-                    *p = [0, 1].map(|i| (v[i] + shift[i]) as f32);
-                }
-                for h in &mut s.handles {
-                    let [a, b, c, d] = h.map(f64::from);
-                    let (from, to) = (m.turn([a, b]), m.turn([c, d]));
-                    *h = [from[0], from[1], to[0], to[1]].map(|v| v as f32);
-                }
-                s.width *= m.scale as f32;
-            });
-            Drawn { place, ..moved }
+        crate::lod::in_parallel(found, |(d, shift)| {
+            let place = d.place.clone();
+            d.moved(place, m, shift)
         })
+    }
+
+    /// Remembers strokes, to put them somewhere else with `paste`. `zoom`: how large they are seen.
+    pub fn copy(&self, keys: &[u32], zoom: f64) -> Option<Clip> {
+        let [middle, _] = self.box_around(keys, 0.0)?;
+        let mut strokes: Vec<Drawn> = keys.iter().filter_map(|&k| self.drawn(k)).collect();
+        strokes.sort_by_key(|d| d.key);
+        Some(Clip {
+            strokes,
+            at: self.place().clone(),
+            middle,
+            zoom,
+        })
+    }
+
+    /// Adds copies above everything else, as large on the screen as they were, with their middle
+    /// at `to`. It does not matter at which depth or in which document they were copied.
+    pub fn paste(&mut self, clip: &Clip, to: [f64; 2], zoom: f64) -> anyhow::Result<Vec<Drawn>> {
+        self.finish_drop();
+        let here = self.place().clone();
+        let size = clip.zoom / zoom;
+        // The depth takes up the powers of `STEP`, so that coordinates stay as large as they were.
+        let (mut scale, mut deeper) = (size, here.depth - clip.at.depth);
+        while scale > 32.0 {
+            (scale, deeper) = (scale / deep::STEP, deeper - 1);
+        }
+        while scale < 1.0 / 32.0 {
+            (scale, deeper) = (scale * deep::STEP, deeper + 1);
+        }
+        let m = Motion {
+            pivot: [0.0; 2],
+            rotation: 0.0,
+            scale,
+            shift: [0.0; 2],
+        };
+        // The same new world for all from one world, so that they keep their places to each other.
+        let mut places: HashMap<&Place, (Place, [f64; 2])> = HashMap::new();
+        for d in &clip.strokes {
+            places.entry(&d.place).or_insert_with(|| {
+                let from = d.place.to(&clip.at).offset;
+                let origin = [0, 1].map(|i| to[i] + (from[i] - clip.middle[i]) * size);
+                here.lead(origin, d.place.depth + deeper)
+            });
+        }
+        let mut new = crate::lod::in_parallel(clip.strokes.iter().collect(), |d: &Drawn| {
+            let (place, shift) = &places[&d.place];
+            d.moved(place.clone(), &m, *shift)
+        });
+        self.worlds.homes(&new, &mut self.lod);
+        // A new stroke's key is its id.
+        for (d, id) in new.iter_mut().zip(self.lod.items.len() as u32..) {
+            d.key = id;
+        }
+        self.replace(&[], &new)?;
+        debug_assert!(new.iter().all(|d| self.worlds.id(d.key) == Some(d.key)));
+        Ok(new)
     }
 
     /// Shows a line on top of everything that is not part of the drawing, such as a frame.

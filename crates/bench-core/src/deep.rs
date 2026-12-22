@@ -130,6 +130,21 @@ impl Place {
         Self::new(self.depth, [at(0), at(1)])
     }
 
+    /// The world around `p` at another depth, and where `p` is in it.
+    pub fn lead(&self, mut p: P, depth: i32) -> (Self, P) {
+        let mut place = self.clone();
+        while place.depth != depth {
+            let next = if place.depth < depth {
+                place.deeper(p)
+            } else {
+                place.above()
+            };
+            p = place.to(&next).at(p);
+            place = next;
+        }
+        (place, p)
+    }
+
     pub fn to(&self, other: &Self) -> Map {
         let bits = BITS * (other.depth - self.depth);
         let offset = [0, 1].map(|i| {
