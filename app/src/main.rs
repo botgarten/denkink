@@ -20,8 +20,8 @@
 //!   --warm MS         how often to do so, to keep the document mapped for the GPU, 0 = never
 //!   --steps           also logs when the GPU began, with threads that watch it all the time
 //!   --rest            lets the window rest between the strokes of a recording
-//!   --smooth FILTER   none, window, exponential or one-euro. Drawing by hand starts with
-//!                     exponential, recordings and benchmarks with none
+//!   --smooth FILTER   none, line, window, exponential or one-euro. Drawing by hand starts
+//!                     with line, recordings and benchmarks with none
 //!   --smooth-table F  prints lag, jitter and cost of all filters for recordings, no window
 //!   --pad             starts with the trackpad as a drawing pad
 //!   --pad-size SHARE  part of the window that the trackpad covers, 0.7 by default
@@ -667,7 +667,7 @@ impl Canvas {
         let mut board = Board::new(HOME);
         let by_hand = args.keeps_drawings();
         board.filter = args.smooth.unwrap_or(match by_hand {
-            true => Filter::parse("exponential").context("filter")?,
+            true => Filter::Line,
             false => Filter::None,
         });
         let (r, last_cam) = DRAWING.with(Clone::clone);

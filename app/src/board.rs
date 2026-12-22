@@ -3,7 +3,7 @@
 use crate::cursor::{COLORS, WIDTHS_PT};
 use crate::input::Input;
 use crate::select::{Done, Select};
-use crate::smooth::{Filter, Smoother};
+use crate::smooth::{Filter, Line, Smoother};
 use backend_capsule::{Drawn, TileRenderer};
 use bench_core::{Stroke, camera::Camera};
 use std::time::Instant;
@@ -28,6 +28,7 @@ pub struct Board {
     live: Option<Stroke>,
     pub filter: Filter,
     smoother: Option<Smoother>,
+    line: Option<Growing>,
     /// Where the clock of the filters starts.
     start: Instant,
     /// Points of the live stroke that the renderer has already.
@@ -40,6 +41,16 @@ pub struct Board {
     pub changes: u64,
     pub look: Look,
     select: Select,
+}
+
+/// The part of the live stroke that `Line` still works on.
+struct Growing {
+    line: Line,
+    /// Where it began on the canvas, and canvas units per point then.
+    from: [f64; 2],
+    pt: f64,
+    /// Points of the stroke before it.
+    before: usize,
 }
 
 /// What the pointer does, and what it looks like.
@@ -89,6 +100,7 @@ impl Board {
             live: None,
             filter: Filter::None,
             smoother: None,
+            line: None,
             start: Instant::now(),
             drawn: 0,
             goes_on: false,
@@ -195,6 +207,7 @@ impl Board {
     /// Changes from drawing to choosing strokes or back.
     fn use_select(&mut self, on: bool, r: &mut TileRenderer) -> anyhow::Result<()> {
         self.smoother = None;
+        self.line = None;
         self.finish(r)?;
         self.select.cancel(r);
         self.select = Select::default();
@@ -247,6 +260,55 @@ impl Board {
         at.saturating_duration_since(self.start).as_secs_f64()
     }
 
+    /// Lets the live stroke go on from its last point with a new `Line`.
+    fn begin_line(&mut self) {
+        let pt = self.pt();
+        self.line = self.live.as_ref().and_then(|s| {
+            let from = s.points.last()?.map(f64::from);
+            Some(Growing {
+                line: Line::new([0.0; 2], f64::from(s.width) / pt),
+                from,
+                pt,
+                before: s.points.len() - 1,
+            })
+        });
+    }
+
+    /// Draws the smoothed line up to the pointer.
+    fn draw_line(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        // At another zoom, other distances count.
+        let pt = self.pt();
+        if (self.line.as_ref()).is_some_and(|g| !(0.7..1.4).contains(&(g.pt / pt))) {
+            self.begin_line();
+        }
+        let at = self.world(self.pointer);
+        let (Some(g), Some(s)) = (&mut self.line, &mut self.live) else {
+            return Ok(());
+        };
+        let same = g.line.push([0, 1].map(|i| (at[i] - g.from[i]) / g.pt));
+        let point = |p: &[f64; 2]| [0, 1].map(|i| (g.from[i] + p[i] * g.pt) as f32);
+        s.points.truncate(g.before + same);
+        s.points.extend(g.line.out[same..].iter().map(point));
+        self.drawn = self.drawn.min(g.before + same);
+        if s.points.len() >= MAX_POINTS {
+            self.split(r)?;
+            self.begin_line();
+        }
+        Ok(())
+    }
+
+    /// Ends a stroke that became too long. Another one goes on from its last point.
+    fn split(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let rest = self.live.as_ref().map(|s| Stroke {
+            points: s.points.last().copied().into_iter().collect(),
+            ..s.clone()
+        });
+        self.finish(r)?;
+        (self.live, self.drawn) = (rest, 0);
+        self.goes_on = true;
+        Ok(())
+    }
+
     /// Adds a point to the live stroke. px.
     fn draw_to(&mut self, px: [f64; 2], r: &mut TileRenderer) -> anyhow::Result<()> {
         let at = self.world(px).map(|v| v as f32);
@@ -255,13 +317,7 @@ impl Board {
         };
         s.points.push(at);
         if s.points.len() == MAX_POINTS {
-            let rest = Stroke {
-                points: vec![at],
-                ..s.clone()
-            };
-            self.finish(r)?;
-            (self.live, self.drawn) = (Some(rest), 0);
-            self.goes_on = true;
+            self.split(r)?;
         }
         Ok(())
     }
@@ -291,6 +347,7 @@ impl Board {
                     let (at, pt) = (self.world(p), self.pt());
                     self.select.drag(at, pt, r);
                 }
+                self.draw_line(r)?;
                 let t = self.seconds(at);
                 if let Some(f) = &mut self.smoother {
                     let p = f.push(t, p);
@@ -320,9 +377,15 @@ impl Board {
                     handles: Vec::new(),
                 });
                 self.drawn = 0;
-                self.smoother = Some(Smoother::new(self.filter, self.seconds(at), self.pointer));
+                if self.filter == Filter::Line {
+                    self.begin_line();
+                } else {
+                    let f = Smoother::new(self.filter, self.seconds(at), self.pointer);
+                    self.smoother = Some(f);
+                }
             }
             Input::Primary(false) => {
+                self.line = None;
                 // A filtered stroke still ends where the pointer was lifted.
                 if self.smoother.take().is_some() {
                     self.draw_to(self.pointer, r)?;
@@ -331,6 +394,7 @@ impl Board {
             }
             Input::Cancel => {
                 self.smoother = None;
+                self.line = None;
                 self.goes_on = false;
                 if self.live.take().is_some() {
                     r.cancel_live();
@@ -718,12 +782,22 @@ mod tests {
 
     #[test]
     fn a_very_long_stroke_is_one_step() {
+        for filter in [Filter::None, Filter::Line] {
+            very_long_stroke(filter);
+        }
+    }
+
+    fn very_long_stroke(filter: Filter) {
         let (mut b, mut r) = board();
+        b.filter = filter;
         r.init(200, 100).unwrap();
         let now = Instant::now();
         b.handle(now, Input::Primary(true), &mut r).unwrap();
         for i in 0..MAX_POINTS + 100 {
-            let at = [(i % 700) as f64, (i / 700) as f64];
+            let at = [(i % 700) as f64, (i / 700) as f64].map(|v| match filter {
+                Filter::Line => v * 4.0,
+                _ => v,
+            });
             b.handle(now, Input::Move(at), &mut r).unwrap();
         }
         b.handle(now, Input::Primary(false), &mut r).unwrap();
@@ -738,6 +812,7 @@ mod tests {
     #[test]
     fn zoom_has_no_end() {
         let (mut b, mut r) = board();
+        b.filter = Filter::Line;
         r.init(200, 100).unwrap();
         let now = Instant::now();
         let mut sum = 0.0;
@@ -790,7 +865,7 @@ mod tests {
     /// Every recording through every filter, then seen from 1x to the deepest zoom.
     #[test]
     fn filtered_strokes_at_any_zoom() {
-        for filter in Filter::ALL {
+        for filter in Filter::ALL.into_iter().chain([Filter::Line]) {
             let (mut b, _) = board();
             b.cam.zoom = 1.0;
             b.filter = filter;
