@@ -4,6 +4,7 @@
 pub mod camera;
 pub mod cull;
 pub mod curve;
+pub mod deep;
 pub mod lasso;
 pub mod outline;
 pub mod stats;
@@ -27,6 +28,9 @@ pub struct Stroke {
     pub pressure: Vec<f32>,
     /// The points are control points of a curve (see `curve`), not corners of a polyline.
     pub curve: bool,
+    /// Where the curve leaves each point to, relative to it: to the previous point, then to the
+    /// next one. Empty = as a Catmull-Rom spline has it. Only parts cut out by `deep` have them.
+    pub handles: Vec<[f32; 4]>,
 }
 
 impl Stroke {

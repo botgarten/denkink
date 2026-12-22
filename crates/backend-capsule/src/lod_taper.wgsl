@@ -9,7 +9,7 @@ fn lod_width_at(i: u32) -> f32 {
 
 fn tapered(v: Varyings, share: vec2<f32>, widest: f32) -> TaperVaryings {
     // `v.radius` is the one at the wider end.
-    return TaperVaryings(v.position, v.q, v.seg, v.prev, v.next, share * (v.radius / widest), v.color);
+    return TaperVaryings(v.position, v.start, v.seg, v.prev, v.next, share * (v.radius / widest), v.color);
 }
 
 fn tapered_outside() -> TaperVaryings {

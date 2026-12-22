@@ -5,6 +5,7 @@
 mod lod;
 mod resident;
 mod tiles;
+mod worlds;
 
 pub use lod::{Keep, LodRenderer};
 pub use resident::Resident;

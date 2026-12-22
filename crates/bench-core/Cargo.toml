@@ -7,5 +7,6 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 libm = "0.2"
+num-bigint = "0.4"
 rand = { version = "0.9", default-features = false }
 rand_chacha = { version = "0.9", default-features = false }

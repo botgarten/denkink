@@ -90,7 +90,10 @@ mod tests {
         // Inside the line nothing covers the stroke.
         let inner = (BRUSH_PT * f64::from(SCALE)) as u32 / 2;
         assert_eq!(alpha(c + inner - 2, c), 0);
-        assert!(alpha(c + inner - 1, c) < 16, "only smoothing at the inner edge");
+        assert!(
+            alpha(c + inner - 1, c) < 16,
+            "only smoothing at the inner edge"
+        );
         assert!(alpha(c + inner, c) > 200);
         assert_eq!(alpha(0, 0), 0);
         let r = RADIUS as u32;

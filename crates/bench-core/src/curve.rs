@@ -13,9 +13,19 @@ fn cross(a: P, b: P) -> f64 {
 }
 
 /// The cubic Bezier between control points `i` and `i + 1`.
-pub fn cubic(points: &[[f32; 2]], i: usize) -> [P; 4] {
+pub fn cubic(s: &Stroke, i: usize) -> [P; 4] {
+    let points = &s.points;
     let at = |i: usize| points[i].map(f64::from);
     let (p0, p1) = (at(i), at(i + 1));
+    if !s.handles.is_empty() {
+        let (h0, h1) = (s.handles[i].map(f64::from), s.handles[i + 1].map(f64::from));
+        return [
+            p0,
+            [p0[0] + h0[2], p0[1] + h0[3]],
+            [p1[0] + h1[0], p1[1] + h1[1]],
+            p1,
+        ];
+    }
     let before = at(i.saturating_sub(1));
     let after = at((i + 2).min(points.len() - 1));
     let third = |k: usize| {
@@ -194,9 +204,9 @@ fn eval([a, b, c, d]: &[P; 4], t: f64) -> P {
 
 /// The flattened neighbours of a piece: the last vertex before control point `from` and the first
 /// one after `to`, as `flatten_part` emits them there with `drop` = 0.
-pub fn neighbours(points: &[[f32; 2]], from: usize, to: usize, cut: f64) -> [Option<P>; 2] {
+pub fn neighbours(s: &Stroke, from: usize, to: usize, cut: f64) -> [Option<P>; 2] {
     let vertex = |i: usize, last: bool| {
-        let q = cubic(points, i);
+        let q = cubic(s, i);
         let n = lines(&q, cut);
         match (n, last) {
             (1, true) => q[0],
@@ -206,7 +216,7 @@ pub fn neighbours(points: &[[f32; 2]], from: usize, to: usize, cut: f64) -> [Opt
     };
     [
         (from > 0).then(|| vertex(from - 1, true)),
-        (to + 1 < points.len()).then(|| vertex(to, false)),
+        (to + 1 < s.points.len()).then(|| vertex(to, false)),
     ]
 }
 
@@ -221,7 +231,7 @@ pub fn flatten_part(s: &Stroke, from: usize, to: usize, tol: Tolerance, emit: im
     let first = (s.points[from].map(f64::from), width(from));
     let mut out = Simplifier::new(tol.drop, tol.radius, radius, first, emit);
     for i in from..to {
-        let q = cubic(&s.points, i);
+        let q = cubic(s, i);
         let n = lines(&q, tol.cut);
         let (a, b) = (width(i), width(i + 1));
         for k in 1..n {

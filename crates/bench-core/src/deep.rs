@@ -1,0 +1,700 @@
+//! Zoom without a limit: every depth has worlds of its own, with small coordinates.
+//!
+//! A world is a cell of `CELL` units. Those one level deeper are `STEP` times finer. A world's
+//! place is a whole number of any size, so no depth loses precision, and what the GPU gets is the
+//! same at every depth.
+//!
+//! A world holds its own strokes and what is visible of all others: `derive` copies a stroke from
+//! a neighbour, from one level deeper, or from one level above. Copies of coarser strokes are cut
+//! to the world's surroundings. A stroke that is very wide there is replaced by narrow ones along
+//! its edge and wide ones inside, so that no pixel is judged by its distance to something far away.
+
+use crate::{
+    Stroke, cull,
+    curve::{cubic, flatten},
+};
+use num_bigint::BigInt;
+use std::f64::consts::{PI, TAU};
+
+type P = [f64; 2];
+
+/// Doublings of the zoom between two depths.
+pub const BITS: i32 = 10;
+pub const STEP: f64 = (1 << BITS) as f64;
+/// Side of a world in its units.
+pub const CELL: f64 = (1 << 14) as f64;
+/// The zoom that leads one level deeper, and the one that leads back.
+pub const DEEPER: f64 = 256.0;
+pub const BACK: f64 = 1.0 / 8.0;
+/// How far strokes reach from the middle of a world: half of itself, plus half a view of 4,096 px
+/// at `BACK` whose center may be as far as a whole cell away.
+pub const REACH: f64 = 2.0 * CELL;
+/// A copy may differ from its stroke by this much: 1/32 px at `DEEPER`.
+const TOLERANCE: f64 = 0.03125 / DEEPER;
+/// Half the width of the strokes along an edge: 16,384 px at `DEEPER`, 8 px at `BACK`. More than a
+/// world one level deeper reaches, so that at most one side of such a stroke is visible there.
+const EDGE: f64 = 64.0;
+/// Up to this radius a stroke is copied as it is.
+const NARROW: f64 = 2.0 * EDGE;
+const MAX_POINTS: usize = 20_000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Place {
+    pub depth: i32,
+    cell: [BigInt; 2],
+}
+
+/// Takes points of one world to another: `p * scale + offset`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Map {
+    pub scale: f64,
+    pub offset: P,
+}
+
+impl Map {
+    pub fn at(&self, p: P) -> P {
+        [0, 1].map(|i| p[i] * self.scale + self.offset[i])
+    }
+
+    /// The box in the first world that `b` in the second one comes from.
+    pub fn back(&self, b: [f64; 4]) -> [f64; 4] {
+        [0, 1, 2, 3].map(|i| (b[i] - self.offset[i % 2]) / self.scale)
+    }
+}
+
+fn to_f64(v: &BigInt) -> f64 {
+    // Numbers beyond f64 only mean "very far away".
+    let v = v.to_string().parse::<f64>().unwrap_or(f64::MAX);
+    v.clamp(-1e300, 1e300)
+}
+
+fn whole(v: f64) -> BigInt {
+    BigInt::from(v as i128)
+}
+
+impl Place {
+    /// All of depth 0 is one world, however large.
+    pub fn root() -> Self {
+        Self {
+            depth: 0,
+            cell: [BigInt::ZERO, BigInt::ZERO],
+        }
+    }
+
+    fn new(depth: i32, cell: [BigInt; 2]) -> Self {
+        if depth == 0 {
+            Self::root()
+        } else {
+            Self { depth, cell }
+        }
+    }
+
+    /// The world one level deeper around `p`.
+    pub fn deeper(&self, p: P) -> Self {
+        let at = |i: usize| (&self.cell[i] << BITS) + whole((p[i] * STEP / CELL).round());
+        Self::new(self.depth + 1, [at(0), at(1)])
+    }
+
+    /// The world one level above.
+    pub fn above(&self) -> Self {
+        let half = BigInt::from(1 << (BITS - 1));
+        let at = |i: usize| (&self.cell[i] + &half) >> BITS;
+        Self::new(self.depth - 1, [at(0), at(1)])
+    }
+
+    /// The world at the same depth around `p`.
+    pub fn beside(&self, p: P) -> Self {
+        let at = |i: usize| &self.cell[i] + whole((p[i] / CELL).round());
+        Self::new(self.depth, [at(0), at(1)])
+    }
+
+    pub fn to(&self, other: &Self) -> Map {
+        let bits = BITS * (other.depth - self.depth);
+        let offset = [0, 1].map(|i| {
+            let (a, b) = (&self.cell[i], &other.cell[i]);
+            if bits >= 0 {
+                to_f64(&((a << bits) - b)) * CELL
+            } else {
+                to_f64(&(a - (b << -bits))) * CELL * f64::from(bits).exp2()
+            }
+        });
+        Map {
+            scale: f64::from(bits).exp2(),
+            offset,
+        }
+    }
+
+    /// How far its strokes reach from its middle.
+    pub fn reach(&self) -> f64 {
+        if self.depth == 0 { 8.0 * REACH } else { REACH }
+    }
+}
+
+/// What a world that `map` leads to shows of a stroke, bottom first. `covers` tells if nothing
+/// below it can be seen.
+pub fn derive(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
+    if map.scale > 1.0 {
+        return finer(s, map, reach);
+    }
+    let b = map.back([-reach, -reach, reach, reach]);
+    let c = cull::bbox(s).map(f64::from);
+    if c[0] > b[2] || c[2] < b[0] || c[1] > b[3] || c[3] < b[1] {
+        return (Vec::new(), false);
+    }
+    if map.scale < 1.0 {
+        // Seen at 1/4x at most, most points of a stroke make no difference.
+        let mut points = Vec::new();
+        let mut pressure = Vec::new();
+        flatten(s, 0.125 / DEEPER / map.scale, |p, w| {
+            points.push(map.at(p).map(|v| v as f32));
+            pressure.push(w as f32);
+        });
+        if points.len() < 2 {
+            return (Vec::new(), false);
+        }
+        if s.pressure.is_empty() {
+            pressure.clear();
+        }
+        let small = Stroke {
+            points,
+            width: (f64::from(s.width) * map.scale) as f32,
+            color: s.color,
+            pressure,
+            curve: false,
+            handles: Vec::new(),
+        };
+        return (vec![small], false);
+    }
+    let mut out = s.clone();
+    for p in &mut out.points {
+        *p = map.at(p.map(f64::from)).map(|v| v as f32);
+    }
+    (vec![out], false)
+}
+
+fn add(a: P, b: P, f: f64) -> P {
+    [a[0] + b[0] * f, a[1] + b[1] * f]
+}
+fn sub(a: P, b: P) -> P {
+    add(a, b, -1.0)
+}
+fn dot(a: P, b: P) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+fn len(a: P) -> f64 {
+    a[0].hypot(a[1])
+}
+fn mix(a: P, b: P, t: f64) -> P {
+    add(a, sub(b, a), t)
+}
+
+/// Something with a position and a derivative for t in 0..1.
+trait Path {
+    fn at(&self, t: f64) -> (P, P);
+    /// No point between these is farther than this from the one in the middle.
+    fn bound(&self, t0: f64, t1: f64) -> f64;
+}
+
+/// A cubic, moved sideways by `aside`.
+struct Beside {
+    q: [P; 4],
+    aside: f64,
+}
+
+/// The part of a cubic between two parameters.
+fn part(q: &[P; 4], t0: f64, t1: f64) -> [P; 4] {
+    let blossom = |a: f64, b: f64, c: f64| {
+        let l = [0, 1, 2].map(|i| mix(q[i], q[i + 1], a));
+        let m = [0, 1].map(|i| mix(l[i], l[i + 1], b));
+        mix(m[0], m[1], c)
+    };
+    [
+        blossom(t0, t0, t0),
+        blossom(t0, t0, t1),
+        blossom(t0, t1, t1),
+        blossom(t1, t1, t1),
+    ]
+}
+
+impl Beside {
+    /// Direction of the cubic at t, also where it stands still.
+    fn direction(&self, t: f64) -> P {
+        let q = &self.q;
+        let size = len(sub(q[3], q[0])) + len(sub(q[1], q[0])) + len(sub(q[2], q[3]));
+        let mut v = self.speed(t);
+        if len(v) <= size * 1e-9 {
+            v = self.speed(if t < 0.5 { t + 1e-4 } else { t - 1e-4 });
+        }
+        let l = len(v);
+        if l > 0.0 {
+            [v[0] / l, v[1] / l]
+        } else {
+            [1.0, 0.0]
+        }
+    }
+
+    fn speed(&self, t: f64) -> P {
+        let d = [0, 1, 2].map(|i| sub(self.q[i + 1], self.q[i]));
+        let v = mix(mix(d[0], d[1], t), mix(d[1], d[2], t), t);
+        [v[0] * 3.0, v[1] * 3.0]
+    }
+}
+
+impl Path for Beside {
+    fn at(&self, t: f64) -> (P, P) {
+        let q = &self.q;
+        let l = [0, 1, 2].map(|i| mix(q[i], q[i + 1], t));
+        let p = mix(mix(l[0], l[1], t), mix(l[1], l[2], t), t);
+        let v = self.speed(t);
+        if self.aside == 0.0 {
+            return (p, v);
+        }
+        let d = self.direction(t);
+        let bend = {
+            let a = add(add(q[0], q[1], -2.0), q[2], 1.0);
+            let b = add(add(q[1], q[2], -2.0), q[3], 1.0);
+            let m = mix(a, b, t);
+            [m[0] * 6.0, m[1] * 6.0]
+        };
+        let speed = len(v).max(1e-300);
+        // Change of the direction, which is at a right angle to it.
+        let turn = (d[0] * bend[1] - d[1] * bend[0]) / speed;
+        let turn = if turn.is_finite() { turn } else { 0.0 };
+        (
+            add(p, [-d[1], d[0]], self.aside),
+            add(v, d, -turn * self.aside),
+        )
+    }
+
+    fn bound(&self, t0: f64, t1: f64) -> f64 {
+        let c = part(&self.q, t0, t1);
+        let mid = Beside { q: c, aside: 0.0 };
+        let m = mid.at(0.5).0;
+        let hull = c.iter().map(|&p| len(sub(p, m))).fold(0.0, f64::max);
+        if self.aside == 0.0 {
+            return hull;
+        }
+        // How far the direction can be from the one in the middle.
+        let d = mid.direction(0.5);
+        let turn = (0..3)
+            .map(|i| sub(c[i + 1], c[i]))
+            .filter(|v| len(*v) > 0.0)
+            .map(|v| (dot(d, v) / len(v)).clamp(-1.0, 1.0).acos())
+            .fold(0.0, f64::max);
+        let turn = if turn >= PI / 2.0 { 2.0 } else { turn };
+        hull + self.aside.abs() * turn
+    }
+}
+
+struct Arc {
+    center: P,
+    radius: f64,
+    from: f64,
+    turn: f64,
+}
+
+impl Path for Arc {
+    fn at(&self, t: f64) -> (P, P) {
+        let (sin, cos) = (self.from + self.turn * t).sin_cos();
+        let v = self.radius * self.turn;
+        (
+            add(self.center, [cos, sin], self.radius),
+            [-sin * v, cos * v],
+        )
+    }
+
+    fn bound(&self, t0: f64, t1: f64) -> f64 {
+        self.radius * (self.turn * (t1 - t0) / 2.0).abs().min(2.0)
+    }
+}
+
+/// Follows paths and keeps what lies near the world, as strokes of one width.
+struct Cutter<'a> {
+    of: &'a Stroke,
+    radius: f64,
+    reach: f64,
+    points: Vec<P>,
+    handles: Vec<[P; 2]>,
+    pressure: Vec<f64>,
+    out: Vec<Stroke>,
+}
+
+impl<'a> Cutter<'a> {
+    fn new(of: &'a Stroke, radius: f64, reach: f64) -> Self {
+        Self {
+            of,
+            radius,
+            reach,
+            points: Vec::new(),
+            handles: Vec::new(),
+            pressure: Vec::new(),
+            out: Vec::new(),
+        }
+    }
+
+    fn end(&mut self) {
+        let points = std::mem::take(&mut self.points);
+        let handles = std::mem::take(&mut self.handles);
+        let pressure = std::mem::take(&mut self.pressure);
+        if points.len() < 2 {
+            return;
+        }
+        let single = |v: f64| v as f32;
+        self.out.push(Stroke {
+            points: points.iter().map(|p| p.map(single)).collect(),
+            width: (self.radius * 2.0) as f32,
+            color: self.of.color,
+            pressure: if self.of.pressure.is_empty() {
+                Vec::new()
+            } else {
+                pressure.into_iter().map(single).collect()
+            },
+            curve: true,
+            handles: handles
+                .iter()
+                .map(|[a, b]| [a[0], a[1], b[0], b[1]].map(single))
+                .collect(),
+        });
+    }
+
+    fn follow(&mut self, path: &dyn Path, pressure: [f64; 2]) {
+        self.span(path, pressure, 0.0, 1.0, 0);
+    }
+
+    fn span(&mut self, path: &dyn Path, pressure: [f64; 2], t0: f64, t1: f64, depth: u32) {
+        let mid = (t0 + t1) / 2.0;
+        let bound = path.bound(t0, t1);
+        let m = path.at(mid).0;
+        let away = [0, 1].map(|i| (m[i].abs() - self.reach).max(0.0));
+        if len(away) > bound + self.radius {
+            self.end();
+            return;
+        }
+        let ((a, da), (b, db)) = (path.at(t0), path.at(t1));
+        let third = (t1 - t0) / 3.0;
+        let q = [a, add(a, da, third), add(b, db, -third), b];
+        let fits = || {
+            let fit = Beside { q, aside: 0.0 };
+            [0.25, 0.5, 0.75].iter().all(|&t| {
+                let real = path.at(t0 + (t1 - t0) * t).0;
+                len(sub(fit.at(t).0, real)) <= TOLERANCE
+            })
+        };
+        if depth < 48 && (bound > self.reach || !fits()) {
+            self.span(path, pressure, t0, mid, depth + 1);
+            self.span(path, pressure, mid, t1, depth + 1);
+            return;
+        }
+        let joins = self
+            .points
+            .last()
+            .is_some_and(|&l| len(sub(l, a)) <= TOLERANCE);
+        if !joins || self.points.len() >= MAX_POINTS {
+            self.end();
+            self.points.push(a);
+            self.handles.push([[0.0; 2]; 2]);
+            self.pressure
+                .push(pressure[0] + (pressure[1] - pressure[0]) * t0);
+        }
+        self.handles.last_mut().expect("a point")[1] = sub(q[1], a);
+        self.points.push(b);
+        self.handles.push([sub(q[2], b), [0.0; 2]]);
+        self.pressure
+            .push(pressure[0] + (pressure[1] - pressure[0]) * t1);
+    }
+
+    /// The line at distance `aside` all around the stroke.
+    fn around(&mut self, cubics: &[[P; 4]], aside: f64) {
+        let angle = |v: P| v[1].atan2(v[0]);
+        let arc = |cutter: &mut Self, center: P, from: f64, turn: f64| {
+            if (aside * turn).abs() > TOLERANCE / 2.0 {
+                let arc = Arc {
+                    center,
+                    radius: aside,
+                    from,
+                    turn,
+                };
+                cutter.follow(&arc, [1.0; 2]);
+            }
+        };
+        let ends: Vec<[f64; 2]> = cubics
+            .iter()
+            .map(|&q| {
+                let b = Beside { q, aside: 0.0 };
+                [0.0, 1.0].map(|t| angle(b.direction(t)))
+            })
+            .collect();
+        for side in [1.0, -1.0] {
+            for (i, &q) in cubics.iter().enumerate() {
+                let path = Beside {
+                    q,
+                    aside: aside * side,
+                };
+                self.follow(&path, [1.0; 2]);
+                if let Some(next) = ends.get(i + 1) {
+                    let turn = (next[0] - ends[i][1] + PI).rem_euclid(TAU) - PI;
+                    arc(self, q[3], ends[i][1] + side * PI / 2.0, turn);
+                }
+            }
+            self.end();
+        }
+        let (first, last) = (0, cubics.len() - 1);
+        arc(self, cubics[first][0], ends[first][0] + PI / 2.0, PI);
+        self.end();
+        arc(self, cubics[last][3], ends[last][1] - PI / 2.0, PI);
+        self.end();
+    }
+}
+
+/// Whether some point of the cubic is at most this far from the middle of the world.
+fn comes_within(q: &[P; 4], distance: f64, depth: u32) -> bool {
+    let c = Beside { q: *q, aside: 0.0 };
+    let (d, bound) = (len(c.at(0.5).0), c.bound(0.0, 1.0));
+    d <= distance
+        || (d <= distance + bound
+            && depth < 24
+            && (comes_within(&part(q, 0.0, 0.5), distance, depth + 1)
+                || comes_within(&part(q, 0.5, 1.0), distance, depth + 1)))
+}
+
+fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
+    let radius = f64::from(s.width) / 2.0 * map.scale;
+    let b = map.back([-reach, -reach, reach, reach]);
+    let mut cubics = Vec::new();
+    let mut pressures = Vec::new();
+    for i in 0..s.points.len() - 1 {
+        // Most of a long stroke is far away.
+        let c = cull::bbox_part(s, i, i + 1).map(f64::from);
+        if c[0] > b[2] || c[2] < b[0] || c[1] > b[3] || c[3] < b[1] {
+            continue;
+        }
+        let q = if s.curve {
+            cubic(s, i)
+        } else {
+            let (a, b) = (s.points[i].map(f64::from), s.points[i + 1].map(f64::from));
+            [a, mix(a, b, 1.0 / 3.0), mix(a, b, 2.0 / 3.0), b]
+        };
+        if q[0] != q[3] || q[1] != q[0] || q[2] != q[3] {
+            cubics.push(q.map(|p| map.at(p)));
+            pressures.push([i, i + 1].map(|k| f64::from(s.pressure_at(k))));
+        }
+    }
+    if cubics.is_empty() {
+        return (Vec::new(), false);
+    }
+    let along = |radius: f64| {
+        let mut cutter = Cutter::new(s, radius, reach);
+        for (&q, &p) in cubics.iter().zip(&pressures) {
+            cutter.follow(&Beside { q, aside: 0.0 }, p);
+        }
+        cutter.end();
+        cutter.out
+    };
+    // A translucent stroke cannot be put together from several, and neither can one whose width
+    // varies.
+    if !s.pressure.is_empty() || s.color[3] < 255 || radius <= NARROW {
+        return (along(radius), false);
+    }
+    let corner = reach * 2f64.sqrt();
+    if radius > corner && cubics.iter().any(|q| comes_within(q, radius - corner, 0)) {
+        let all = Stroke {
+            points: vec![[-1.0, 0.0], [1.0, 0.0]],
+            width: (8.0 * reach) as f32,
+            color: s.color,
+            pressure: Vec::new(),
+            curve: false,
+            handles: Vec::new(),
+        };
+        return (vec![all], true);
+    }
+    let around = |aside: f64, radius: f64| {
+        let mut cutter = Cutter::new(s, radius, reach);
+        cutter.around(&cubics, aside);
+        cutter.out
+    };
+    // The inside. Its own edge is hidden below the narrow strokes. Of a very wide stroke, a band
+    // that is wider than the world is enough.
+    let band = 4.0 * reach;
+    let mut out = if radius - EDGE > band {
+        around(radius - EDGE - band, band)
+    } else {
+        along(radius - EDGE)
+    };
+    out.extend(around(radius - EDGE, EDGE));
+    (out, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stroke(points: Vec<[f32; 2]>, width: f32, curve: bool) -> Stroke {
+        Stroke {
+            points,
+            width,
+            color: [0, 0, 0, 255],
+            pressure: Vec::new(),
+            curve,
+            handles: Vec::new(),
+        }
+    }
+
+    /// Distance to the edge, negative inside. By many lines, so only good to about 1e-3 px here.
+    fn depth(strokes: &[Stroke], p: P) -> f64 {
+        let mut best = f64::MAX;
+        for s in strokes {
+            let r = f64::from(s.width) / 2.0;
+            for i in 0..s.points.len() - 1 {
+                let q = if s.curve {
+                    cubic(s, i)
+                } else {
+                    let (a, b) = (s.points[i].map(f64::from), s.points[i + 1].map(f64::from));
+                    [a, mix(a, b, 1.0 / 3.0), mix(a, b, 2.0 / 3.0), b]
+                };
+                let c = Beside { q, aside: 0.0 };
+                if len(sub(c.at(0.5).0, p)) - c.bound(0.0, 1.0) - r < best {
+                    best = best.min(nearest(&c, p) - r);
+                }
+            }
+        }
+        best
+    }
+
+    fn nearest(c: &Beside, p: P) -> f64 {
+        let at = |t: f64| len(sub(c.at(t).0, p));
+        let n = 32;
+        let k = (0..=n)
+            .min_by(|&a, &b| at(a as f64 / n as f64).total_cmp(&at(b as f64 / n as f64)))
+            .unwrap();
+        let (mut lo, mut hi) = (
+            (k as f64 - 1.0).max(0.0) / n as f64,
+            (k as f64 + 1.0).min(n as f64) / n as f64,
+        );
+        for _ in 0..80 {
+            let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+            if at(a) < at(b) { hi = b } else { lo = a }
+        }
+        at((lo + hi) / 2.0)
+    }
+
+    #[test]
+    fn places_far_down_keep_their_precision() {
+        let (mut place, mut p) = (Place::root(), [1234.567, -89.25]);
+        let mut chain = vec![place.clone()];
+        for _ in 0..40 {
+            let next = place.deeper(p);
+            let q = place.to(&next).at(p);
+            assert!(q.iter().all(|v| v.abs() <= CELL / 2.0), "{q:?}");
+            let up = next.to(&place).at(q);
+            assert!((0..2).all(|i| (up[i] - p[i]).abs() < 1e-9));
+            // The one above holds this one, though not always the same one that led here.
+            let m = next.to(&next.above());
+            assert!(m.offset.iter().all(|v| v.abs() <= CELL / 2.0 + 16.0) || next.depth == 1);
+            (place, p) = (next, [q[0] + 0.3, q[1] - 0.7]);
+            chain.push(place.clone());
+        }
+        assert_eq!(place.depth, 40);
+        let side = place.beside([CELL * 3.0, -CELL]);
+        assert_eq!(place.to(&side).offset, [-3.0 * CELL, CELL]);
+        // Back up along the places above, and it is the root again.
+        for _ in 0..40 {
+            place = place.above();
+        }
+        assert_eq!(place, Place::root());
+        assert_eq!(chain[7].to(&chain[7]).offset, [0.0; 2]);
+    }
+
+    /// Cuts strokes ever deeper around points on and near their edge, and compares each copy with
+    /// what it was made from, at points all over the view.
+    #[test]
+    fn copies_look_like_what_they_were_made_from() {
+        let zigzag = (0..9)
+            .map(|i| [i as f32 * 7.0, (i % 2) as f32 * 11.0 + i as f32])
+            .collect::<Vec<_>>();
+        let hook = vec![[0.0, 0.0], [4.0, 1.0], [4.5, 1.2], [4.4, 1.6], [0.0, 3.0]];
+        let cases = [
+            (stroke(zigzag.clone(), 2.5, true), "curve"),
+            (stroke(zigzag, 2.5, false), "corners"),
+            (stroke(hook, 3.0, true), "sharp turn"),
+            (stroke(vec![[5.0, 5.0], [5.02, 5.0]], 3.0, true), "dot"),
+            (stroke(vec![[0.0, 0.0], [9.0, 40.0]], 0.01, true), "thin"),
+        ];
+        let check = |s: &Stroke, name: &str| {
+            let mut checked = [0; 2];
+            let r = f64::from(s.width) / 2.0;
+            for k in 0..40 {
+                // A point of the center line, then sideways to the edge or near it.
+                let i = k % (s.points.len() - 1);
+                let q = if s.curve {
+                    cubic(&s, i)
+                } else {
+                    let (a, b) = (s.points[i].map(f64::from), s.points[i + 1].map(f64::from));
+                    [a, mix(a, b, 1.0 / 3.0), mix(a, b, 2.0 / 3.0), b]
+                };
+                let aside = r * [1.0, -1.0, 0.99, 1.01, 0.5][k % 5];
+                let mut p = Beside { q, aside }.at((k as f64 * 0.37).fract()).0;
+                let (mut place, mut strokes) = (Place::root(), vec![s.clone()]);
+                for level in 0..5 {
+                    let next = place.deeper(p);
+                    let map = place.to(&next);
+                    let mut new: Vec<Stroke> = Vec::new();
+                    for s in &strokes {
+                        let (parts, covers) = derive(s, &map, next.reach());
+                        if covers {
+                            new.clear();
+                        }
+                        new.extend(parts);
+                    }
+                    assert!(new.len() < 60, "{name} {k} {level}: {} parts", new.len());
+                    let far = new.iter().flat_map(|s| &s.points).flatten();
+                    assert!(far.fold(0f32, |a, v| a.max(v.abs())) < 1e6);
+                    for j in 0..60 {
+                        // Closer and closer around the point that is looked at.
+                        let size = REACH / f64::from(1 << (j % 12));
+                        let a = j as f64 * 2.4;
+                        let c = map.at(p);
+                        let v = [c[0] + a.cos() * size * 0.7, c[1] + a.sin() * size * 0.7];
+                        if v.iter().any(|v| v.abs() > REACH) {
+                            continue;
+                        }
+                        let before = depth(
+                            &strokes,
+                            map.back([v[0], v[1], 0.0, 0.0])[..2].try_into().unwrap(),
+                        ) * STEP;
+                        let after = depth(&new, v);
+                        // f32 at 2^15, and the search in this test.
+                        let slack = 0.01 + before.abs() * 1e-5;
+                        if before.abs() > slack {
+                            checked[usize::from(before < 0.0)] += 1;
+                            assert_eq!(
+                                before < 0.0,
+                                after < 0.0,
+                                "{name} {k} level {level}: {before} became {after}"
+                            );
+                        }
+                        // Near the edge, the distance itself has to be right.
+                        if before.abs() < EDGE / 2.0 {
+                            assert!(
+                                (before - after).abs() < slack,
+                                "{name} {k} level {level}: {before} became {after}"
+                            );
+                        }
+                    }
+                    (place, p, strokes) = (next, map.at(p), new);
+                }
+            }
+            checked
+        };
+        let checked = std::thread::scope(|scope| {
+            let threads: Vec<_> = cases
+                .iter()
+                .map(|(s, name)| scope.spawn(|| check(s, name)))
+                .collect();
+            threads.into_iter().fold([0; 2], |a, t| {
+                let b = t.join().unwrap();
+                [a[0] + b[0], a[1] + b[1]]
+            })
+        });
+        assert!(checked.iter().all(|&n| n > 5_000), "{checked:?}");
+    }
+}

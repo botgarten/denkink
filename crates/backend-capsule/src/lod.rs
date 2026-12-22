@@ -231,7 +231,7 @@ fn build(device: &wgpu::Device, job: Job, items: &[Arc<Item>]) -> Built {
             let first = b.points.len();
             let mut tol = tol;
             loop {
-                let [before, after] = curve::neighbours(&s.points, from, to, tol);
+                let [before, after] = curve::neighbours(s, from, to, tol);
                 if let Some(p) = before {
                     b.points.push(local(p));
                     widths.push(0.0);
@@ -1557,12 +1557,14 @@ impl LodRenderer {
             lo[1],
             c.size[0] as f32,
             c.size[1] as f32,
+            0.0,
+            0.0,
         ];
         let g = self.gpu.as_ref().expect("init");
         g.target
             .queue
             .write_buffer(&g.camera, slot * CAMERA_STRIDE, bytemuck::cast_slice(&data));
-        trace::uploaded(40);
+        trace::uploaded(48);
     }
 
     /// Returns the number of draw calls.

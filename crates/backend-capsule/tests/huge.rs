@@ -14,6 +14,7 @@ fn stroke(points: Vec<[f32; 2]>, width: f32) -> Stroke {
         color: [0, 0, 0, 255],
         pressure: Vec::new(),
         curve: true,
+        handles: Vec::new(),
     }
 }
 

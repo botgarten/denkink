@@ -46,6 +46,10 @@ python3 scripts/causes.py results/phase3-1/tiles   # why frames were long
 `results/phase3-1` was measured before long runs of segments got their own draw calls again, so its
 `lod` numbers are too high.
 
+## Phase 4
+
+Zoom without a limit. Criteria and how it works: `PHASE4.md`. Results: `results/phase4/report.md`.
+
 ## Fixed before the first full run
 
 The spec's decision rows overlap. They are evaluated in this order: both above 16.7 ms; Vello at

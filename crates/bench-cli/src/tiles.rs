@@ -73,6 +73,11 @@ thread_local! {
     static SLOW: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
 }
 
+/// What is known about the slow frames since the last call.
+pub fn slow() -> Vec<Value> {
+    SLOW.take()
+}
+
 fn note_slow(t: f64, cam: Camera, info: &FrameInfo) {
     let f = trace::take();
     if t <= 8.3 && std::env::var_os("ALL_FRAMES").is_none() {
@@ -443,6 +448,7 @@ fn append(r: &mut TileRenderer, pace: &mut Pace, seed: u64) -> anyhow::Result<(V
             let live = Stroke {
                 points: s.points[..points].to_vec(),
                 pressure: Vec::new(),
+                handles: Vec::new(),
                 ..*s
             };
             r.draw_live(&live, points - 1);
@@ -568,6 +574,7 @@ pub fn check(
                 &Stroke {
                     points: s.points[..n].to_vec(),
                     pressure: s.pressure.get(..n).map_or(Vec::new(), <[f32]>::to_vec),
+                    handles: Vec::new(),
                     ..*s
                 },
                 if n == 61 { 60 } else { 0 },
@@ -588,6 +595,7 @@ pub fn check(
         color: [0, 0, 0, 255],
         pressure: Vec::new(),
         curve: true,
+        handles: Vec::new(),
     })?;
     step(&mut r, &mut free, far)?;
     compare(&mut r, "tapped-0.27x", far)?;

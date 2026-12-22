@@ -8,7 +8,7 @@
 
 struct TaperVaryings {
     @builtin(position) position: vec4<f32>,
-    @location(0) q: vec2<f32>,
+    @location(0) @interpolate(flat) start: vec2<f32>,
     @location(1) @interpolate(flat) seg: vec2<f32>,
     @location(2) @interpolate(flat) prev: vec2<f32>,
     @location(3) @interpolate(flat) next: vec2<f32>,
@@ -45,7 +45,7 @@ fn vs_taper(@builtin(vertex_index) corner: u32, @builtin(instance_index) i: u32)
     let v = line_quad(corner, linear * p0 + camera.offset, linear * (p1 - p0), prev, next,
         max(radii.x, radii.y), camera.size);
     out.position = v.position;
-    out.q = v.q;
+    out.start = v.start;
     out.seg = v.seg;
     out.prev = prev;
     out.next = next;
@@ -56,15 +56,15 @@ fn vs_taper(@builtin(vertex_index) corner: u32, @builtin(instance_index) i: u32)
 
 @fragment
 fn fs_taper(in: TaperVaryings) -> @location(0) vec4<f32> {
-    let o = owned_distance(in.q, in.seg, in.prev, in.next, max(in.radii.x, in.radii.y));
+    let o = owned_distance(in.position.xy - in.start, in.seg, in.prev, in.next, max(in.radii.x, in.radii.y));
     if o.x < 0.0 { return vec4(0.0); }
     return premultiplied(in.color) * coverage(o.x, mix(in.radii.x, in.radii.y, o.y));
 }
 
 @fragment
 fn fs_taper_mask(in: TaperVaryings) -> @location(0) vec4<f32> {
-    let t = clamp(dot(in.q, in.seg) / max(dot(in.seg, in.seg), 1e-12), 0.0, 1.0);
-    let c = coverage(distance(in.q, in.seg * t), mix(in.radii.x, in.radii.y, t));
+    let t = clamp(dot(in.position.xy - in.start, in.seg) / max(dot(in.seg, in.seg), 1e-12), 0.0, 1.0);
+    let c = coverage(distance(in.position.xy - in.start, in.seg * t), mix(in.radii.x, in.radii.y, t));
     return vec4(0.0, 0.0, 0.0, c * premultiplied(in.color).a);
 }
 

@@ -8,6 +8,8 @@ struct LodCamera {
     center_hi: vec2<f32>,
     center_lo: vec2<f32>,
     size: vec2<f32>,
+    // Always 0, which the compiler does not know.
+    zero: vec2<u32>,
 }
 
 @group(0) @binding(0) var<uniform> lod_camera: LodCamera;
@@ -47,6 +49,12 @@ fn compact_point(i: u32) -> LodPoint {
     return LodPoint(steps * step, tag);
 }
 
+// Metal compiles with fast math, where a sum may be computed in any order. Then a small difference
+// of large numbers is lost. It cannot move anything past this.
+fn fixed(v: vec2<f32>) -> vec2<f32> {
+    return bitcast<vec2<f32>>(bitcast<vec2<u32>>(v) ^ lod_camera.zero);
+}
+
 // `share`: the part of the stroke's width that this segment reaches.
 fn lod_quad(corner: u32, before: LodPoint, a: LodPoint, b: LodPoint, after: LodPoint, share: f32) -> Varyings {
     var out: Varyings;
@@ -56,12 +64,13 @@ fn lod_quad(corner: u32, before: LodPoint, a: LodPoint, b: LodPoint, after: LodP
     }
     let style = lod_styles[a.tag & STROKE];
     let linear = mat2x2(lod_camera.linear.xy, lod_camera.linear.zw);
-    let prev = select(vec2(0.0), linear * (a.position - before.position), (before.tag & INDEX) == a.tag);
-    let next = select(vec2(0.0), linear * (after.position - b.position), (after.tag & INDEX) == a.tag);
+    let prev = select(vec2(0.0), linear * fixed(a.position - before.position), (before.tag & INDEX) == a.tag);
+    let next = select(vec2(0.0), linear * fixed(after.position - b.position), (after.tag & INDEX) == a.tag);
     let origin = bitcast<vec2<f32>>(style.zw);
-    let start = linear * ((origin - lod_camera.center_hi) - lod_camera.center_lo + a.position)
+    let from_center = fixed(fixed(origin - lod_camera.center_hi) - lod_camera.center_lo);
+    let start = linear * fixed(from_center + a.position)
         + lod_camera.size * 0.5;
-    out = line_quad(corner, start, linear * (b.position - a.position), prev, next,
+    out = line_quad(corner, start, linear * fixed(b.position - a.position), prev, next,
         bitcast<f32>(style.x) * 0.5 * share * length(linear[0]), lod_camera.size);
     out.color = style.y;
     return out;

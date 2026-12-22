@@ -1,5 +1,6 @@
 mod check;
 mod cold;
+mod deep;
 mod env;
 mod lod;
 mod report;
@@ -56,6 +57,16 @@ enum Cmd {
     Select(SelectArgs),
     /// Phase 3: a large document that is as dense as 10,000 strokes on one screen
     Sparse(SparseArgs),
+    /// Phase 4: zoom from 1x to 2^100x through 11 groups of strokes.
+    Deep(DeepArgs),
+    /// Phase 4: compares the same strokes at different depths, and views before and after a change
+    /// of coordinates.
+    DeepCheck {
+        #[arg(long, default_value = "results/check-deep")]
+        out: PathBuf,
+        #[arg(long, default_value_t = 1_000)]
+        strokes: usize,
+    },
     /// Turn a run folder into Markdown tables.
     Report { dir: PathBuf },
 }
@@ -205,6 +216,19 @@ pub struct SparseArgs {
 }
 
 #[derive(Args)]
+pub struct DeepArgs {
+    #[arg(long, default_value_t = 100)]
+    pub doublings: u32,
+    /// Frames per doubling.
+    #[arg(long, default_value_t = 60)]
+    pub frames: usize,
+    #[arg(long, default_value_t = 1)]
+    pub runs: usize,
+    #[arg(long)]
+    pub out: PathBuf,
+}
+
+#[derive(Args)]
 pub struct SelectArgs {
     #[arg(long, default_value_t = 100_000)]
     pub strokes: usize,
@@ -285,7 +309,7 @@ fn main() -> anyhow::Result<()> {
     // The phase 1 commands stay as they were measured.
     if matches!(
         cli.cmd,
-        Cmd::Tiles(_) | Cmd::Select(_) | Cmd::Sparse(_) | Cmd::Lod(_)
+        Cmd::Tiles(_) | Cmd::Select(_) | Cmd::Sparse(_) | Cmd::Lod(_) | Cmd::Deep(_)
     ) {
         backend_capsule::set_priority(true);
     }
@@ -305,6 +329,8 @@ fn main() -> anyhow::Result<()> {
         } => tiles::check(&out, strokes, alpha, [taper, taper || taper_late], limit_mb),
         Cmd::Select(a) => tiles::select(&a),
         Cmd::Sparse(a) => tiles::sparse(&a),
+        Cmd::Deep(a) => deep::deep(&a),
+        Cmd::DeepCheck { out, strokes } => deep::check(&out, strokes),
         Cmd::Check(a) => check::check(&a),
         Cmd::Report { dir } => report::report(&dir),
     }

@@ -6,9 +6,9 @@ use backend_capsule::TileRenderer;
 use bench_core::{Stroke, camera::Camera};
 use std::time::Instant;
 
-/// Width of the brush in px, whatever the zoom.
 const BRUSH_COLOR: [u8; 4] = [24, 24, 32, 255];
-const ZOOM: [f64; 2] = [1.0 / 64.0, 4096.0];
+/// The zoom has no limits, except while drawing: a stroke is drawn in one coordinate system.
+const ZOOM_DRAWING: [f64; 2] = [1.0 / 64.0, 4096.0];
 /// The renderer counts a stroke's points with 16 bits. A longer one goes on as a new stroke.
 const MAX_POINTS: usize = 60_000;
 /// Zoom per notch of the wheel.
@@ -62,10 +62,20 @@ impl Board {
     /// Keeps the world point under the pointer where it is.
     fn zoom_by(&mut self, factor: f64) {
         let before = self.world(self.pointer);
-        self.cam.zoom = (self.cam.zoom * factor).clamp(ZOOM[0], ZOOM[1]);
+        self.cam.zoom *= factor;
+        if self.drawing() {
+            self.cam.zoom = self.cam.zoom.clamp(ZOOM_DRAWING[0], ZOOM_DRAWING[1]);
+        }
         let after = self.world(self.pointer);
         for i in 0..2 {
             self.cam.center[i] += before[i] - after[i];
+        }
+    }
+
+    /// Lets the renderer change to the coordinates of another depth. Between strokes only.
+    pub fn travel(&mut self, r: &mut TileRenderer) {
+        if !self.drawing() {
+            r.travel(&mut self.cam);
         }
     }
 
@@ -127,12 +137,14 @@ impl Board {
             }
             Input::Primary(true) => {
                 self.finish(r)?;
+                self.travel(r);
                 self.live = Some(Stroke {
                     points: vec![self.world(self.pointer).map(|v| v as f32)],
                     width: (crate::cursor::BRUSH_PT * self.scale / self.cam.zoom) as f32,
                     color: BRUSH_COLOR,
                     pressure: Vec::new(),
                     curve: true,
+                    handles: Vec::new(),
                 });
                 self.drawn = 0;
                 self.smoother = Some(Smoother::new(self.filter, self.seconds(at), self.pointer));
@@ -210,10 +222,42 @@ mod tests {
             .unwrap();
         let after = b.world(b.pointer);
         assert!((0..2).all(|i| (before[i] - after[i]).abs() < 1e-9));
-        for _ in 0..200 {
-            b.handle(Instant::now(), Input::Wheel(5.0), &mut r).unwrap();
+    }
+
+    /// Down to 2^350x and back, with a stroke on every stop.
+    #[test]
+    fn zoom_has_no_end() {
+        let (mut b, mut r) = board();
+        r.init(200, 100).unwrap();
+        let now = Instant::now();
+        let mut sum = 0.0;
+        let wheel = |b: &mut Board, r: &mut TileRenderer, n: f64| {
+            b.handle(now, Input::Wheel(n), r).unwrap();
+            b.travel(r);
+            assert!(b.cam.center.iter().all(|c| c.abs() < 40_000.0));
+            assert!((1.0 / 64.0..=4096.0).contains(&b.cam.zoom));
+        };
+        for i in 0..510 {
+            wheel(&mut b, &mut r, 5.0);
+            sum += 5.0;
+            if i % 30 == 0 {
+                b.handle(now, Input::Move([300.0, 200.0]), &mut r).unwrap();
+                b.handle(now, Input::Primary(true), &mut r).unwrap();
+                b.handle(now, Input::Move([500.0, 350.0]), &mut r).unwrap();
+                b.handle(now, Input::Wheel(200.0), &mut r).unwrap();
+                assert_eq!(b.cam.zoom, ZOOM_DRAWING[1]);
+                b.handle(now, Input::Wheel(-1.0), &mut r).unwrap();
+                b.handle(now, Input::Primary(false), &mut r).unwrap();
+                sum = 0.0;
+                b.travel(&mut r);
+            }
         }
-        assert_eq!(b.cam.zoom, ZOOM[1]);
+        assert!(r.depth() >= 30, "{}", r.depth());
+        assert!(sum > 0.0);
+        while r.depth() > 0 {
+            wheel(&mut b, &mut r, -5.0);
+        }
+        assert_eq!(r.depth(), 0);
     }
 
     #[test]

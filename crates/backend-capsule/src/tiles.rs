@@ -9,9 +9,10 @@
 use crate::{
     Growing, Resident,
     lod::{CAMERAS, Group, Item, Keep, LodCamera, LodRenderer, boxed, level_for},
+    worlds::Worlds,
 };
 use anyhow::Context as _;
-use bench_core::{Mode, Renderer, Stroke, camera::Camera, cull, cull::Grid};
+use bench_core::{Mode, Renderer, Stroke, camera::Camera, cull, deep};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     ops::RangeInclusive,
@@ -57,8 +58,13 @@ const FROZEN_CAMERA: u64 = CAMERAS - 2;
 const FROZEN_PAGE: u32 = u32::MAX;
 const EVERYWHERE: [f64; 4] = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
 
+/// Tiles of other worlds stand in for missing ones if their scale differs by at most this factor.
+const FAR: f64 = 16.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Key {
+    /// Whose units the scale and the position are in.
+    world: u32,
     /// Bits of the raster scale.
     scale: u64,
     x: i32,
@@ -227,7 +233,7 @@ struct Shown {
 
 pub struct TileRenderer {
     lod: LodRenderer,
-    grid: Grid,
+    worlds: Worlds,
     tile: u32,
     slots: u32,
     /// Time for tiles per frame while something moves, and while nothing does.
@@ -291,7 +297,7 @@ impl TileRenderer {
     pub fn new(tile: u32, budget: [Duration; 2], cache_bytes: u64) -> Self {
         Self {
             lod: LodRenderer::new(Keep::Levels, 0),
-            grid: Grid::new(&[]),
+            worlds: Worlds::new(&[]),
             tile,
             slots: (cache_bytes / (u64::from(tile) * u64::from(tile) * 4)) as u32,
             budget,
@@ -453,7 +459,7 @@ impl TileRenderer {
 
     pub fn load(&mut self, strokes: &[Stroke]) {
         self.lod.load(strokes, Mode::Retained);
-        self.grid = Grid::new(strokes);
+        self.worlds = Worlds::new(strokes);
         self.selection = None;
         self.dropping = None;
         self.live = None;
@@ -505,6 +511,7 @@ impl TileRenderer {
         let mut keys: Vec<Key> = span(1)
             .flat_map(|y| span(0).map(move |x| (x, y)))
             .map(|(x, y)| Key {
+                world: self.worlds.here as u32,
                 scale: self.raster.to_bits(),
                 x,
                 y,
@@ -519,7 +526,7 @@ impl TileRenderer {
         let (r, px) = (self.rect(k), 1.0 / f64::from_bits(k.scale));
         let around = [r[0] - px, r[1] - px, r[2] + px, r[3] + px];
         let mut strokes = Vec::new();
-        self.grid.query(&around, &mut strokes);
+        self.worlds.here_mut().query(&around, &mut strokes);
         (around, strokes)
     }
 
@@ -544,6 +551,7 @@ impl TileRenderer {
             let work = self.work.iter().map(|w| &w.key);
             self.tiles.keys().chain(held).chain(work)
         };
+        let world = self.worlds.here as u32;
         let count = self.tiles.len() + self.held.as_ref().map_or(0, |h| h.len()) + 1;
         for &scale in scales {
             // One pixel more for anti-aliasing.
@@ -555,12 +563,17 @@ impl TileRenderer {
             if len(&xs) * len(&ys) <= count as i64 {
                 for y in ys {
                     for x in xs.clone() {
-                        f(Key { scale, x, y });
+                        f(Key { world, scale, x, y });
                     }
                 }
             } else {
                 let keys: HashSet<Key> = cached()
-                    .filter(|k| k.scale == scale && xs.contains(&k.x) && ys.contains(&k.y))
+                    .filter(|k| {
+                        k.world == world
+                            && k.scale == scale
+                            && xs.contains(&k.x)
+                            && ys.contains(&k.y)
+                    })
                     .copied()
                     .collect();
                 keys.into_iter().for_each(&mut f);
@@ -569,7 +582,9 @@ impl TileRenderer {
     }
 
     fn scales(&self) -> Vec<u64> {
-        let mut s: BTreeSet<u64> = self.tiles.keys().map(|k| k.scale).collect();
+        let here = self.worlds.here as u32;
+        let own = self.tiles.keys().filter(|k| k.world == here);
+        let mut s: BTreeSet<u64> = own.map(|k| k.scale).collect();
         s.extend(self.work.as_ref().map(|w| w.key.scale));
         s.into_iter().collect()
     }
@@ -603,8 +618,7 @@ impl TileRenderer {
 
     pub fn delete(&mut self, ids: &[u32]) {
         self.finish_drop();
-        let boxes: Vec<_> = ids.iter().map(|&i| self.grid.bbox(i)).collect();
-        self.grid.remove_all(ids);
+        let boxes = self.worlds.remove(ids);
         self.invalidate(&boxes);
     }
 
@@ -624,7 +638,7 @@ impl TileRenderer {
     pub fn finish_live(&mut self, stroke: Stroke) -> anyhow::Result<()> {
         let b = cull::bbox(&stroke);
         let id = self.lod.add(stroke)?;
-        self.grid.insert(id, b);
+        self.worlds.add(id, b);
         if let Some(w) = &mut self.work {
             w.strokes.push(id);
         }
@@ -637,14 +651,18 @@ impl TileRenderer {
     /// Takes strokes out of the tiles and draws them on their own. That needs new tiles, and until
     /// they are ready the strokes stay visible in their old place. `selection_shown` tells when it
     /// happened; an outline can follow the pointer before that.
+    ///
+    /// Leaves out strokes that belong to another depth: only parts of them may be here, or they are
+    /// too small to be placed exactly.
     pub fn select(&mut self, mut ids: Vec<u32>) {
         self.finish_drop();
         self.freeze(None);
         ids.sort_unstable();
         ids.dedup();
+        ids.retain(|&i| self.worlds.is_own(i));
         let mut all = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
         for &i in &ids {
-            let b = self.grid.bbox(i).map(f64::from);
+            let b = self.worlds.here().bbox(i).map(f64::from);
             all = [
                 all[0].min(b[0]),
                 all[1].min(b[1]),
@@ -701,6 +719,12 @@ impl TileRenderer {
                         (v[0] * cos - v[1] * sin + pivot[0] + shift[0]) as f32,
                         (v[0] * sin + v[1] * cos + pivot[1] + shift[1]) as f32,
                     ];
+                }
+                for h in &mut s.handles {
+                    let [a, b, c, d] = h.map(|v| f64::from(v) * scale);
+                    let turn = |x: f64, y: f64| [x * cos - y * sin, x * sin + y * cos];
+                    let (from, to) = (turn(a, b), turn(c, d));
+                    *h = [from[0], from[1], to[0], to[1]].map(|v| v as f32);
                 }
                 s.width *= scale as f32;
                 Item::new(s)
@@ -834,7 +858,11 @@ impl TileRenderer {
                     ids
                 };
                 for (i, b) in ids.iter().zip(&d.boxes[d.done..]) {
-                    self.grid.insert(*i, *b);
+                    if d.raise {
+                        self.worlds.add(*i, *b);
+                    } else {
+                        self.worlds.moved(*i, *b);
+                    }
                 }
                 d.done = end;
             }
@@ -861,12 +889,12 @@ impl TileRenderer {
 
     /// Strokes whose outline may touch the box, in draw order.
     pub fn query(&mut self, view: &[f64; 4], out: &mut Vec<u32>) {
-        self.grid.query(view, out);
+        self.worlds.here_mut().query(view, out);
     }
 
     /// What one stroke costs in a tile: its lines there, and roughly the pixels they cover.
     fn cost(&self, i: u32, rect: &[f64; 4], level: i32) -> [f64; 2] {
-        let b = self.grid.bbox(i).map(f64::from);
+        let b = self.worlds.here().bbox(i).map(f64::from);
         let part = |lo: usize| {
             let len = (b[lo + 2] - b[lo]).max(1e-6);
             ((b[lo + 2].min(rect[lo + 2]) - b[lo].max(rect[lo])) / len).clamp(0.05, 1.0)
@@ -917,6 +945,75 @@ impl TileRenderer {
             self.raster = wanted;
         }
         moving
+    }
+
+    /// Keeps the numbers small at any depth of the zoom: moves on to another world if the view has
+    /// left this one, and gives `cam` in its units. Everything else that this renderer is given or
+    /// returns is in the units of the current world, too. A live stroke or a selection cannot
+    /// change worlds, so the caller must wait for their end. True if the world changed.
+    pub fn travel(&mut self, cam: &mut Camera) -> bool {
+        if self.selection.is_some() || self.live.is_some() {
+            return false;
+        }
+        let from = &self.worlds.here().place;
+        let (mut place, mut to) = (from.clone(), *cam);
+        loop {
+            let away = to.center.iter().fold(0.0, |a: f64, v| a.max(v.abs()));
+            let back = if place.depth == 0 {
+                1.0 / 64.0
+            } else {
+                deep::BACK
+            };
+            let next = if to.zoom > deep::DEEPER {
+                place.deeper(to.center)
+            } else if to.zoom < back {
+                place.above()
+            } else if place.depth != 0 && away > deep::CELL {
+                place.beside(to.center)
+            } else {
+                break;
+            };
+            let map = place.to(&next);
+            to = Camera {
+                center: map.at(to.center),
+                zoom: to.zoom / map.scale,
+            };
+            place = next;
+        }
+        if place == *from {
+            return false;
+        }
+        self.finish_drop();
+        self.release();
+        self.spare = self.frozen.take().map(|f| f.page).or(self.spare.take());
+        // The tiles of this world get these strokes when they are rendered again.
+        let baked: Vec<_> = std::mem::take(&mut self.bake)
+            .into_iter()
+            .map(|i| self.worlds.here().bbox(i))
+            .collect();
+        self.invalidate(&baked);
+        if let Some(w) = self.work.take() {
+            self.free.push(w.slot);
+        }
+        let map = self.worlds.here().place.to(&place);
+        let news = self.worlds.enter(&place, &mut self.lod);
+        self.last_zoom /= map.scale;
+        self.raster /= map.scale;
+        self.last_center = map.at(self.last_center);
+        self.shown_center = map.at(self.shown_center);
+        self.invalidate(&news.removed);
+        self.bake = news.added;
+        *cam = to;
+        true
+    }
+
+    /// How many times the zoom has doubled ten times: the depth of the current world.
+    pub fn depth(&self) -> i32 {
+        self.worlds.here().place.depth
+    }
+
+    pub fn world_count(&self) -> usize {
+        self.worlds.len()
     }
 
     /// What has to stay mapped while no frames are drawn. Changes when the document grows.
@@ -1063,7 +1160,7 @@ impl TileRenderer {
             );
         } else {
             let mut ids = Vec::new();
-            self.grid.query(&view, &mut ids);
+            self.worlds.here_mut().query(&view, &mut ids);
             self.lod.want(level, &ids, &view);
             let ready = self.lod.complete(level, &ids, &view);
             direct = Some(self.lod.groups(level, cam.zoom, &ids, &view).0);
@@ -1168,7 +1265,7 @@ impl TileRenderer {
         let mut per_tile: HashMap<Key, Vec<u32>> = HashMap::new();
         let scales = self.scales();
         for &i in &ids {
-            self.touching(&self.grid.bbox(i), &scales, |k| {
+            self.touching(&self.worlds.here().bbox(i), &scales, |k| {
                 per_tile.entry(k).or_default().push(i)
             });
         }
@@ -1442,25 +1539,37 @@ impl TileRenderer {
         }
         let half = [size[0] / 2.0 / zoom, size[1] / 2.0 / zoom];
         let mut layers: Vec<Vec<Key>> = Vec::new();
+        let here = self.worlds.here as u32;
+        let mut maps = HashMap::from([(here, self.worlds.to_here(self.worlds.here))]);
         if missing {
-            let mut others: HashMap<u64, Vec<Key>> = HashMap::new();
-            for k in self
-                .tiles
-                .keys()
-                .filter(|k| k.scale != self.raster.to_bits())
-            {
+            let mut others: HashMap<(u32, u64), Vec<Key>> = HashMap::new();
+            let raster = (here, self.raster.to_bits());
+            for k in self.tiles.keys().filter(|k| (k.world, k.scale) != raster) {
                 let r = self.rect(*k);
+                let m = maps
+                    .entry(k.world)
+                    .or_insert_with(|| self.worlds.to_here(k.world as usize));
+                // Below others, a tile that is enlarged so much shows next to nothing, but every
+                // world on the way down would leave some.
+                let ratio = f64::from_bits(k.scale) / m.scale / self.raster;
+                if k.world != here && !(1.0 / FAR..=FAR).contains(&ratio) {
+                    continue;
+                }
+                let r = [0, 1, 2, 3].map(|i| r[i] * m.scale + m.offset[i % 2]);
                 if r[0] < center[0] + half[0]
                     && r[2] > center[0] - half[0]
                     && r[1] < center[1] + half[1]
                     && r[3] > center[1] - half[1]
                 {
-                    others.entry(k.scale).or_default().push(*k);
+                    others.entry((k.world, k.scale)).or_default().push(*k);
                 }
             }
             layers = others.into_values().collect();
             // The scale closest to the current one ends up on top.
-            let far = |l: &Vec<Key>| (f64::from_bits(l[0].scale) / self.raster).log2().abs();
+            let far = |l: &Vec<Key>| {
+                let scale = f64::from_bits(l[0].scale) / maps[&l[0].world].scale;
+                (scale / self.raster).log2().abs()
+            };
             layers.sort_by(|a, b| far(b).total_cmp(&far(a)));
         }
         // Outdated tiles, the frozen picture on top, and the new tiles above all.
@@ -1483,10 +1592,12 @@ impl TileRenderer {
                 let tile = self.tiles.get_mut(&k).expect("tile");
                 tile.used = self.frame;
                 let slot = tile.slot;
-                let s = zoom / f64::from_bits(k.scale);
-                let exact = s == 1.0;
+                let m = maps[&k.world];
+                let s = zoom * m.scale / f64::from_bits(k.scale);
+                let exact = s == 1.0 && k.world == here;
                 let at = |v: i32, i: usize| {
-                    let px = f64::from(v) * t * s - (center[i] * zoom - size[i] / 2.0);
+                    let px =
+                        f64::from(v) * t * s - ((center[i] - m.offset[i]) * zoom - size[i] / 2.0);
                     if exact { px.round() } else { px }
                 };
                 let (x, y) = (at(k.x, 0), at(k.y, 1));

@@ -21,7 +21,9 @@ const INDEX = 0x7fffffffu;
 
 struct Varyings {
     @builtin(position) position: vec4<f32>,
-    @location(0) q: vec2<f32>,                          // px, relative to the segment start
+    // px. A pixel's place relative to it is computed from its exact position: interpolated over a
+    // quad that is 30,000 px wide, it was off by a third of a px.
+    @location(0) @interpolate(flat) start: vec2<f32>,
     @location(1) @interpolate(flat) seg: vec2<f32>,     // start to end
     @location(2) @interpolate(flat) prev: vec2<f32>,    // previous point to start, 0 = none
     @location(3) @interpolate(flat) next: vec2<f32>,    // end to next point, 0 = none
@@ -62,8 +64,8 @@ fn line_quad(corner: u32, start: vec2<f32>, seg: vec2<f32>, prev: vec2<f32>, nex
     let overlap = 0.05 + reach * 1e-4;
     let along = select(-before - overlap, len + after + overlap, (corner & 1u) == 1u);
     let across = select(-reach, reach, (corner & 2u) == 2u);
-    out.q = dir * along + vec2(-dir.y, dir.x) * across;
-    let px = start + out.q;
+    out.start = start;
+    let px = start + dir * along + vec2(-dir.y, dir.x) * across;
     out.position = vec4(px / size * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0);
     return out;
 }
@@ -147,7 +149,7 @@ fn owned_distance(q: vec2<f32>, seg: vec2<f32>, prev: vec2<f32>, next: vec2<f32>
 
 // Coverage, or 0 if a neighbouring segment draws this pixel.
 fn owned_coverage(in: Varyings) -> f32 {
-    let o = owned_distance(in.q, in.seg, in.prev, in.next, in.radius);
+    let o = owned_distance(in.position.xy - in.start, in.seg, in.prev, in.next, in.radius);
     if o.x < 0.0 { return 0.0; }
     return coverage(o.x, in.radius);
 }
@@ -166,8 +168,8 @@ fn fs(in: Varyings) -> @location(0) vec4<f32> {
 fn fs_depth(in: Varyings) -> @location(0) vec4<f32> {
     let c = owned_coverage(in);
     if in.edge_pass == 0u {
-        let t = clamp(dot(in.q, in.seg) / max(dot(in.seg, in.seg), 1e-12), 0.0, 1.0);
-        if coverage(distance(in.q, in.seg * t), in.radius) < 0.999 { discard; }
+        let t = clamp(dot(in.position.xy - in.start, in.seg) / max(dot(in.seg, in.seg), 1e-12), 0.0, 1.0);
+        if coverage(distance(in.position.xy - in.start, in.seg * t), in.radius) < 0.999 { discard; }
         return premultiplied(in.color);
     }
     if c <= 0.0 || c >= 0.999 { discard; }
@@ -178,8 +180,8 @@ fn fs_depth(in: Varyings) -> @location(0) vec4<f32> {
 // channel (blend operation max). The canvas is opaque, so that channel is free.
 @fragment
 fn fs_mask(in: Varyings) -> @location(0) vec4<f32> {
-    let t = clamp(dot(in.q, in.seg) / max(dot(in.seg, in.seg), 1e-12), 0.0, 1.0);
-    let c = coverage(distance(in.q, in.seg * t), in.radius);
+    let t = clamp(dot(in.position.xy - in.start, in.seg) / max(dot(in.seg, in.seg), 1e-12), 0.0, 1.0);
+    let c = coverage(distance(in.position.xy - in.start, in.seg * t), in.radius);
     return vec4(0.0, 0.0, 0.0, c * premultiplied(in.color).a);
 }
 

@@ -55,6 +55,7 @@ impl SkiaRenderer {
                 line = Stroke {
                     points: Vec::new(),
                     pressure: Vec::new(),
+                    handles: Vec::new(),
                     curve: false,
                     ..*s
                 };
@@ -79,7 +80,7 @@ impl SkiaRenderer {
             let mut b = PathBuilder::new();
             b.move_to((s.points[0][0], s.points[0][1]));
             for i in 0..s.points.len() - 1 {
-                let [_, p, q, r] = cubic(&s.points, i).map(point);
+                let [_, p, q, r] = cubic(s, i).map(point);
                 b.cubic_to(p, q, r);
             }
             return b.detach();

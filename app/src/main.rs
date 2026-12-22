@@ -345,6 +345,7 @@ impl Canvas {
                         let live = Stroke {
                             points: s.points[..points].to_vec(),
                             pressure: Vec::new(),
+                            handles: Vec::new(),
                             ..*s
                         };
                         r.draw_live(&live, points - 1);
@@ -416,6 +417,7 @@ impl Canvas {
         for (at, e) in events {
             self.board.handle(at, e, &mut r)?;
         }
+        self.board.travel(&mut r);
         self.board.show_live(&mut r);
 
         let mut encoder = f.device.create_command_encoder(&Default::default());

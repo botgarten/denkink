@@ -21,7 +21,10 @@ pub fn bbox_part(s: &Stroke, from: usize, to: usize) -> [f32; 4] {
     for i in from..=to {
         let [x, y] = s.points[i];
         add(x, y);
-        if s.curve {
+        if let Some(h) = s.handles.get(i) {
+            add(x + h[0], y + h[1]);
+            add(x + h[2], y + h[3]);
+        } else if s.curve {
             // A curve swings out beyond its points, but stays within the handles of its Beziers.
             let (p, n) = (s.points[i.saturating_sub(1)], s.points[(i + 1).min(last)]);
             let (dx, dy) = ((n[0] - p[0]) / 6.0, (n[1] - p[1]) / 6.0);
@@ -192,6 +195,7 @@ mod tests {
             color: [0, 0, 0, 255],
             pressure: Vec::new(),
             curve: true,
+            handles: Vec::new(),
         };
         let hull = bbox(&Stroke {
             curve: false,
