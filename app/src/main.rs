@@ -30,6 +30,7 @@
 //!   --check           compares the last picture with the same strokes drawn directly
 
 mod board;
+mod controls;
 mod cursor;
 mod file;
 mod input;
@@ -45,6 +46,7 @@ use backend_capsule::TileRenderer;
 use bench_core::camera::{Camera, Cameras, Scenario};
 use bench_core::{Stroke, WORLD_H, WORLD_W, workload};
 use board::{Board, Look};
+use controls::{Controls, Goes};
 use input::{Input, Recorder, Trace};
 use log::{GpuClock, Log, Row};
 use rune::compose::{Compositor, Frame};
@@ -180,6 +182,7 @@ struct Shared {
     shown_title: String,
     look: Look,
     shown_look: Look,
+    controls: Controls,
 }
 
 struct PadMode {
@@ -261,12 +264,15 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         s.shown_title = s.title.clone();
         tx.set_title(s.title.clone());
     }
-    if s.look != s.shown_look {
+    let new_look = s.look != s.shown_look;
+    if new_look {
         s.shown_look = s.look;
         // At once, not only when the pointer moves.
-        tx.set_cursor(Some(cursor::of(s.look)));
+        if !s.controls.over {
+            tx.set_cursor(Some(cursor::of(s.look)));
+        }
     }
-    s.due.swap(false, Ordering::Relaxed)
+    s.due.swap(false, Ordering::Relaxed) || new_look
 }
 
 /// The end of the window or the app: nothing drawn may be lost.
@@ -317,14 +323,18 @@ fn wake_at(times: Vec<Instant>, waker: Waker, due: Arc<AtomicBool>) {
     });
 }
 
-fn view(state: &State, _: &mut Cx<State>) -> El {
+fn view(state: &State, cx: &mut Cx<State>) -> El {
     let shared = state.0.borrow();
+    let pad = &shared.pad;
+    let window = cx.window_size().into();
+    let files = shared.store.is_some();
+    let controls = shared.controls.view(window, shared.look, pad.on, files);
     let page = el()
         .w_full()
         .h_full()
         .fill(Color::WHITE)
-        .child(cursor::canvas(SLOT, shared.look));
-    let pad = &shared.pad;
+        .child(cursor::canvas(SLOT, shared.look))
+        .children(controls);
     if !pad.on {
         return page;
     }
@@ -370,6 +380,7 @@ fn use_pad(state: &mut State, on: bool, tx: &mut Tx) {
     }
     s.pad.on = on;
     s.pad.wanted = false;
+    s.controls.start_over();
     let rest = s.pad.fingers.leave();
     s.queue.extend(rest.map(|e| (Instant::now(), e)));
     drop(s);
@@ -420,6 +431,14 @@ fn save_as(state: &mut State, tx: &mut Tx) {
     });
 }
 
+fn choose_file(state: &mut State, tx: &mut Tx) {
+    tx.open_file(dialog(&state.0), |s: &mut State, path, _| {
+        if let Ok(Some(path)) = path {
+            ask(&s.0, Command::Open(path));
+        }
+    });
+}
+
 /// Command and a letter.
 fn on_shortcut(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool {
     let LogicalKey::Character(c) = key else {
@@ -442,11 +461,7 @@ fn on_shortcut(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) ->
             return on_shortcut(state, key, shift, tx);
         }
         "s" => save_as(state, tx),
-        "o" => tx.open_file(dialog(&state.0), |s: &mut State, path, _| {
-            if let Ok(Some(path)) = path {
-                ask(&s.0, Command::Open(path));
-            }
-        }),
+        "o" => choose_file(state, tx),
         _ => return false,
     }
     true
@@ -479,7 +494,15 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
             return true;
         }
     }
+    let open = state.0.borrow().controls.open.is_some();
     match key {
+        LogicalKey::Named(n) if n == "Escape" && open => {
+            state.0.borrow_mut().controls.open = None;
+        }
+        LogicalKey::Character(c) if c.eq_ignore_ascii_case("h") => {
+            let controls = &mut state.0.borrow_mut().controls;
+            controls.hidden = !controls.hidden;
+        }
         LogicalKey::Named(n) if n == "Backspace" || n == "Delete" => push(state, Input::Delete),
         // First what is chosen, then the tool, then the drawing pad.
         LogicalKey::Named(n) if n == "Escape" && look.selecting => push(state, Input::Leave),
@@ -527,12 +550,29 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         tx.live_only();
         return true;
     }
-    state.0.borrow_mut().queue.push((Instant::now(), input));
+    let mut s = state.0.borrow_mut();
+    let (window, look, scale) = (s.pad.window.map(|v| v as f32), s.look, s.pad.scale);
+    let points = match input {
+        Input::Move(p) => Input::Move(p.map(|v| v / scale)),
+        other => other,
+    };
+    let (goes, changed) = s.controls.route(points, window, look);
+    // The canvas always knows where the pointer is, for zooming.
+    if goes == Goes::Canvas || matches!(input, Input::Move(_)) {
+        s.queue.push((Instant::now(), input));
+    }
+    let over = s.controls.over;
+    drop(s);
+    if goes == Goes::Controls {
+        tx.set_cursor((!over).then(|| cursor::of(look)));
+        return false;
+    }
     // Rune does not see these events, so it would not show the canvas's cursor on its own. It
     // keeps one set here until the pointer leaves the window.
-    let look = state.0.borrow().look;
     tx.set_cursor(Some(cursor::of(look)));
-    tx.live_only();
+    if !changed {
+        tx.live_only();
+    }
     true
 }
 

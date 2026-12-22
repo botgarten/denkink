@@ -51,6 +51,7 @@ pub struct Look {
     /// Into `WIDTHS_PT` and `COLORS`.
     pub width: usize,
     pub color: usize,
+    pub can_undo: bool,
 }
 
 impl Default for Look {
@@ -60,6 +61,7 @@ impl Default for Look {
             chosen: false,
             width: 2,
             color: 0,
+            can_undo: false,
         }
     }
 }
@@ -109,6 +111,7 @@ impl Board {
             changes: self.changes,
             look: Look {
                 chosen: false,
+                can_undo: false,
                 ..self.look
             },
             ..new
@@ -345,7 +348,8 @@ impl Board {
                 }
             }
             // Not in the middle of a stroke or a move.
-            Input::Delete | Input::Color(_) | Input::Width(_) | Input::Leave if self.drawing() => {}
+            Input::Delete | Input::Color(_) | Input::Width(_) | Input::Size(_) | Input::Leave
+                if self.drawing() => {}
             Input::Delete => self.edit(r, 0.0, |_, _| Vec::new())?,
             Input::Leave => {
                 if self.select.keys.is_empty() {
@@ -366,6 +370,7 @@ impl Board {
                 let i = self.look.width as i32 + if up { 1 } else { -1 };
                 self.look.width = i.clamp(0, WIDTHS_PT.len() as i32 - 1) as usize;
             }
+            Input::Size(i) => self.look.width = usize::from(i).min(WIDTHS_PT.len() - 1),
             Input::Width(up) => {
                 let by = if up { THICKER } else { 1.0 / THICKER } as f32;
                 self.edit(r, 0.0, |_, old| {
@@ -379,6 +384,7 @@ impl Board {
             Input::Pinch(d) => self.zoom_by((1.0 + d).max(0.1)),
         }
         self.look.chosen = !self.select.keys.is_empty();
+        self.look.can_undo = !self.done.is_empty();
         Ok(())
     }
 

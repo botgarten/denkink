@@ -14,6 +14,7 @@ use bench_core::{
     deep::{Map, Place, derive},
 };
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub(crate) struct World {
     pub place: Place,
@@ -115,7 +116,50 @@ struct Change {
     added: bool,
 }
 
+/// The stroke, and what to copy: itself or its copy in the world above.
+type Found = (u32, u32, Map);
+/// What became of an item in a world that is expected.
+type Prepared = HashMap<u32, (Arc<Item>, (Vec<Stroke>, bool))>;
+
+/// Threads that prepare a world while frames are drawn.
+const AHEAD_THREADS: usize = 4;
+
+struct Ahead {
+    place: Place,
+    work: std::thread::JoinHandle<Prepared>,
+}
+
+/// Does `f` for all, in their order.
+fn in_threads<T: Sync, R: Default + Send>(
+    all: &[T],
+    threads: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let mut made: Vec<R> = Vec::new();
+    made.resize_with(all.len(), Default::default);
+    // Starting a thread costs as much as some dozen strokes.
+    let share = all.len().div_ceil(threads).max(200);
+    let work = |all: &[T], made: &mut [R]| {
+        for (one, made) in all.iter().zip(made) {
+            *made = f(one);
+        }
+    };
+    if all.len() <= share {
+        work(all, &mut made);
+        return made;
+    }
+    let work = &work;
+    std::thread::scope(|scope| {
+        for (all, made) in all.chunks(share).zip(made.chunks_mut(share)) {
+            scope.spawn(move || work(all, made));
+        }
+    });
+    made
+}
+
 pub(crate) struct Worlds {
+    /// A world that is being prepared.
+    ahead: Option<Ahead>,
     all: Vec<World>,
     at: HashMap<Place, usize>,
     pub here: usize,
@@ -165,6 +209,7 @@ impl Worlds {
             removed: HashSet::new(),
             keys: HashMap::new(),
             current: HashMap::new(),
+            ahead: None,
         }
     }
 
@@ -360,14 +405,14 @@ impl Worlds {
         Some(w)
     }
 
-    fn make(&mut self, place: &Place, lod: &mut LodRenderer) -> usize {
+    /// What a new world gets, bottom first.
+    fn sources(&mut self, place: &Place, lod: &mut LodRenderer) -> Vec<Found> {
         let above = self.above(place, lod);
         if let Some(w) = above {
             self.follow(w, lod);
         }
         let reach = place.reach();
-        // The stroke, and what to copy: itself or its copy in the world above.
-        let mut found: Vec<(u32, u32, Map)> = Vec::new();
+        let mut found: Vec<Found> = Vec::new();
         if let Some(w) = above {
             let map = self.all[w].place.to(place);
             for id in self.all[w].near(&map, reach) {
@@ -387,24 +432,55 @@ impl Worlds {
         }
         // Copies of one stroke stay in their order.
         found.sort_by_key(|f| (self.key(f.0), f.1));
-        let mut made: Vec<(Vec<Stroke>, bool)> = Vec::new();
-        made.resize_with(found.len(), Default::default);
+        found
+    }
+
+    /// Call it when the view will probably be in this world soon. Most of the work for a new one is
+    /// then done on other threads before it is entered. Returns what is new in the current one.
+    pub fn expect(&mut self, place: &Place, lod: &mut LodRenderer) -> News {
+        if self.at.contains_key(place) {
+            return News::default();
+        }
+        if let Some(a) = &self.ahead
+            && (a.place == *place || !a.work.is_finished())
+        {
+            return News::default();
+        }
+        let found = self.sources(place, lod);
+        let items: Vec<_> = found
+            .iter()
+            .map(|&(_, id, map)| (id, map, lod.items[id as usize].clone()))
+            .collect();
+        let reach = place.reach();
+        let work = std::thread::spawn(move || {
+            // The other cores are left to the window and the curves.
+            let made = in_threads(&items, AHEAD_THREADS, |(_, map, item)| {
+                derive(&item.stroke, map, reach)
+            });
+            let made = items.into_iter().zip(made);
+            made.map(|((id, _, item), made)| (id, (item, made)))
+                .collect()
+        });
+        self.ahead = Some(Ahead {
+            place: place.clone(),
+            work,
+        });
+        // It is the world above, which has been brought up to date.
+        std::mem::take(&mut self.all[self.here].untold)
+    }
+
+    fn make(&mut self, place: &Place, lod: &mut LodRenderer) -> usize {
+        let found = self.sources(place, lod);
+        let reach = place.reach();
+        let ahead = self.ahead.take_if(|a| a.place == *place);
+        // Even if it is not done yet, it has a head start.
+        let ahead: Prepared = ahead.and_then(|a| a.work.join().ok()).unwrap_or_default();
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        // Starting a thread costs as much as some dozen strokes.
-        let share = found.len().div_ceil(threads).max(200);
-        std::thread::scope(|scope| {
-            for (found, made) in found.chunks(share).zip(made.chunks_mut(share)) {
-                let items = &lod.items;
-                let work = move || {
-                    for ((_, id, map), made) in found.iter().zip(made) {
-                        *made = derive(&items[*id as usize].stroke, map, reach);
-                    }
-                };
-                if found.len() < share || threads == 1 {
-                    work();
-                } else {
-                    scope.spawn(work);
-                }
+        let made = in_threads(&found, threads, |(_, id, map)| {
+            let item = &lod.items[*id as usize];
+            match ahead.get(id) {
+                Some((of, made)) if Arc::ptr_eq(of, item) => made.clone(),
+                _ => derive(&item.stroke, map, reach),
             }
         });
         let mut parts: Vec<(u32, Stroke)> = Vec::new();

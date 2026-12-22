@@ -39,6 +39,11 @@ const FRAME_MS: [f64; 2] = [7.0, 7.4];
 /// GPU time per line and per covered pixel of a stroke, see scripts/cost.py.
 const LINE_NS: f64 = 6.0;
 const AREA_NS: f64 = 0.1;
+/// How close the zoom must be to the next world for that one to be prepared. Farther away it is not
+/// clear yet which one it will be, and at a normal speed this is a tenth of a second.
+const SOON: f64 = 1.5;
+/// Up to this area of a stroke in a tile a rough estimate is good enough.
+const ROUGH_PX: f64 = 10_000.0;
 /// GPU time per byte of new points: the copy, and the first look at them.
 const UPLOAD_NS: f64 = 0.5;
 /// Putting the tiles on the screen, at full clock.
@@ -1201,6 +1206,13 @@ impl TileRenderer {
         let points = f64::from(s.points);
         let zoom = self.raster;
         let area = points * 4.0 * zoom * (f64::from(s.width) * zoom + 1.0) * inside;
+        // From close by, most strokes whose box touches the tile pass beside it. Without this limit a
+        // tile at 256x would seem to take 90 times as long as it does.
+        let area = if area > ROUGH_PX {
+            area.min(self.lod.covers(i, rect) * zoom * zoom)
+        } else {
+            area
+        };
         let lines = f64::from(self.lod.lines(level, i, rect));
         // Only the parts that touch the tile are drawn.
         let share = if boxed(level) {
@@ -1278,6 +1290,14 @@ impl TileRenderer {
             place = next;
         }
         if place == *from {
+            if cam.zoom > deep::DEEPER / SOON {
+                let next = place.deeper(cam.center);
+                let news = self.worlds.expect(&next, &mut self.lod);
+                if !news.changed.is_empty() {
+                    self.invalidate(&news.changed);
+                }
+                self.bake.extend(news.added);
+            }
             return false;
         }
         self.finish_drop();

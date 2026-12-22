@@ -485,3 +485,41 @@ fn undo_reaches_tiles_that_are_not_shown_yet() {
         assert_eq!(wrong, 0, "after resting for {resting} frames");
     }
 }
+
+/// Shortly before the next world is entered, its strokes are prepared on other threads. What
+/// changes after that must be in it, too.
+#[test]
+fn a_world_prepared_ahead_shows_later_changes() {
+    let strokes = workload::generate(3_000, 4, false);
+    let center = strokes[7].points[3].map(f64::from);
+    let show = |ahead: bool| {
+        let mut r = renderer(&strokes);
+        let mut cam = Camera {
+            center,
+            zoom: 200.0,
+        };
+        if ahead {
+            // Starts the threads.
+            r.travel(&mut cam);
+        }
+        let gone: Vec<u32> = (0..3_000).step_by(3).collect();
+        r.replace(&gone, &[]).unwrap();
+        draw(
+            &mut r,
+            around(
+                Camera {
+                    center,
+                    zoom: 200.0,
+                },
+                40,
+                9,
+            ),
+        );
+        cam.zoom = 300.0;
+        assert!(r.travel(&mut cam));
+        (picture(&mut r, cam), r.stroke_count())
+    };
+    let ((ahead, n), (at_once, m)) = (show(true), show(false));
+    assert_eq!(n, m);
+    assert_eq!(differ(&ahead, &at_once), 0);
+}

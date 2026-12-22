@@ -25,6 +25,8 @@ pub enum Input {
     Color(u8),
     /// One step thicker or thinner.
     Width(bool),
+    /// Of the brush: which of its widths.
+    Size(u8),
     Delete,
     /// Moves the canvas: right or middle button.
     Pan(bool),
@@ -78,6 +80,7 @@ impl Input {
             Self::Leave => "leave,0,0".into(),
             Self::Color(i) => format!("color,{i},0"),
             Self::Width(up) => format!("width,{},0", u8::from(up)),
+            Self::Size(i) => format!("size,{i},0"),
             Self::Delete => "delete,0,0".into(),
             Self::Pan(on) => format!("pan,{},0", u8::from(on)),
             Self::Scroll([x, y]) => format!("scroll,{x:.3},{y:.3}"),
@@ -97,6 +100,7 @@ impl Input {
             "leave" => Self::Leave,
             "color" => Self::Color(a as u8),
             "width" => Self::Width(a != 0.0),
+            "size" => Self::Size(a as u8),
             "delete" => Self::Delete,
             "pan" => Self::Pan(a != 0.0),
             "scroll" => Self::Scroll([a, b]),
@@ -236,6 +240,7 @@ mod tests {
             (ms(6), Input::Leave),
             (ms(6), Input::Color(3)),
             (ms(6), Input::Width(false)),
+            (ms(6), Input::Size(4)),
             (ms(6), Input::Delete),
             (ms(7), Input::Primary(false)),
         ]);

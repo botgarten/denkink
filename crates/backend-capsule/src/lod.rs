@@ -889,6 +889,19 @@ impl LodRenderer {
             .sum()
     }
 
+    /// What a stroke covers of `view` at most: the boxes of its pieces in there.
+    pub(crate) fn covers(&self, stroke: u32, view: &[f64; 4]) -> f64 {
+        let side = |b: &[f32; 4], i: usize| {
+            (f64::from(b[i + 2]).min(view[i + 2]) - f64::from(b[i]).max(view[i])).max(0.0)
+        };
+        let pieces = self.piece_start[stroke as usize]..self.piece_start[stroke as usize + 1];
+        let all: f64 = self.piece_boxes[pieces.start as usize..pieces.end as usize]
+            .iter()
+            .map(|b| side(b, 0) * side(b, 1))
+            .sum();
+        all.min((view[2] - view[0]) * (view[3] - view[1]))
+    }
+
     /// Whether all strokes have this level, without looking at each one.
     pub(crate) fn has_all(&self, level: i32) -> bool {
         self.keep == Keep::Levels && level < FINE && self.coarse_pending == 0
