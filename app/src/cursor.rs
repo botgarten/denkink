@@ -3,7 +3,8 @@
 use crate::board::Look;
 use crate::input::Tool;
 use rune::{Cursor, CursorImage, El};
-use std::sync::OnceLock;
+use std::cell::RefCell;
+use std::collections::HashMap;
 
 /// Pixels per point of the image.
 const SCALE: f32 = 2.0;
@@ -22,8 +23,20 @@ pub const COLORS: [[u8; 4]; 6] = [
     [128, 72, 190, 255],
 ];
 
+/// The marker's: what is below them can still be read.
+pub const MARKERS_PT: [f64; 6] = [9.0, 13.0, 18.0, 26.0, 38.0, 54.0];
+pub const MARKERS: [[u8; 4]; 6] = [
+    [255, 214, 10, 115],
+    [90, 210, 80, 105],
+    [70, 170, 255, 105],
+    [255, 90, 160, 100],
+    [255, 140, 40, 110],
+    [170, 110, 255, 100],
+];
+/// How high letters are.
+pub const LETTERS_PT: [f64; 6] = [13.0, 17.0, 24.0, 34.0, 50.0, 76.0];
 /// Everything inside is erased.
-pub const ERASER_PT: f64 = 16.0;
+pub const ERASERS_PT: [f64; 3] = [8.0, 16.0, 34.0];
 pub const ERASER: [u8; 4] = [120, 120, 130, 255];
 
 /// Of the middle of the line, in pixels.
@@ -64,30 +77,28 @@ fn pixels(width_pt: f64, color: [u8; 4]) -> Vec<u8> {
     out
 }
 
-/// The ring in the size and color of what the brush draws, a gray one for the eraser, or a cross for
-/// choosing strokes.
+/// The ring in the size and color of what the brush draws, a gray one for the eraser, or a cross.
 pub fn of(look: Look) -> Cursor {
-    let image = |w: f64, c: [u8; 4]| {
-        let side = side(w);
-        CursorImage::rgba(side, side, &pixels(w, c), [side / 2; 2], SCALE)
+    let (width, color) = match look.tool {
+        Tool::Select | Tool::Arrow | Tool::Pipette => return Cursor::Crosshair,
+        Tool::Text => return Cursor::Text,
+        Tool::Eraser => (ERASERS_PT[look.eraser], ERASER),
+        Tool::Brush => (look.width_pt(), look.shown(look.color)),
     };
-    match look.tool {
-        Tool::Select => return Cursor::Crosshair,
-        Tool::Eraser => {
-            static RING: OnceLock<Option<CursorImage>> = OnceLock::new();
-            let ring = *RING.get_or_init(|| image(ERASER_PT, ERASER));
-            return ring.map_or(Cursor::Crosshair, Cursor::Image);
-        }
-        Tool::Brush => {}
+    thread_local! {
+        static RINGS: RefCell<HashMap<(u64, [u8; 4]), Option<CursorImage>>> = RefCell::default();
     }
-    static RINGS: OnceLock<Vec<Option<CursorImage>>> = OnceLock::new();
-    let rings = RINGS.get_or_init(|| {
-        let all = WIDTHS_PT
-            .iter()
-            .flat_map(|&w| COLORS.iter().map(move |&c| (w, c)));
-        all.map(|(w, c)| image(w, c)).collect()
+    let color = [color[0], color[1], color[2], 255];
+    let image = RINGS.with_borrow_mut(|rings| {
+        // Free colors can be many.
+        if rings.len() > 200 {
+            rings.clear();
+        }
+        *rings.entry((width.to_bits(), color)).or_insert_with(|| {
+            let side = side(width);
+            CursorImage::rgba(side, side, &pixels(width, color), [side / 2; 2], SCALE)
+        })
     });
-    let image = rings[look.width * COLORS.len() + look.color];
     image.map_or(Cursor::Crosshair, Cursor::Image)
 }
 

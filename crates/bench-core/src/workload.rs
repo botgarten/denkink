@@ -62,6 +62,7 @@ fn stroke(rng: &mut Rng, points: Option<usize>, alpha: bool) -> Stroke {
         pressure: Vec::new(),
         curve: false,
         handles: Vec::new(),
+        extra: None,
     }
 }
 

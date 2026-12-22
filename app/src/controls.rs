@@ -1,63 +1,46 @@
 //! The few controls over the canvas: a small bar, and what it opens. Where they lie is calculated
-//! here, so that it is clear at once whether the pointer draws or presses a button.
+//! here, so that it is clear at once whether the pointer draws or presses a button. What is in them
+//! is in `panels`.
 
 use crate::board::Look;
-use crate::cursor::{COLORS, WIDTHS_PT};
+use crate::doc::Doc;
 use crate::input::{Input, Tool};
-use crate::{Command, State, ask, choose_file, push, save_as, save_picture, use_pad};
-use rune::tok::type_;
-use rune::{Color, Cursor, El, Icon, Tx, col, el, icon, oklch, oklcha, row, text};
+use crate::panels::{self, ITEMS, Skin};
+use rune::{El, TextEdit};
 
-const CELL: f32 = 36.0;
-const GAP: f32 = 2.0;
-const PADDING: f32 = 6.0;
+pub const CELL: f32 = 36.0;
+pub const GAP: f32 = 2.0;
+pub const PADDING: f32 = 6.0;
 /// To the window's edge, and between the bar and what it opens.
 const MARGIN: f32 = 16.0;
 const APART: f32 = 8.0;
 /// A stroke that comes this close makes the bar step aside.
 const NEAR: f32 = 24.0;
-const ITEM: [f32; 2] = [236.0, 30.0];
-/// The brush's widths as they are shown in the bar, where the thickest does not fit.
-const LARGEST: f64 = 22.0;
-
-static SELECT: Icon = Icon::svg(
-    "strokes-select",
-    r#"<svg viewBox="0 0 20 20"><path d="M10 3.5c4 0 7 2.2 7 5.2s-3 5.3-7 5.3-7-2.3-7-5.3 3-5.2 7-5.2z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="2.6 2.6"/><path d="M6.6 13.6c-1.4.6-1.9 1.6-1.2 2.4.6.7 1.900.7 2.6.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
-);
-static ERASER: Icon = Icon::svg(
-    "strokes-eraser",
-    r#"<svg viewBox="0 0 20 20"><path d="M8 16L3.800 11.800A1.400 1.400 0 0 1 3.800 9.800L9.800 3.800A1.400 1.400 0 0 1 11.800 3.800L16.200 8.200A1.400 1.400 0 0 1 16.200 10.200L10.400 16H8M7 6.600L13.400 13M10.400 16H16.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
-);
-static UNDO: Icon = Icon::svg(
-    "strokes-undo",
-    r#"<svg viewBox="0 0 20 20"><path d="M7 4.500L3.500 8L7 11.500M3.500 8H11.500A4 4 0 0 1 11.500 16H8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
-);
-static MORE: Icon = Icon::svg(
-    "strokes-more",
-    r#"<svg viewBox="0 0 20 20"><path d="M4.500 10h.01M10 10h.01M15.500 10h.01" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>"#,
-);
-static THINNER: Icon = Icon::svg(
-    "strokes-thinner",
-    r#"<svg viewBox="0 0 20 20"><path d="M5 10H15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
-);
-static THICKER: Icon = Icon::svg(
-    "strokes-thicker",
-    r#"<svg viewBox="0 0 20 20"><path d="M5 10H15M10 5V15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
-);
-static COPY: Icon = Icon::svg(
-    "strokes-copy",
-    r#"<svg viewBox="0 0 20 20"><path d="M8.500 7H15A1.500 1.500 0 0 1 16.500 8.500V15A1.500 1.500 0 0 1 15 16.500H8.500A1.500 1.500 0 0 1 7 15V8.500A1.500 1.500 0 0 1 8.500 7M4.500 13A1 1 0 0 1 3.500 12V5A1.500 1.500 0 0 1 5 3.500H12A1 1 0 0 1 13 4.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
-);
-static DELETE: Icon = Icon::svg(
-    "strokes-delete",
-    r#"<svg viewBox="0 0 20 20"><path d="M4 6H16M8 6V4H12V6M5.500 6L6.200 16H13.800L14.500 6M8.500 9V13M11.500 9V13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
-);
+pub const ITEM: [f32; 2] = [248.0, 28.0];
+/// Between groups of items in the menu.
+pub const RULE: f32 = 9.0;
+/// Of a list: how wide it is, a row, and the most rows without scrolling.
+pub const LIST: f32 = 292.0;
+pub const ROW: f32 = 34.0;
+const ROWS: usize = 9;
+pub const HEAD: f32 = 36.0;
+/// Where any color can be chosen.
+pub const FIELD: [f32; 2] = [226.0, 132.0];
+/// The tools, undoing, and the menu.
+const CELLS: usize = 7;
 
 /// What the bar can open.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Open {
-    Brush,
+    /// What the tool in use can be set to.
+    Tool,
+    Colors,
     Menu,
+    Paper,
+    Layers,
+    Marks,
+    /// All drawings, over the whole window.
+    Gallery,
 }
 
 /// Who gets an event of the pointer.
@@ -77,9 +60,18 @@ enum Press {
     Nowhere,
 }
 
+/// What gets another name in a field.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Naming {
+    Layer(u16),
+    Mark(usize),
+    Drawing(std::path::PathBuf),
+}
+
 #[derive(Clone)]
 pub struct Controls {
     pub open: Option<Open>,
+    pub naming: Option<Naming>,
     /// Hidden with the keyboard.
     pub hidden: bool,
     /// Out of the way of the stroke that is being drawn there.
@@ -94,6 +86,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             open: None,
+            naming: None,
             hidden: false,
             aside: false,
             press: Press::None,
@@ -103,59 +96,146 @@ impl Default for Controls {
     }
 }
 
-type Rect = [f32; 4];
+pub type Rect = [f32; 4];
 
 fn holds(r: Rect, p: [f32; 2], more: f32) -> bool {
     (0..2).all(|i| p[i] >= r[i] - more && p[i] <= r[i] + r[i + 2] + more)
 }
 
 /// Of this many cells beside each other.
-fn length(cells: usize) -> f32 {
+pub fn length(cells: usize) -> f32 {
     2.0 * PADDING + cells as f32 * CELL + (cells - 1) as f32 * GAP
 }
 
 fn bar(window: [f32; 2]) -> Rect {
-    let (w, h) = (length(5), length(1));
+    let (w, h) = (length(CELLS), length(1));
     // Whole points stay sharp.
     let x = ((window[0] - w) / 2.0).round();
     [x, window[1] - MARGIN - h, w, h]
 }
 
-/// Above the bar.
+/// Above the bar, and never higher than the window.
 fn above(window: [f32; 2], size: [f32; 2]) -> Rect {
     let x = ((window[0] - size[0]) / 2.0).round();
-    [x, bar(window)[1] - APART - size[1], size[0], size[1]]
+    let bottom = bar(window)[1] - APART;
+    let h = size[1].min(bottom - APART);
+    [x, bottom - h, size[0], h]
+}
+
+/// What a panel shows, for its size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Panel {
+    Brush,
+    Eraser,
+    Letters,
+    Chosen,
+    /// Only to unlock it.
+    Locked,
+    Colors,
+    Menu,
+    Paper,
+    Layers,
+    Marks,
+    Gallery,
+}
+
+impl Panel {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Brush => "brush-panel",
+            Self::Eraser => "eraser-panel",
+            Self::Letters => "letters-panel",
+            Self::Chosen => "chosen-panel",
+            Self::Locked => "locked-panel",
+            Self::Colors => "colors-panel",
+            Self::Menu => "menu",
+            Self::Paper => "paper-panel",
+            Self::Layers => "layers-panel",
+            Self::Marks => "marks-panel",
+            Self::Gallery => "gallery",
+        }
+    }
+
+    fn area(self, window: [f32; 2], doc: &Doc) -> Rect {
+        let list = |rows: usize| {
+            let rows = rows.clamp(1, ROWS) as f32;
+            [LIST, HEAD + rows * ROW + 2.0 * PADDING]
+        };
+        let size = match self {
+            Self::Brush | Self::Chosen => [length(6), length(3)],
+            Self::Letters => [length(6), length(2)],
+            Self::Eraser => [length(5), length(1)],
+            Self::Locked => [length(1), length(1)],
+            Self::Colors => {
+                let [w, h] = FIELD;
+                [w + 2.0 * PADDING, h + 2.0 * PADDING]
+            }
+            Self::Menu => {
+                let rules = ITEMS.iter().filter(|i| i.is_none()).count() as f32;
+                let items = ITEMS.len() as f32 - rules;
+                let height = items * ITEM[1] + rules * RULE + 2.0 * PADDING;
+                [ITEM[0] + 2.0 * PADDING, height]
+            }
+            Self::Paper => [length(5), length(1)],
+            Self::Layers => list(doc.layers.len()),
+            Self::Marks => list(doc.marks.len()),
+            Self::Gallery => return [0.0, 0.0, window[0], window[1]],
+        };
+        above(window, size)
+    }
 }
 
 impl Controls {
     /// What is shown above the bar.
     fn panel(&self, look: Look, pad: bool) -> Option<Panel> {
+        let of_choice = look.chosen.then_some(if look.locked {
+            Panel::Locked
+        } else {
+            Panel::Chosen
+        });
         match self.open {
             _ if pad => None,
             Some(Open::Menu) => Some(Panel::Menu),
-            _ if look.chosen => Some(Panel::Chosen),
-            Some(Open::Brush) => Some(Panel::Brush),
+            Some(Open::Paper) => Some(Panel::Paper),
+            Some(Open::Layers) => Some(Panel::Layers),
+            Some(Open::Marks) => Some(Panel::Marks),
+            Some(Open::Gallery) => Some(Panel::Gallery),
+            Some(Open::Colors) => Some(Panel::Colors),
+            _ if of_choice.is_some() => of_choice,
+            _ if look.typing => Some(Panel::Letters),
+            Some(Open::Tool) => match look.tool {
+                Tool::Brush | Tool::Arrow => Some(Panel::Brush),
+                Tool::Eraser => Some(Panel::Eraser),
+                Tool::Text => Some(Panel::Letters),
+                Tool::Select | Tool::Pipette => None,
+            },
             None => None,
         }
     }
 
-    fn areas(&self, window: [f32; 2], look: Look) -> Vec<Rect> {
+    fn areas(&self, window: [f32; 2], look: Look, doc: &Doc) -> Vec<Rect> {
+        if self.open == Some(Open::Gallery) {
+            return vec![[0.0, 0.0, window[0], window[1]]];
+        }
         if self.hidden || self.aside {
             return Vec::new();
         }
-        let panel = self.panel(look, false).map(|p| p.area(window));
+        let panel = self.panel(look, false).map(|p| p.area(window, doc));
         [Some(bar(window)), panel].into_iter().flatten().collect()
     }
 
     /// `e` in points. The second is true if the controls look different now.
-    pub fn route(&mut self, e: Input, window: [f32; 2], look: Look) -> (Goes, bool) {
-        let before = (self.open, self.aside);
+    pub fn route(&mut self, e: Input, window: [f32; 2], look: Look, doc: &Doc) -> (Goes, bool) {
+        let before = (self.open, self.aside, self.naming.is_some());
         if let Input::Move(p) = e {
             self.at = p.map(|v| v as f32);
             let near = holds(bar(window), self.at, NEAR);
             self.aside = near && (self.aside || self.press == Press::Canvas);
         }
-        let inside = |c: &Self| c.areas(window, look).iter().any(|&r| holds(r, c.at, 0.0));
+        let inside = |c: &Self| {
+            let areas = c.areas(window, look, doc);
+            areas.iter().any(|&r| holds(r, c.at, 0.0))
+        };
         let was_over = self.over;
         self.over = match self.press {
             Press::None => inside(self),
@@ -164,6 +244,10 @@ impl Controls {
         };
         let goes = match (e, self.press) {
             (Input::Move(_), _) if self.over || was_over => Goes::Controls,
+            // Lists can be longer than their panel.
+            (Input::Scroll(_) | Input::Wheel(_) | Input::Pinch(_), _) if self.over => {
+                Goes::Controls
+            }
             (Input::Primary(true) | Input::Pan(true), _) if self.over => {
                 if e == Input::Primary(true) {
                     self.press = Press::Controls;
@@ -171,10 +255,15 @@ impl Controls {
                 Goes::Controls
             }
             (Input::Primary(true), _) => {
-                let menu = self.open == Some(Open::Menu);
-                self.open = None;
-                self.press = if menu { Press::Nowhere } else { Press::Canvas };
-                if menu { Goes::Nowhere } else { Goes::Canvas }
+                // With the settings of a tool open, one goes on drawing. Other panels only close.
+                let closes = !matches!(self.open, None | Some(Open::Tool | Open::Colors));
+                (self.open, self.naming) = (None, None);
+                self.press = if closes {
+                    Press::Nowhere
+                } else {
+                    Press::Canvas
+                };
+                if closes { Goes::Nowhere } else { Goes::Canvas }
             }
             (Input::Primary(false), press) => {
                 self.press = Press::None;
@@ -186,7 +275,8 @@ impl Controls {
             }
             _ => Goes::Canvas,
         };
-        (goes, before != (self.open, self.aside))
+        let after = (self.open, self.aside, self.naming.is_some());
+        (goes, before != after)
     }
 
     /// Forgets the pointer, and closes what is open.
@@ -197,268 +287,68 @@ impl Controls {
         };
     }
 
-    fn toggle(&mut self, what: Open) {
+    pub fn toggle(&mut self, what: Open) {
         self.open = (self.open != Some(what)).then_some(what);
+        self.naming = None;
+        // Asked for with the keyboard, too.
+        self.hidden = false;
     }
 
-    /// `pad`: the trackpad is drawn on, so there is no pointer to press anything with, and the bar
-    /// only shows what the brush is. `files`: this window keeps drawings.
-    pub fn view(&self, window: [f32; 2], look: Look, pad: bool, files: bool) -> Vec<El> {
+    pub fn close(&mut self) {
+        (self.open, self.naming) = (None, None);
+    }
+}
+
+/// What the window knows when the controls are drawn.
+pub struct Seen<'a> {
+    pub window: [f32; 2],
+    pub look: Look,
+    /// The trackpad is drawn on, so there is no pointer to press anything with, and the bar only
+    /// shows what the brush is.
+    pub pad: bool,
+    /// This window keeps drawings.
+    pub files: bool,
+    pub doc: &'a Doc,
+    pub gallery: &'a crate::gallery::Gallery,
+    pub name: &'a TextEdit,
+}
+
+impl Controls {
+    pub fn view(&self, s: &Seen) -> Vec<El> {
+        let skin = Skin { dark: s.look.dark };
+        if self.open == Some(Open::Gallery) {
+            return vec![crate::gallery::view(s, self.naming.as_ref(), skin)];
+        }
         if self.hidden {
             return Vec::new();
         }
         let seen = if self.aside { 0.0 } else { 1.0 };
-        let mut all = vec![surface("bar", bar(window)).opacity(seen).child(tools(look))];
-        if let Some(p) = self.panel(look, pad) {
-            let inside = match p {
-                Panel::Menu => menu(files, look),
-                Panel::Brush => brush(look),
-                Panel::Chosen => chosen(look),
-            };
-            all.push(surface(p.key(), p.area(window)).opacity(seen).child(inside));
+        let surface = |key: &'static str, area: Rect| skin.surface(key, area).opacity(seen);
+        let mut all = vec![surface("bar", bar(s.window)).child(panels::tools(s.look, skin))];
+        if let Some(p) = self.panel(s.look, s.pad) {
+            let inside = panels::panel(p, s, self.naming.as_ref(), skin);
+            all.push(surface(p.key(), p.area(s.window, s.doc)).child(inside));
         }
         all
     }
 }
 
-#[derive(Clone, Copy)]
-enum Panel {
-    Brush,
-    Chosen,
-    Menu,
-}
-
-impl Panel {
-    fn key(self) -> &'static str {
-        match self {
-            Self::Brush => "brush-panel",
-            Self::Chosen => "chosen-panel",
-            Self::Menu => "menu",
-        }
-    }
-
-    fn area(self, window: [f32; 2]) -> Rect {
-        let size = match self {
-            Self::Brush | Self::Chosen => [length(COLORS.len()), length(2)],
-            // As high without files, so that nothing depends on it.
-            Self::Menu => {
-                let height = ITEMS.len() as f32 * ITEM[1] + 2.0 * PADDING;
-                [ITEM[0] + 2.0 * PADDING, height]
-            }
-        };
-        above(window, size)
-    }
-}
-
-fn ink() -> Color {
-    oklch(0.32, 0.01, 280.0)
-}
-
-fn color([r, g, b, a]: [u8; 4]) -> Color {
-    Color::srgba_u8(r, g, b, a)
-}
-
-fn surface(key: &'static str, [x, y, w, h]: Rect) -> El {
-    el().key(key)
-        .size(w, h)
-        .absolute(x, y)
-        .padding(PADDING)
-        .radius(14.0)
-        .fill(Color::WHITE)
-        .border(1.0, oklcha(0.2, 0.01, 280.0, 0.08))
-        .shadow(4.0, 16.0, oklcha(0.2, 0.01, 280.0, 0.10))
-}
-
-/// `help`: what it does, and the key that does the same.
-fn button(key: impl Into<String>, help: [&str; 2], on: bool, inside: El) -> El {
-    let quiet = oklcha(0.2, 0.01, 280.0, 0.06);
-    let e = el()
-        .key(key.into())
-        .role("button")
-        .label(help[0])
-        .help(help[0])
-        .help_keys([help[1]])
-        .help_above()
-        .size(CELL, CELL)
-        .center()
-        .radius(9.0)
-        .hover(quiet)
-        .cursor(Cursor::Default)
-        .keyboard_focus_only()
-        .child(inside);
-    if on { e.fill(quiet) } else { e }
-}
-
-fn dot(size: f64, c: Color) -> El {
-    let size = size as f32;
-    el().size(size, size).radius(size / 2.0).fill(c)
-}
-
-fn sign(i: &'static Icon) -> El {
-    icon(i, 20.0).color(ink())
-}
-
-fn cells() -> El {
-    row().gap(GAP).items_center()
-}
-
-fn tools(look: Look) -> El {
-    let width = WIDTHS_PT[look.width].min(LARGEST);
-    let brush = dot(width, color(COLORS[look.color]));
-    let tool = |key: &'static str, help, tool, i| {
-        button(key, help, look.tool == tool, sign(i)).on_press(move |s: &mut State| {
-            s.0.borrow_mut().controls.open = None;
-            push(s, Input::Use(tool));
-        })
-    };
-    let undo = button("undo", ["Undo", "U"], false, sign(&UNDO));
-    cells()
-        .child(
-            button("brush", ["Brush", "B"], look.tool == Tool::Brush, brush).on_press(
-                move |s: &mut State| {
-                    if look.tool != Tool::Brush {
-                        push(s, Input::Use(Tool::Brush));
-                    } else {
-                        s.0.borrow_mut().controls.toggle(Open::Brush);
-                    }
-                },
-            ),
-        )
-        .child(tool("eraser", ["Eraser", "E"], Tool::Eraser, &ERASER))
-        .child(tool("select", ["Select", "V"], Tool::Select, &SELECT))
-        .child(
-            undo.opacity(if look.can_undo { 1.0 } else { 0.3 })
-                .on_press(|s: &mut State| push(s, Input::Undo)),
-        )
-        .child(
-            button("more", ["More", ""], false, sign(&MORE))
-                .on_press(|s: &mut State| s.0.borrow_mut().controls.toggle(Open::Menu)),
-        )
-}
-
-fn colors(look: Look) -> El {
-    const NAMES: [&str; 6] = ["Black", "Red", "Orange", "Green", "Blue", "Violet"];
-    let swatch = |(i, &c): (usize, &[u8; 4])| {
-        let number = (i + 1).to_string();
-        let help = [NAMES[i], number.as_str()];
-        button(
-            format!("color-{i}"),
-            help,
-            i == look.color,
-            dot(20.0, color(c)),
-        )
-        .on_press(move |s: &mut State| push(s, Input::Color(i as u8)))
-    };
-    cells().children(COLORS.iter().enumerate().map(swatch))
-}
-
-fn brush(look: Look) -> El {
-    let width = |(i, &w): (usize, &f64)| {
-        let name = format!("{w} points");
-        let inside = dot(w.min(LARGEST + 6.0), ink());
-        button(
-            format!("width-{i}"),
-            [&name, "+ -"],
-            i == look.width,
-            inside,
-        )
-        .on_press(move |s: &mut State| push(s, Input::Size(i as u8)))
-    };
-    col()
-        .gap(GAP)
-        .child(colors(look))
-        .child(cells().children(WIDTHS_PT.iter().enumerate().map(width)))
-}
-
-fn chosen(look: Look) -> El {
-    let action = |key: &'static str, help, i, e: Input| {
-        button(key, help, false, sign(i)).on_press(move |s: &mut State| push(s, e))
-    };
-    col().gap(GAP).child(colors(look)).child(
-        cells()
-            .w_full()
-            .child(action(
-                "thinner",
-                ["Thinner", "-"],
-                &THINNER,
-                Input::Width(false),
-            ))
-            .child(action(
-                "thicker",
-                ["Thicker", "+"],
-                &THICKER,
-                Input::Width(true),
-            ))
-            .child(el().grow(1.0))
-            .child(action("copy", ["Copy", "⌘C"], &COPY, Input::Copy))
-            .child(action("delete", ["Delete", "⌫"], &DELETE, Input::Delete)),
-    )
-}
-
-const PICTURE: &str = "Save as image…";
-
-type Action = fn(&mut State, &mut Tx);
-/// Name, keys, whether it needs a file, and what it does.
-const ITEMS: [(&str, &str, bool, Action); 8] = [
-    ("Redo", "⇧U", false, |s, _| push(s, Input::Redo)),
-    ("Paste", "⌘V", false, |s, _| push(s, Input::Paste(false))),
-    ("Draw with the trackpad", "T", false, |s, tx| {
-        use_pad(s, true, tx)
-    }),
-    ("Hide controls", "H", false, |s, _| {
-        s.0.borrow_mut().controls.hidden = true;
-    }),
-    ("New drawing", "⌘N", true, |s, _| ask(&s.0, Command::New)),
-    ("Open…", "⌘O", true, choose_file),
-    ("Save as…", "⇧⌘S", true, save_as),
-    (PICTURE, "⇧⌘E", true, save_picture),
-];
-
-fn menu(files: bool, look: Look) -> El {
-    let item = |&(name, keys, file, action): &(&'static str, &'static str, bool, Action)| {
-        let shown = match name {
-            PICTURE if look.chosen => "Save chosen as image…",
-            _ => name,
-        };
-        let e = row()
-            .key(name)
-            .role("menuitem")
-            .label(shown)
-            .size(ITEM[0], ITEM[1])
-            .items_center()
-            .px(10.0)
-            .radius(8.0)
-            .cursor(Cursor::Default)
-            .child(text(shown).font(type_::BODY).color(ink()).grow(1.0))
-            .child(
-                text(keys)
-                    .font(type_::LABEL)
-                    .color(oklch(0.55, 0.01, 280.0)),
-            );
-        if file && !files || name == "Paste" && !look.can_paste {
-            return e.opacity(0.35);
-        }
-        e.hover(oklcha(0.2, 0.01, 280.0, 0.06))
-            .on_press(move |s: &mut State, tx: &mut Tx| {
-                s.0.borrow_mut().controls.open = None;
-                action(s, tx);
-            })
-    };
-    col().role("menu").children(ITEMS.iter().map(item))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::Act;
+    use crate::input::View;
+    use crate::{Fields, State};
+    use backend_capsule::Pattern;
 
-    const WINDOW: [f32; 2] = [800.0, 600.0];
+    const WINDOW: [f32; 2] = [800.0, 700.0];
 
     fn middle(r: Rect) -> [f64; 2] {
         [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0].map(f64::from)
     }
 
     fn go(c: &mut Controls, look: Look, e: Input) -> Goes {
-        c.route(e, WINDOW, look).0
+        c.route(e, WINDOW, look, &Doc::default()).0
     }
 
     #[test]
@@ -469,7 +359,9 @@ mod tests {
         let (down, up) = (Input::Primary(true), Input::Primary(false));
         for (e, goes) in [
             (on_canvas, Goes::Canvas),
+            (Input::Wheel(1.0), Goes::Canvas),
             (on_bar, Goes::Controls),
+            (Input::Wheel(1.0), Goes::Controls),
             (down, Goes::Controls),
             (on_canvas, Goes::Controls),
             (up, Goes::Controls),
@@ -486,29 +378,34 @@ mod tests {
 
     #[test]
     fn the_bar_steps_aside_for_a_stroke_and_comes_back_after_it() {
-        let (mut c, look) = (Controls::default(), Look::default());
+        let (mut c, look, doc) = (Controls::default(), Look::default(), Doc::default());
         let on_bar = Input::Move(middle(bar(WINDOW)));
         go(&mut c, look, Input::Move([200.0, 200.0]));
         go(&mut c, look, Input::Primary(true));
-        assert!(c.route(on_bar, WINDOW, look).1 && c.aside);
+        assert!(c.route(on_bar, WINDOW, look, &doc).1 && c.aside);
         go(&mut c, look, Input::Primary(false));
         // The next letter can be written there, too.
         assert_eq!(go(&mut c, look, Input::Primary(true)), Goes::Canvas);
         go(&mut c, look, Input::Primary(false));
         assert!(c.aside);
-        assert!(c.route(Input::Move([200.0, 200.0]), WINDOW, look).1 && !c.aside);
+        let away = Input::Move([200.0, 200.0]);
+        assert!(c.route(away, WINDOW, look, &doc).1 && !c.aside);
         assert_eq!(go(&mut c, look, on_bar), Goes::Controls);
     }
 
     #[test]
     fn a_press_beside_the_menu_only_closes_it_but_the_brush_draws_at_once() {
         let look = Look::default();
-        for (open, goes) in [(Open::Menu, Goes::Nowhere), (Open::Brush, Goes::Canvas)] {
+        for (open, goes) in [
+            (Open::Menu, Goes::Nowhere),
+            (Open::Layers, Goes::Nowhere),
+            (Open::Tool, Goes::Canvas),
+        ] {
             let mut c = Controls {
                 open: Some(open),
                 ..Default::default()
             };
-            go(&mut c, look, Input::Move([100.0, 100.0]));
+            go(&mut c, look, Input::Move([10.0, 100.0]));
             assert_eq!(go(&mut c, look, Input::Primary(true)), goes);
             assert_eq!(go(&mut c, look, Input::Primary(false)), goes);
             assert_eq!(c.open, None);
@@ -521,10 +418,14 @@ mod tests {
             hidden: true,
             ..Default::default()
         };
-        let look = Look::default();
-        go(&mut c, look, Input::Move(middle(bar(WINDOW))));
-        assert_eq!(go(&mut c, look, Input::Primary(true)), Goes::Canvas);
-        assert!(c.view(WINDOW, look, false, true).is_empty());
+        go(&mut c, Look::default(), Input::Move(middle(bar(WINDOW))));
+        assert_eq!(
+            go(&mut c, Look::default(), Input::Primary(true)),
+            Goes::Canvas
+        );
+        // Whoever opens something with a key wants to see it.
+        c.toggle(Open::Layers);
+        assert!(!c.hidden);
     }
 
     /// The whole window, as it is pressed with the pointer.
@@ -533,14 +434,21 @@ mod tests {
         use rune::{Env, Runtime};
         let shared = crate::Link::default();
         shared.borrow_mut().pad.window = WINDOW.map(f64::from);
-        let state = State(shared.clone());
-        let mut rt = Runtime::new(state, crate::view, (800.0, 600.0), Env::new(true, 2.0));
+        let state = State(shared.clone(), Fields::default());
+        let size = (WINDOW[0], WINDOW[1]);
+        let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
         rt.frame(0.0);
         let mut time = 0.0;
         let mut press = |rt: &mut Runtime<State>, key: &str| {
+            time += 1.0;
+            rt.update(|_, _| {});
+            rt.frame(time);
             let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
-            let areas = shared.borrow().controls.areas(WINDOW, shared.borrow().look);
-            assert!(areas.iter().any(|&r| holds(r, [x, y], 0.0)), "{key}");
+            {
+                let s = shared.borrow();
+                let areas = s.controls.areas(WINDOW, s.look, &s.doc);
+                assert!(areas.iter().any(|&r| holds(r, [x, y], 0.0)), "{key}");
+            }
             rt.pointer_move(x, y);
             rt.pointer_down(x, y);
             rt.pointer_up(x, y);
@@ -549,31 +457,167 @@ mod tests {
             let queue = std::mem::take(&mut shared.borrow_mut().queue);
             queue.into_iter().map(|e| e.1).collect::<Vec<_>>()
         };
-        assert_eq!(press(&mut rt, "eraser"), [Input::Use(Tool::Eraser)]);
-        assert_eq!(press(&mut rt, "select"), [Input::Use(Tool::Select)]);
+        let acts = || std::mem::take(&mut shared.borrow_mut().acts);
+        for (key, tool) in [
+            ("eraser", Tool::Eraser),
+            ("text", Tool::Text),
+            ("arrow", Tool::Arrow),
+            ("select", Tool::Select),
+        ] {
+            assert_eq!(press(&mut rt, key), [Input::Use(tool)]);
+        }
         assert_eq!(press(&mut rt, "undo"), [Input::Undo]);
+        // The brush in use opens its settings.
         assert_eq!(press(&mut rt, "brush"), []);
         assert_eq!(press(&mut rt, "color-3"), [Input::Color(3)]);
         assert_eq!(press(&mut rt, "width-5"), [Input::Size(5)]);
-        assert_eq!(press(&mut rt, "more"), []);
-        assert_eq!(press(&mut rt, "Redo"), [Input::Redo]);
-        assert!(shared.borrow().controls.open.is_none());
-        shared.borrow_mut().look.chosen = true;
-        assert_eq!(press(&mut rt, "select"), [Input::Use(Tool::Select)]);
-        assert_eq!(press(&mut rt, "copy"), [Input::Copy]);
-        assert_eq!(press(&mut rt, "delete"), [Input::Delete]);
-        assert_eq!(press(&mut rt, "thicker"), [Input::Width(true)]);
-        assert_eq!(press(&mut rt, "more"), []);
+        assert_eq!(press(&mut rt, "marker"), [Input::Marker(true)]);
+        assert_eq!(press(&mut rt, "pressure"), [Input::UsePressure(true)]);
+        assert_eq!(press(&mut rt, "pipette"), [Input::Use(Tool::Pipette)]);
+        assert_eq!(press(&mut rt, "brush"), []);
+        assert_eq!(press(&mut rt, "colors"), []);
+        let ink = press(&mut rt, "field");
+        assert!(matches!(ink[..], [Input::Ink(_), ..]), "{ink:?}");
+        shared.borrow_mut().look.tool = Tool::Eraser;
+        assert_eq!(press(&mut rt, "eraser"), []);
+        assert_eq!(press(&mut rt, "parts"), [Input::Parts(true)]);
+        assert_eq!(press(&mut rt, "eraser-2"), [Input::Size(2)]);
+        // The menu.
+        for (item, does) in [
+            ("Show everything", Input::Go(View::All)),
+            ("Actual size", Input::Go(View::Full)),
+        ] {
+            press(&mut rt, "more");
+            assert_eq!(press(&mut rt, item), [does]);
+            assert!(shared.borrow().controls.open.is_none());
+        }
         // Nothing has been copied yet.
-        assert_eq!(press(&mut rt, "Paste"), []);
-        shared.borrow_mut().look.can_paste = true;
+        press(&mut rt, "more");
+        assert_eq!(press(&mut rt, "Redo"), []);
+        shared.borrow_mut().look.can_redo = true;
+        press(&mut rt, "more");
+        press(&mut rt, "more");
+        assert_eq!(press(&mut rt, "Redo"), [Input::Redo]);
+        press(&mut rt, "more");
+        press(&mut rt, "Paper");
+        press(&mut rt, "pattern-1");
+        press(&mut rt, "dark");
+        assert!(matches!(
+            acts()[..],
+            [Act::Pattern(Pattern::Dots), Act::Dark(true)]
+        ));
+        press(&mut rt, "more");
+        press(&mut rt, "Layers");
+        shared.borrow_mut().doc.add_layer();
+        press(&mut rt, "add-layer");
+        press(&mut rt, "eye-0");
+        press(&mut rt, "layer-0");
+        let all = acts();
+        assert!(
+            matches!(
+                all[..],
+                [Act::AddLayer, Act::ShowLayer(0, false), Act::UseLayer(0)]
+            ),
+            "{all:?}"
+        );
+        press(&mut rt, "layer-down-1");
+        press(&mut rt, "layer-remove-1");
+        assert!(matches!(
+            acts()[..],
+            [Act::MoveLayer(1, false), Act::RemoveLayer(1)]
+        ));
+        press(&mut rt, "more");
+        press(&mut rt, "Places");
+        press(&mut rt, "add-mark");
+        assert!(matches!(acts()[..], [Act::AddMark]));
+        // What is chosen.
+        press(&mut rt, "more");
+        press(&mut rt, "more");
+        shared.borrow_mut().look.chosen = true;
+        for (key, does) in [
+            ("copy", Input::Copy),
+            ("delete", Input::Delete),
+            ("thicker", Input::Width(true)),
+            ("group", Input::Group(true)),
+            ("front", Input::Front(true)),
+            ("back", Input::Front(false)),
+            ("lock", Input::Lock(true)),
+        ] {
+            assert_eq!(press(&mut rt, key), [does]);
+        }
+        shared.borrow_mut().look.locked = true;
+        assert_eq!(press(&mut rt, "unlock"), [Input::Lock(false)]);
         assert_eq!(press(&mut rt, "more"), []);
-        assert_eq!(press(&mut rt, "more"), []);
-        assert_eq!(press(&mut rt, "Paste"), [Input::Paste(false)]);
-        assert_eq!(press(&mut rt, "more"), []);
-        assert_eq!(press(&mut rt, "Save as image…"), []);
+        assert_eq!(press(&mut rt, "Save as…"), []);
         assert!(shared.borrow().controls.open.is_some());
         assert_eq!(press(&mut rt, "Hide controls"), []);
+        rt.frame(1000.0);
         assert!(rt.find("bar").is_none());
+    }
+
+    /// What is typed goes into a field that nobody sees, and from there to the canvas.
+    #[test]
+    fn typing_reaches_the_canvas() {
+        use rune::{Env, Runtime};
+        let shared = crate::Link::default();
+        {
+            let mut s = shared.borrow_mut();
+            s.pad.window = WINDOW.map(f64::from);
+            s.look.typing = true;
+            s.caret = Some([200.0, 200.0]);
+            s.opened = Some(("ab".into(), 1));
+        }
+        let state = State(shared.clone(), Fields::default());
+        let size = (WINDOW[0], WINDOW[1]);
+        let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.update(|s, tx| {
+            crate::poll(s, 0.0, tx);
+        });
+        rt.frame(1.0);
+        rt.frame(2.0);
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text("x".into()),
+            mods: Default::default(),
+        });
+        rt.frame(3.0);
+        let acts = std::mem::take(&mut shared.borrow_mut().acts);
+        assert!(
+            matches!(&acts[..], [Act::Type(t, 2, 2)] if t == "axb"),
+            "{acts:?}"
+        );
+    }
+
+    #[test]
+    fn a_layer_gets_a_name() {
+        use rune::{Env, Runtime};
+        let shared = crate::Link::default();
+        shared.borrow_mut().pad.window = WINDOW.map(f64::from);
+        shared.borrow_mut().controls.open = Some(Open::Layers);
+        let state = State(shared.clone(), Fields::default());
+        let size = (WINDOW[0], WINDOW[1]);
+        let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+        rt.frame(0.0);
+        let (x, y) = rt.find("layer-name-0").expect("the pen");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0);
+        rt.frame(2.0);
+        // The old name is marked, so typing replaces it.
+        for key in [rune::Key::Text("Idee".into()), rune::Key::Enter] {
+            rt.key(rune::KeyEvent {
+                key,
+                mods: Default::default(),
+            });
+            rt.frame(3.0);
+        }
+        let s = shared.borrow();
+        assert!(
+            matches!(&s.acts[..], [Act::NameLayer(0, n)] if n == "Idee"),
+            "{:?}",
+            s.acts
+        );
+        assert_eq!(s.controls.naming, None);
     }
 }

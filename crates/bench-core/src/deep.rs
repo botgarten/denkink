@@ -10,7 +10,7 @@
 //! its edge and wide ones inside, so that no pixel is judged by its distance to something far away.
 
 use crate::{
-    Stroke, cull,
+    Image, Stroke, cull,
     curve::{cubic, flatten},
 };
 use num_bigint::BigInt;
@@ -18,6 +18,8 @@ use std::f64::consts::{PI, TAU};
 
 type P = [f64; 2];
 
+/// The first world has this many cells to each side of the one in the middle.
+const ROOT: i64 = 4;
 /// Doublings of the zoom between two depths.
 pub const BITS: i32 = 10;
 pub const STEP: f64 = (1 << BITS) as f64;
@@ -76,7 +78,8 @@ fn whole(v: f64) -> BigInt {
 }
 
 impl Place {
-    /// All of depth 0 is one world, however large.
+    /// The world that every document begins with. It is larger than the others: it takes the place
+    /// of the cells next to it, too.
     pub fn root() -> Self {
         Self {
             depth: 0,
@@ -85,11 +88,30 @@ impl Place {
     }
 
     fn new(depth: i32, cell: [BigInt; 2]) -> Self {
-        if depth == 0 {
+        let near = |c: &BigInt| *c >= BigInt::from(-ROOT) && *c <= BigInt::from(ROOT);
+        if depth == 0 && cell.iter().all(near) {
             Self::root()
         } else {
             Self { depth, cell }
         }
+    }
+
+    pub fn is_root(&self) -> bool {
+        self.depth == 0 && self.cell.iter().all(|c| *c == BigInt::ZERO)
+    }
+
+    /// How far from its middle the view may be before another world takes over.
+    pub fn room(&self) -> f64 {
+        if self.is_root() {
+            CELL * (ROOT + 1) as f64
+        } else {
+            CELL
+        }
+    }
+
+    /// The zoom that leads one level up.
+    pub fn back(&self) -> f64 {
+        if self.is_root() { BACK / 8.0 } else { BACK }
     }
 
     /// The whole numbers of its cell, for files.
@@ -163,13 +185,19 @@ impl Place {
 
     /// How far its strokes reach from its middle.
     pub fn reach(&self) -> f64 {
-        if self.depth == 0 { 8.0 * REACH } else { REACH }
+        if self.is_root() { 8.0 * REACH } else { REACH }
     }
 }
 
 /// What a world that `map` leads to shows of a stroke, bottom first. `covers` tells if nothing
 /// below it can be seen.
 pub fn derive(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
+    if let Some(image) = s.image() {
+        return (
+            derive_image(s, image, map, reach).into_iter().collect(),
+            false,
+        );
+    }
     if map.scale > 1.0 {
         return finer(s, map, reach);
     }
@@ -199,14 +227,66 @@ pub fn derive(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
             pressure,
             curve: false,
             handles: Vec::new(),
+            extra: None,
         };
         return (vec![small], false);
     }
     let mut out = s.clone();
+    out.extra = None;
     for p in &mut out.points {
         *p = map.at(p.map(f64::from)).map(|v| v as f32);
     }
     (vec![out], false)
+}
+
+/// The part of an image that is within reach.
+fn derive_image(s: &Stroke, image: &Image, map: &Map, reach: f64) -> Option<Stroke> {
+    let [a, b, _, d] = s.points[..] else {
+        return None;
+    };
+    let at = |p: [f32; 2]| map.at(p.map(f64::from));
+    let (from, x, y) = (at(a), sub(at(b), at(a)), sub(at(d), at(a)));
+    // Where the corners of what is within reach lie on the image, from 0 to 1.
+    let part = |p: P, e: P| dot(sub(p, from), e) / dot(e, e).max(f64::MIN_POSITIVE);
+    let corners = [
+        [-reach, -reach],
+        [reach, -reach],
+        [reach, reach],
+        [-reach, reach],
+    ];
+    let range = |e: P| {
+        let at = corners.map(|p| part(p, e));
+        let least = at.iter().fold(f64::MAX, |a, &b| a.min(b)).max(0.0);
+        [least, at.iter().fold(f64::MIN, |a, &b| a.max(b)).min(1.0)]
+    };
+    let ([u0, u1], [v0, v1]) = (range(x), range(y));
+    if u0 >= u1 || v0 >= v1 {
+        return None;
+    }
+    let corner = |u: f64, v: f64| add(add(from, x, u), y, v).map(|v| v as f32);
+    let uv = image.uv.map(f64::from);
+    let mix = |a: f64, b: f64, t: f64| (a + (b - a) * t) as f32;
+    let mut out = Stroke {
+        points: vec![
+            corner(u0, v0),
+            corner(u1, v0),
+            corner(u1, v1),
+            corner(u0, v1),
+        ],
+        width: 0.0,
+        color: s.color,
+        pressure: Vec::new(),
+        curve: false,
+        handles: Vec::new(),
+        extra: None,
+    };
+    let (data, l, t, r, b) = (&image.data, uv[0], uv[1], uv[2], uv[3]);
+    let shown = Image {
+        data: data.clone(),
+        uv: [mix(l, r, u0), mix(t, b, v0), mix(l, r, u1), mix(t, b, v1)],
+    };
+    out.set_extra(|e| e.image = Some(shown));
+    Some(out)
 }
 
 fn add(a: P, b: P, f: f64) -> P {
@@ -293,10 +373,15 @@ impl Path for Beside {
             let m = mix(a, b, t);
             [m[0] * 6.0, m[1] * 6.0]
         };
-        let speed = len(v).max(1e-300);
-        // Change of the direction, which is at a right angle to it.
-        let turn = (d[0] * bend[1] - d[1] * bend[0]) / speed;
-        let turn = if turn.is_finite() { turn } else { 0.0 };
+        // Change of the direction, which is at a right angle to it. Where the cubic stands still, as
+        // at the ends of a line without handles, there is only what rounding left of it.
+        let size = len(sub(q[3], q[0])) + len(sub(q[1], q[0])) + len(sub(q[2], q[3]));
+        let speed = len(v);
+        let turn = if speed > size * 1e-9 {
+            (d[0] * bend[1] - d[1] * bend[0]) / speed
+        } else {
+            0.0
+        };
         (
             add(p, [-d[1], d[0]], self.aside),
             add(v, d, -turn * self.aside),
@@ -397,6 +482,7 @@ impl<'a> Cutter<'a> {
                 .iter()
                 .map(|[a, b]| [a[0], a[1], b[0], b[1]].map(single))
                 .collect(),
+            extra: None,
         });
     }
 
@@ -541,6 +627,7 @@ fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
             pressure: Vec::new(),
             curve: false,
             handles: Vec::new(),
+            extra: None,
         };
         (vec![all], s.color[3] == 255)
     };
@@ -591,6 +678,7 @@ mod tests {
             pressure: Vec::new(),
             curve,
             handles: Vec::new(),
+            extra: None,
         }
     }
 
@@ -630,6 +718,26 @@ mod tests {
             if at(a) < at(b) { hi = b } else { lo = a }
         }
         at((lo + hi) / 2.0)
+    }
+
+    #[test]
+    fn lines_without_handles_stay_finite() {
+        // As shapes, arrows and letters have them.
+        for end in [[31.7f32, 12.9], [-0.3, 77.1], [5.5, 0.01]] {
+            let mut s = stroke(vec![[0.013, 0.027], end, [40.1, 33.3]], 3.7, true);
+            s.handles = vec![[0.0; 4]; 3];
+            for zoom in [1e2, 1e3, 1e4, 1e5] {
+                for at in [[0.013, 0.027], end.map(f64::from), [1.9, 0.5]] {
+                    let map = Map {
+                        scale: zoom,
+                        offset: at.map(|v| -v * zoom),
+                    };
+                    let (parts, _) = finer(&s, &map, 4096.0);
+                    let all = parts.iter().flat_map(|p| p.handles.iter().flatten());
+                    assert!(all.into_iter().all(|v| v.abs() < 1e6), "{end:?} {zoom}");
+                }
+            }
+        }
     }
 
     #[test]

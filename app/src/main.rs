@@ -3,20 +3,19 @@
 //! Draw with the left button. Move the canvas with two fingers or the right button, zoom by
 //! pinching or with the wheel.
 //!
-//! U or Command-Z takes back the last stroke, with Shift it comes back. Drawings are saved on their
-//! own. Command-S gives one a name and a place, Command-O opens one, Command-N starts a new one.
+//! B is the pen, M the marker, E the eraser, W writes text, A draws arrows that hold on to things, V
+//! chooses strokes, I takes a color. 1 to 6 are colors, + and - the width. A stroke at whose end the
+//! pointer rests becomes a line, a rectangle, a triangle or a circle.
 //!
-//! V chooses strokes: draw around them or click one, then drag the frame, a corner or the knob above
-//! it. Backspace deletes them, B goes back to the brush. 1 to 6 are colors, + and - the width, of
-//! the chosen strokes or the brush.
+//! What is chosen can be dragged, scaled at the corners and turned at the knob. Command-C, X and V
+//! also work between drawings and with other apps, Command-G makes a group, Command-] and [ put it in
+//! front or behind, Shift-Command-L locks it. Backspace deletes it.
 //!
-//! E erases every stroke that is touched. One sweep is one step for undoing.
+//! F shows everything, 0 the actual size, K the places to come back to, L the layers, N dark paper, G
+//! all drawings, H hides the controls. U or Command-Z takes back, with Shift it comes back.
 //!
-//! Command-C, X and V copy, cut and paste what is chosen, also from one drawing to another. It
-//! comes out at the pointer, as large on the screen as it was. Command-A chooses everything.
-//!
-//! Other apps get a picture of what is copied. Shift-Command-E saves what is chosen, or everything,
-//! as a PNG file.
+//! Drawings are saved on their own. Command-S gives one a name and a place, Command-O opens one,
+//! Command-N starts a new one, Shift-Command-E exports, Shift-Command-I inserts an image.
 //!
 //! T turns the trackpad into a drawing pad and back, Escape also ends it: one finger draws where it
 //! lies within the frame, two fingers move and zoom.
@@ -41,41 +40,55 @@
 mod board;
 mod controls;
 mod cursor;
+mod cut;
+mod doc;
 mod file;
+mod font;
+mod gallery;
+mod icons;
 mod input;
 mod log;
 mod pad;
+mod panels;
+mod photo;
 mod picture;
 mod select;
+mod settings;
+mod shapes;
 mod smooth;
 mod store;
+#[cfg(test)]
+mod trial;
+mod vector;
 mod warm;
 
 use anyhow::Context as _;
 use backend_capsule::{Drawn, Shot, TileRenderer};
 use bench_core::camera::{Camera, Cameras, Scenario};
 use bench_core::{Stroke, WORLD_H, WORLD_W, workload};
-use board::{Board, Look};
-use controls::{Controls, Goes};
-use input::{Input, Recorder, Tool, Trace};
+use board::{Act, Board, Look, Rest};
+use controls::{Controls, Goes, Naming, Open, Seen};
+use doc::Doc;
+use input::{Input, Recorder, Tool, Trace, View};
 
 use log::{GpuClock, Log, Row};
-use picture::{Job, Painter, To, clipboard};
+use picture::{Gpu, Job, Painter, Take, To, clipboard};
 use rune::compose::{Compositor, Frame};
 use rune::{
     App, AppSpec, Color, Cx, El, FileDialogOptions, FileDialogResult, LogicalKey, PointerGrab,
-    PointerMode, Tx, Waker, WindowEvent, el,
+    PointerMode, TextEdit, Tx, Waker, WindowEvent, el,
 };
+use settings::Settings;
 use smooth::Filter;
 use std::cell::RefCell;
 use std::io::IsTerminal;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use store::{Picture, Store};
+use store::Store;
 use warm::Warmer;
 
 const SLOT: u32 = 1;
@@ -94,6 +107,8 @@ const WARM_MS: u64 = 250;
 const KEEP_WARM: Duration = Duration::from_secs(10);
 /// Frames after the last measured one, until its time on the screen is known.
 const TAIL: usize = 12;
+/// Times of so many frames are kept while nobody measures. Those of the GPU arrive a few frames later.
+const KEPT_FRAMES: usize = 2048;
 const HOME: Camera = Camera {
     center: [WORLD_W / 2.0, WORLD_H / 2.0],
     zoom: 1.0,
@@ -180,6 +195,10 @@ enum Command {
     Save,
     /// Of what is chosen, or everything.
     Picture(PathBuf),
+    /// Looks which drawings there are.
+    List,
+    Trash(PathBuf),
+    Rename(PathBuf, String),
 }
 
 /// What the window's callbacks share.
@@ -199,6 +218,22 @@ struct Shared {
     shown_title: String,
     look: Look,
     shown_look: Look,
+    /// What the panels asked for.
+    acts: Vec<Act>,
+    /// The same from other threads, which read images.
+    arrived: Arc<Mutex<Vec<Act>>>,
+    /// Of the drawing, as the panels show it.
+    doc: Doc,
+    /// A text that was opened, and the byte that the caret is before.
+    opened: Option<(String, usize)>,
+    /// Where the caret is, points.
+    caret: Option<[f64; 2]>,
+    /// The panels have to be drawn again, whatever `look` says.
+    new_view: bool,
+    /// The clipboard's count when something was copied here.
+    copied_at: Option<isize>,
+    gallery: gallery::Gallery,
+    settings: Settings,
     controls: Controls,
     /// Something is being drawn, moved or erased.
     pressed: bool,
@@ -263,17 +298,29 @@ impl PadMode {
 type Link = Rc<RefCell<Shared>>;
 type Renderer = Rc<RefCell<Option<TileRenderer>>>;
 
-struct State(Link);
+struct State(Link, Fields);
+
+/// The fields for typing.
+#[derive(Default)]
+struct Fields {
+    /// The text on the canvas. Its field cannot be seen: the letters are drawn on the canvas.
+    text: TextEdit,
+    /// A new name for a layer, a place or a drawing.
+    name: TextEdit,
+    /// What the canvas was told last.
+    told: RefCell<(String, usize, usize)>,
+}
 
 thread_local! {
     /// The window makes its state with a plain function, which can only find it here.
     static SHARED: Link = Link::default();
-    /// The renderer and the camera of the last frame, for saving when the app ends.
-    static DRAWING: (Renderer, Rc<RefCell<Option<Camera>>>) = Default::default();
+    /// The renderer, and what it does not know about the drawing in the last frame, for saving when
+    /// the app ends.
+    static DRAWING: (Renderer, Rc<RefCell<Option<Rest>>>) = Default::default();
 }
 
 fn state() -> State {
-    State(SHARED.with(Link::clone))
+    State(SHARED.with(Link::clone), Fields::default())
 }
 
 /// Called when a thread has woken the window. True asks for a frame.
@@ -281,10 +328,17 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     let mut s = state.0.borrow_mut();
     // Not with a frame: there are none while another app covers the window, which is where a copied
     // picture is wanted.
-    if let Some(p) = &mut s.painter
-        && let Err(e) = p.receive()
-    {
-        s.title = format!("No picture: {e:#}");
+    let mut new_pictures = false;
+    if let Some(p) = &mut s.painter {
+        let result = p.receive();
+        let small = std::mem::take(&mut p.small);
+        new_pictures = !small.is_empty();
+        for (path, px) in small {
+            s.gallery.put(&path, px);
+        }
+        if let Err(e) = result {
+            s.title = format!("No picture: {e:#}");
+        }
     }
     if !s.pad.on && s.title != s.shown_title {
         s.shown_title = s.title.clone();
@@ -298,6 +352,14 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             tx.set_cursor(Some(cursor::of(s.look)));
         }
     }
+    if let Some((text, at)) = s.opened.take() {
+        let mut edit = TextEdit::new(text.clone());
+        (edit.anchor, edit.focus) = (at, at);
+        state.1.text = edit;
+        *state.1.told.borrow_mut() = (text, at, at);
+        tx.focus_when_shown("typing", false);
+    }
+    let new_look = new_look || new_pictures || std::mem::take(&mut s.new_view);
     s.due.swap(false, Ordering::Relaxed) || new_look
 }
 
@@ -310,14 +372,19 @@ fn save_at_the_end(state: &mut State, _: &mut Tx) {
         eprintln!("no picture: {e:#}");
     }
     let (r, cam) = DRAWING.with(Clone::clone);
-    let (Some(store), Ok(mut r), Some(cam)) = (&mut s.store, r.try_borrow_mut(), *cam.borrow())
+    let settings = s.settings;
+    let (Some(store), Ok(mut r), Some(rest)) =
+        (&mut s.store, r.try_borrow_mut(), cam.borrow().clone())
     else {
         return;
     };
+    if let Err(e) = settings.save(store.folder()) {
+        eprintln!("could not save the settings: {e:#}");
+    }
     // Also without changes, for the view, but not for a drawing that is still empty.
     if let Some(r) = r.as_mut()
         && (store.path.exists() || store.has_changes())
-        && let Err(e) = store.save_now(&picture(r, cam))
+        && let Err(e) = store.save_now(&rest.picture(r))
     {
         eprintln!("could not save {}: {e:#}", store.path.display());
     }
@@ -331,20 +398,13 @@ fn save_when_left(shared: &Link) {
     };
     let (r, cam) = DRAWING.with(Clone::clone);
     let pressed = s.pressed;
-    let (Some(store), Ok(mut r), Some(cam)) = (&mut s.store, r.try_borrow_mut(), *cam.borrow())
+    let (Some(store), Ok(mut r), Some(rest)) =
+        (&mut s.store, r.try_borrow_mut(), cam.borrow().clone())
     else {
         return;
     };
     if let Some(r) = r.as_mut().filter(|_| store.has_changes() && !pressed) {
-        store.save(picture(r, cam));
-    }
-}
-
-fn picture(r: &mut TileRenderer, cam: Camera) -> Picture {
-    Picture {
-        strokes: r.document(),
-        at: r.place().clone(),
-        cam,
+        store.save(rest.picture(r));
     }
 }
 
@@ -372,17 +432,41 @@ fn wake_at(times: Vec<Instant>, waker: Waker, due: Arc<AtomicBool>) {
 }
 
 fn view(state: &State, cx: &mut Cx<State>) -> El {
+    tell_text(state);
     let shared = state.0.borrow();
     let pad = &shared.pad;
-    let window = cx.window_size().into();
-    let files = shared.store.is_some();
-    let controls = shared.controls.view(window, shared.look, pad.on, files);
-    let page = el()
+    let look = shared.look;
+    let controls = shared.controls.view(&Seen {
+        window: cx.window_size().into(),
+        look,
+        pad: pad.on,
+        files: shared.store.is_some(),
+        doc: &shared.doc,
+        gallery: &shared.gallery,
+        name: &state.1.name,
+    });
+    let [r, g, b, _] = look.shown([255; 4]);
+    let mut page = el()
         .w_full()
         .h_full()
-        .fill(Color::WHITE)
-        .child(cursor::canvas(SLOT, shared.look))
-        .children(controls);
+        .fill(Color::srgba_u8(r, g, b, 255))
+        .child(cursor::canvas(SLOT, look).on_drop_files(on_drop));
+    if let (true, Some([x, y])) = (look.typing, shared.caret) {
+        // Only for the keyboard and the system's help with typing. What is typed is drawn on the
+        // canvas.
+        let field = rune::text_input(&state.1.text, rune::TextStyle::new(12.0, 400.0))
+            .key("typing")
+            .return_inserts_newline(true)
+            .size(2.0, 14.0)
+            .on_edit(|s: &mut State| &mut s.1.text);
+        page = page.child(
+            el().absolute(x as f32, y as f32 - 12.0)
+                .size(2.0, 14.0)
+                .opacity(0.01)
+                .child(field),
+        );
+    }
+    page = page.children(controls);
     if !pad.on {
         return page;
     }
@@ -391,8 +475,137 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         el().size(w, h)
             .absolute(x, y)
             .radius(12.0)
-            .border(1.0, rune::oklch(0.85, 0.0, 0.0)),
+            .border(1.0, rune::oklcha(0.6, 0.0, 0.0, 0.4)),
     )
+}
+
+/// Tells the canvas what is in the field for typing.
+fn tell_text(state: &State) {
+    let edit = &state.1.text;
+    let now = (edit.text.clone(), edit.anchor, edit.focus);
+    let typing = state.0.borrow().look.typing && state.0.borrow().opened.is_none();
+    if typing && now != *state.1.told.borrow() {
+        act(state, Act::Type(now.0.clone(), now.1, now.2));
+        *state.1.told.borrow_mut() = now;
+    }
+}
+
+fn act(state: &State, a: Act) {
+    let mut s = state.0.borrow_mut();
+    s.acts.push(a);
+    s.due.store(true, Ordering::Relaxed);
+    if let Some(wake) = &s.waker {
+        wake();
+    }
+}
+
+fn begin_naming(state: &mut State, what: Naming, old: &str, tx: &mut Tx) {
+    let mut edit = TextEdit::new(old);
+    (edit.anchor, edit.focus) = (0, old.len());
+    state.1.name = edit;
+    state.0.borrow_mut().controls.naming = Some(what);
+    tx.focus_when_shown("name", false);
+}
+
+fn end_naming(state: &mut State, keep: bool) {
+    let what = state.0.borrow_mut().controls.naming.take();
+    let name = state.1.name.text.clone();
+    match what.filter(|_| keep) {
+        Some(Naming::Layer(id)) => act(state, Act::NameLayer(id, name)),
+        Some(Naming::Mark(i)) => act(state, Act::NameMark(i, name)),
+        Some(Naming::Drawing(path)) => ask(&state.0, Command::Rename(path, name)),
+        None => {}
+    }
+}
+
+fn on_drop(state: &mut State, paths: &[PathBuf], _: &mut Tx) {
+    let (images, others): (Vec<_>, Vec<_>) =
+        paths.iter().cloned().partition(|p| photo::is_image(p));
+    if let Some(p) = others
+        .iter()
+        .find(|p| p.extension().is_some_and(|e| e == store::EXTENSION))
+    {
+        ask(&state.0, Command::Open(p.clone()));
+    }
+    read_images(
+        &state.0,
+        images.into_iter().map(Source::File).collect(),
+        true,
+    );
+}
+
+enum Source {
+    File(PathBuf),
+    Bytes(Vec<u8>),
+}
+
+/// Reading a photo takes longer than a frame, so another thread does it.
+fn read_images(shared: &Link, from: Vec<Source>, at_pointer: bool) {
+    if from.is_empty() {
+        return;
+    }
+    let s = shared.borrow();
+    let (arrived, due, waker) = (s.arrived.clone(), s.due.clone(), s.waker.clone());
+    std::thread::spawn(move || {
+        for source in from {
+            let bytes = match source {
+                Source::File(p) => std::fs::read(&p).map_err(anyhow::Error::from),
+                Source::Bytes(b) => Ok(b),
+            };
+            match bytes.and_then(photo::read) {
+                Ok(d) => arrived
+                    .lock()
+                    .expect("acts")
+                    .push(Act::Image(d, at_pointer)),
+                Err(e) => eprintln!("no image: {e:#}"),
+            }
+            due.store(true, Ordering::Relaxed);
+            waker.iter().for_each(|w| w());
+        }
+    });
+}
+
+fn choose_images(state: &mut State, tx: &mut Tx) {
+    let options = FileDialogOptions::default().filter("Images", &photo::ENDINGS);
+    tx.open_files(options, |s: &mut State, paths, _| {
+        if let Ok(Some(paths)) = paths {
+            read_images(&s.0, paths.into_iter().map(Source::File).collect(), false);
+        }
+    });
+    let _ = state;
+}
+
+/// What was copied last: strokes here, or something in another app.
+fn paste(state: &mut State, at_pointer: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        use photo::mac::{Found, clipboard as look};
+        let ours = {
+            let s = state.0.borrow();
+            let now = clipboard::count();
+            let own = s.painter.as_ref().and_then(|p| p.own);
+            s.look.can_paste && (Some(now) == own || Some(now) == s.copied_at)
+        };
+        if !ours && state.0.borrow().store.is_some() {
+            match look() {
+                Found::Image(b) => {
+                    read_images(&state.0, vec![Source::Bytes(b)], at_pointer);
+                    return;
+                }
+                Found::Files(f) if f.iter().any(|p| photo::is_image(p)) => {
+                    let images = f.into_iter().filter(|p| photo::is_image(p));
+                    read_images(&state.0, images.map(Source::File).collect(), at_pointer);
+                    return;
+                }
+                Found::Text(t) => {
+                    act(state, Act::PasteText(t, at_pointer));
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
+    push(state, Input::Paste(at_pointer));
 }
 
 /// What a finger on the trackpad does while it is a drawing pad.
@@ -407,12 +620,19 @@ fn on_touch(shared: &Link, fingers: &[pad::Finger], shape: [f64; 2]) {
     s.pad.shape = shape;
     if !fingers.is_empty() {
         s.pad.reports.push(Instant::now());
+        if s.pad.reports.len() > 20_000 {
+            s.pad.reports.drain(..10_000);
+        }
     }
     let (frame, scale) = (s.pad.frame(), s.pad.scale);
     let now = Instant::now();
     let events = s.pad.fingers.touch(now, fingers, frame.map(|v| v * scale));
     if events.is_empty() {
         return;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(p) = pad::mac::pressure().filter(|_| s.look.pressure) {
+        s.queue.push((now, Input::Pressure(p)));
     }
     s.queue.extend(events.into_iter().map(|e| (now, e)));
     s.due.store(true, Ordering::Relaxed);
@@ -503,7 +723,10 @@ fn save_picture(state: &mut State, tx: &mut Tx) {
         file_name: Some(format!("{name}.png")),
         ..Default::default()
     };
-    tx.save_file(options.filter("PNG", &["png"]), |s: &mut State, path, _| {
+    let options = options.filter("PNG, a picture", &["png"]);
+    let options = options.filter("PDF, for printing", &["pdf"]);
+    let options = options.filter("SVG, for other programs", &["svg"]);
+    tx.save_file(options, |s: &mut State, path, _| {
         chosen(&s.0, path, Command::Picture);
     });
 }
@@ -524,12 +747,21 @@ fn on_shortcut(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) ->
         push(state, if shift { Input::Redo } else { Input::Undo });
         return true;
     }
-    let input = match c.as_str() {
-        "c" => Some(Input::Copy),
-        "x" => Some(Input::Cut),
+    if c == "v" {
         // While the trackpad is drawn on, the pointer stands still somewhere.
-        "v" => Some(Input::Paste(!state.0.borrow().pad.on)),
-        "a" => Some(Input::All),
+        let at_pointer = !state.0.borrow().pad.on;
+        paste(state, at_pointer);
+        return true;
+    }
+    let input = match (c.as_str(), shift) {
+        ("c", _) => Some(Input::Copy),
+        ("x", _) => Some(Input::Cut),
+        ("a", _) => Some(Input::All),
+        ("g", _) => Some(Input::Group(!shift)),
+        ("l", true) => Some(Input::Lock(!state.0.borrow().look.locked)),
+        ("]", _) => Some(Input::Front(true)),
+        ("[", _) => Some(Input::Front(false)),
+        ("0", _) => Some(Input::Go(View::Full)),
         _ => None,
     };
     if let Some(e) = input {
@@ -542,13 +774,14 @@ fn on_shortcut(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) ->
     match c.as_str() {
         "n" => ask(&state.0, Command::New),
         "s" if named && !shift => ask(&state.0, Command::Save),
-        "s" | "o" | "e" if state.0.borrow().pad.on => {
+        "s" | "o" | "e" | "i" if state.0.borrow().pad.on => {
             // A dialog needs the pointer.
             use_pad(state, false, tx);
             return on_shortcut(state, key, shift, tx);
         }
         "s" => save_as(state, tx),
         "e" if shift => save_picture(state, tx),
+        "i" if shift => choose_images(state, tx),
         "o" => choose_file(state, tx),
         _ => return false,
     }
@@ -565,11 +798,19 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
         let s = state.0.borrow();
         (s.pad.on, s.look)
     };
-    if let LogicalKey::Character(c) = key {
-        let input = match &*c.to_lowercase() {
+    let gallery = state.0.borrow().controls.open == Some(Open::Gallery);
+    if let (LogicalKey::Character(c), false) = (key, gallery) {
+        let c = c.to_lowercase();
+        let input = match c.as_str() {
             "v" => Some(Input::Use(Tool::Select)),
             "e" => Some(Input::Use(Tool::Eraser)),
-            "b" => Some(Input::Use(Tool::Brush)),
+            "b" => Some(Input::Marker(false)),
+            "m" => Some(Input::Marker(true)),
+            "w" => Some(Input::Use(Tool::Text)),
+            "a" => Some(Input::Use(Tool::Arrow)),
+            "i" => Some(Input::Use(Tool::Pipette)),
+            "f" => Some(Input::Go(View::All)),
+            "0" => Some(Input::Go(View::Full)),
             "+" | "=" | "]" => Some(Input::Width(true)),
             "-" | "[" => Some(Input::Width(false)),
             n => n
@@ -582,12 +823,37 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
             push(state, e);
             return true;
         }
+        let panel = match c.as_str() {
+            "k" => Some(Open::Marks),
+            "l" => Some(Open::Layers),
+            _ => None,
+        };
+        if let Some(p) = panel.filter(|_| !on) {
+            state.0.borrow_mut().controls.toggle(p);
+            return true;
+        }
+        if c == "n" {
+            act(state, Act::Dark(!look.dark));
+            return true;
+        }
     }
     let open = state.0.borrow().controls.open.is_some();
     match key {
         LogicalKey::Named(n) if n == "Escape" && open => {
-            state.0.borrow_mut().controls.open = None;
+            state.0.borrow_mut().controls.close();
         }
+        LogicalKey::Character(c) if c.eq_ignore_ascii_case("g") => {
+            if gallery {
+                state.0.borrow_mut().controls.close();
+            } else if state.0.borrow().store.is_some() {
+                if on {
+                    use_pad(state, false, tx);
+                }
+                gallery::open(state);
+            }
+        }
+        // Over all drawings, nothing is drawn.
+        _ if gallery => return false,
         LogicalKey::Character(c) if c.eq_ignore_ascii_case("h") => {
             let controls = &mut state.0.borrow_mut().controls;
             controls.hidden = !controls.hidden;
@@ -613,6 +879,27 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         let undo =
             matches!(key, LogicalKey::Character(c) if matches!(&*c.to_lowercase(), "u" | "z"));
         // Holding the key down only repeats undoing.
+        // A field gets everything that has a meaning in it.
+        let (typing, naming) = {
+            let s = state.0.borrow();
+            (s.look.typing, s.controls.naming.is_some())
+        };
+        if typing || naming {
+            let escape = matches!(key, LogicalKey::Named(n) if n == "Escape");
+            if k.pressed && escape && naming {
+                end_naming(state, false);
+                return true;
+            }
+            if k.pressed && escape {
+                push(state, Input::Leave);
+                return true;
+            }
+            let own = matches!(key, LogicalKey::Character(c)
+                if matches!(&*c.to_lowercase(), "n" | "s" | "o" | "e" | "i" | "g" | "]" | "["));
+            if naming || !(k.pressed && m.cmd && own) {
+                return false;
+            }
+        }
         if !k.pressed || k.repeat && !undo || m.ctrl || m.alt {
             return false;
         }
@@ -644,19 +931,24 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         tx.live_only();
         return true;
     }
-    let mut s = state.0.borrow_mut();
+    let link = state.0.clone();
+    let mut s = link.borrow_mut();
     let (window, look, scale) = (s.pad.window.map(|v| v as f32), s.look, s.pad.scale);
+    let s = &mut *s;
     let points = match input {
         Input::Move(p) => Input::Move(p.map(|v| v / scale)),
         other => other,
     };
-    let (goes, changed) = s.controls.route(points, window, look);
+    let (goes, changed) = s.controls.route(points, window, look, &s.doc);
     // The canvas always knows where the pointer is, for zooming.
     if goes == Goes::Canvas || matches!(input, Input::Move(_)) {
+        #[cfg(target_os = "macos")]
+        if let Some(p) = pad::mac::pressure().filter(|_| look.pressure) {
+            s.queue.push((Instant::now(), Input::Pressure(p)));
+        }
         s.queue.push((Instant::now(), input));
     }
     let over = s.controls.over;
-    drop(s);
     if goes == Goes::Controls {
         tx.set_cursor((!over).then(|| cursor::of(look)));
         return false;
@@ -691,7 +983,7 @@ struct Canvas {
     args: Args,
     shared: Link,
     r: Renderer,
-    last_cam: Rc<RefCell<Option<Camera>>>,
+    rest: Rc<RefCell<Option<Rest>>>,
     /// `Board::changes` when the store last heard of them.
     told: u64,
     board: Board,
@@ -708,6 +1000,8 @@ struct Canvas {
     free_at: Option<Instant>,
     /// Submit time of each frame.
     submitted: Vec<Instant>,
+    /// Frames before those in `submitted`, `began` and the log.
+    gone: usize,
     /// Frames since the script ended.
     tail: usize,
     sharp: bool,
@@ -761,13 +1055,13 @@ impl Canvas {
             true => Filter::Line,
             false => Filter::None,
         });
-        let (r, last_cam) = DRAWING.with(Clone::clone);
+        let (r, rest) = DRAWING.with(Clone::clone);
         Ok(Self {
             recorder: args.record.is_some().then(|| Recorder::new(RECORDING)),
             args,
             shared,
             r,
-            last_cam,
+            rest,
             told: 0,
             board,
             script,
@@ -778,6 +1072,7 @@ impl Canvas {
             warmer: (warm > 0).then(|| Warmer::new(Duration::from_millis(warm))),
             free_at: None,
             submitted: Vec::new(),
+            gone: 0,
             tail: 0,
             sharp: false,
             busy: true,
@@ -809,8 +1104,9 @@ impl Canvas {
 
     fn open(&mut self, path: &Path, r: &mut TileRenderer) -> anyhow::Result<()> {
         let d = file::read(path)?;
-        r.open(d.strokes, &d.at)?;
-        self.board.reset(d.cam);
+        let doc = d.doc;
+        r.open_layers(d.strokes, &d.at, |s| doc.rank(s.extra().layer))?;
+        self.board.reset(d.cam, doc, r);
         Ok(())
     }
 
@@ -820,8 +1116,11 @@ impl Canvas {
             return;
         };
         let scale = self.board.scale;
-        let mut paint = |strokes: Vec<Drawn>, shot: Option<Shot>, to| {
-            let shot = shot.context("there is nothing to be seen")?;
+        let gpu = Gpu {
+            device: f.device.clone(),
+            queue: f.queue.clone(),
+        };
+        let mut start = |job: Job| {
             let (due, waker) = (shared.due.clone(), shared.waker.clone());
             let painter = shared.painter.get_or_insert_with(|| {
                 Painter::new(move || {
@@ -829,33 +1128,43 @@ impl Canvas {
                     waker.iter().for_each(|w| w());
                 })
             });
-            painter.start(Job {
+            painter.start(job);
+        };
+        let mut paint = |strokes: Vec<Drawn>, shot: Option<Shot>, to| {
+            let shot = shot.context("there is nothing to be seen")?;
+            start(Job::Shot(Box::new(Take {
                 strokes,
                 shot,
                 device: f.device.clone(),
                 queue: f.queue.clone(),
-                format: f.format,
                 scale,
                 to,
-            });
+            })));
             anyhow::Ok(())
         };
         if std::mem::take(&mut self.board.copied) {
             let seen = Some((r.place(), self.board.cam.zoom));
-            let to = To::Clipboard(clipboard::count());
+            let count = clipboard::count();
+            shared.copied_at = Some(count);
+            let to = To::Clipboard(count);
             let strokes = self.board.clip().to_vec();
             let shot = Shot::new(&strokes, seen);
             if let Err(e) = paint(strokes, shot, to) {
                 eprintln!("no picture of the copy: {e:#}");
             }
         }
+        let mut looks = Vec::new();
         for c in std::mem::take(&mut shared.commands) {
+            if let Err(e) = self.board.end_typing(r) {
+                eprintln!("the text: {e:#}");
+            }
             // The drawing that is left, or the one that goes on elsewhere, is saved first.
             let changed = store.has_changes() || self.board.changes != self.told;
+            let now = |b: &Board, r: &mut TileRenderer| b.picture(r);
             let result = match &c {
                 Command::SaveAs(_) | Command::Picture(_) => Ok(()),
-                Command::Save => store.save_now(&picture(r, self.board.cam)),
-                _ if changed => store.save_now(&picture(r, self.board.cam)),
+                Command::Save => store.save_now(&now(&self.board, r)),
+                _ if changed => store.save_now(&now(&self.board, r)),
                 _ => Ok(()),
             };
             let result = result.and_then(|()| match c {
@@ -868,7 +1177,12 @@ impl Canvas {
                 Command::New => {
                     store.use_file(store.unused());
                     r.load(&[]);
-                    self.board.reset(HOME);
+                    let pattern = self.board.doc.pattern;
+                    let doc = Doc {
+                        pattern,
+                        ..Doc::default()
+                    };
+                    self.board.reset(HOME, doc, r);
                     Ok(())
                 }
                 // Undoing and the view stay as they are.
@@ -881,13 +1195,26 @@ impl Canvas {
                 Command::SaveAs(mut path) => {
                     path.set_extension(store::EXTENSION);
                     let old = std::mem::replace(&mut store.path, path);
-                    let saved = store.save_now(&picture(r, self.board.cam));
+                    let saved = store.save_now(&now(&self.board, r));
                     if saved.is_err() {
                         store.path = old;
                     }
                     saved
                 }
+                Command::List => Ok(()),
+                Command::Trash(path) => {
+                    anyhow::ensure!(path != store.path, "this drawing is open");
+                    #[cfg(target_os = "macos")]
+                    photo::mac::trash(&path)?;
+                    Ok(())
+                }
+                Command::Rename(path, name) => store.rename(&path, &name),
             });
+            if shared.controls.open == Some(Open::Gallery) {
+                for path in shared.gallery.set(store.all(), store.path.clone()) {
+                    looks.push(Job::Look(path, gpu.clone()));
+                }
+            }
             self.told = self.board.changes;
             shared.title = match result {
                 Ok(()) => title_of(&store.path),
@@ -895,6 +1222,7 @@ impl Canvas {
             };
             shared.due.store(true, Ordering::Relaxed);
         }
+        looks.into_iter().for_each(&mut start);
         if let Some(Err(e)) = store.finished() {
             shared.title = format!("Not saved: {e:#}");
             shared.due.store(true, Ordering::Relaxed);
@@ -903,8 +1231,13 @@ impl Canvas {
             self.told = self.board.changes;
             store.note_change();
         }
-        if store.due() && !self.board.drawing() {
-            store.save(picture(r, self.board.cam));
+        if store.due() && !self.board.pressed() {
+            store.save(self.board.picture(r));
+        }
+        if self.board.settings != shared.settings && !self.board.pressed() {
+            shared.settings = self.board.settings;
+            // Writing can take longer than a frame.
+            shared.settings.save_soon(store.folder().to_path_buf());
         }
         // Whether the window rests or not, it looks again in time.
         if let (true, Some(w)) = (store.has_changes() && !self.ticking.get(), &shared.waker) {
@@ -975,6 +1308,7 @@ impl Canvas {
                             points: s.points[..points].to_vec(),
                             pressure: Vec::new(),
                             handles: Vec::new(),
+                            extra: None,
                             ..*s
                         };
                         r.draw_live(&live, points - 1);
@@ -1003,7 +1337,11 @@ impl Canvas {
             r.resize(f.size.0, f.size.1);
             self.board.size = size;
         }
-        self.board.scale = f.rt.env().scale.into();
+        let scale = f.rt.env().scale.into();
+        if self.board.scale != scale {
+            self.board.scale = scale;
+            self.board.show_paper(&mut r);
+        }
 
         let shared = self.shared.clone();
         let mut shared = shared.borrow_mut();
@@ -1012,14 +1350,20 @@ impl Canvas {
         shared.pad.window = size.map(|v| v / self.board.scale);
         for (i, clock) in self.steps.iter().flatten().enumerate() {
             for (k, at) in clock.finished() {
-                shared.log.rows[k as usize - 1].steps[i] = Some(at);
+                if let Some(row) = (k as usize - 1).checked_sub(self.gone) {
+                    shared.log.rows[row].steps[i] = Some(at);
+                }
             }
         }
         for (k, at) in self.begin.finished() {
-            self.began[k as usize - 1] = Some(at);
+            if let Some(row) = (k as usize - 1).checked_sub(self.gone) {
+                self.began[row] = Some(at);
+            }
         }
         for (k, at) in self.clock.finished() {
-            let i = k as usize - 1;
+            let Some(i) = (k as usize - 1).checked_sub(self.gone) else {
+                continue;
+            };
             let done = &mut shared.log.rows[i];
             done.finished = Some(at);
             // The GPU works on one frame after the other.
@@ -1038,6 +1382,8 @@ impl Canvas {
         if first_frame && let Some(store) = &mut state.store {
             let old = self.args.file.clone().or_else(|| store.last());
             state.title = title_of(&store.path);
+            state.settings = Settings::load(store.folder());
+            self.board.use_settings(state.settings, &mut r);
             if let Some(path) = old {
                 match self.open(&path, &mut r) {
                     Ok(()) => {
@@ -1058,7 +1404,14 @@ impl Canvas {
         }
 
         // Every event since the last frame, not only the latest position.
-        let frame = shared.log.rows.len();
+        let measured = self.args.log.is_some() || !matches!(self.script, Script::None);
+        if !measured && shared.log.rows.len() >= KEPT_FRAMES * 2 {
+            shared.log.rows.drain(..KEPT_FRAMES);
+            self.began.drain(..KEPT_FRAMES);
+            self.submitted.drain(..KEPT_FRAMES);
+            self.gone += KEPT_FRAMES;
+        }
+        let frame = self.gone + shared.log.rows.len();
         let mut events = std::mem::take(&mut shared.queue);
         if let Some(rec) = &mut self.recorder {
             events.iter().for_each(|(at, e)| rec.note(*at, *e));
@@ -1075,10 +1428,29 @@ impl Canvas {
         for (at, e) in events {
             self.board.handle(at, e, &mut r)?;
         }
-        shared.pressed = self.board.drawing();
+        let mut acts = std::mem::take(&mut shared.acts);
+        acts.append(&mut shared.arrived.lock().expect("acts"));
+        for a in acts {
+            self.board.act(a, &mut r)?;
+        }
+        self.board.tick(row.start, &mut r);
+        shared.pressed = self.board.pressed();
         self.keep(&mut shared, &mut r, f);
-        if self.board.look != shared.look {
+        let caret = self.board.caret_pt();
+        let opened = self.board.opened.take();
+        let new = self.board.look != shared.look
+            || self.board.doc != shared.doc
+            || caret != shared.caret
+            || opened.is_some();
+        if new {
             shared.look = self.board.look;
+            if self.board.doc != shared.doc {
+                shared.doc = self.board.doc.clone();
+                shared.new_view = true;
+            }
+            shared.new_view |= caret != shared.caret;
+            shared.caret = caret;
+            shared.opened = opened.or(shared.opened.take());
             // The window sees the pointer's new look.
             shared.due.store(true, Ordering::Relaxed);
             if let Some(wake) = &shared.waker {
@@ -1087,7 +1459,7 @@ impl Canvas {
         }
         self.board.travel(&mut r);
         self.board.show_live(&mut r)?;
-        *self.last_cam.borrow_mut() = Some(self.board.cam);
+        *self.rest.borrow_mut() = Some(self.board.rest());
 
         let mut encoder = f.device.create_command_encoder(&Default::default());
         let info = r.prepare(self.board.cam, &mut encoder)?;
@@ -1119,7 +1491,7 @@ impl Canvas {
 
         self.sharp = info.sharp;
         self.busy = !info.sharp
-            || self.board.drawing()
+            || self.board.moving()
             || self.recorder.is_some()
             || match self.script {
                 Script::None => false,
@@ -1323,6 +1695,7 @@ fn main() -> anyhow::Result<()> {
     {
         let shared = shared.clone();
         pad::mac::watch(move |fingers, shape| on_touch(&shared, fingers, shape));
+        pad::mac::watch_pressure();
     }
     let (encoded, presented) = (shared.clone(), shared.clone());
     let queue = args.queue.unwrap_or(2);

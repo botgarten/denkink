@@ -92,13 +92,36 @@ impl Lasso {
         })
     }
 
-    /// Whether most of the stroke is inside. Looks at some of its points.
+    /// Whether most of the stroke is inside, or half of an image. Looks at some of its points.
     pub fn holds(&self, s: &Stroke) -> bool {
+        if s.image().is_some()
+            && let [a, b, _, d] = s.points[..]
+        {
+            const N: usize = 8;
+            let part = |k: usize| (k as f64 + 0.5) / N as f64;
+            let place = |k: usize| {
+                let (x, y) = (part(k % N), part(k / N));
+                [0, 1].map(|i| {
+                    let [a, b, d] = [a, b, d].map(|p| f64::from(p[i]));
+                    a + (b - a) * x + (d - a) * y
+                })
+            };
+            let inside = (0..N * N).filter(|&k| self.contains(place(k)));
+            return inside.count() * 2 >= N * N;
+        }
         let n = s.points.len().min(24);
         let last = (s.points.len() - 1) as f64;
         let at = |k: usize| (k as f64 / (n - 1).max(1) as f64 * last).round() as usize;
         let inside = (0..n).filter(|&k| self.contains(s.points[at(k)].map(f64::from)));
         inside.count() * 2 > n
+    }
+
+    /// Whether the outline goes over an image, or through a stroke or around a part of it.
+    pub fn touches(&self, s: &Stroke) -> bool {
+        match s.image() {
+            Some(_) => self.points.iter().any(|&p| s.image_holds(p)),
+            None => self.hits(s),
+        }
     }
 
     /// Touches the stroke's axis: its first point is inside, or some segment crosses the outline.

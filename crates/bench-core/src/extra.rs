@@ -1,0 +1,104 @@
+//! What a stroke can be besides a line: an image, a part of a text, an arrow that holds on to
+//! something, a member of a group. Nearly all strokes have none of it.
+
+use crate::Stroke;
+use std::sync::Arc;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Extra {
+    /// Strokes with the same number are chosen and moved together. 0: none.
+    pub group: u32,
+    /// Cannot be chosen, moved or erased.
+    pub locked: bool,
+    /// The number of its layer, which stays the same when layers change places.
+    pub layer: u16,
+    pub image: Option<Image>,
+    pub text: Option<Text>,
+    pub arrow: Option<Arrow>,
+}
+
+/// The points of the stroke are the corners: upper left, upper right, lower right, lower left.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Image {
+    pub data: Arc<ImageData>,
+    /// The part that is shown: left, upper, right and lower edge from 0 to 1.
+    pub uv: [f32; 4],
+}
+
+pub struct ImageData {
+    pub width: u32,
+    pub height: u32,
+    /// Straight alpha, row by row.
+    pub rgba: Vec<u8>,
+    /// As it came: PNG, JPEG or whatever the system can read.
+    pub file: Vec<u8>,
+}
+
+impl PartialEq for ImageData {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self, other) || self.file == other.file
+    }
+}
+
+impl std::fmt::Debug for ImageData {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} x {}", self.width, self.height)
+    }
+}
+
+/// The text that a stroke is a part of. All strokes of a text have the same one, and one group.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Text {
+    pub content: Arc<str>,
+    /// Where its first line begins, and the way from there along the line that is as long as the
+    /// letters are high. Moves and turns with the strokes.
+    pub at: [f32; 2],
+    pub em: [f32; 2],
+    /// Lines are broken at this many times the height of the letters. 0: never.
+    pub wrap: f32,
+}
+
+/// The groups that the ends of an arrow hold on to, 0 = none. Its points are the start, the tip, one
+/// barb, the tip and the other barb.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Arrow {
+    pub from: u32,
+    pub to: u32,
+}
+
+static NOTHING: Extra = Extra {
+    group: 0,
+    locked: false,
+    layer: 0,
+    image: None,
+    text: None,
+    arrow: None,
+};
+
+impl Stroke {
+    pub fn extra(&self) -> &Extra {
+        self.extra.as_deref().unwrap_or(&NOTHING)
+    }
+
+    pub fn set_extra(&mut self, f: impl FnOnce(&mut Extra)) {
+        let mut e = self.extra().clone();
+        f(&mut e);
+        self.extra = (e != NOTHING).then(|| Arc::new(e));
+    }
+
+    pub fn image(&self) -> Option<&Image> {
+        self.extra.as_ref()?.image.as_ref()
+    }
+
+    /// Whether a point lies on the image.
+    pub fn image_holds(&self, p: [f64; 2]) -> bool {
+        let [a, b, _, d] = self.points[..] else {
+            return false;
+        };
+        let way = |to: [f32; 2]| [0, 1].map(|i| f64::from(to[i]) - f64::from(a[i]));
+        let (x, y) = (way(b), way(d));
+        let q = [0, 1].map(|i| p[i] - f64::from(a[i]));
+        let part = |e: [f64; 2]| (q[0] * e[0] + q[1] * e[1]) / (e[0] * e[0] + e[1] * e[1]);
+        self.image().is_some() && [part(x), part(y)].iter().all(|v| (0.0..=1.0).contains(v))
+    }
+}

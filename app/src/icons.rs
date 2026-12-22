@@ -1,0 +1,133 @@
+//! The pictures on the buttons.
+
+use rune::Icon;
+
+pub static SELECT: Icon = Icon::svg(
+    "strokes-select",
+    r#"<svg viewBox="0 0 20 20"><path d="M10 3.5c4 0 7 2.2 7 5.2s-3 5.3-7 5.3-7-2.3-7-5.3 3-5.2 7-5.2z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="2.6 2.6"/><path d="M6.6 13.6c-1.4.6-1.9 1.6-1.2 2.4.6.7 1.900.7 2.6.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+);
+pub static ERASER: Icon = Icon::svg(
+    "strokes-eraser",
+    r#"<svg viewBox="0 0 20 20"><path d="M8 16L3.800 11.800A1.400 1.400 0 0 1 3.800 9.800L9.800 3.800A1.400 1.400 0 0 1 11.800 3.800L16.200 8.200A1.400 1.400 0 0 1 16.200 10.200L10.400 16H8M7 6.600L13.400 13M10.400 16H16.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static UNDO: Icon = Icon::svg(
+    "strokes-undo",
+    r#"<svg viewBox="0 0 20 20"><path d="M7 4.500L3.500 8L7 11.500M3.500 8H11.500A4 4 0 0 1 11.500 16H8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static MORE: Icon = Icon::svg(
+    "strokes-more",
+    r#"<svg viewBox="0 0 20 20"><path d="M4.500 10h.01M10 10h.01M15.500 10h.01" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>"#,
+);
+pub static THINNER: Icon = Icon::svg(
+    "strokes-thinner",
+    r#"<svg viewBox="0 0 20 20"><path d="M5 10H15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+);
+pub static THICKER: Icon = Icon::svg(
+    "strokes-thicker",
+    r#"<svg viewBox="0 0 20 20"><path d="M5 10H15M10 5V15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+);
+pub static COPY: Icon = Icon::svg(
+    "strokes-copy",
+    r#"<svg viewBox="0 0 20 20"><path d="M8.500 7H15A1.500 1.500 0 0 1 16.500 8.500V15A1.500 1.500 0 0 1 15 16.500H8.500A1.500 1.500 0 0 1 7 15V8.500A1.500 1.500 0 0 1 8.500 7M4.500 13A1 1 0 0 1 3.500 12V5A1.500 1.500 0 0 1 5 3.500H12A1 1 0 0 1 13 4.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static DELETE: Icon = Icon::svg(
+    "strokes-delete",
+    r#"<svg viewBox="0 0 20 20"><path d="M4 6H16M8 6V4H12V6M5.500 6L6.200 16H13.800L14.500 6M8.500 9V13M11.500 9V13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static TEXT: Icon = Icon::svg(
+    "strokes-text",
+    r#"<svg viewBox="0 0 20 20"><path d="M4.500 6V4H15.500V6M10 4V16M7.500 16H12.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static ARROW: Icon = Icon::svg(
+    "strokes-arrow",
+    r#"<svg viewBox="0 0 20 20"><path d="M4 16L16 4M8.500 4H16V11.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static PEN: Icon = Icon::svg(
+    "strokes-pen",
+    r#"<svg viewBox="0 0 20 20"><path d="M4 16L5 12.500L13.500 4L16 6.500L7.500 15L4 16M12 5.500L14.500 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static MARKER: Icon = Icon::svg(
+    "strokes-marker",
+    r#"<svg viewBox="0 0 20 20"><path d="M7 11L13 3.500L16.500 6.500L10 13M7 11L10 13L8.500 15H5.500L7 11M3.500 17H16.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static PRESSURE: Icon = Icon::svg(
+    "strokes-pressure",
+    r#"<svg viewBox="0 0 20 20"><path d="M3 10C6 9.200 14 6 17 5.500M3 10C6 10.800 14 14 17 14.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static PIPETTE: Icon = Icon::svg(
+    "strokes-pipette",
+    r#"<svg viewBox="0 0 20 20"><path d="M4 16L4.500 13.500L11 7L13 9L6.500 15.500L4 16M10 6L14 10M12 5L14 3.500L16.500 6L15 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static GROUP: Icon = Icon::svg(
+    "strokes-group",
+    r#"<svg viewBox="0 0 20 20"><path d="M4 7V4H7M13 4H16V7M16 13V16H13M7 16H4V13M7 7H11V11H7ZM9.500 13H13V9.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static UNGROUP: Icon = Icon::svg(
+    "strokes-ungroup",
+    r#"<svg viewBox="0 0 20 20"><path d="M4 4H10V10H4ZM12.500 8H16V16H8V12.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static FRONT: Icon = Icon::svg(
+    "strokes-front",
+    r#"<svg viewBox="0 0 20 20"><path d="M4 4H11V11H4ZM13.500 8.500H16V16H8.500V13.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static BACK: Icon = Icon::svg(
+    "strokes-back",
+    r#"<svg viewBox="0 0 20 20"><path d="M9 9H16V16H9ZM11.500 6V4H4V11.500H6.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static LOCK: Icon = Icon::svg(
+    "strokes-lock",
+    r#"<svg viewBox="0 0 20 20"><path d="M5 9H15V16H5ZM7 9V6.500A3 3 0 0 1 13 6.500V9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static UNLOCK: Icon = Icon::svg(
+    "strokes-unlock",
+    r#"<svg viewBox="0 0 20 20"><path d="M5 9H15V16H5ZM7 9V6A3 3 0 0 1 12.800 5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static EYE: Icon = Icon::svg(
+    "strokes-eye",
+    r#"<svg viewBox="0 0 20 20"><path d="M2.500 10C5 6 15 6 17.500 10C15 14 5 14 2.500 10M10 8.200A1.800 1.800 0 1 0 10 11.800A1.800 1.800 0 1 0 10 8.200" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static HIDDEN: Icon = Icon::svg(
+    "strokes-hidden",
+    r#"<svg viewBox="0 0 20 20"><path d="M2.500 9C5 13 15 13 17.500 9M10 12V14.500M5.500 11L4 13M14.500 11L16 13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static PLUS: Icon = Icon::svg(
+    "strokes-plus",
+    r#"<svg viewBox="0 0 20 20"><path d="M10 4.500V15.500M4.500 10H15.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static UP: Icon = Icon::svg(
+    "strokes-up",
+    r#"<svg viewBox="0 0 20 20"><path d="M5.500 12L10 7.500L14.500 12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static DOWN: Icon = Icon::svg(
+    "strokes-down",
+    r#"<svg viewBox="0 0 20 20"><path d="M5.500 8L10 12.500L14.500 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static INTO: Icon = Icon::svg(
+    "strokes-into",
+    r#"<svg viewBox="0 0 20 20"><path d="M10 3.500V11.500M6.500 8.500L10 12L13.500 8.500M4 12.500V16H16V12.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static NEXT: Icon = Icon::svg(
+    "strokes-next",
+    r#"<svg viewBox="0 0 20 20"><path d="M8 5.500L12.500 10L8 14.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static BEFORE: Icon = Icon::svg(
+    "strokes-before",
+    r#"<svg viewBox="0 0 20 20"><path d="M12 5.500L7.500 10L12 14.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static CLOSE: Icon = Icon::svg(
+    "strokes-close",
+    r#"<svg viewBox="0 0 20 20"><path d="M5.500 5.500L14.500 14.500M14.500 5.500L5.500 14.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static WHOLE: Icon = Icon::svg(
+    "strokes-whole",
+    r#"<svg viewBox="0 0 20 20"><path d="M4 13C7 4 11 18 16 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static PARTS: Icon = Icon::svg(
+    "strokes-parts",
+    r#"<svg viewBox="0 0 20 20"><path d="M3.500 13.500C4.500 10.500 5.500 9 7 9.500M12.500 11C14 11.500 15.500 9.500 16.500 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+/// Every color there is.
+pub static COLORS: Icon = Icon::svg(
+    "strokes-colors",
+    r##"<svg viewBox="0 0 20 20"><path d="M10 3.500A6.500 6.500 0 0 1 15.600 6.750" fill="none" stroke="#f0a020" stroke-width="3"/><path d="M15.600 6.750A6.500 6.500 0 0 1 15.600 13.250" fill="none" stroke="#40b060" stroke-width="3"/><path d="M15.600 13.250A6.500 6.500 0 0 1 10 16.500" fill="none" stroke="#30a0d0" stroke-width="3"/><path d="M10 16.500A6.500 6.500 0 0 1 4.400 13.250" fill="none" stroke="#4060e0" stroke-width="3"/><path d="M4.400 13.250A6.500 6.500 0 0 1 4.400 6.750" fill="none" stroke="#a050d0" stroke-width="3"/><path d="M4.400 6.750A6.500 6.500 0 0 1 10 3.500" fill="none" stroke="#e04050" stroke-width="3"/></svg>"##,
+);

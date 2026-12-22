@@ -1,35 +1,79 @@
-//! Pictures of the drawing for other apps: as PNG files, and on the clipboard. They are made on
-//! another thread, so that drawing can go on.
+//! Pictures of the drawing for other apps: as PNG, PDF or SVG files, and on the clipboard, and small
+//! ones of whole files. They are made on another thread, so that drawing can go on.
 
 use crate::file;
+use crate::vector;
+use anyhow::Context as _;
 use backend_capsule::{Drawn, Shot};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 /// Where a picture goes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum To {
+    /// Its ending says what it becomes.
     File(PathBuf),
     /// If nobody else has used it since it had this count.
     Clipboard(isize),
 }
 
-pub struct Job {
+/// The longer side of a small picture, px.
+const SMALL: f64 = 440.0;
+
+/// Where pictures are drawn.
+#[derive(Clone)]
+pub struct Gpu {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+}
+
+pub enum Job {
+    Shot(Box<Take>),
+    /// A small picture of a file.
+    Look(PathBuf, Gpu),
+}
+
+pub struct Take {
     pub strokes: Vec<Drawn>,
     pub shot: Shot,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
-    pub format: wgpu::TextureFormat,
     /// Pixels per point.
     pub scale: f64,
     pub to: To,
 }
 
-impl Job {
+/// What a small picture shows: its size and RGBA.
+pub type Small = ([u32; 2], Vec<u8>);
+
+fn look(path: &Path, gpu: &Gpu) -> anyhow::Result<Option<Small>> {
+    let d = file::read(path)?;
+    let seen = |s: &bench_core::Stroke| d.doc.is_visible(s.extra().layer);
+    let strokes = d.strokes.iter().filter(|(_, s)| seen(s));
+    let strokes: Vec<Drawn> = strokes
+        .map(|(p, s)| Drawn::new(p.clone(), s.clone()))
+        .collect();
+    let Some(shot) = Shot::within(&strokes, SMALL) else {
+        return Ok(None);
+    };
+    let px = shot.draw(&strokes, &gpu.device, &gpu.queue)?;
+    Ok(Some((shot.size, px)))
+}
+
+impl Take {
+    fn file(&self, path: &Path) -> anyhow::Result<Vec<u8>> {
+        let ending = path.extension().map(|e| e.to_string_lossy().to_lowercase());
+        let page =
+            || Shot::within(&self.strokes, vector::PAGE).context("there is nothing to be seen");
+        Ok(match ending.as_deref() {
+            Some("svg") => vector::svg(&self.strokes, &page()?),
+            Some("pdf") => vector::pdf(&self.strokes, &page()?),
+            _ => self.png()?,
+        })
+    }
+
     fn png(&self) -> anyhow::Result<Vec<u8>> {
-        let px = self
-            .shot
-            .draw(&self.strokes, &self.device, &self.queue, self.format)?;
+        let px = self.shot.draw(&self.strokes, &self.device, &self.queue)?;
         encode(&px, self.shot.size, self.scale)
     }
 }
@@ -64,6 +108,7 @@ enum Done {
     Clipboard(isize, anyhow::Result<Vec<u8>>),
     /// A later copy takes its place.
     Skipped,
+    Look(PathBuf, Option<Small>),
 }
 
 pub struct Painter {
@@ -71,7 +116,11 @@ pub struct Painter {
     done: Receiver<Done>,
     waiting: usize,
     /// The clipboard's count after this app used it.
-    own: Option<isize>,
+    pub own: Option<isize>,
+    /// Small pictures that are done.
+    pub small: Vec<(PathBuf, Option<Small>)>,
+    /// How many of what is waited for are small pictures, which nobody misses at the end.
+    looks: usize,
 }
 
 impl Painter {
@@ -82,10 +131,28 @@ impl Painter {
         std::thread::spawn(move || {
             while let Ok(first) = todo.recv() {
                 let all: Vec<Job> = std::iter::once(first).chain(todo.try_iter()).collect();
-                let last = all.iter().rposition(|j| matches!(j.to, To::Clipboard(_)));
+                let last = all
+                    .iter()
+                    .rposition(|j| matches!(j, Job::Shot(t) if matches!(t.to, To::Clipboard(_))));
                 for (i, job) in all.into_iter().enumerate() {
+                    let job = match job {
+                        Job::Shot(take) => take,
+                        Job::Look(path, gpu) => {
+                            let small = look(&path, &gpu).unwrap_or_else(|e| {
+                                eprintln!("no picture of {}: {e:#}", path.display());
+                                None
+                            });
+                            if tell.send(Done::Look(path, small)).is_err() {
+                                return;
+                            }
+                            wake();
+                            continue;
+                        }
+                    };
                     let result = match &job.to {
-                        To::File(path) => Done::File(job.png().and_then(|b| file::write(path, &b))),
+                        To::File(path) => {
+                            Done::File(job.file(path).and_then(|b| file::write(path, &b)))
+                        }
                         To::Clipboard(_) if Some(i) != last => Done::Skipped,
                         To::Clipboard(count) => Done::Clipboard(*count, job.png()),
                     };
@@ -101,10 +168,13 @@ impl Painter {
             done,
             waiting: 0,
             own: None,
+            small: Vec::new(),
+            looks: 0,
         }
     }
 
     pub fn start(&mut self, job: Job) {
+        self.looks += usize::from(matches!(job, Job::Look(..)));
         if self.jobs.send(job).is_ok() {
             self.waiting += 1;
         }
@@ -120,7 +190,7 @@ impl Painter {
 
     /// Waits for everything: the app ends.
     pub fn finish(&mut self) -> anyhow::Result<()> {
-        while self.waiting > 0 {
+        while self.waiting > self.looks {
             let d = self.done.recv()?;
             self.take(d)?;
         }
@@ -132,6 +202,11 @@ impl Painter {
         match d {
             Done::File(result) => result,
             Done::Skipped => Ok(()),
+            Done::Look(path, small) => {
+                self.looks -= 1;
+                self.small.push((path, small));
+                Ok(())
+            }
             Done::Clipboard(count, png) => {
                 let (png, now) = (png?, clipboard::count());
                 if now == count || Some(now) == self.own {
@@ -209,22 +284,23 @@ mod tests {
         rune::gpu::register_wgsl_compiler();
         let mut r = TileRenderer::new(512, [Duration::ZERO; 2], 1 << 24);
         r.init(200, 100).unwrap();
-        r.load(&workload::generate(50, 1, false));
+        let mut all = workload::generate(50, 1, false);
+        all.iter_mut().for_each(|s| s.color = [200, 30, 40, 255]);
+        r.load(&all);
         let strokes = r.document();
         let shot = Shot::new(&strokes, None).unwrap();
         let folder = std::env::temp_dir().join(format!("strokes-picture-{}", std::process::id()));
         let path = folder.join("a.png");
         let mut p = Painter::new(|| {});
         let t = r.target().unwrap();
-        p.start(Job {
+        p.start(Job::Shot(Box::new(Take {
             strokes,
             shot: shot.clone(),
             device: t.device.clone(),
             queue: t.queue.clone(),
-            format: wgpu::TextureFormat::Bgra8Unorm,
             scale: 2.0,
             to: To::File(path.clone()),
-        });
+        })));
         p.finish().unwrap();
         let file = std::io::BufReader::new(std::fs::File::open(&path).unwrap());
         let mut d = png::Decoder::new(file).read_info().unwrap();
@@ -237,6 +313,9 @@ mod tests {
         assert_eq!(info.pixel_dims.unwrap().xppu, 5669);
         let ink = px.as_chunks::<3>().0.iter().filter(|p| **p != [255; 3]);
         assert!(ink.count() > 1000);
+        // Red is not blue.
+        let count = |c: [u8; 3]| px.as_chunks::<3>().0.iter().filter(|p| **p == c).count();
+        assert!(count([200, 30, 40]) > 1000 && count([40, 30, 200]) == 0);
     }
 
     /// On a clipboard of its own, so that nobody loses what they copied.

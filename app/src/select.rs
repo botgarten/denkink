@@ -10,9 +10,11 @@ use bench_core::{
     lasso::Lasso,
 };
 
+use std::collections::{HashMap, HashSet};
+
 type P = [f64; 2];
 
-const COLOR: [u8; 4] = [38, 118, 255, 255];
+pub const COLOR: [u8; 4] = [38, 118, 255, 255];
 const LINE_PT: f64 = 1.5;
 /// Between the strokes and their frame.
 const MARGIN_PT: f64 = 8.0;
@@ -93,7 +95,10 @@ impl Frame {
 
 #[derive(Default)]
 pub struct Select {
-    pub keys: Vec<u32>,
+    pub keys: Vec<u64>,
+    /// They are one group, and locked.
+    pub grouped: bool,
+    pub locked: bool,
     /// How far they have been turned since they were chosen, and their frame with them.
     pub angle: f64,
     frame: Option<Frame>,
@@ -106,6 +111,8 @@ pub struct Select {
 #[derive(Debug, PartialEq)]
 pub enum Done {
     Nothing,
+    /// The press was a tap.
+    Tap,
     Move(Motion),
 }
 
@@ -114,9 +121,17 @@ impl Select {
         self.drag.is_some()
     }
 
-    pub fn set(&mut self, keys: Vec<u32>, r: &TileRenderer) {
+    pub fn set(&mut self, keys: Vec<u64>, r: &TileRenderer) {
         self.keys = keys;
         self.angle = 0.0;
+        let extra = |k: &u64| {
+            r.drawn(*k)
+                .map(|d| (d.stroke().extra().group, d.stroke().extra().locked))
+        };
+        let mut all = self.keys.iter().filter_map(extra);
+        let first = all.next().unwrap_or((0, false));
+        self.locked = first.1;
+        self.grouped = first.0 != 0 && all.all(|a| a.0 == first.0);
         self.update(r);
     }
 
@@ -134,7 +149,10 @@ impl Select {
 
     pub fn press(&mut self, at: P, pt: f64) {
         self.moved = false;
-        let grip = self.frame.and_then(|f| f.grip(at, pt));
+        let grip = self
+            .frame
+            .filter(|_| !self.locked)
+            .and_then(|f| f.grip(at, pt));
         self.drag = Some(match grip {
             Some(grip) => Drag::Grip {
                 grip,
@@ -203,13 +221,19 @@ impl Select {
             return Done::Nothing;
         };
         match drag {
-            Drag::Grip { from, .. } if !self.moved => self.tap(from, pt, r),
+            Drag::Grip { from, .. } if !self.moved => {
+                self.tap(from, pt, r);
+                return Done::Tap;
+            }
             Drag::Grip { .. } => return motion.map_or(Done::Nothing, Done::Move),
-            Drag::Lasso(points) if !self.moved => self.tap(points[0], pt, r),
+            Drag::Lasso(points) if !self.moved => {
+                self.tap(points[0], pt, r);
+                return Done::Tap;
+            }
             Drag::Lasso(points) => {
                 let lasso = Lasso::new(points);
                 // A stroke from another depth can have several parts.
-                let mut parts: Vec<(u32, bool)> = Vec::new();
+                let mut parts: Vec<(u64, bool)> = Vec::new();
                 for (key, s) in r.look(&lasso.bbox) {
                     let held = lasso.holds(s);
                     match parts.last_mut().filter(|p| p.0 == key) {
@@ -218,6 +242,17 @@ impl Select {
                     }
                 }
                 let keys = parts.into_iter().filter(|p| p.1).map(|p| p.0).collect();
+                let mut keys = whole_groups(keys, r);
+                if keys.is_empty() {
+                    // A small line across a text or an image can only mean that.
+                    let found = r.look(&lasso.bbox).into_iter().rev().find(|(_, s)| {
+                        let e = s.extra();
+                        let one = e.text.is_some() || e.image.is_some();
+                        one && !e.locked && lasso.touches(s)
+                    });
+                    let key = found.map(|f| f.0);
+                    keys = key.map_or(Vec::new(), |k| with_group(k, r));
+                }
                 self.set(keys, r);
             }
         }
@@ -231,16 +266,13 @@ impl Select {
         }
     }
 
-    /// Chooses the topmost stroke here, or nothing.
+    /// Chooses the topmost stroke here with its group, or nothing.
     fn tap(&mut self, at: P, pt: f64, r: &mut TileRenderer) {
-        let near = NEAR_PT * pt;
-        let view = [at[0] - near, at[1] - near, at[0] + near, at[1] + near];
-        let hit = r.look(&view).into_iter().rev();
-        let hit = hit
-            .filter(|(_, s)| distance(s, at, at, near, pt) <= near)
-            .map(|(k, _)| k)
-            .next();
-        self.set(hit.into_iter().collect(), r);
+        let keys = match topmost(at, pt, r) {
+            Some(k) => with_group(k, r),
+            None => Vec::new(),
+        };
+        self.set(keys, r);
     }
 
     /// The frame with its handles, or the line around what is being chosen.
@@ -264,8 +296,63 @@ impl Select {
             pressure: Vec::new(),
             curve: true,
             handles,
+            extra: None,
         })
     }
+}
+
+/// The topmost stroke or image at a place. What is locked only if there is nothing else.
+pub fn topmost(at: P, pt: f64, r: &mut TileRenderer) -> Option<u64> {
+    let near = NEAR_PT * pt;
+    let view = [at[0] - near, at[1] - near, at[0] + near, at[1] + near];
+    let hit = r.look(&view).into_iter().rev();
+    let hit = hit.filter(|(_, s)| distance(s, at, at, near, pt) <= near);
+    let hit: Vec<u64> = hit.map(|(k, _)| k).collect();
+    let free = |k: &&u64| r.drawn(**k).is_some_and(|d| !d.stroke().extra().locked);
+    hit.iter().find(free).or(hit.first()).copied()
+}
+
+/// This stroke and those of its group.
+fn with_group(key: u64, r: &mut TileRenderer) -> Vec<u64> {
+    match r.drawn(key).map(|d| d.stroke().extra().group) {
+        Some(g) if g != 0 => members(&HashSet::from([g]), r),
+        _ => vec![key],
+    }
+}
+
+/// All strokes of these groups, bottom first.
+pub fn members(groups: &HashSet<u32>, r: &mut TileRenderer) -> Vec<u64> {
+    let all = r.document().into_iter();
+    let own = all.filter(|d| groups.contains(&d.stroke().extra().group));
+    own.map(|d| d.key).collect()
+}
+
+/// Without what is locked. A group comes along as a whole if most of it is there: nobody draws
+/// around every letter of a text exactly.
+fn whole_groups(mut keys: Vec<u64>, r: &mut TileRenderer) -> Vec<u64> {
+    let mut held: HashMap<u32, usize> = HashMap::new();
+    keys.retain(|&k| {
+        let Some(d) = r.drawn(k) else { return false };
+        let e = d.stroke().extra();
+        if e.group != 0 && !e.locked {
+            *held.entry(e.group).or_default() += 1;
+        }
+        !e.locked && e.group == 0
+    });
+    if held.is_empty() {
+        return keys;
+    }
+    let mut all: HashMap<u32, Vec<u64>> = HashMap::new();
+    for d in r.document() {
+        let g = d.stroke().extra().group;
+        if held.contains_key(&g) {
+            all.entry(g).or_default().push(d.key);
+        }
+    }
+    let most = all.into_iter().filter(|(g, all)| held[g] * 2 > all.len());
+    keys.extend(most.flat_map(|(_, all)| all));
+    keys.sort_unstable();
+    keys
 }
 
 fn corners(f: [f64; 4]) -> [P; 4] {
@@ -348,7 +435,7 @@ fn between(a: P, b: P, c: P, d: P) -> f64 {
 }
 
 /// The strokes closer than `near` to a way.
-pub fn touched(way: &[P], near: f64, pt: f64, r: &mut TileRenderer) -> Vec<u32> {
+pub fn touched(way: &[P], near: f64, pt: f64, r: &mut TileRenderer) -> Vec<u64> {
     let mut keys = Vec::new();
     for w in way.windows(2) {
         let (from, to) = (w[0], w[1]);
@@ -371,6 +458,9 @@ pub fn touched(way: &[P], near: f64, pt: f64, r: &mut TileRenderer) -> Vec<u32> 
 /// From the line between two points to the edge of a stroke, 0 inside. Exact only up to `near`: what
 /// is farther away counts as endlessly far.
 fn distance(s: &Stroke, from: P, to: P, near: f64, pt: f64) -> f64 {
+    if s.image().is_some() && s.image_holds(from) {
+        return 0.0;
+    }
     let half = f64::from(s.width) / 2.0;
     let mut best = f64::MAX;
     for i in 0..s.points.len().saturating_sub(1) {
@@ -437,6 +527,8 @@ mod tests {
 
     fn held(grip: Grip, from: P, to: P) -> Motion {
         let s = Select {
+            grouped: false,
+            locked: false,
             keys: vec![1],
             angle: 0.0,
             frame: Some(Frame {

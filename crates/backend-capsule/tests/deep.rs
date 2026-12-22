@@ -1,7 +1,8 @@
 //! Strokes at different depths of the zoom: drawn, seen and changed from one another.
 
-use backend_capsule::{Motion, TileRenderer};
-use bench_core::{Stroke, camera::Camera, workload};
+use backend_capsule::{Motion, PaperLook, Pattern, TileRenderer};
+use bench_core::{Image, ImageData, Stroke, camera::Camera, workload};
+use std::sync::Arc;
 use std::time::Duration;
 
 const SIZE: [u32; 2] = [1280, 800];
@@ -69,6 +70,11 @@ fn draw(r: &mut TileRenderer, strokes: Vec<Stroke>) {
     for s in strokes {
         r.finish_live(s).unwrap();
     }
+}
+
+/// Of the stroke that was loaded as this one.
+fn key(r: &TileRenderer, i: usize) -> u64 {
+    r.key_of(i as u32)
 }
 
 fn all(r: &mut TileRenderer) -> Vec<u32> {
@@ -171,6 +177,7 @@ fn a_moved_stroke_is_moved_at_other_depths() {
         pressure: Vec::new(),
         curve: true,
         handles: Vec::new(),
+        extra: None,
     };
     r.finish_live(line).unwrap();
     // Both neighbours know the old place already.
@@ -229,7 +236,7 @@ fn far_out_and_back() {
 }
 
 /// Draws at several depths, going back and forth. Returns the ids.
-fn scribble(r: &mut TileRenderer, cam: &mut Camera) -> Vec<u32> {
+fn scribble(r: &mut TileRenderer, cam: &mut Camera) -> Vec<u64> {
     let mut ids = Vec::new();
     for (seed, step) in [(1, 10), (2, 10), (3, -20), (4, 10), (5, 0)] {
         for s in around(*cam, 30, seed) {
@@ -294,8 +301,8 @@ fn a_stroke_undone_at_once_leaves_nothing() {
     let mut r = renderer(&workload::generate(50, 1, false));
     let before = picture(&mut r, HOME);
     for s in around(HOME, 20, 9) {
-        let id = r.finish_live(s).unwrap();
-        r.delete(&[id]);
+        let key = r.finish_live(s).unwrap();
+        r.replace(&[key], &[]).unwrap();
     }
     assert_eq!(differ(&picture(&mut r, HOME), &before), 0);
 }
@@ -305,7 +312,7 @@ fn an_opened_document_looks_the_same() {
     let mut r = renderer(&[]);
     let mut cam = HOME;
     let ids = scribble(&mut r, &mut cam);
-    r.delete(&ids[40..50]);
+    r.replace(&ids[40..50], &[]).unwrap();
     let full = pictures(&mut r, &mut cam);
     let parts = |r: &mut TileRenderer| -> Vec<_> {
         r.document()
@@ -339,7 +346,7 @@ fn the_draw_order_survives_changes() {
     let mut cam = HOME;
     let ids = scribble(&mut r, &mut cam);
     let full = pictures(&mut r, &mut cam);
-    let some: Vec<u32> = ids.iter().copied().step_by(3).collect();
+    let some: Vec<u64> = ids.iter().copied().step_by(3).collect();
     let old: Vec<_> = some.iter().map(|&k| r.drawn(k).unwrap()).collect();
     r.replace(&some, &[]).unwrap();
     pictures(&mut r, &mut cam);
@@ -348,7 +355,7 @@ fn the_draw_order_survives_changes() {
     for d in old.iter().rev() {
         r.replace(&[d.key], std::slice::from_ref(d)).unwrap();
     }
-    let keys: Vec<u32> = r.document().iter().map(|d| d.key).collect();
+    let keys: Vec<u64> = r.document().iter().map(|d| d.key).collect();
     assert_eq!(keys, ids);
     for (a, b) in pictures(&mut r, &mut cam).iter().zip(&full) {
         assert_eq!(differ(a, b), 0);
@@ -442,7 +449,7 @@ fn a_copy_looks_the_same_at_any_depth() {
         };
         draw(&mut r, around(at, 20, 3 + step as u64));
     }
-    let keys: Vec<u32> = r.document().iter().map(|d| d.key).collect();
+    let keys: Vec<u64> = r.document().iter().map(|d| d.key).collect();
     let [middle, _] = r.box_around(&keys, 0.0).unwrap();
     // At rest the view snaps to whole pixels. Everything lies in the same way between them.
     let snap = |c: &mut Camera| c.center = c.center.map(|v| (v * c.zoom).round() / c.zoom);
@@ -459,7 +466,7 @@ fn a_copy_looks_the_same_at_any_depth() {
         go(&mut r, &mut cam, doublings);
         snap(&mut cam);
         let to = [0, 1].map(|i| cam.center[i] + part[i] / cam.zoom);
-        let new = r.paste(&clip, to, cam.zoom).unwrap();
+        let new = r.paste(&clip, to, cam.zoom, |_| {}).unwrap();
         assert_eq!(new.len(), 60);
         let off = differ(&picture(&mut r, cam), &seen);
         assert_eq!(off, 0, "{doublings} doublings");
@@ -469,7 +476,7 @@ fn a_copy_looks_the_same_at_any_depth() {
             assert!(points.into_iter().all(|v| v.abs() < 1e5));
         }
         // Above what is there, in the same order, and with keys of their own.
-        let now: Vec<u32> = r.document().iter().map(|d| d.key).collect();
+        let now: Vec<u64> = r.document().iter().map(|d| d.key).collect();
         assert_eq!(now, new.iter().map(|d| d.key).collect::<Vec<_>>());
         go(&mut r, &mut cam, 6);
         let off = differ(&picture(&mut r, cam), &detail);
@@ -489,7 +496,7 @@ fn details_far_below_come_along() {
     assert_eq!(r.depth(), 3);
     let strokes = around(cam, 30, 8);
     draw(&mut r, strokes);
-    let ids: Vec<u32> = r.document().iter().map(|d| d.key).collect();
+    let ids: Vec<u64> = r.document().iter().map(|d| d.key).collect();
     let there = picture(&mut r, cam);
     let mut up = cam;
     home(&mut r, &mut up);
@@ -510,7 +517,6 @@ fn details_far_below_come_along() {
 fn undo_reaches_tiles_that_are_not_shown_yet() {
     let near = Camera { zoom: 3.0, ..HOME };
     let strokes = workload::generate(2_000, 4, false);
-    let keys: Vec<u32> = (0..500).map(|i| i * 3).collect();
     // The view must rest for some frames before it gets tiles of its own size.
     for resting in 0..8 {
         // So little time that a frame finishes one tile at most.
@@ -518,6 +524,7 @@ fn undo_reaches_tiles_that_are_not_shown_yet() {
         r.init(SIZE[0], SIZE[1]).unwrap();
         r.load(&strokes);
         picture(&mut r, HOME);
+        let keys: Vec<u64> = (0..500).map(|i| key(&r, i * 3)).collect();
         let old: Vec<_> = keys.iter().map(|&k| r.drawn(k).unwrap()).collect();
         for _ in 0..=resting {
             r.frame(near).unwrap();
@@ -546,10 +553,10 @@ fn erasing_in_every_frame_ends_with_the_right_picture() {
     r.init(SIZE[0], SIZE[1]).unwrap();
     r.load(&strokes);
     picture(&mut r, HOME);
-    let keys: Vec<u32> = (0..600).map(|i| i * 3).collect();
+    let keys: Vec<u64> = (0..600).map(|i| key(&r, i * 3)).collect();
     let mut rendered = 0;
     for some in keys.chunks(10) {
-        r.erase(some).unwrap();
+        r.erase(some, &[]).unwrap();
         r.finish();
         rendered += r.frame(HOME).unwrap().tiles_rendered;
     }
@@ -577,7 +584,7 @@ fn a_world_prepared_ahead_shows_later_changes() {
             // Starts the threads.
             r.travel(&mut cam);
         }
-        let gone: Vec<u32> = (0..3_000).step_by(3).collect();
+        let gone: Vec<u64> = (0..3_000).step_by(3).map(|i| key(&r, i)).collect();
         r.replace(&gone, &[]).unwrap();
         draw(
             &mut r,
@@ -597,4 +604,283 @@ fn a_world_prepared_ahead_shows_later_changes() {
     let ((ahead, n), (at_once, m)) = (show(true), show(false));
     assert_eq!(n, m);
     assert_eq!(differ(&ahead, &at_once), 0);
+}
+
+/// Four colors, so that its place and direction can be seen, around the middle of the view.
+fn photo(cam: Camera, px: [f64; 2]) -> Stroke {
+    let (w, h) = (64u32, 32u32);
+    let color = |x: u32, y: u32| match (x < w / 2, y < h / 2) {
+        (true, true) => [220, 30, 30, 255],
+        (false, true) => [30, 180, 30, 255],
+        (true, false) => [30, 30, 220, 255],
+        (false, false) => [240, 200, 20, 255],
+    };
+    let rgba = (0..h).flat_map(|y| (0..w).flat_map(move |x| color(x, y)));
+    let data = Arc::new(ImageData {
+        width: w,
+        height: h,
+        rgba: rgba.collect(),
+        file: vec![1],
+    });
+    let half = px.map(|v| v / 2.0 / cam.zoom);
+    let corner = |x: f64, y: f64| {
+        [cam.center[0] + x * half[0], cam.center[1] + y * half[1]].map(|v| v as f32)
+    };
+    let mut s = Stroke {
+        points: vec![
+            corner(-1.0, -1.0),
+            corner(1.0, -1.0),
+            corner(1.0, 1.0),
+            corner(-1.0, 1.0),
+        ],
+        width: 0.0,
+        color: [0, 0, 0, 255],
+        pressure: vec![],
+        curve: false,
+        handles: vec![],
+        extra: None,
+    };
+    s.set_extra(|e| {
+        e.image = Some(Image {
+            data,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        });
+    });
+    s
+}
+
+fn at(px: &[u8], x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * SIZE[0] + x) * 4) as usize;
+    [px[i], px[i + 1], px[i + 2]]
+}
+
+fn near(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 6)
+}
+
+#[test]
+fn an_image_lies_between_strokes_at_every_depth() {
+    for start in [-13, 0, 7, 24] {
+        let mut r = renderer(&[]);
+        let mut cam = HOME;
+        go(&mut r, &mut cam, start);
+        let line = |y: f64, color: [u8; 4]| Stroke {
+            points: [-600.0, 600.0]
+                .map(|x| [cam.center[0] + x / cam.zoom, cam.center[1] + y / cam.zoom])
+                .map(|p| p.map(|v| v as f32))
+                .to_vec(),
+            width: (20.0 / cam.zoom) as f32,
+            color,
+            pressure: vec![],
+            curve: false,
+            handles: vec![],
+            extra: None,
+        };
+        r.finish_live(line(-100.0, [0, 0, 0, 255])).unwrap();
+        r.finish_live(photo(cam, [800.0, 400.0])).unwrap();
+        r.finish_live(line(100.0, [0, 0, 0, 255])).unwrap();
+        // A marker, which the image shines through.
+        r.finish_live(line(0.0, [255, 255, 0, 128])).unwrap();
+        let px = picture(&mut r, cam);
+        assert!(
+            near(at(&px, 400, 330), [220, 30, 30]),
+            "{start}: {:?}",
+            at(&px, 400, 330)
+        );
+        assert!(near(at(&px, 900, 330), [30, 180, 30]));
+        assert!(near(at(&px, 400, 450), [30, 30, 220]));
+        // Below the image, and beside it.
+        assert!(near(at(&px, 400, 300), [220, 30, 30]));
+        assert!(near(at(&px, 100, 300), [0, 0, 0]));
+        assert!(near(at(&px, 400, 500), [0, 0, 0]));
+        assert!(
+            near(at(&px, 900, 392), [142, 218, 15]),
+            "{:?}",
+            at(&px, 900, 392)
+        );
+        // Without tiles it is the same.
+        r.cached = false;
+        assert_eq!(differ(&picture(&mut r, cam), &px), 0);
+        r.cached = true;
+        // From above, a quarter as large, and from far below, where one color fills everything.
+        let mut up = cam;
+        go(&mut r, &mut up, -2);
+        let small = picture(&mut r, up);
+        assert!(near(at(&small, 580, 380), [220, 30, 30]), "{start} up");
+        assert!(near(at(&small, 720, 420), [240, 200, 20]));
+        assert!(near(at(&small, 500, 380), [255, 255, 255]));
+        up.center[0] += 60.0 / up.zoom;
+        up.center[1] += 30.0 / up.zoom;
+        // From far out it would be farther from the middle of depth 0 than anything reaches.
+        let down = if start < 0 { 9 } else { 26 };
+        go(&mut r, &mut up, down);
+        let deep = picture(&mut r, up);
+        let wrong = deep
+            .chunks_exact(4)
+            .filter(|p| !near([p[0], p[1], p[2]], [240, 200, 20]));
+        let wrong: Vec<_> = wrong.collect();
+        assert!(wrong.is_empty(), "{start}: {} {:?}", wrong.len(), wrong[0]);
+        // Moved from down there, and back at the top.
+        let keys: Vec<u64> = r.document().iter().map(|d| d.key).collect();
+        go(&mut r, &mut up, -down);
+        let shift = [50.0 / up.zoom, 0.0];
+        let turn = Motion {
+            pivot: [up.center[0] - 60.0 / up.zoom, up.center[1] - 30.0 / up.zoom],
+            rotation: std::f64::consts::PI,
+            scale: 1.0,
+            shift,
+        };
+        let new = r.moved(&keys[1..2], &turn);
+        r.replace(&keys[1..2], &new).unwrap();
+        up.center = turn.pivot;
+        let px = picture(&mut r, up);
+        assert!(
+            near(at(&px, 760, 420), [220, 30, 30]),
+            "{start}: {:?}",
+            at(&px, 760, 420)
+        );
+    }
+}
+
+#[test]
+fn layers_keep_their_order() {
+    let mut r = renderer(&[]);
+    let mut cam = HOME;
+    let bar = |color: u8| {
+        let mut s = around(HOME, 1, 1).remove(0);
+        s.points = vec![[1000.0, 800.0], [1500.0, 800.0]];
+        s.width = 50.0;
+        s.color = [color, 0, 0, 255];
+        s
+    };
+    let seen = |r: &mut TileRenderer, cam: Camera| at(&picture(r, cam), 640, 400)[0];
+    r.finish_live(bar(10)).unwrap();
+    r.use_layer(1);
+    let above = r.finish_live(bar(20)).unwrap();
+    assert_eq!(seen(&mut r, cam), 20);
+    // Drawn later, but in the layer below.
+    r.use_layer(0);
+    let below = r.finish_live(bar(30)).unwrap();
+    assert_eq!(seen(&mut r, cam), 20);
+    assert!(below < above);
+    // Behind everything in its layer, and in front again.
+    let mut d = r.drawn(below).unwrap();
+    d.key = r.keys_at_end(1, 0, false)[0];
+    r.replace(&[below], &[d.clone()]).unwrap();
+    r.replace(&[above], &[]).unwrap();
+    assert_eq!(seen(&mut r, cam), 10);
+    let old = d.key;
+    d.key = r.keys_at_end(1, 0, true)[0];
+    r.replace(&[old], &[d.clone()]).unwrap();
+    assert_eq!(seen(&mut r, cam), 30);
+    // The same at another depth, and in an opened document.
+    go(&mut r, &mut cam, 12);
+    r.use_layer(3);
+    let mut over = bar(40);
+    over.points = [-1e3, 1e3]
+        .map(|x| [cam.center[0] as f32 + x, cam.center[1] as f32])
+        .to_vec();
+    over.width = 500.0 / cam.zoom as f32;
+    r.finish_live(over).unwrap();
+    r.use_layer(2);
+    r.finish_live(bar(50)).unwrap();
+    assert_eq!(seen(&mut r, cam), 40);
+    let all = r.document();
+    let colors: Vec<u8> = all.iter().map(|d| d.stroke().color[0]).collect();
+    assert_eq!(colors, [10, 30, 50, 40]);
+    let place = r.place().clone();
+    let strokes = all.iter().map(|d| (d.place.clone(), d.stroke().clone()));
+    let mut r = renderer(&[]);
+    let rank = |s: &Stroke| match s.color[0] {
+        40 => 3,
+        50 => 2,
+        _ => 0,
+    };
+    r.open_layers(strokes.collect(), &place, rank).unwrap();
+    assert_eq!(seen(&mut r, cam), 40);
+    r.use_layer(2);
+    let mut under = r.document()[3].stroke().clone();
+    under.color[0] = 60;
+    r.finish_live(under).unwrap();
+    assert_eq!(seen(&mut r, cam), 40);
+}
+
+#[test]
+fn dark_paper_changes_ink_but_not_images() {
+    let mut r = renderer(&[]);
+    let line = |y: f32, color: [u8; 4]| Stroke {
+        points: vec![[700.0, y], [1860.0, y]],
+        width: 30.0,
+        color,
+        pressure: vec![],
+        curve: false,
+        handles: vec![],
+        extra: None,
+    };
+    r.finish_live(photo(HOME, [800.0, 400.0])).unwrap();
+    r.finish_live(line(1100.0, [0, 0, 0, 255])).unwrap();
+    r.finish_live(line(520.0, [250, 230, 60, 110])).unwrap();
+    let white = picture(&mut r, HOME);
+    let look = PaperLook {
+        dark: true,
+        pattern: Pattern::None,
+        scale: 2.0,
+    };
+    r.set_paper(look);
+    let dark = picture(&mut r, HOME);
+    assert!(near(at(&white, 5, 5), [255; 3]));
+    assert!(near(at(&dark, 5, 5), [27, 28, 32]), "{:?}", at(&dark, 5, 5));
+    assert!(
+        near(at(&dark, 640, 700), [246; 3]),
+        "{:?}",
+        at(&dark, 640, 700)
+    );
+    // The image as it is, apart from what is darker than the paper.
+    let photo = at(&dark, 400, 330);
+    assert!(near(photo, [220, 30, 32]), "{photo:?}");
+    // Drawn directly, a moving stroke looks like in the tiles.
+    let keys: Vec<u64> = r.document().iter().map(|d| d.key).collect();
+    r.pick(&keys, HOME.center);
+    r.transform(0.0, 1.0, [0.0; 2]);
+    let off = differ(&picture(&mut r, HOME), &dark);
+    assert_eq!(off, 0);
+    r.unpick();
+    // A pattern shows on empty paper only.
+    r.set_paper(PaperLook {
+        pattern: Pattern::Squares,
+        dark: false,
+        ..look
+    });
+    let squares = picture(&mut r, HOME);
+    let changed = |x0: u32, y0: u32| {
+        let all = (0..60).flat_map(|y| (0..60).map(move |x| (x0 + x, y0 + y)));
+        all.filter(|&(x, y)| at(&squares, x, y) != at(&white, x, y))
+            .count()
+    };
+    assert!(changed(10, 100) > 60);
+    assert_eq!(changed(300, 250), 0);
+}
+
+/// Pieces of a stroke that was cut are where it was in the order, however often it is cut.
+#[test]
+fn pieces_stay_between_their_neighbours() {
+    let mut r = renderer(&workload::generate(3, 9, false));
+    let keys: Vec<u64> = (0..3).map(|i| key(&r, i)).collect();
+    let mut old = r.drawn(keys[1]).unwrap();
+    for _ in 0..3 {
+        let new: Vec<_> = r.keys_of_pieces(old.key, 2);
+        let pieces = new.iter().map(|&key| {
+            let mut d = old.clone();
+            d.key = key;
+            d
+        });
+        let pieces: Vec<_> = pieces.collect();
+        r.erase(&[old.key], &pieces).unwrap();
+        assert!(r.drawn(old.key).is_none());
+        let now: Vec<u64> = r.document().iter().map(|d| d.key).collect();
+        assert_eq!((now[0], *now.last().unwrap()), (keys[0], keys[2]));
+        assert!(now.is_sorted());
+        old = pieces[1].clone();
+    }
+    assert_eq!(r.document().len(), 6);
 }

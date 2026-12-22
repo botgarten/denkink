@@ -56,6 +56,7 @@ impl SkiaRenderer {
                     points: Vec::new(),
                     pressure: Vec::new(),
                     handles: Vec::new(),
+                    extra: None,
                     curve: false,
                     ..*s
                 };

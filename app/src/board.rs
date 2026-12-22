@@ -1,12 +1,25 @@
 //! What the pointer does to the canvas. Knows nothing about windows or the GPU's frame.
 
-use crate::cursor::{COLORS, ERASER, ERASER_PT, WIDTHS_PT};
-use crate::input::{Input, Tool};
+use crate::cursor::{COLORS, ERASER, ERASERS_PT, LETTERS_PT, MARKERS, MARKERS_PT, WIDTHS_PT};
+use crate::cut::cut;
+use crate::doc::{Doc, Mark};
+use crate::font::{self, Layout};
+use crate::input::{Input, Tool, View};
 use crate::select::{self, Done, Select};
-use crate::smooth::{Filter, Line, Smoother};
-use backend_capsule::{Clip, Drawn, TileRenderer};
-use bench_core::{Stroke, camera::Camera, deep::BITS};
-use std::time::Instant;
+use crate::settings::Settings;
+use crate::shapes::{self, Shape};
+use crate::smooth::{Filter, Line, STEP, Smoother};
+use backend_capsule::{Clip, Drawn, PaperLook, Pattern, Shot, TileRenderer};
+use bench_core::{
+    Arrow, Image, ImageData, Stroke, Text,
+    camera::Camera,
+    deep::{BITS, Place},
+};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+type P = [f64; 2];
 
 /// What one step makes the width of chosen strokes.
 const THICKER: f64 = 1.25;
@@ -18,14 +31,30 @@ const MAX_POINTS: usize = 60_000;
 const PASTE_PT: f64 = 16.0;
 /// Zoom per notch of the wheel.
 const NOTCH: f64 = 1.1;
+/// Resting this long at the end of a stroke makes a neat shape of it. Less than so many points away
+/// still is resting.
+const HOLD: Duration = Duration::from_millis(550);
+const STILL_PT: f64 = 2.5;
+/// Two taps within this time belong together.
+const DOUBLE: Duration = Duration::from_millis(400);
+/// How long the view is on its way to another place.
+const FLIGHT: f64 = 0.38;
+/// Around everything when it is shown.
+const ROOM_PT: f64 = 48.0;
+/// Between an arrow and what it points at.
+const GAP_PT: f64 = 6.0;
+/// The width of a line at no pressure at all, as a part of the full one.
+const LIGHTEST: f64 = 0.22;
+/// How fast a line begins, in points per second.
+const CALM: f64 = 250.0;
 
 pub struct Board {
     pub cam: Camera,
     /// px.
-    pub size: [f64; 2],
+    pub size: P,
     /// Pixels per point.
     pub scale: f64,
-    pointer: [f64; 2],
+    pointer: P,
     panning: bool,
     live: Option<Stroke>,
     pub filter: Filter,
@@ -42,72 +71,266 @@ pub struct Board {
     /// Counts what changed the drawing.
     pub changes: u64,
     pub look: Look,
-    select: Select,
+    pub settings: Settings,
+    pub select: Select,
     erasing: Option<Erasing>,
     /// What was copied. It outlives the drawing.
     clip: Option<Clip>,
     /// Something was copied just now, and other apps should get a picture of it.
     pub copied: bool,
     /// Where it was pasted last, and how often.
-    pasted: ([f64; 2], u32),
+    pasted: (P, u32),
     /// The trackpad is drawn on, so no pointer shows where the finger is.
     pub pad: bool,
+    pub doc: Doc,
+    /// Strokes of layers that are not shown. The renderer does not have them.
+    hidden: Vec<Drawn>,
+    /// How hard is pressed, if something can tell, since the last release.
+    pressure: Option<f32>,
+    /// Points per second, smoothed. And the way and time that are not in there yet.
+    speed: f64,
+    way: (f64, Option<Instant>),
+    /// Since when the pointer rests, and where.
+    still: (Instant, P),
+    /// The live stroke has become a neat shape. If it is a line, where it begins.
+    shaped: Option<Option<P>>,
+    typing: Option<Typing>,
+    /// A text was opened, which the window has to put into its field, and the byte that the caret is
+    /// before.
+    pub opened: Option<(String, usize)>,
+    arrow: Option<Pull>,
+    flight: Option<Flight>,
+    next_group: u32,
+    /// There may be arrows that hold on to something.
+    arrows: bool,
+    last_tap: Option<(Instant, P)>,
+    /// The tool before the pipette.
+    before: Tool,
 }
 
 /// A sweep with the eraser.
 struct Erasing {
     /// The way on the canvas since the last frame. What lies on it goes at once, because deleting
     /// one stroke costs nearly as much as deleting many.
-    way: Vec<[f64; 2]>,
+    way: Vec<P>,
     gone: Vec<Drawn>,
+    /// Pieces of them that are left.
+    left: Vec<Drawn>,
+    /// The first image on the way. It only goes if nothing else did: mostly the drawing on an image
+    /// is meant.
+    image: Option<u64>,
 }
 
 /// The part of the live stroke that `Line` still works on.
 struct Growing {
     line: Line,
     /// Where it began on the canvas, and canvas units per point then.
-    from: [f64; 2],
+    from: P,
     pt: f64,
     /// Points of the stroke before it.
     before: usize,
+    /// How hard was pressed after which way, in points.
+    forces: Vec<(f64, f32)>,
+    last: P,
+}
+
+/// A text that is being typed.
+struct Typing {
+    /// As in `Text`.
+    at: P,
+    em: P,
+    wrap: f64,
+    group: u32,
+    color: [u8; 4],
+    text: String,
+    layout: Layout,
+    /// Bytes in the text: the other end of what is marked, and the caret.
+    marks: [usize; 2],
+    /// Its strokes before, and now.
+    old: Vec<Drawn>,
+    now: Vec<(u64, Stroke)>,
+}
+
+/// An arrow that is being drawn.
+struct Pull {
+    from: P,
+    /// What it begins at.
+    of: Option<u64>,
+}
+
+struct Flight {
+    since: Option<Instant>,
+    /// The world that both views are given in.
+    at: Place,
+    from: Camera,
+    to: Camera,
+    /// Exactly where it ends.
+    end: (Place, Camera),
 }
 
 /// What the pointer does, and what it looks like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub tool: Tool,
-    /// Strokes are chosen.
-    pub chosen: bool,
-    /// Into `WIDTHS_PT` and `COLORS`.
+    pub marker: bool,
+    /// Of the pen, the marker or the letters, whatever is in use.
     pub width: usize,
-    pub color: usize,
+    pub color: [u8; 4],
+    pub eraser: usize,
+    pub parts: bool,
+    pub pressure: bool,
+    /// Strokes are chosen, in one group, and locked.
+    pub chosen: bool,
+    pub grouped: bool,
+    pub locked: bool,
     pub can_undo: bool,
+    pub can_redo: bool,
     pub can_paste: bool,
+    pub typing: bool,
+    pub dark: bool,
+    pub pattern: Pattern,
 }
 
 impl Default for Look {
     fn default() -> Self {
         Self {
             tool: Tool::Brush,
-            chosen: false,
+            marker: false,
             width: 2,
-            color: 0,
+            color: COLORS[0],
+            eraser: 1,
+            parts: false,
+            pressure: false,
+            chosen: false,
+            grouped: false,
+            locked: false,
             can_undo: false,
+            can_redo: false,
             can_paste: false,
+            typing: false,
+            dark: false,
+            pattern: Pattern::None,
         }
     }
 }
 
+/// What the renderer does not know about a drawing.
+#[derive(Clone)]
+pub struct Rest {
+    pub cam: Camera,
+    doc: Doc,
+    /// Strokes of layers that are not shown.
+    hidden: Vec<Drawn>,
+    /// The strokes of the text that is being typed do not know yet that they are one.
+    typing: Option<(HashSet<u64>, Text)>,
+}
+
+impl Rest {
+    pub fn picture(self, r: &mut TileRenderer) -> crate::store::Picture {
+        let mut strokes = r.document();
+        if let Some((keys, text)) = self.typing.filter(|t| !t.1.content.is_empty()) {
+            for d in strokes.iter_mut().filter(|d| keys.contains(&d.key)) {
+                *d = with(d, |e| e.text = Some(text.clone()));
+            }
+        }
+        if !self.hidden.is_empty() {
+            strokes.extend(self.hidden);
+            strokes.sort_by_key(|d| d.key);
+        }
+        crate::store::Picture {
+            strokes,
+            at: r.place().clone(),
+            cam: self.cam,
+            doc: self.doc,
+        }
+    }
+}
+
+impl Look {
+    /// Which of the three pens is in use.
+    pub fn pen(&self) -> usize {
+        match self.tool {
+            Tool::Text => 2,
+            Tool::Arrow => 0,
+            _ => usize::from(self.marker),
+        }
+    }
+
+    pub fn widths(&self) -> [f64; 6] {
+        [WIDTHS_PT, MARKERS_PT, LETTERS_PT][self.pen()]
+    }
+
+    pub fn palette(&self) -> [[u8; 4]; 6] {
+        [COLORS, MARKERS, COLORS][self.pen()]
+    }
+
+    pub fn width_pt(&self) -> f64 {
+        self.widths()[self.width]
+    }
+
+    /// A color as it is seen on this paper.
+    pub fn shown(&self, c: [u8; 4]) -> [u8; 4] {
+        if !self.dark {
+            return c;
+        }
+        // As in theme.wgsl.
+        let paper = [0.105, 0.11, 0.125];
+        let v = [0, 1, 2].map(|i| f64::from(c[i]) / 255.0);
+        let (low, high) = (v[0].min(v[1]).min(v[2]), v[0].max(v[1]).max(v[2]));
+        let [r, g, b] = [0, 1, 2].map(|i| {
+            let turned = v[i] + 1.0 - high - low;
+            ((paper[i] + turned * (0.965 - paper[i])) * 255.0).round() as u8
+        });
+        [r, g, b, c[3]]
+    }
+}
+
+/// What the panels ask for. Unlike `Input` it is not recorded.
+#[derive(Clone, Debug)]
+pub enum Act {
+    AddLayer,
+    UseLayer(u16),
+    ShowLayer(u16, bool),
+    MoveLayer(u16, bool),
+    RemoveLayer(u16),
+    /// Puts what is chosen into it.
+    IntoLayer(u16),
+    NameLayer(u16, String),
+    AddMark,
+    GoToMark(usize),
+    RemoveMark(usize),
+    NameMark(usize, String),
+    Pattern(Pattern),
+    Dark(bool),
+    /// The text in the field, the other end of what is marked, and the caret.
+    Type(String, usize, usize),
+    /// At the pointer, or in the middle.
+    Image(Arc<ImageData>, bool),
+    PasteText(String, bool),
+}
+
 /// What one undo takes back: strokes as they were, and what became of them.
+#[derive(Default)]
 struct Step {
     before: Vec<Drawn>,
     after: Vec<Drawn>,
     /// Of the frame around them, before and after.
     angles: [f64; 2],
+    /// The layers and so on before and after, if they changed.
+    docs: Option<Box<[Doc; 2]>>,
 }
 
-fn keys_of(all: &[Drawn]) -> Vec<u32> {
+fn keys_of(all: &[Drawn]) -> Vec<u64> {
     all.iter().map(|d| d.key).collect()
+}
+
+/// Of a stroke with other data.
+fn with(d: &Drawn, f: impl FnOnce(&mut bench_core::Extra)) -> Drawn {
+    d.changed(|s| s.set_extra(f))
+}
+
+fn between(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
 }
 
 impl Board {
@@ -129,17 +352,33 @@ impl Board {
             undone: Vec::new(),
             changes: 0,
             look: Look::default(),
+            settings: Settings::default(),
             select: Select::default(),
             erasing: None,
             clip: None,
             copied: false,
             pasted: ([0.0; 2], 0),
             pad: false,
+            doc: Doc::default(),
+            hidden: Vec::new(),
+            pressure: None,
+            speed: CALM,
+            way: (0.0, None),
+            still: (Instant::now(), [0.0; 2]),
+            shaped: None,
+            typing: None,
+            opened: None,
+            arrow: None,
+            flight: None,
+            next_group: 1,
+            arrows: false,
+            last_tap: None,
+            before: Tool::Brush,
         }
     }
 
-    /// Starts over with another drawing.
-    pub fn reset(&mut self, cam: Camera) {
+    /// Starts over with another drawing. The renderer must have its strokes already.
+    pub fn reset(&mut self, cam: Camera, doc: Doc, r: &mut TileRenderer) {
         let new = Self::new(cam);
         *self = Self {
             size: self.size,
@@ -148,33 +387,173 @@ impl Board {
             filter: self.filter,
             changes: self.changes,
             clip: self.clip.take(),
+            settings: self.settings,
+            pad: self.pad,
             look: Look {
-                chosen: false,
-                can_undo: false,
-                ..self.look
+                tool: match self.look.tool {
+                    Tool::Pipette => Tool::Brush,
+                    tool => tool,
+                },
+                ..Look::default()
             },
+            doc,
             ..new
         };
+        for d in r.document() {
+            let e = d.stroke().extra();
+            self.next_group = self.next_group.max(e.group.saturating_add(1));
+            self.arrows |= e.arrow.is_some();
+        }
+        self.sync(r);
+        self.refresh();
+    }
+
+    pub fn use_settings(&mut self, s: Settings, r: &mut TileRenderer) {
+        self.settings = s;
+        self.refresh();
+        self.show_paper(r);
+    }
+
+    /// Tells the renderer what the paper looks like.
+    pub fn show_paper(&self, r: &mut TileRenderer) {
+        r.set_paper(self.paper());
+    }
+
+    pub fn paper(&self) -> PaperLook {
+        PaperLook {
+            dark: self.settings.dark,
+            pattern: self.doc.pattern,
+            scale: self.scale,
+        }
+    }
+
+    /// For the file.
+    pub fn picture(&self, r: &mut TileRenderer) -> crate::store::Picture {
+        self.rest().picture(r)
+    }
+
+    pub fn rest(&self) -> Rest {
+        Rest {
+            cam: self.cam,
+            doc: self.doc.clone(),
+            hidden: self.hidden.clone(),
+            typing: self.typing.as_ref().map(|t| {
+                let keys = t.now.iter().map(|s| s.0).collect();
+                (keys, t.as_text())
+            }),
+        }
+    }
+
+    /// What the window shows of all this.
+    fn refresh(&mut self) {
+        let s = &self.settings;
+        let l = &mut self.look;
+        (l.marker, l.pressure, l.eraser, l.parts) = (s.marker, s.pressure, s.eraser, s.parts);
+        let pen = s.pens[l.pen()];
+        (l.width, l.color) = (pen.width, pen.color);
+        l.chosen = !self.select.keys.is_empty();
+        l.grouped = self.select.grouped;
+        l.locked = self.select.locked;
+        l.can_undo = !self.done.is_empty();
+        l.can_redo = !self.undone.is_empty();
+        l.can_paste = self.clip.is_some();
+        l.typing = self.typing.is_some();
+        (l.dark, l.pattern) = (s.dark, self.doc.pattern);
     }
 
     fn undo(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
         if let Some(step) = self.done.pop() {
+            self.reveal(&step, r)?;
             r.replace(&keys_of(&step.after), &step.before)?;
             self.turn_frame(&step.before, step.angles[0]);
+            let doc = step.docs.as_ref().map(|d| d[0].clone());
             self.undone.push(step);
-            self.changed(r);
+            self.back_to(doc, r);
         }
         Ok(())
     }
 
     fn redo(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
         if let Some(step) = self.undone.pop() {
+            self.reveal(&step, r)?;
             r.replace(&keys_of(&step.before), &step.after)?;
             self.turn_frame(&step.after, step.angles[1]);
+            let doc = step.docs.as_ref().map(|d| d[1].clone());
             self.done.push(step);
-            self.changed(r);
+            self.back_to(doc, r);
         }
         Ok(())
+    }
+
+    /// The layers as they were. What is not a layer stays as it is now.
+    fn back_to(&mut self, doc: Option<Doc>, r: &mut TileRenderer) {
+        if let Some(doc) = doc {
+            self.doc = Doc {
+                marks: std::mem::take(&mut self.doc.marks),
+                pattern: self.doc.pattern,
+                ..doc
+            };
+            self.sync(r);
+        }
+        self.changed(r);
+    }
+
+    /// Shows the layers that a step changes, so that what it does can be seen, and so that the
+    /// renderer has its strokes.
+    fn reveal(&mut self, step: &Step, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let all = step.before.iter().chain(&step.after);
+        let ids: HashSet<u16> = all.map(|d| d.stroke().extra().layer).collect();
+        let mut some = false;
+        for l in &mut self.doc.layers {
+            some |= !l.visible && ids.contains(&l.id);
+            l.visible |= ids.contains(&l.id);
+        }
+        if some {
+            self.sync(r);
+        }
+        Ok(())
+    }
+
+    /// Brings the strokes in line with the layers: which are shown, and what is above what.
+    fn sync(&mut self, r: &mut TileRenderer) {
+        const PLACE: u64 = (1 << 56) - 1;
+        let doc = &self.doc;
+        let key = |d: &Drawn| {
+            let rank = doc.rank(d.stroke().extra().layer);
+            u64::from(rank) << 56 | d.key & PLACE
+        };
+        let (mut old, mut new, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
+        for d in r.document() {
+            let k = key(&d);
+            let seen = doc.is_visible(d.stroke().extra().layer);
+            if seen && k == d.key {
+                continue;
+            }
+            old.push(d.key);
+            let to = if seen { &mut new } else { &mut hidden };
+            to.push(d.with_key(k));
+        }
+        for d in std::mem::take(&mut self.hidden) {
+            let seen = doc.is_visible(d.stroke().extra().layer);
+            let to = if seen { &mut new } else { &mut hidden };
+            let k = key(&d);
+            to.push(d.with_key(k));
+        }
+        for step in self.done.iter_mut().chain(&mut self.undone) {
+            for d in step.before.iter_mut().chain(&mut step.after) {
+                d.key = key(d);
+            }
+        }
+        if !old.is_empty() || !new.is_empty() {
+            new.sort_by_key(|d| d.key);
+            if let Err(e) = r.replace(&old, &new) {
+                eprintln!("layers: {e:#}");
+            }
+        }
+        self.hidden = hidden;
+        r.use_layer(doc.rank(doc.active));
+        self.select.set(Vec::new(), r);
+        self.show_paper(r);
     }
 
     /// If these are the chosen strokes, their frame turns back with them.
@@ -190,40 +569,63 @@ impl Board {
     }
 
     /// Something new that can be undone. What was undone before cannot come back after it.
-    fn note(&mut self, step: Step, r: &TileRenderer) {
+    fn note(&mut self, step: Step, r: &mut TileRenderer) {
         self.done.push(step);
-        self.undone.clear();
+        if !self.undone.is_empty() {
+            self.undone.clear();
+            r.drop_images();
+        }
         self.changed(r);
     }
 
-    /// Changes the chosen strokes, or deletes them. `turn`: by how much that turns them.
+    /// Changes the chosen strokes, or deletes them. `turn`: by how much that turns them, None if they
+    /// stay where they are.
     fn edit(
         &mut self,
         r: &mut TileRenderer,
-        turn: f64,
-        f: impl Fn(&TileRenderer, &[Drawn]) -> Vec<Drawn>,
+        turn: Option<f64>,
+        f: impl FnOnce(&mut TileRenderer, &[Drawn]) -> Vec<Drawn>,
     ) -> anyhow::Result<()> {
         let old = &self.select.keys;
-        let before: Vec<Drawn> = old.iter().filter_map(|&k| r.drawn(k)).collect();
+        let mut before: Vec<Drawn> = old.iter().filter_map(|&k| r.drawn(k)).collect();
         if before.is_empty() {
             return Ok(());
         }
-        let after = f(r, &before);
+        let mut after = f(r, &before);
         r.replace(&keys_of(&before), &after)?;
-        let angle = self.select.angle;
+        // Those that got another place in the order.
+        if keys_of(&after) != keys_of(&before) && after.len() == before.len() {
+            self.select.keys = keys_of(&after);
+        }
+        if turn.is_some() {
+            self.pull_along(&mut before, &mut after, r)?;
+        }
+        let (angle, turn) = (self.select.angle, turn.unwrap_or(0.0));
         self.select.angle += turn;
         let step = Step {
             before,
             after,
             angles: [angle, angle + turn],
+            docs: None,
         };
         self.note(step, r);
         Ok(())
     }
 
-    /// A press is under way.
+    /// Something is being drawn, moved or erased with a press.
+    pub fn pressed(&self) -> bool {
+        let live = self.live.is_some() || self.arrow.is_some();
+        live || self.select.dragging() || self.erasing.is_some()
+    }
+
+    /// The coordinates have to stay as they are.
     pub fn drawing(&self) -> bool {
-        self.live.is_some() || self.select.dragging() || self.erasing.is_some()
+        self.pressed() || self.typing.is_some()
+    }
+
+    /// The next frame will look different without anybody doing something.
+    pub fn moving(&self) -> bool {
+        self.pressed() || self.flight.is_some()
     }
 
     /// Canvas units per point.
@@ -231,14 +633,43 @@ impl Board {
         self.scale / self.cam.zoom
     }
 
+    /// How strong a line is here, from 0 to 1. Without a sensor a quick line is a thin one, as with a
+    /// fountain pen. A finger that draws on the trackpad can also press.
+    fn force(&self) -> f32 {
+        let calm = (1.0 / (1.0 + self.speed / 700.0)) as f32;
+        match self.pressure {
+            Some(p) if self.pad => p.max(calm),
+            Some(p) => p,
+            None => calm,
+        }
+    }
+
+    fn measure_speed(&mut self, at: Instant, from: P, to: P) {
+        let since = *self.way.1.get_or_insert(at);
+        self.way.0 += (to[0] - from[0]).hypot(to[1] - from[1]) / self.scale;
+        let time = at.saturating_duration_since(since).as_secs_f64();
+        // Several moves can come at once.
+        if time >= 0.004 {
+            let now = self.way.0 / time;
+            self.speed += (now - self.speed) * (1.0 - (-time / 0.05).exp());
+            self.way = (0.0, Some(at));
+        }
+    }
+
+    fn eraser_pt(&self) -> f64 {
+        ERASERS_PT[self.settings.eraser]
+    }
+
     /// Erases what lies on the way of the sweep.
     fn erase(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
-        let pt = self.pt();
+        let (pt, radius) = (self.pt(), self.eraser_pt() / 2.0);
+        let parts = self.settings.parts;
         let Some(e) = self.erasing.as_mut().filter(|e| e.way.len() > 1) else {
             return Ok(());
         };
-        let near = ERASER_PT / 2.0 * pt;
+        let near = radius * pt;
         let keys = select::touched(&e.way, near, pt, r);
+        let way = e.way.clone();
         e.way.drain(..e.way.len() - 1);
         // From deep inside a stroke that is wider than the window, nobody sees what would go.
         let most = self.size[0].min(self.size[1]) / self.cam.zoom;
@@ -247,11 +678,57 @@ impl Board {
             let up = f64::from(depth - d.place.depth) * f64::from(BITS);
             f64::from(d.stroke().width) * up.exp2() < most
         };
-        let gone = keys.iter().filter_map(|&k| r.drawn(k)).filter(small);
-        let gone: Vec<Drawn> = gone.collect();
-        if !gone.is_empty() {
-            r.erase(&keys_of(&gone))?;
-            e.gone.extend(gone);
+        let hit = keys.iter().filter_map(|&k| r.drawn(k));
+        let hit = hit.filter(|d| !d.stroke().extra().locked);
+        let (images, hit): (Vec<_>, Vec<_>) = hit.partition(|d| d.stroke().image().is_some());
+        if e.image.is_none() {
+            e.image = images.last().map(|d| d.key);
+        }
+        // Of a text, all letters go.
+        let (texts, hit): (Vec<_>, Vec<_>) = hit
+            .into_iter()
+            .partition(|d| d.stroke().extra().text.is_some());
+        let mut hit: Vec<Drawn> = hit.into_iter().filter(small).collect();
+        let mut left = Vec::new();
+        if parts {
+            let here = r.place().clone();
+            hit.retain(|d| {
+                if d.stroke().extra().arrow.is_some() {
+                    return true;
+                }
+                // In the coordinates of the stroke, which can be from another depth.
+                let map = here.to(&d.place);
+                let way: Vec<P> = way.iter().map(|p| map.at(*p)).collect();
+                let Some(pieces) = cut(d.stroke(), &way, near * map.scale) else {
+                    return false;
+                };
+                let keys = r.keys_of_pieces(d.key, pieces.len());
+                left.extend(
+                    keys.into_iter()
+                        .zip(pieces)
+                        .map(|(key, s)| d.changed(|old| *old = s).with_key(key)),
+                );
+                true
+            });
+        }
+        if !texts.is_empty() {
+            let same = |a: &Drawn, b: &Drawn| {
+                let (a, b) = (a.stroke().extra(), b.stroke().extra());
+                a.group == b.group && a.text == b.text
+            };
+            let all = r.document();
+            hit.extend(all.into_iter().filter(|d| texts.iter().any(|t| same(d, t))));
+        }
+        if !hit.is_empty() {
+            r.erase(&keys_of(&hit), &left)?;
+            for d in hit {
+                // A piece from before was never in the drawing.
+                match e.left.iter().position(|l| l.key == d.key) {
+                    Some(i) => drop(e.left.swap_remove(i)),
+                    None => e.gone.push(d),
+                }
+            }
+            e.left.extend(left);
         }
         Ok(())
     }
@@ -261,17 +738,21 @@ impl Board {
         if keep {
             self.erase(r)?;
         }
-        let Some(e) = self.erasing.take() else {
+        let Some(mut e) = self.erasing.take() else {
             return Ok(());
         };
         r.overlay(None);
+        if keep && e.gone.is_empty() {
+            e.gone.extend(e.image.and_then(|k| r.drawn(k)));
+            r.replace(&keys_of(&e.gone), &[])?;
+        }
         if !keep {
-            r.replace(&[], &e.gone)?;
+            r.replace(&keys_of(&e.left), &e.gone)?;
         } else if !e.gone.is_empty() {
             let step = Step {
                 before: e.gone,
-                after: Vec::new(),
-                angles: [0.0; 2],
+                after: e.left,
+                ..Step::default()
             };
             self.note(step, r);
         }
@@ -301,18 +782,24 @@ impl Board {
         }
     }
 
+    /// The pointer if it is over the canvas, or the middle. px.
+    fn place_for(&self, at_pointer: bool) -> P {
+        let inside = (0..2).all(|i| (0.0..self.size[i]).contains(&self.pointer[i]));
+        if at_pointer && inside {
+            self.pointer
+        } else {
+            self.size.map(|v| v / 2.0)
+        }
+    }
+
     /// Adds what was copied and chooses it, so that it can be moved at once.
     fn paste(&mut self, at_pointer: bool, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.land(r);
         self.travel(r);
         if self.clip.is_none() {
             return Ok(());
         }
-        let inside = (0..2).all(|i| (0.0..self.size[i]).contains(&self.pointer[i]));
-        let at = if at_pointer && inside {
-            self.pointer
-        } else {
-            self.size.map(|v| v / 2.0)
-        };
+        let at = self.place_for(at_pointer);
         // Again at the same place: a little beside the last one, so that both are seen.
         self.pasted = match self.pasted {
             (last, n) if last == at => (at, n + 1),
@@ -321,29 +808,72 @@ impl Board {
         let beside = f64::from(self.pasted.1 - 1) * PASTE_PT * self.scale;
         let to = self.world(at.map(|v| v + beside));
         self.use_tool(Tool::Select, r)?;
+        self.show_active(r);
         let Some(clip) = &self.clip else {
             return Ok(());
         };
-        let after = r.paste(clip, to, self.cam.zoom)?;
+        let (layer, mut next) = (self.doc.active, self.next_group);
+        // Groups of their own, and arrows only hold on to what came with them.
+        let mut groups: HashMap<u32, u32> = HashMap::new();
+        for d in clip.strokes() {
+            let g = d.stroke().extra().group;
+            if g != 0 && !groups.contains_key(&g) {
+                groups.insert(g, next);
+                next += 1;
+            }
+        }
+        let own = |g: u32| groups.get(&g).copied().unwrap_or(0);
+        let mut arrows = false;
+        let after = r.paste(clip, to, self.cam.zoom, |all| {
+            for d in all {
+                if d.stroke().extra.is_none() && layer == 0 {
+                    continue;
+                }
+                *d = with(d, |e| {
+                    (e.layer, e.locked, e.group) = (layer, false, own(e.group));
+                    if let Some(a) = &mut e.arrow {
+                        (a.from, a.to) = (own(a.from), own(a.to));
+                        arrows = true;
+                    }
+                });
+            }
+        })?;
+        self.next_group = next;
+        self.arrows |= arrows;
         let keys = keys_of(&after);
         let step = Step {
-            before: Vec::new(),
             after,
-            angles: [0.0; 2],
+            ..Step::default()
         };
         self.note(step, r);
         self.select.set(keys, r);
         Ok(())
     }
 
+    /// A drawing goes to the active layer, so it has to be seen.
+    fn show_active(&mut self, r: &mut TileRenderer) {
+        if !self.doc.is_visible(self.doc.active) {
+            let active = self.doc.active;
+            if let Some(l) = self.doc.layer(active) {
+                l.visible = true;
+            }
+            self.sync(r);
+        }
+    }
+
     fn use_tool(&mut self, tool: Tool, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.end_typing(r)?;
         self.end_erasing(true, r)?;
         self.smoother = None;
         self.line = None;
+        self.arrow = None;
         self.finish(r)?;
         self.select.cancel(r);
         self.select = Select::default();
         r.overlay(None);
+        if tool == Tool::Pipette && self.look.tool != Tool::Pipette {
+            self.before = self.look.tool;
+        }
         self.look.tool = tool;
         Ok(())
     }
@@ -354,6 +884,12 @@ impl Board {
 
     fn world(&self, px: [f64; 2]) -> [f64; 2] {
         [0, 1].map(|i| self.cam.center[i] + (px[i] - self.size[i] / 2.0) / self.cam.zoom)
+    }
+
+    /// The other way round.
+    #[cfg(test)]
+    fn pixel(&self, p: P) -> P {
+        [0, 1].map(|i| (p[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0)
     }
 
     /// Keeps the world point under the pointer where it is.
@@ -382,9 +918,114 @@ impl Board {
     }
 
     /// `px`: how far the content moves.
-    fn pan_by(&mut self, px: [f64; 2]) {
+    fn pan_by(&mut self, px: P) {
         for (c, d) in self.cam.center.iter_mut().zip(px) {
             *c -= d / self.cam.zoom;
+        }
+    }
+
+    /// Starts to another view. Views at very different depths have no coordinates in common that
+    /// are exact enough, so between them it jumps.
+    fn fly(&mut self, place: Place, cam: Camera, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.end_typing(r)?;
+        if self.drawing() {
+            return Ok(());
+        }
+        r.overlay(None);
+        let here = r.place().clone();
+        let far = (here.depth - place.depth).abs() > 2;
+        let at = if here.depth <= place.depth {
+            here.clone()
+        } else {
+            place.clone()
+        };
+        let into = |p: &Place, c: Camera| {
+            let map = p.to(&at);
+            Camera {
+                center: map.at(c.center),
+                zoom: c.zoom / map.scale,
+            }
+        };
+        self.flight = Some(Flight {
+            since: None,
+            from: into(&here, self.cam),
+            to: into(&place, cam),
+            at,
+            end: (place, cam),
+        });
+        if far {
+            self.land(r);
+        }
+        Ok(())
+    }
+
+    /// Ends a flight where it was going to.
+    fn land(&mut self, r: &mut TileRenderer) {
+        if let Some(f) = self.flight.take() {
+            r.overlay(None);
+            r.visit(&f.end.0);
+            self.cam = f.end.1;
+            r.travel(&mut self.cam);
+            self.select.update(r);
+        }
+    }
+
+    /// Lets a flight go on, and turns a stroke at whose end the pointer rests into a shape. Before
+    /// every frame.
+    pub fn tick(&mut self, now: Instant, r: &mut TileRenderer) {
+        self.hold(now);
+        let Some(f) = &mut self.flight else { return };
+        let since = *f.since.get_or_insert(now);
+        let t = now.saturating_duration_since(since).as_secs_f64() / FLIGHT;
+        if t >= 1.0 {
+            self.land(r);
+            return;
+        }
+        let t = t * t * (3.0 - 2.0 * t);
+        // Moves by equal parts of what is seen: the place between the views follows from the zoom.
+        let (a, b) = (f.from.zoom, f.to.zoom);
+        let way = [0, 1].map(|i| (f.to.center[i] - f.from.center[i]) * a.min(b));
+        let screens = way[0].hypot(way[1]) / self.size[0].max(1.0);
+        // Far away places are seen from higher up on the way.
+        let rise = (screens / 1.5).max(1.0).log2().min(6.0) * (t * (1.0 - t) * 4.0);
+        let zoom = (between(a.log2(), b.log2(), t) - rise).exp2();
+        let share = if (a / b).log2().abs() < 0.05 || rise > 0.0 {
+            t
+        } else {
+            (1.0 / a - 1.0 / between(a.log2(), b.log2(), t).exp2()) / (1.0 / a - 1.0 / b)
+        };
+        let center = [0, 1].map(|i| between(f.from.center[i], f.to.center[i], share));
+        let map = f.at.to(r.place());
+        self.cam = Camera {
+            center: map.at(center),
+            zoom: zoom / map.scale,
+        };
+        r.overlay(None);
+        if r.travel(&mut self.cam) {
+            self.select.update(r);
+        }
+    }
+
+    fn go(&mut self, v: View, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.land(r);
+        match v {
+            View::All => {
+                let all = self.chosen_or_all(r);
+                let Some(shot) = Shot::new(&all, None) else {
+                    return Ok(());
+                };
+                let (place, mut cam) = shot.view(self.size, ROOM_PT * self.scale);
+                // A single dot does not fill the window.
+                let here = r.place().depth;
+                let up = f64::from((place.depth - here) * BITS).exp2();
+                let most = (self.cam.zoom / up).max(f64::from(-place.depth * BITS).exp2() * 4.0);
+                cam.zoom = cam.zoom.min(most.max(cam.zoom / 40.0));
+                self.fly(place, cam, r)
+            }
+            View::Full => {
+                let (place, center) = r.place().lead(self.cam.center, 0);
+                self.fly(place, Camera { center, zoom: 1.0 }, r)
+            }
         }
     }
 
@@ -402,6 +1043,8 @@ impl Board {
                 from,
                 pt,
                 before: s.points.len() - 1,
+                forces: vec![(0.0, self.force())],
+                last: [0.0; 2],
             })
         });
     }
@@ -413,14 +1056,45 @@ impl Board {
         if (self.line.as_ref()).is_some_and(|g| !(0.7..1.4).contains(&(g.pt / pt))) {
             self.begin_line();
         }
-        let at = self.world(self.pointer);
+        let (at, pressure) = (self.world(self.pointer), self.force());
         let (Some(g), Some(s)) = (&mut self.line, &mut self.live) else {
             return Ok(());
         };
-        let same = g.line.push([0, 1].map(|i| (at[i] - g.from[i]) / g.pt));
+        let to = [0, 1].map(|i| (at[i] - g.from[i]) / g.pt);
+        let same = g.line.push(to);
         let point = |p: &[f64; 2]| [0, 1].map(|i| (g.from[i] + p[i] * g.pt) as f32);
         s.points.truncate(g.before + same);
         s.points.extend(g.line.out[same..].iter().map(point));
+        if !s.pressure.is_empty() {
+            let way = (to[0] - g.last[0]).hypot(to[1] - g.last[1]);
+            let (long, before) = *g.forces.last().unwrap_or(&(0.0, pressure));
+            // The sensor trembles more than a hand.
+            let soft = before + (pressure - before) * (way / 14.0).min(1.0) as f32;
+            if way > 0.0 {
+                g.forces.push((long + way, soft));
+                g.last = to;
+            }
+            s.pressure.truncate(g.before + same);
+            let last = g.line.out.len() - 1;
+            s.pressure.extend((same..=last).map(|i| {
+                let at = if i == last {
+                    long + way
+                } else {
+                    i as f64 * STEP
+                };
+                let k = g
+                    .forces
+                    .partition_point(|f| f.0 < at)
+                    .min(g.forces.len() - 1);
+                let (a, b) = (g.forces[k.saturating_sub(1)], g.forces[k]);
+                let t = if b.0 > a.0 {
+                    ((at - a.0) / (b.0 - a.0)).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                thickness(between(a.1.into(), b.1.into(), t))
+            }));
+        }
         self.drawn = self.drawn.min(g.before + same);
         if s.points.len() >= MAX_POINTS {
             self.split(r)?;
@@ -433,6 +1107,7 @@ impl Board {
     fn split(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
         let rest = self.live.as_ref().map(|s| Stroke {
             points: s.points.last().copied().into_iter().collect(),
+            pressure: s.pressure.last().copied().into_iter().collect(),
             ..s.clone()
         });
         self.finish(r)?;
@@ -444,10 +1119,14 @@ impl Board {
     /// Adds a point to the live stroke. px.
     fn draw_to(&mut self, px: [f64; 2], r: &mut TileRenderer) -> anyhow::Result<()> {
         let at = self.world(px).map(|v| v as f32);
+        let force = self.force();
         let Some(s) = self.live.as_mut().filter(|s| s.points.last() != Some(&at)) else {
             return Ok(());
         };
         s.points.push(at);
+        if !s.pressure.is_empty() {
+            s.pressure.push(thickness(force.into()));
+        }
         if s.points.len() == MAX_POINTS {
             self.split(r)?;
         }
@@ -468,59 +1147,845 @@ impl Board {
         Ok(())
     }
 
-    pub fn handle(&mut self, at: Instant, e: Input, r: &mut TileRenderer) -> anyhow::Result<()> {
-        match e {
-            Input::Move(p) => {
-                let from = std::mem::replace(&mut self.pointer, p);
-                if self.panning {
-                    self.pan_by([p[0] - from[0], p[1] - from[1]]);
+    /// A pointer that rests at the end of a stroke asks for a neat shape.
+    fn hold(&mut self, now: Instant) {
+        let pt = self.pt();
+        // Recordings and benchmarks draw what they drew.
+        let asked = self.line.is_some() && self.shaped.is_none() && !self.look.marker;
+        if !asked || now.saturating_duration_since(self.still.0) < HOLD {
+            return;
+        }
+        let Some(s) = self.live.as_mut() else { return };
+        let points: Vec<P> = s.points.iter().map(|p| p.map(f64::from)).collect();
+        let shape = shapes::recognize(&points, pt);
+        // Not again until the pointer has moved.
+        self.still.0 = now + Duration::from_secs(3600);
+        if let Some(shape) = shape {
+            shapes::put(&shape, s);
+            let line = match &shape {
+                Shape::Lines(c) if c.len() == 2 => Some(c[0]),
+                _ => None,
+            };
+            self.shaped = Some(line);
+            self.line = None;
+            self.drawn = 0;
+        }
+    }
+
+    /// Everything that a stroke has besides its line.
+    fn finish_extra(&self, s: &mut Stroke) {
+        if self.doc.active != 0 {
+            s.set_extra(|e| e.layer = self.doc.active);
+        }
+    }
+
+    // --- Arrows ---
+
+    /// What an arrow can hold on to here: the smallest thing around this place.
+    fn target(&self, at: P, r: &mut TileRenderer) -> Option<u64> {
+        let near = 4.0 * self.pt();
+        let most = [0, 1].map(|i| self.size[i] / self.cam.zoom * 0.9);
+        let view = [at[0] - near, at[1] - near, at[0] + near, at[1] + near];
+        let size = |s: &Stroke| {
+            let b = bench_core::cull::bbox(s).map(f64::from);
+            [b[2] - b[0], b[3] - b[1]]
+        };
+        let found = r.look(&view);
+        let found = found.into_iter().map(|(k, s)| (k, size(s)));
+        let mut found: Vec<(u64, P)> = found.collect();
+        found.retain(|&(k, size)| {
+            let fits = size[0] < most[0] && size[1] < most[1];
+            let plain = r
+                .drawn(k)
+                .is_some_and(|d| d.stroke().extra().arrow.is_none() && d.stroke().color[3] == 255);
+            fits && plain
+        });
+        // A text in a box: the box is meant.
+        let is_text = |k: u64| {
+            r.drawn(k)
+                .is_some_and(|d| d.stroke().extra().text.is_some())
+        };
+        if found.iter().any(|f| !is_text(f.0)) {
+            found.retain(|f| !is_text(f.0));
+        }
+        let area = |s: &P| s[0] * s[1];
+        found.sort_by(|a, b| area(&a.1).total_cmp(&area(&b.1)));
+        found.first().map(|f| f.0)
+    }
+
+    /// The box around a stroke and its group.
+    fn box_of(&self, key: u64, r: &mut TileRenderer) -> Option<[f64; 4]> {
+        let group = r.drawn(key)?.stroke().extra().group;
+        if group == 0 {
+            return r.bounds(&[key]);
+        }
+        let keys = select::members(&HashSet::from([group]), r);
+        r.bounds(&keys)
+    }
+
+    fn arrow_stroke(&self, ends: [P; 2]) -> Stroke {
+        let pt = self.pt();
+        let pen = self.settings.pens[0];
+        let width = WIDTHS_PT[pen.width] * pt;
+        let mut s = Stroke {
+            points: shapes::arrow(ends[0], ends[1], width, pt),
+            width: width as f32,
+            color: pen.color,
+            pressure: Vec::new(),
+            curve: false,
+            handles: Vec::new(),
+            extra: None,
+        };
+        shapes::straighten(&mut s);
+        s
+    }
+
+    /// Where the arrow that is being drawn begins and ends, and what it points at.
+    fn pulled(&self, r: &mut TileRenderer) -> Option<([P; 2], Option<u64>)> {
+        let p = self.arrow.as_ref()?;
+        let to = self.world(self.pointer);
+        let aim = self.target(to, r).filter(|k| p.of != Some(*k));
+        let from = p.of.and_then(|k| self.box_of(k, r));
+        let at = aim.and_then(|k| self.box_of(k, r));
+        let ends = shapes::ends((p.from, from), (to, at), GAP_PT * self.pt());
+        Some((ends, aim))
+    }
+
+    fn end_arrow(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let Some((ends, aim)) = self.pulled(r) else {
+            return Ok(());
+        };
+        let of = self.arrow.take().and_then(|p| p.of);
+        r.overlay(None);
+        let long = (ends[0][0] - ends[1][0]).hypot(ends[0][1] - ends[1][1]);
+        if long < 6.0 * self.pt() {
+            return Ok(());
+        }
+        // What it holds on to is known by its group.
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        let mut group = |b: &mut Self, key: Option<u64>| {
+            let Some(d) = key.and_then(|k| r.drawn(k)) else {
+                return 0;
+            };
+            let own = d.stroke().extra().group;
+            if own != 0 {
+                return own;
+            }
+            let new = b.new_group();
+            after.push(with(&d, |e| e.group = new));
+            before.push(d);
+            new
+        };
+        let link = Arrow {
+            from: group(self, of),
+            to: group(self, aim),
+        };
+        if !before.is_empty() {
+            r.replace(&keys_of(&before), &after)?;
+        }
+        let mut s = self.arrow_stroke(ends);
+        self.finish_extra(&mut s);
+        s.set_extra(|e| e.arrow = Some(link));
+        self.arrows = true;
+        let key = r.finish_live(s)?;
+        after.extend(r.drawn(key));
+        let step = Step {
+            before,
+            after,
+            ..Step::default()
+        };
+        self.note(step, r);
+        Ok(())
+    }
+
+    fn new_group(&mut self) -> u32 {
+        self.next_group += 1;
+        self.next_group - 1
+    }
+
+    /// Lets the arrows follow what they hold on to after `after` came in the place of `before`.
+    fn pull_along(
+        &self,
+        before: &mut Vec<Drawn>,
+        after: &mut Vec<Drawn>,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        if !self.arrows || after.is_empty() {
+            return Ok(());
+        }
+        let own: HashSet<u64> = after.iter().map(|d| d.key).collect();
+        let groups = after.iter().map(|d| d.stroke().extra().group);
+        let groups: HashSet<u32> = groups.filter(|g| *g != 0).collect();
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        for d in r.document() {
+            let Some(a) = d.stroke().extra().arrow else {
+                continue;
+            };
+            let (moved, held) = (
+                own.contains(&d.key),
+                [a.from, a.to].map(|g| groups.contains(&g)),
+            );
+            // Moved alone, it lets go of what stays.
+            if moved && held != [a.from != 0, a.to != 0] {
+                let free = Arrow {
+                    from: if held[0] { a.from } else { 0 },
+                    to: if held[1] { a.to } else { 0 },
+                };
+                let free = with(&d, |e| e.arrow = Some(free));
+                if let Some(at) = after.iter_mut().find(|x| x.key == d.key) {
+                    *at = free.clone();
                 }
-                if self.select.dragging() {
-                    let (at, pt) = (self.world(p), self.pt());
-                    self.select.drag(at, pt, r);
-                }
-                let to = self.world(p);
-                if let Some(e) = &mut self.erasing {
-                    e.way.push(to);
-                }
-                self.draw_line(r)?;
-                let t = self.seconds(at);
-                if let Some(f) = &mut self.smoother {
-                    let p = f.push(t, p);
-                    self.draw_to(p, r)?;
+                r.replace(&[d.key], &[free])?;
+            } else if !moved && held.contains(&true) {
+                new.extend(self.pointed_anew(&d, a, r));
+                old.push(d);
+            }
+        }
+        if old.len() == new.len() && !old.is_empty() {
+            r.replace(&keys_of(&old), &new)?;
+            before.append(&mut old);
+            after.append(&mut new);
+        }
+        Ok(())
+    }
+
+    /// An arrow between where its things are now.
+    fn pointed_anew(&self, d: &Drawn, a: Arrow, r: &mut TileRenderer) -> Option<Drawn> {
+        let s = d.stroke();
+        let map = d.place.to(r.place());
+        let end = |i: usize| s.points.get(i).map(|p| map.at(p.map(f64::from)));
+        let (from, to) = (end(0)?, end(1)?);
+        let mut held = |g: u32| {
+            (g != 0).then(|| {
+                let keys = select::members(&HashSet::from([g]), r);
+                r.bounds(&keys)
+            })?
+        };
+        let (x, y) = (held(a.from), held(a.to));
+        let pt = self.pt();
+        let ends = shapes::ends((from, x), (to, y), GAP_PT * pt);
+        let width = f64::from(s.width) * map.scale;
+        let new = Stroke {
+            points: shapes::arrow(ends[0], ends[1], width, pt.min(width / 2.0)),
+            width: width as f32,
+            ..s.clone()
+        };
+        let mut new = Drawn::new(r.place().clone(), new);
+        new.key = d.key;
+        Some(new)
+    }
+
+    // --- Texts ---
+
+    /// The text at a place: one of its strokes.
+    fn text_at(&self, at: P, r: &mut TileRenderer) -> Option<Drawn> {
+        let near = 40.0 * self.pt();
+        let view = [at[0] - near, at[1] - near, at[0] + near, at[1] + near];
+        let keys: Vec<u64> = r.look(&view).into_iter().map(|l| l.0).collect();
+        let mut seen = HashSet::new();
+        for k in keys.into_iter().rev() {
+            let Some(d) = r.drawn(k) else { continue };
+            let e = d.stroke().extra();
+            if e.text.is_none() || e.locked || !seen.insert(e.group) {
+                continue;
+            }
+            let room = 6.0 * self.pt();
+            if let Some(b) = self.box_of(k, r)
+                && (0..2).all(|i| at[i] > b[i] - room && at[i] < b[i + 2] + room)
+            {
+                return Some(d);
+            }
+        }
+        None
+    }
+
+    /// Opens the text at the pointer, or a new one.
+    fn begin_typing(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.show_active(r);
+        let at = self.world(self.pointer);
+        let found = self.text_at(at, r);
+        let text = found.as_ref().and_then(|d| d.stroke().extra().text.clone());
+        let typing = match (found, text) {
+            (Some(d), Some(t)) => {
+                let map = d.place.to(r.place());
+                let group = d.stroke().extra().group;
+                let mut old: Vec<Drawn> = select::members(&HashSet::from([group]), r)
+                    .into_iter()
+                    .filter_map(|k| r.drawn(k))
+                    .filter(|d| d.stroke().extra().text.is_some())
+                    .collect();
+                old.sort_by_key(|d| d.key);
+                let (at, em) = (
+                    map.at(t.at.map(f64::from)),
+                    t.em.map(|v| f64::from(v) * map.scale),
+                );
+                Typing {
+                    at,
+                    em,
+                    wrap: t.wrap.into(),
+                    group,
+                    color: d.stroke().color,
+                    text: String::new(),
+                    layout: Layout::new("", 0.0),
+                    marks: [0; 2],
+                    now: old
+                        .iter()
+                        .map(|d| (d.key, Stroke::clone(d.stroke())))
+                        .collect(),
+                    old,
                 }
             }
-            Input::Primary(true) if self.look.tool == Tool::Select => {
-                self.select.cancel(r);
+            _ => {
+                let em = LETTERS_PT[self.settings.pens[2].width] * self.pt();
+                let right = (self.size[0] / self.scale - 24.0) * self.pt();
+                let left = self.world([0.0; 2])[0];
+                Typing {
+                    // The pointer is in the middle of the letters.
+                    at: [at[0], at[1] + em * 0.3],
+                    em: [em, 0.0],
+                    wrap: ((left + right - at[0]) / em).clamp(8.0, 40.0),
+                    group: self.new_group(),
+                    color: self.settings.pens[2].color,
+                    text: String::new(),
+                    layout: Layout::new("", 0.0),
+                    marks: [0; 2],
+                    old: Vec::new(),
+                    now: Vec::new(),
+                }
+            }
+        };
+        self.select.set(Vec::new(), r);
+        self.typing = Some(typing);
+        let content = self.typing.as_ref().and_then(|t| t.old.first());
+        let content = content.and_then(|d| d.stroke().extra().text.clone());
+        let content = content.map_or(String::new(), |t| t.content.to_string());
+        let caret = {
+            let t = self.typing.as_mut().expect("just set");
+            t.layout = Layout::new(&content, t.wrap);
+            t.byte_at(at)
+        };
+        self.write(&content, caret, caret, r)?;
+        self.opened = Some((content, caret));
+        Ok(())
+    }
+
+    /// Shows a text as it is typed. Only the strokes from the first change on are new.
+    fn write(
+        &mut self,
+        text: &str,
+        anchor: usize,
+        focus: usize,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        let layer = self.doc.active;
+        let Some(t) = &mut self.typing else {
+            return Ok(());
+        };
+        t.marks = [anchor, focus];
+        if t.text == text && !t.now.is_empty() {
+            return Ok(());
+        }
+        t.text = text.into();
+        t.layout = Layout::new(text, t.wrap);
+        let layer = t.old.first().map_or(layer, |d| d.stroke().extra().layer);
+        let new: Vec<Stroke> = t.layout.lines.iter().map(|l| t.letter(l, layer)).collect();
+        let same = |a: &Stroke, b: &Stroke| {
+            a.points == b.points && a.handles == b.handles && a.color == b.color
+        };
+        let equal = t
+            .now
+            .iter()
+            .zip(&new)
+            .take_while(|(a, b)| same(&a.1, b))
+            .count();
+        let gone: Vec<u64> = t.now[equal..].iter().map(|s| s.0).collect();
+        t.now.truncate(equal);
+        let rest = &new[equal..];
+        let keys = r.keys_at_end(rest.len(), self.doc.rank(layer), true);
+        let here = r.place().clone();
+        let add: Vec<Drawn> = keys
+            .iter()
+            .zip(rest)
+            .map(|(&key, s)| Drawn::new(here.clone(), s.clone()).with_key(key))
+            .collect();
+        t.now.extend(keys.into_iter().zip(rest.iter().cloned()));
+        if !gone.is_empty() || !add.is_empty() {
+            r.erase(&gone, &add)?;
+            self.changes += 1;
+        }
+        Ok(())
+    }
+
+    /// Makes one step of everything that was typed.
+    pub fn end_typing(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let Some(t) = self.typing.take() else {
+            return Ok(());
+        };
+        r.overlay(None);
+        self.opened = None;
+        let now: Vec<Drawn> = t.now.iter().filter_map(|s| r.drawn(s.0)).collect();
+        let old = |d: &Drawn| d.stroke().extra().text.as_ref().map(|t| t.content.clone());
+        if t.old.first().and_then(old).as_deref() == Some(&t.text) && t.old.len() == now.len() {
+            r.replace(&keys_of(&now), &t.old)?;
+            return Ok(());
+        }
+        let text = t.as_text();
+        let mut after = Vec::new();
+        if !text.content.is_empty() {
+            after = now
+                .iter()
+                .map(|d| with(d, |e| e.text = Some(text.clone())))
+                .collect();
+        }
+        r.replace(&keys_of(&now), &after)?;
+        let mut before = t.old;
+        if !before.is_empty() || !after.is_empty() {
+            self.pull_along(&mut before, &mut after, r)?;
+            let step = Step {
+                before,
+                after,
+                ..Step::default()
+            };
+            self.note(step, r);
+        }
+        Ok(())
+    }
+
+    /// The caret, or a line below what is marked.
+    fn caret(&self) -> Option<Stroke> {
+        let t = self.typing.as_ref()?;
+        let [a, b] = t.marks.map(|m| t.layout.caret(m));
+        let mut line = Vec::new();
+        if a == b {
+            line.extend([[b[0], b[1] + 0.22], [b[0], b[1] - 0.82]]);
+        } else {
+            let (from, to) = if (a[1], a[0]) < (b[1], b[0]) {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let mut y = from[1];
+            let mut x = from[0];
+            while y < to[1] - 0.1 {
+                line.extend([
+                    [x, y + 0.26],
+                    [t.layout.size[0], y + 0.26],
+                    [0.0, y + 0.26 + font::LINE],
+                ]);
+                (x, y) = (0.0, y + font::LINE);
+            }
+            line.extend([[x, to[1] + 0.26], [to[0], to[1] + 0.26]]);
+        }
+        let mut s = Stroke {
+            points: line
+                .into_iter()
+                .map(|p| t.place(p).map(|v| v as f32))
+                .collect(),
+            width: (1.6 * self.pt()) as f32,
+            color: select::COLOR,
+            pressure: Vec::new(),
+            curve: false,
+            handles: Vec::new(),
+            extra: None,
+        };
+        shapes::straighten(&mut s);
+        Some(s)
+    }
+
+    /// Where the field for typing has to be, so that the system's help appears there. Points.
+    pub fn caret_pt(&self) -> Option<P> {
+        let t = self.typing.as_ref()?;
+        let at = t.place(t.layout.caret(t.marks[1]));
+        Some([0, 1].map(|i| {
+            ((at[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0) / self.scale
+        }))
+    }
+
+    // --- What the panels ask for ---
+
+    /// Changes the layers and strokes as one step.
+    fn change_layers(
+        &mut self,
+        r: &mut TileRenderer,
+        before: Vec<Drawn>,
+        after: Vec<Drawn>,
+        f: impl FnOnce(&mut Doc),
+    ) -> anyhow::Result<()> {
+        let old = self.doc.clone();
+        f(&mut self.doc);
+        if old == self.doc && before.is_empty() {
+            return Ok(());
+        }
+        let step = Step {
+            before,
+            after,
+            angles: [0.0; 2],
+            docs: Some(Box::new([old, self.doc.clone()])),
+        };
+        self.note(step, r);
+        self.sync(r);
+        Ok(())
+    }
+
+    pub fn act(&mut self, a: Act, r: &mut TileRenderer) -> anyhow::Result<()> {
+        if !matches!(a, Act::Type(..)) {
+            self.end_typing(r)?;
+        }
+        if self.pressed() {
+            return Ok(());
+        }
+        match a {
+            Act::AddLayer => self.change_layers(r, vec![], vec![], Doc::add_layer)?,
+            Act::UseLayer(id) => {
+                self.doc.active = id;
+                r.use_layer(self.doc.rank(id));
+                self.changes += 1;
+            }
+            Act::ShowLayer(id, on) => {
+                if let Some(l) = self.doc.layer(id) {
+                    l.visible = on;
+                }
+                self.sync(r);
+                self.changes += 1;
+            }
+            Act::MoveLayer(id, up) => {
+                self.change_layers(r, vec![], vec![], |d| d.move_layer(id, up))?;
+            }
+            Act::RemoveLayer(id) if self.doc.layers.len() > 1 => {
+                if let Some(l) = self.doc.layer(id) {
+                    l.visible = true;
+                }
+                self.sync(r);
+                let mut gone = r.document();
+                gone.retain(|d| d.stroke().extra().layer == id);
+                r.replace(&keys_of(&gone), &[])?;
+                self.change_layers(r, gone, vec![], |d| d.remove_layer(id))?;
+            }
+            Act::RemoveLayer(_) => {}
+            Act::IntoLayer(id) => {
+                let rank = self.doc.rank(id);
+                self.edit(r, None, |r, old| {
+                    let keys = r.keys_at_end(old.len(), rank, true);
+                    let new = old
+                        .iter()
+                        .zip(keys)
+                        .map(|(d, key)| with(d, |e| e.layer = id).with_key(key));
+                    new.collect()
+                })?;
+                if !self.doc.is_visible(id) {
+                    self.sync(r);
+                }
+            }
+            Act::NameLayer(id, name) => {
+                if let Some(l) = self.doc.layer(id).filter(|_| !name.trim().is_empty()) {
+                    l.name = name.trim().into();
+                    self.changes += 1;
+                }
+            }
+            Act::AddMark => {
+                self.land(r);
+                let name = self.doc.new_mark_name();
+                self.doc.marks.push(Mark {
+                    name,
+                    at: r.place().clone(),
+                    cam: self.cam,
+                });
+                self.changes += 1;
+            }
+            Act::GoToMark(i) => {
+                if let Some(m) = self.doc.marks.get(i).cloned() {
+                    self.fly(m.at, m.cam, r)?;
+                }
+            }
+            Act::RemoveMark(i) if i < self.doc.marks.len() => {
+                self.doc.marks.remove(i);
+                self.changes += 1;
+            }
+            Act::RemoveMark(_) => {}
+            Act::NameMark(i, name) => {
+                let mark = self.doc.marks.get_mut(i);
+                if let Some(m) = mark.filter(|_| !name.trim().is_empty()) {
+                    m.name = name.trim().into();
+                    self.changes += 1;
+                }
+            }
+            Act::Pattern(p) => {
+                self.doc.pattern = p;
+                self.show_paper(r);
+                self.changes += 1;
+            }
+            Act::Dark(on) => {
+                self.settings.dark = on;
+                self.show_paper(r);
+            }
+            Act::Type(text, anchor, focus) => self.write(&text, anchor, focus, r)?,
+            Act::Image(data, at_pointer) => self.add_image(data, at_pointer, r)?,
+            Act::PasteText(text, at_pointer) => {
+                self.land(r);
                 self.travel(r);
+                self.use_tool(Tool::Text, r)?;
+                let place = self.place_for(at_pointer);
+                let old = std::mem::replace(&mut self.pointer, place);
+                // Beside others, not into one.
+                let found = self.world(self.pointer);
+                if self.text_at(found, r).is_some() {
+                    self.pointer[1] += 60.0 * self.scale;
+                }
+                self.refresh();
+                self.begin_typing(r)?;
+                self.pointer = old;
+                self.write(&text.replace("\r\n", "\n"), text.len(), text.len(), r)?;
+                self.end_typing(r)?;
+                self.choose_last(r)?;
+            }
+        }
+        self.refresh();
+        Ok(())
+    }
+
+    /// Chooses what was added last, so that it can be moved at once.
+    fn choose_last(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let keys = self.done.last().map(|s| keys_of(&s.after));
+        self.use_tool(Tool::Select, r)?;
+        self.select.set(keys.unwrap_or_default(), r);
+        Ok(())
+    }
+
+    fn add_image(
+        &mut self,
+        data: Arc<ImageData>,
+        at_pointer: bool,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        self.land(r);
+        self.travel(r);
+        self.show_active(r);
+        let px = [data.width, data.height].map(f64::from);
+        let most = self.size.map(|v| v * 0.7);
+        let by = (most[0] / px[0]).min(most[1] / px[1]).min(1.0) / self.cam.zoom;
+        let middle = self.world(self.place_for(at_pointer));
+        let half = px.map(|v| v * by / 2.0);
+        let corner =
+            |x: f64, y: f64| [middle[0] + x * half[0], middle[1] + y * half[1]].map(|v| v as f32);
+        let mut s = Stroke {
+            points: vec![
+                corner(-1.0, -1.0),
+                corner(1.0, -1.0),
+                corner(1.0, 1.0),
+                corner(-1.0, 1.0),
+            ],
+            width: 0.0,
+            color: [0, 0, 0, 255],
+            pressure: Vec::new(),
+            curve: false,
+            handles: Vec::new(),
+            extra: None,
+        };
+        self.finish_extra(&mut s);
+        s.set_extra(|e| {
+            e.image = Some(Image {
+                data,
+                uv: [0.0, 0.0, 1.0, 1.0],
+            });
+        });
+        let key = r.finish_live(s)?;
+        let step = Step {
+            after: r.drawn(key).into_iter().collect(),
+            ..Step::default()
+        };
+        self.note(step, r);
+        self.choose_last(r)
+    }
+
+    /// Takes the color at the pointer.
+    fn pick_color(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let at = self.world(self.pointer);
+        let found = select::topmost(at, self.pt(), r);
+        let color = found.and_then(|k| r.drawn(k)).and_then(|d| {
+            let s = d.stroke();
+            let Some(image) = s.image() else {
+                return Some(s.color);
+            };
+            // The pixel of an image.
+            let p = r.place().to(&d.place).at(at);
+            let at = |i: usize| s.points[i].map(f64::from);
+            let (o, x, y) = (at(0), at(1), at(3));
+            let part = |e: P| {
+                let (u, q) = ([e[0] - o[0], e[1] - o[1]], [p[0] - o[0], p[1] - o[1]]);
+                (u[0] * q[0] + u[1] * q[1]) / (u[0] * u[0] + u[1] * u[1])
+            };
+            let (w, h) = (image.data.width, image.data.height);
+            let px = |t: f64, n: u32| ((t * f64::from(n)) as usize).min(n as usize - 1);
+            let i = (px(part(y), h) * w as usize + px(part(x), w)) * 4;
+            let c = image.data.rgba.get(i..i + 3)?;
+            Some([c[0], c[1], c[2], 255])
+        });
+        let back = self.before;
+        self.use_tool(back, r)?;
+        if let Some(mut c) = color {
+            let pen = self.look.pen();
+            // The marker stays one that can be seen through, and the pen one that cannot.
+            c[3] = if pen == 1 { MARKERS[0][3] } else { 255 };
+            self.settings.pens[pen].color = c;
+        }
+        Ok(())
+    }
+
+    pub fn handle(&mut self, at: Instant, e: Input, r: &mut TileRenderer) -> anyhow::Result<()> {
+        // Whoever moves the view takes over.
+        if matches!(
+            e,
+            Input::Scroll(_) | Input::Wheel(_) | Input::Pinch(_) | Input::Pan(true)
+        ) {
+            self.flight = None;
+        } else if !matches!(e, Input::Move(_) | Input::Pressure(_)) && self.flight.is_some() {
+            self.land(r);
+        }
+        match e {
+            Input::Move(p) => self.move_to(at, p, r)?,
+            Input::Pressure(p) => self.pressure = Some(p.clamp(0.0, 1.0)),
+            Input::Primary(on) => {
+                (self.speed, self.way) = (CALM, (0.0, Some(at)));
+                if on {
+                    self.press(at, r)?;
+                } else {
+                    self.release(at, r)?;
+                    self.pressure = None;
+                }
+            }
+            Input::Cancel => {
+                self.end_erasing(false, r)?;
+                self.smoother = None;
+                self.line = None;
+                self.goes_on = false;
+                self.shaped = None;
+                if self.arrow.take().is_some() {
+                    r.overlay(None);
+                }
+                if self.live.take().is_some() {
+                    r.cancel_live();
+                }
+                self.select.cancel(r);
+            }
+            // While drawing, it is the stroke under the pointer that is taken back.
+            Input::Undo if self.pressed() => self.handle(at, Input::Cancel, r)?,
+            Input::Undo => {
+                self.end_typing(r)?;
+                self.undo(r)?;
+            }
+            Input::Redo if self.pressed() => {}
+            Input::Redo => {
+                self.end_typing(r)?;
+                self.redo(r)?;
+            }
+            Input::Use(tool) => {
+                if tool != self.look.tool {
+                    self.use_tool(tool, r)?;
+                }
+            }
+            Input::Pan(on) => self.panning = on,
+            Input::Scroll(d) => self.pan_by(d.map(|d| d * self.scale)),
+            Input::Wheel(n) => self.zoom_by(NOTCH.powf(n)),
+            Input::Pinch(d) => self.zoom_by((1.0 + d).max(0.1)),
+            // Not in the middle of a stroke or a move.
+            _ if self.pressed() => {}
+            _ => self.choose(e, r)?,
+        }
+        self.refresh();
+        Ok(())
+    }
+
+    fn move_to(&mut self, at: Instant, p: P, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let from = std::mem::replace(&mut self.pointer, p);
+        self.measure_speed(at, from, p);
+        let still = self.still.1;
+        if (still[0] - p[0]).hypot(still[1] - p[1]) > STILL_PT * self.scale {
+            self.still = (at, p);
+        }
+        if self.panning {
+            self.pan_by([p[0] - from[0], p[1] - from[1]]);
+        }
+        if self.select.dragging() {
+            let (at, pt) = (self.world(p), self.pt());
+            self.select.drag(at, pt, r);
+        }
+        let to = self.world(p);
+        if let Some(e) = &mut self.erasing {
+            e.way.push(to);
+        }
+        if let (Some(Some(start)), Some(s)) = (self.shaped, &mut self.live) {
+            // A straight line still follows the pointer.
+            shapes::put(&Shape::Lines(vec![start, to]), s);
+            self.drawn = 0;
+        }
+        self.draw_line(r)?;
+        let t = self.seconds(at);
+        if let Some(f) = &mut self.smoother {
+            let p = f.push(t, p);
+            self.draw_to(p, r)?;
+        }
+        Ok(())
+    }
+
+    fn press(&mut self, at: Instant, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.still = (at, self.pointer);
+        if self.typing.is_some() {
+            // In the text, it moves the caret, elsewhere it ends the typing.
+            let p = self.world(self.pointer);
+            let t = self.typing.as_ref().expect("just seen");
+            if self.look.tool == Tool::Text && t.holds(p) {
+                let i = t.byte_at(p);
+                let text = t.text.clone();
+                self.write(&text, i, i, r)?;
+                self.opened = Some((text, i));
+                return Ok(());
+            }
+            self.end_typing(r)?;
+            return Ok(());
+        }
+        self.travel(r);
+        match self.look.tool {
+            Tool::Select => {
+                self.select.cancel(r);
                 self.select.press(self.world(self.pointer), self.pt());
             }
-            Input::Primary(true) if self.look.tool == Tool::Eraser => {
+            Tool::Eraser => {
                 self.end_erasing(true, r)?;
-                self.travel(r);
                 self.erasing = Some(Erasing {
                     // A tap erases, too.
                     way: vec![self.world(self.pointer); 2],
                     gone: Vec::new(),
+                    left: Vec::new(),
+                    image: None,
                 });
             }
-            Input::Primary(false) if self.erasing.is_some() => self.end_erasing(true, r)?,
-            Input::Primary(false) if self.look.tool == Tool::Select => {
-                let pt = self.pt();
-                if let Done::Move(m) = self.select.release(pt, r) {
-                    self.edit(r, m.rotation, |r, old| r.moved(&keys_of(old), &m))?;
-                }
+            Tool::Text => self.begin_typing(r)?,
+            Tool::Pipette => self.pick_color(r)?,
+            Tool::Arrow => {
+                self.show_active(r);
+                let from = self.world(self.pointer);
+                let of = self.target(from, r);
+                self.arrow = Some(Pull { from, of });
             }
-            Input::Primary(true) => {
+            Tool::Brush => {
                 self.finish(r)?;
-                self.travel(r);
+                self.show_active(r);
+                self.shaped = None;
+                let (pen, marker) = (self.settings.pens[self.look.pen()], self.look.marker);
+                let widths = self.look.widths();
+                let pressed = self.settings.pressure && !marker;
                 self.live = Some(Stroke {
                     points: vec![self.world(self.pointer).map(|v| v as f32)],
-                    width: (WIDTHS_PT[self.look.width] * self.pt()) as f32,
-                    color: COLORS[self.look.color],
-                    pressure: Vec::new(),
+                    width: (widths[pen.width] * self.pt()) as f32,
+                    color: pen.color,
+                    pressure: if pressed {
+                        vec![thickness(self.force().into())]
+                    } else {
+                        Vec::new()
+                    },
                     curve: true,
                     handles: Vec::new(),
+                    extra: None,
                 });
                 self.drawn = 0;
                 if self.filter == Filter::Line {
@@ -530,100 +1995,239 @@ impl Board {
                     self.smoother = Some(f);
                 }
             }
-            Input::Primary(false) => {
-                self.line = None;
-                // A filtered stroke still ends where the pointer was lifted.
-                if self.smoother.take().is_some() {
-                    self.draw_to(self.pointer, r)?;
+        }
+        Ok(())
+    }
+
+    fn release(&mut self, at: Instant, r: &mut TileRenderer) -> anyhow::Result<()> {
+        if self.erasing.is_some() {
+            return self.end_erasing(true, r);
+        }
+        if self.arrow.is_some() {
+            return self.end_arrow(r);
+        }
+        if self.look.tool == Tool::Select {
+            let pt = self.pt();
+            match self.select.release(pt, r) {
+                Done::Move(m) => {
+                    self.edit(r, Some(m.rotation), |r, old| r.moved(&keys_of(old), &m))?;
                 }
-                self.finish(r)?;
+                Done::Tap => return self.tapped(at, r),
+                Done::Nothing => {}
             }
-            Input::Cancel => {
-                self.end_erasing(false, r)?;
-                self.smoother = None;
-                self.line = None;
-                self.goes_on = false;
-                if self.live.take().is_some() {
-                    r.cancel_live();
+            return Ok(());
+        }
+        self.line = None;
+        // A filtered stroke still ends where the pointer was lifted.
+        if self.smoother.take().is_some() {
+            self.draw_to(self.pointer, r)?;
+        }
+        self.finish(r)
+    }
+
+    /// Twice on a text opens it.
+    fn tapped(&mut self, at: Instant, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let p = self.pointer;
+        let twice = self.last_tap.take().is_some_and(|(t, q)| {
+            let near = (p[0] - q[0]).hypot(p[1] - q[1]) < 8.0 * self.scale;
+            near && at.saturating_duration_since(t) < DOUBLE
+        });
+        if !twice {
+            self.last_tap = Some((at, p));
+        } else if self.text_at(self.world(p), r).is_some() {
+            self.use_tool(Tool::Text, r)?;
+            self.begin_typing(r)?;
+        }
+        Ok(())
+    }
+
+    /// What needs no pointer and does not happen while something is being drawn.
+    fn choose(&mut self, e: Input, r: &mut TileRenderer) -> anyhow::Result<()> {
+        // Colors and sizes also change the text that is being typed.
+        if self.typing.is_some() {
+            match e {
+                Input::Color(_) | Input::Ink(_) | Input::Width(_) | Input::Size(_) => {
+                    return self.restyle(e, r);
                 }
-                self.select.cancel(r);
+                Input::Leave => return self.end_typing(r),
+                _ => self.end_typing(r)?,
             }
-            // While drawing, it is the stroke under the pointer that is taken back.
-            Input::Undo if self.drawing() => self.handle(at, Input::Cancel, r)?,
-            Input::Undo => self.undo(r)?,
-            Input::Redo if self.drawing() => {}
-            Input::Redo => self.redo(r)?,
-            Input::Use(tool) => {
-                if tool != self.look.tool {
-                    self.use_tool(tool, r)?;
-                }
-            }
-            // Not in the middle of a stroke or a move.
-            Input::Delete
-            | Input::Color(_)
-            | Input::Width(_)
-            | Input::Size(_)
-            | Input::Leave
-            | Input::Copy
-            | Input::Cut
-            | Input::Paste(_)
-            | Input::All
-                if self.drawing() => {}
+        }
+        let chosen = !self.select.keys.is_empty();
+        let changes = matches!(
+            e,
+            Input::Cut
+                | Input::Delete
+                | Input::Color(_)
+                | Input::Ink(_)
+                | Input::Width(_)
+                | Input::Group(_)
+                | Input::Front(_)
+        );
+        if chosen && self.select.locked && changes {
+            return Ok(());
+        }
+        match e {
+            Input::Go(v) => self.go(v, r)?,
             Input::Copy => self.copy(r),
             Input::Cut => {
                 self.copy(r);
-                self.edit(r, 0.0, |_, _| Vec::new())?;
+                self.edit(r, None, |_, _| Vec::new())?;
             }
             Input::Paste(at_pointer) => self.paste(at_pointer, r)?,
             Input::All => {
                 self.use_tool(Tool::Select, r)?;
-                let all = keys_of(&r.document());
-                self.select.set(all, r);
+                let mut all = r.document();
+                all.retain(|d| !d.stroke().extra().locked);
+                self.select.set(keys_of(&all), r);
             }
-            Input::Delete => self.edit(r, 0.0, |_, _| Vec::new())?,
+            Input::Delete => self.edit(r, None, |_, _| Vec::new())?,
             Input::Leave => {
-                if self.select.keys.is_empty() {
-                    self.use_tool(Tool::Brush, r)?;
-                } else {
+                if chosen {
                     self.select.set(Vec::new(), r);
+                } else {
+                    self.use_tool(Tool::Brush, r)?;
                 }
             }
+            Input::Marker(on) => {
+                self.settings.marker = on;
+                if !matches!(self.look.tool, Tool::Brush) {
+                    self.use_tool(Tool::Brush, r)?;
+                }
+            }
+            Input::UsePressure(on) => self.settings.pressure = on,
+            Input::Parts(on) => self.settings.parts = on,
+            Input::Size(i) if self.look.tool == Tool::Eraser => {
+                self.settings.eraser = usize::from(i).min(ERASERS_PT.len() - 1);
+            }
+            Input::Width(up) if self.look.tool == Tool::Eraser => {
+                let i = self.settings.eraser as i32 + if up { 1 } else { -1 };
+                self.settings.eraser = i.clamp(0, ERASERS_PT.len() as i32 - 1) as usize;
+            }
             // The eraser has none, so it is meant for the brush.
-            Input::Color(_) | Input::Width(_) | Input::Size(_)
-                if self.look.tool == Tool::Eraser =>
-            {
+            Input::Color(_) | Input::Ink(_) if self.look.tool == Tool::Eraser => {
                 self.use_tool(Tool::Brush, r)?;
-                self.handle(at, e, r)?;
+                self.refresh();
+                self.choose(e, r)?;
             }
             Input::Color(i) => {
-                self.look.color = usize::from(i).min(COLORS.len() - 1);
-                let color = COLORS[self.look.color];
-                self.edit(r, 0.0, |_, old| {
-                    let new = |d: &Drawn| d.changed(|s| s.color = color);
-                    old.iter().map(new).collect()
-                })?;
+                let i = usize::from(i).min(COLORS.len() - 1);
+                if chosen {
+                    self.recolor(r, |alpha| if alpha < 255 { MARKERS[i] } else { COLORS[i] })?;
+                } else {
+                    let pen = self.look.pen();
+                    self.settings.pens[pen].color = self.look.palette()[i];
+                }
             }
-            Input::Width(up) if self.select.keys.is_empty() => {
-                let i = self.look.width as i32 + if up { 1 } else { -1 };
-                self.look.width = i.clamp(0, WIDTHS_PT.len() as i32 - 1) as usize;
+            Input::Ink(c) => {
+                let [red, green, blue, _] = c.to_be_bytes();
+                let of = |alpha| [red, green, blue, alpha];
+                if chosen {
+                    self.recolor(r, of)?;
+                } else {
+                    let pen = self.look.pen();
+                    let alpha = if pen == 1 { MARKERS[0][3] } else { 255 };
+                    self.settings.pens[pen].color = of(alpha);
+                }
             }
-            Input::Size(i) => self.look.width = usize::from(i).min(WIDTHS_PT.len() - 1),
-            Input::Width(up) => {
+            Input::Width(up) if chosen => {
                 let by = if up { THICKER } else { 1.0 / THICKER } as f32;
-                self.edit(r, 0.0, |_, old| {
+                self.edit(r, None, |_, old| {
                     let new = |d: &Drawn| d.changed(|s| s.width *= by);
                     old.iter().map(new).collect()
                 })?;
             }
-            Input::Pan(on) => self.panning = on,
-            Input::Scroll(d) => self.pan_by(d.map(|d| d * self.scale)),
-            Input::Wheel(n) => self.zoom_by(NOTCH.powf(n)),
-            Input::Pinch(d) => self.zoom_by((1.0 + d).max(0.1)),
+            Input::Width(up) => {
+                let pen = &mut self.settings.pens[self.look.pen()];
+                let i = pen.width as i32 + if up { 1 } else { -1 };
+                pen.width = i.clamp(0, WIDTHS_PT.len() as i32 - 1) as usize;
+            }
+            Input::Size(i) => {
+                let pen = self.look.pen();
+                self.settings.pens[pen].width = usize::from(i).min(WIDTHS_PT.len() - 1);
+            }
+            Input::Group(on) => {
+                let group = if on { self.new_group() } else { 0 };
+                self.edit(r, None, |_, old| {
+                    // A text stays one, and arrows keep what they hold on to only if it stays a group.
+                    let new = |d: &Drawn| match &d.stroke().extra().text {
+                        Some(_) if !on => d.clone(),
+                        _ => with(d, |e| e.group = group),
+                    };
+                    old.iter().map(new).collect()
+                })?;
+                let keys = std::mem::take(&mut self.select.keys);
+                self.select.set(keys, r);
+            }
+            Input::Lock(on) => {
+                self.edit(r, None, |_, old| {
+                    old.iter().map(|d| with(d, |e| e.locked = on)).collect()
+                })?;
+                // Nothing can be done with it any more, so it is not chosen either.
+                let keys = std::mem::take(&mut self.select.keys);
+                self.select.set(if on { Vec::new() } else { keys }, r);
+            }
+            Input::Front(front) => {
+                let doc = self.doc.clone();
+                self.edit(r, None, |r, old| {
+                    let mut old = old.to_vec();
+                    old.sort_by_key(|d| d.key);
+                    // Everything stays in its layer.
+                    let mut new = Vec::with_capacity(old.len());
+                    for l in &doc.layers {
+                        let own = |d: &&Drawn| d.stroke().extra().layer == l.id;
+                        let count = old.iter().filter(own).count();
+                        let keys = r.keys_at_end(new.len() + count, doc.rank(l.id), front);
+                        let keys = keys.into_iter().skip(new.len());
+                        let own: Vec<&Drawn> = old.iter().filter(own).collect();
+                        new.extend(
+                            own.into_iter()
+                                .zip(keys)
+                                .map(|(d, key)| d.clone().with_key(key)),
+                        );
+                    }
+                    new
+                })?;
+            }
+            _ => {}
         }
-        self.look.chosen = !self.select.keys.is_empty();
-        self.look.can_undo = !self.done.is_empty();
-        self.look.can_paste = self.clip.is_some();
         Ok(())
+    }
+
+    /// `f` gets how opaque a stroke is.
+    fn recolor(&mut self, r: &mut TileRenderer, f: impl Fn(u8) -> [u8; 4]) -> anyhow::Result<()> {
+        self.edit(r, None, |_, old| {
+            let new = |d: &Drawn| d.changed(|s| s.color = f(s.color[3]));
+            old.iter().map(new).collect()
+        })
+    }
+
+    /// Another color or size for the text that is being typed, and the next ones.
+    fn restyle(&mut self, e: Input, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let pen = &mut self.settings.pens[2];
+        let was = pen.width;
+        match e {
+            Input::Color(i) => pen.color = COLORS[usize::from(i).min(COLORS.len() - 1)],
+            Input::Ink(c) => {
+                let [red, green, blue, _] = c.to_be_bytes();
+                pen.color = [red, green, blue, 255];
+            }
+            Input::Width(up) => {
+                let i = was as i32 + if up { 1 } else { -1 };
+                pen.width = i.clamp(0, LETTERS_PT.len() as i32 - 1) as usize;
+            }
+            Input::Size(i) => pen.width = usize::from(i).min(LETTERS_PT.len() - 1),
+            _ => {}
+        }
+        let (color, by) = (pen.color, LETTERS_PT[pen.width] / LETTERS_PT[was]);
+        let Some(t) = &mut self.typing else {
+            return Ok(());
+        };
+        t.em = t.em.map(|v| v * by);
+        t.wrap /= by;
+        t.color = color;
+        let (text, [a, b]) = (std::mem::take(&mut t.text), t.marks);
+        self.write(&text, a, b, r)
     }
 
     fn finish(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
@@ -633,20 +2237,29 @@ impl Board {
         if let [p] = s.points[..] {
             // A dot: the shortest line that is not nothing at this zoom. `show_live` draws the same.
             s.points.push([p[0] + s.width * 0.01, p[1]]);
+            if let [p] = s.pressure[..] {
+                s.pressure.push(p);
+            }
         }
-        // Now, and not when it is saved: what is drawn later beside it, however deep, sees it like this.
+        // Now, and not when it is saved: what is drawn later beside it, however deep, sees it like
+        // this.
         s.tidy();
-        let id = r.finish_live(s)?;
-        let new = r.drawn(id).into_iter();
+        self.finish_extra(&mut s);
+        let key = if s.color[3] < 255 {
+            let key = self.below_ink(&s, r);
+            r.finish_live_at(s, key)?;
+            key
+        } else {
+            r.finish_live(s)?
+        };
+        let new = r.drawn(key).into_iter();
         let more = std::mem::take(&mut self.goes_on);
         match self.done.last_mut().filter(|_| more) {
             Some(step) => step.after.extend(new),
             None => {
-                let (before, after) = (Vec::new(), new.collect());
                 let step = Step {
-                    before,
-                    after,
-                    angles: [0.0; 2],
+                    after: new.collect(),
+                    ..Step::default()
                 };
                 self.note(step, r);
             }
@@ -654,13 +2267,30 @@ impl Board {
         Ok(())
     }
 
+    /// A marker goes below everything in its layer, as real ink would shine through it, but above the
+    /// images that it touches.
+    fn below_ink(&self, s: &Stroke, r: &mut TileRenderer) -> u64 {
+        let view = bench_core::cull::bbox(s).map(f64::from);
+        let layer = self.doc.active;
+        let images = r.look(&view).into_iter().filter(|l| l.1.image().is_some());
+        let images: Vec<u64> = images.map(|l| l.0).collect();
+        let own = |k: &&u64| {
+            r.drawn(**k)
+                .is_some_and(|d| d.stroke().extra().layer == layer)
+        };
+        match images.iter().rev().find(own) {
+            Some(&k) => r.keys_of_pieces(k, 1)[0],
+            None => r.keys_at_end(1, self.doc.rank(layer), false)[0],
+        }
+    }
+
     /// The eraser's ring, for a finger on the trackpad.
     fn eraser(&self) -> Stroke {
         let (at, pt) = (self.world(self.pointer), self.pt());
+        let radius = self.eraser_pt() / 2.0 * pt;
         let circle = (0..=24).map(|k| {
             let (sin, cos) = (f64::from(k) / 24.0 * std::f64::consts::TAU).sin_cos();
-            let r = ERASER_PT / 2.0 * pt;
-            [at[0] + cos * r, at[1] + sin * r].map(|v| v as f32)
+            [at[0] + cos * radius, at[1] + sin * radius].map(|v| v as f32)
         });
         Stroke {
             points: circle.collect(),
@@ -669,14 +2299,30 @@ impl Board {
             pressure: Vec::new(),
             curve: true,
             handles: Vec::new(),
+            extra: None,
         }
+    }
+
+    /// The frame around what is chosen, or the caret.
+    pub fn overlay(&self) -> Option<Stroke> {
+        if self.typing.is_some() {
+            return self.caret();
+        }
+        let shown = self.look.tool == Tool::Select;
+        self.select.line(self.pt()).filter(|_| shown)
     }
 
     /// Hands what came since the last frame to the renderer.
     pub fn show_live(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
         self.erase(r)?;
-        if self.look.tool == Tool::Select {
-            r.overlay(self.select.line(self.pt()).as_ref());
+        if self.flight.is_some() {
+            return Ok(());
+        }
+        if self.look.tool == Tool::Select || self.typing.is_some() {
+            r.overlay(self.overlay().as_ref());
+        }
+        if let Some((ends, _)) = self.pulled(r) {
+            r.overlay(Some(&self.arrow_stroke(ends)));
         }
         if self.erasing.is_some() && self.pad {
             r.overlay(Some(&self.eraser()));
@@ -688,15 +2334,87 @@ impl Board {
             // A press shows a dot at once, in the middle of the pointer's ring.
             let dot = Stroke {
                 points: vec![p, [p[0] + s.width * 0.01, p[1]]],
+                pressure: s.pressure.repeat(2),
                 ..s.clone()
             };
             r.draw_live(&dot, 0);
             self.drawn = 1;
-        } else if s.points.len() >= 2 && s.points.len() != self.drawn {
-            r.draw_live(s, self.drawn);
+        } else if s.points.len() >= 2 && (s.points.len() != self.drawn || self.shaped.is_some()) {
+            r.draw_live(s, if self.shaped.is_some() { 0 } else { self.drawn });
             self.drawn = s.points.len();
         }
         Ok(())
+    }
+}
+
+/// The part of the full width at this pressure.
+fn thickness(pressure: f64) -> f32 {
+    (LIGHTEST + (1.0 - LIGHTEST) * pressure.clamp(0.0, 1.0).powf(0.8)) as f32
+}
+
+impl Typing {
+    fn as_text(&self) -> Text {
+        Text {
+            content: self.text.trim_end().into(),
+            at: self.at.map(|v| v as f32),
+            em: self.em.map(|v| v as f32),
+            wrap: self.wrap as f32,
+        }
+    }
+
+    /// Down, as long as the letters are high.
+    fn down(&self) -> P {
+        [-self.em[1], self.em[0]]
+    }
+
+    /// From the coordinates of the layout to the canvas.
+    fn place(&self, p: P) -> P {
+        let down = self.down();
+        [0, 1].map(|i| self.at[i] + self.em[i] * p[0] + down[i] * p[1])
+    }
+
+    fn back(&self, p: P) -> P {
+        let (d, q) = (self.down(), [p[0] - self.at[0], p[1] - self.at[1]]);
+        let long = self.em[0] * self.em[0] + self.em[1] * self.em[1];
+        [self.em, d].map(|e| (q[0] * e[0] + q[1] * e[1]) / long)
+    }
+
+    fn byte_at(&self, p: P) -> usize {
+        self.layout.byte_at(self.back(p))
+    }
+
+    fn holds(&self, p: P) -> bool {
+        let [x, y] = self.back(p);
+        let size = self.layout.size;
+        x > -0.5 && x < size[0].max(1.0) + 1.0 && y > -1.2 && y < size[1] + 0.6
+    }
+
+    fn letter(&self, l: &font::Line, layer: u16) -> Stroke {
+        let down = self.down();
+        let turn = |x: f64, y: f64| [0, 1].map(|i| (self.em[i] * x + down[i] * y) as f32);
+        let mut s = Stroke {
+            points: l
+                .points
+                .iter()
+                .map(|p| self.place(*p).map(|v| v as f32))
+                .collect(),
+            width: (font::WIDTH * self.em[0].hypot(self.em[1])) as f32,
+            color: self.color,
+            pressure: Vec::new(),
+            curve: true,
+            handles: l
+                .handles
+                .iter()
+                .map(|h| {
+                    let (a, b) = (turn(h[0], h[1]), turn(h[2], h[3]));
+                    [a[0], a[1], b[0], b[1]]
+                })
+                .collect(),
+            extra: None,
+        };
+        s.tidy();
+        s.set_extra(|e| (e.group, e.layer) = (self.group, layer));
+        s
     }
 }
 
@@ -819,7 +2537,7 @@ mod tests {
         assert_eq!((r.document().len(), b.look.can_undo), (0, true));
         // In another drawing, and in the middle of the window.
         r.load(&[]);
-        b.reset(b.cam);
+        b.reset(b.cam, Doc::default(), &mut r);
         play(&mut b, &mut r, &[Input::Paste(false)]);
         assert_eq!(b.select.keys.len(), 5);
         let left = begins(&b, &mut r).iter().map(|p| p[0]).min();
@@ -831,7 +2549,7 @@ mod tests {
     #[test]
     fn a_sweep_of_the_eraser_is_one_step() {
         let (mut b, mut r) = three_lines();
-        let before: Vec<u32> = keys_of(&r.document());
+        let before: Vec<u64> = keys_of(&r.document());
         let down = [
             Input::Use(Tool::Eraser),
             Input::Move([200.0, 150.0]),
@@ -864,7 +2582,7 @@ mod tests {
         assert_eq!(b.changes, changes);
         // A color is for the brush.
         play(&mut b, &mut r, &[Input::Color(2)]);
-        assert_eq!((b.look.tool, b.look.color), (Tool::Brush, 2));
+        assert_eq!((b.look.tool, b.look.color), (Tool::Brush, COLORS[2]));
     }
 
     #[test]
@@ -933,7 +2651,7 @@ mod tests {
             [60.0, 240.0],
         ];
         stroke(&mut b, &mut r, &around);
-        assert_eq!(b.select.keys, [0, 1]);
+        assert_eq!(b.select.keys, [r.key_of(0), r.key_of(1)]);
         assert!(b.look.chosen);
         // Dragged from inside the frame.
         stroke(
@@ -943,7 +2661,7 @@ mod tests {
         );
         let moved = [[150, 120], [150, 220], [100, 300]];
         assert_eq!(begins(&b, &mut r), moved);
-        assert_eq!(b.select.keys, [0, 1], "still chosen");
+        assert_eq!(b.select.keys, [r.key_of(0), r.key_of(1)], "still chosen");
         play(&mut b, &mut r, &[Input::Undo]);
         assert_eq!(begins(&b, &mut r), [[100, 100], [100, 200], [100, 300]]);
         play(&mut b, &mut r, &[Input::Redo]);
@@ -957,7 +2675,7 @@ mod tests {
     fn chosen_strokes_change_and_come_back() {
         let (mut b, mut r) = three_lines();
         stroke(&mut b, &mut r, &[[150.0, 204.0]]);
-        assert_eq!(b.select.keys, [1], "a tap next to the line");
+        assert_eq!(b.select.keys, [r.key_of(1)], "a tap next to the line");
         let of = |r: &mut TileRenderer| {
             let d = r.document();
             let all = d.iter().map(|d| (d.stroke().color, d.stroke().width));
@@ -1000,7 +2718,7 @@ mod tests {
         let (mut b, mut r) = three_lines();
         let around = [[60.0, 60.0], [350.0, 60.0], [350.0, 240.0], [60.0, 240.0]];
         stroke(&mut b, &mut r, &around);
-        assert_eq!(b.select.keys, [0, 1]);
+        assert_eq!(b.select.keys, [r.key_of(0), r.key_of(1)]);
         let upright = frame(&b);
         let knob = upright[1];
         let (press, to) = (Input::Primary(true), [knob[0] + 90.0, knob[1] + 50.0]);
@@ -1078,7 +2796,7 @@ mod tests {
 
     /// The upper left corner of everything, in px.
     fn begins_here(b: &Board, r: &mut TileRenderer) -> [f64; 2] {
-        let keys: Vec<u32> = r.document().iter().map(|d| d.key).collect();
+        let keys: Vec<u64> = r.document().iter().map(|d| d.key).collect();
         let f = r.bounds(&keys).unwrap();
         [0, 1].map(|i| (f[i] - b.cam.center[i]) * b.cam.zoom + b.size[i] / 2.0)
     }
@@ -1244,5 +2962,586 @@ mod tests {
         assert_eq!(b.live.as_ref().unwrap().points.len(), 51);
         // 7 pt at a scale of 2 and a zoom of 2.
         assert_eq!(b.live.as_ref().unwrap().width, 7.0);
+    }
+
+    fn at(p: P) -> [Input; 1] {
+        [Input::Move(p)]
+    }
+
+    fn tap(b: &mut Board, r: &mut TileRenderer, p: P) {
+        play(b, r, &at(p));
+        play(b, r, &[Input::Primary(true), Input::Primary(false)]);
+    }
+
+    fn choose(b: &mut Board, r: &mut TileRenderer, from: P, to: P) {
+        play(b, r, &[Input::Use(Tool::Select)]);
+        let around = [from, [to[0], from[1]], to, [from[0], to[1]], from];
+        play(b, r, &at(from));
+        play(b, r, &[Input::Primary(true)]);
+        around.iter().for_each(|p| play(b, r, &at(*p)));
+        play(b, r, &[Input::Primary(false)]);
+    }
+
+    #[test]
+    fn a_group_is_chosen_as_a_whole_and_can_be_undone() {
+        let (mut b, mut r) = three_lines();
+        choose(&mut b, &mut r, [50.0, 50.0], [350.0, 250.0]);
+        assert_eq!(b.select.keys.len(), 2);
+        play(&mut b, &mut r, &[Input::Group(true)]);
+        assert!(b.look.grouped && b.look.chosen);
+        tap(&mut b, &mut r, [600.0, 550.0]);
+        assert!(!b.look.chosen);
+        tap(&mut b, &mut r, [200.0, 100.0]);
+        assert_eq!(b.select.keys.len(), 2);
+        // Only a part of it is held.
+        choose(&mut b, &mut r, [50.0, 150.0], [350.0, 350.0]);
+        assert_eq!(b.select.keys.len(), 1);
+        play(&mut b, &mut r, &[Input::Undo]);
+        tap(&mut b, &mut r, [200.0, 100.0]);
+        assert_eq!(b.select.keys.len(), 1);
+        // Copies are a group of their own.
+        play(&mut b, &mut r, &[Input::Redo]);
+        tap(&mut b, &mut r, [200.0, 100.0]);
+        play(&mut b, &mut r, &[Input::Copy, Input::Paste(false)]);
+        let groups: HashSet<u32> = r
+            .document()
+            .iter()
+            .map(|d| d.stroke().extra().group)
+            .collect();
+        assert_eq!(groups.len(), 3);
+        assert!(b.look.grouped);
+        play(&mut b, &mut r, &[Input::Group(false)]);
+        assert!(!b.look.grouped);
+    }
+
+    #[test]
+    fn what_is_locked_stays() {
+        let (mut b, mut r) = three_lines();
+        tap(&mut b, &mut r, [200.0, 100.0]);
+        play(&mut b, &mut r, &[Input::Lock(true)]);
+        assert!(!b.look.chosen);
+        play(&mut b, &mut r, &[Input::All]);
+        assert_eq!(b.select.keys.len(), 2);
+        // It can be chosen alone, and only be unlocked.
+        tap(&mut b, &mut r, [200.0, 100.0]);
+        assert!(b.look.locked);
+        play(
+            &mut b,
+            &mut r,
+            &[Input::Delete, Input::Color(3), Input::Width(true)],
+        );
+        play(
+            &mut b,
+            &mut r,
+            &[Input::Primary(true), Input::Move([400.0, 400.0])],
+        );
+        play(&mut b, &mut r, &[Input::Primary(false)]);
+        assert_eq!(begins(&b, &mut r)[0], [100, 100]);
+        play(&mut b, &mut r, &[Input::Use(Tool::Eraser)]);
+        tap(&mut b, &mut r, [200.0, 100.0]);
+        assert_eq!(r.document().len(), 3);
+        play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
+        tap(&mut b, &mut r, [200.0, 100.0]);
+        play(&mut b, &mut r, &[Input::Lock(false), Input::Delete]);
+        assert_eq!(r.document().len(), 2);
+    }
+
+    #[test]
+    fn to_the_front_and_to_the_back() {
+        let (mut b, mut r) = three_lines();
+        tap(&mut b, &mut r, [200.0, 100.0]);
+        play(&mut b, &mut r, &[Input::Front(true)]);
+        let ys = |b: &Board, r: &mut TileRenderer| -> Vec<i32> {
+            begins(b, r).iter().map(|p| p[1]).collect()
+        };
+        assert_eq!(ys(&b, &mut r), [200, 300, 100]);
+        assert!(b.look.chosen);
+        play(&mut b, &mut r, &[Input::Front(false)]);
+        assert_eq!(ys(&b, &mut r), [100, 200, 300]);
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(ys(&b, &mut r), [200, 300, 100]);
+        play(&mut b, &mut r, &[Input::Undo, Input::Redo]);
+        assert_eq!(ys(&b, &mut r), [200, 300, 100]);
+    }
+
+    fn act(b: &mut Board, r: &mut TileRenderer, a: Act) {
+        b.act(a, r).unwrap();
+        b.show_live(r).unwrap();
+    }
+
+    #[test]
+    fn layers_hold_strokes_and_can_be_undone() {
+        let (mut b, mut r) = three_lines();
+        play(&mut b, &mut r, &[Input::Use(Tool::Brush)]);
+        act(&mut b, &mut r, Act::AddLayer);
+        let new = b.doc.active;
+        assert_eq!(b.doc.layers.len(), 2);
+        stroke(&mut b, &mut r, &[[100.0, 400.0], [300.0, 400.0]]);
+        let layer = |b: &Board, r: &mut TileRenderer| -> Vec<u16> {
+            let all = b.picture(r).strokes;
+            all.iter().map(|d| d.stroke().extra().layer).collect()
+        };
+        assert_eq!(layer(&b, &mut r), [0, 0, 0, new]);
+        // Below the others now, and nothing is lost while it is not shown.
+        act(&mut b, &mut r, Act::MoveLayer(new, false));
+        assert_eq!(layer(&b, &mut r), [new, 0, 0, 0]);
+        act(&mut b, &mut r, Act::ShowLayer(new, false));
+        assert_eq!(
+            (r.document().len(), b.picture(&mut r).strokes.len()),
+            (3, 4)
+        );
+        // Undoing the stroke shows its layer again.
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(b.doc.layers[1].id, new);
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert!(b.doc.is_visible(new));
+        assert_eq!(r.document().len(), 3);
+        play(&mut b, &mut r, &[Input::Redo, Input::Redo]);
+        assert_eq!(layer(&b, &mut r), [new, 0, 0, 0]);
+        // Deleted with what is in it, and brought back.
+        act(&mut b, &mut r, Act::RemoveLayer(0));
+        assert_eq!((layer(&b, &mut r).len(), b.doc.layers.len()), (1, 1));
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(layer(&b, &mut r), [new, 0, 0, 0]);
+        // Drawing on a layer that is not shown shows it.
+        act(&mut b, &mut r, Act::UseLayer(0));
+        act(&mut b, &mut r, Act::ShowLayer(0, false));
+        assert_eq!(r.document().len(), 1);
+        stroke(&mut b, &mut r, &[[100.0, 450.0], [300.0, 450.0]]);
+        assert_eq!(r.document().len(), 5);
+        // To another layer.
+        tap(&mut b, &mut r, [500.0, 500.0]);
+        play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
+        tap(&mut b, &mut r, [200.0, 450.0]);
+        act(&mut b, &mut r, Act::IntoLayer(new));
+        assert_eq!(layer(&b, &mut r).iter().filter(|l| **l == new).count(), 2);
+    }
+
+    fn type_text(b: &mut Board, r: &mut TileRenderer, text: &str) {
+        for i in 1..=text.chars().count() {
+            let t: String = text.chars().take(i).collect();
+            let n = t.len();
+            act(b, r, Act::Type(t, n, n));
+        }
+    }
+
+    #[test]
+    fn a_text_is_typed_moved_and_opened_again() {
+        let (mut b, mut r) = three_lines();
+        play(&mut b, &mut r, &[Input::Use(Tool::Text)]);
+        tap(&mut b, &mut r, [400.0, 400.0]);
+        assert!(b.look.typing && b.opened.take() == Some((String::new(), 0)));
+        type_text(&mut b, &mut r, "Hallo du");
+        let count = r.document().len() - 3;
+        assert!(count > 8, "{count}");
+        // Saved in the middle of typing, it is a text.
+        let saved = b.picture(&mut r).strokes;
+        let of = |d: &Drawn| {
+            d.stroke()
+                .extra()
+                .text
+                .as_ref()
+                .map(|t| t.content.to_string())
+        };
+        assert_eq!(
+            saved
+                .iter()
+                .filter(|d| of(d).as_deref() == Some("Hallo du"))
+                .count(),
+            count
+        );
+        // Another size while typing.
+        play(&mut b, &mut r, &[Input::Size(4)]);
+        assert_eq!(r.document().len() - 3, count);
+        let steps = b.done.len();
+        play(&mut b, &mut r, &[Input::Leave]);
+        assert!(!b.look.typing);
+        assert_eq!(b.done.len(), steps + 1);
+        let texts = |r: &mut TileRenderer| -> Vec<String> {
+            let all = r.document();
+            let all = all.iter().filter_map(|d| d.stroke().extra().text.clone());
+            all.map(|t| t.content.to_string()).collect()
+        };
+        assert_eq!(texts(&mut r).len(), count);
+        // One tap chooses all of it, two open it.
+        play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
+        let keys: Vec<u64> = r.document()[3..].iter().map(|d| d.key).collect();
+        let f = r.bounds(&keys).unwrap();
+        let on = b.pixel([f[0] + (f[2] - f[0]) * 0.02, f[1] + 12.0]);
+        tap(&mut b, &mut r, on);
+        assert_eq!(b.select.keys.len(), count);
+        tap(&mut b, &mut r, on);
+        assert!(b.look.typing);
+        assert_eq!(b.opened.take().unwrap().0, "Hallo du");
+        act(&mut b, &mut r, Act::Type("Hallo".into(), 5, 5));
+        play(&mut b, &mut r, &[Input::Leave]);
+        assert!(texts(&mut r).iter().all(|t| t == "Hallo"));
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert!(texts(&mut r).iter().all(|t| t == "Hallo du"));
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(r.document().len(), 3);
+        // Nothing typed leaves nothing, not even a step.
+        let steps = b.done.len();
+        play(&mut b, &mut r, &[Input::Use(Tool::Text)]);
+        tap(&mut b, &mut r, [400.0, 400.0]);
+        play(&mut b, &mut r, &[Input::Use(Tool::Brush)]);
+        assert_eq!((b.done.len(), r.document().len()), (steps, 3));
+        // From the clipboard.
+        act(&mut b, &mut r, Act::PasteText("Eins\nzwei".into(), true));
+        assert!(b.look.chosen && b.look.tool == Tool::Select);
+        assert!(texts(&mut r).iter().all(|t| t == "Eins\nzwei"));
+    }
+
+    #[test]
+    fn arrows_follow_what_they_hold_on_to() {
+        let (mut b, mut r) = board();
+        r.init(200, 100).unwrap();
+        let boxed = |x: f64, y: f64| {
+            [
+                [x, y],
+                [x + 80.0, y],
+                [x + 80.0, y + 40.0],
+                [x, y + 40.0],
+                [x, y],
+            ]
+        };
+        stroke(&mut b, &mut r, &boxed(100.0, 100.0));
+        stroke(&mut b, &mut r, &boxed(500.0, 100.0));
+        play(&mut b, &mut r, &[Input::Use(Tool::Arrow)]);
+        play(&mut b, &mut r, &at([140.0, 120.0]));
+        play(&mut b, &mut r, &[Input::Primary(true)]);
+        play(&mut b, &mut r, &at([540.0, 120.0]));
+        play(&mut b, &mut r, &[Input::Primary(false)]);
+        let ends = |b: &Board, r: &mut TileRenderer| {
+            let all = r.document();
+            let a = all
+                .iter()
+                .find(|d| d.stroke().extra().arrow.is_some())
+                .unwrap()
+                .clone();
+            let p = |i: usize| {
+                b.pixel(a.stroke().points[i].map(f64::from))
+                    .map(|v| v.round() as i32)
+            };
+            (p(0), p(1), a.stroke().extra().arrow.unwrap())
+        };
+        let (from, to, link) = ends(&b, &mut r);
+        assert!(
+            (180..220).contains(&from[0]) && (460..500).contains(&to[0]),
+            "{from:?} {to:?}"
+        );
+        assert!(link.from != 0 && link.to != 0);
+        // Down with the second box.
+        play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
+        tap(&mut b, &mut r, [500.0, 120.0]);
+        assert_eq!(b.select.keys.len(), 1);
+        play(&mut b, &mut r, &at([540.0, 120.0]));
+        play(&mut b, &mut r, &[Input::Primary(true)]);
+        play(&mut b, &mut r, &at([540.0, 520.0]));
+        play(&mut b, &mut r, &[Input::Primary(false)]);
+        let (_, down, _) = ends(&b, &mut r);
+        assert!((400..500).contains(&down[1]), "{down:?}");
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(ends(&b, &mut r).1, to);
+        // Recolored it keeps hold, moved alone it lets go.
+        tap(&mut b, &mut r, [340.0, 120.0]);
+        assert_eq!(b.select.keys.len(), 1);
+        play(&mut b, &mut r, &[Input::Color(1)]);
+        assert_eq!(ends(&b, &mut r).2, link);
+        play(&mut b, &mut r, &[Input::Primary(true)]);
+        play(&mut b, &mut r, &at([340.0, 320.0]));
+        play(&mut b, &mut r, &[Input::Primary(false)]);
+        assert_eq!(ends(&b, &mut r).2, Arrow::default());
+        // Copied together, the new ones belong together.
+        play(
+            &mut b,
+            &mut r,
+            &[Input::Undo, Input::All, Input::Copy, Input::Paste(false)],
+        );
+        let links: Vec<Arrow> = {
+            let all = r.document();
+            all.iter()
+                .filter_map(|d| d.stroke().extra().arrow)
+                .collect()
+        };
+        assert_eq!(links.len(), 2);
+        assert!(links[1].from > links[0].to && links[1].to != links[1].from);
+    }
+
+    #[test]
+    fn parts_of_strokes_can_be_erased() {
+        let (mut b, mut r) = three_lines();
+        play(
+            &mut b,
+            &mut r,
+            &[Input::Use(Tool::Eraser), Input::Parts(true)],
+        );
+        play(&mut b, &mut r, &at([200.0, 60.0]));
+        play(&mut b, &mut r, &[Input::Primary(true)]);
+        for y in [120.0, 180.0, 240.0] {
+            play(&mut b, &mut r, &at([200.0, y]));
+        }
+        // Again across a piece in the same sweep.
+        play(&mut b, &mut r, &at([140.0, 60.0]));
+        play(&mut b, &mut r, &at([140.0, 120.0]));
+        assert!(r.document().len() > 5);
+        play(&mut b, &mut r, &[Input::Primary(false)]);
+        let n = r.document().len();
+        let keys = keys_of(&r.document());
+        assert!(keys.is_sorted());
+        assert_eq!(b.done.last().unwrap().before.len(), 2);
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(r.document().len(), 3);
+        play(&mut b, &mut r, &[Input::Redo]);
+        assert_eq!(keys_of(&r.document()), keys);
+        assert_eq!(r.document().len(), n);
+        // Taken back in the middle of a sweep.
+        play(&mut b, &mut r, &at([250.0, 280.0]));
+        play(&mut b, &mut r, &[Input::Primary(true)]);
+        play(&mut b, &mut r, &at([250.0, 320.0]));
+        assert_eq!(r.document().len(), n + 1);
+        play(&mut b, &mut r, &[Input::Cancel]);
+        assert_eq!(keys_of(&r.document()), keys);
+    }
+
+    #[test]
+    fn images_are_added_and_can_be_erased() {
+        let (mut b, mut r) = three_lines();
+        let png = crate::photo::encode(&[200; 40 * 20 * 4], 40, 20).unwrap();
+        let data = crate::photo::read(png).unwrap();
+        play(&mut b, &mut r, &at([200.0, 250.0]));
+        act(&mut b, &mut r, Act::Image(data, true));
+        assert!(b.look.chosen);
+        // As large as its pixels, 2 to a unit.
+        let f = r.bounds(&b.select.keys).unwrap();
+        assert!((f[2] - f[0] - 20.0).abs() < 1e-3, "{f:?}");
+        play(&mut b, &mut r, &[Input::Use(Tool::Eraser)]);
+        tap(&mut b, &mut r, [205.0, 250.0]);
+        assert_eq!(r.document().len(), 3);
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(r.document().len(), 4);
+        // First what is drawn on it.
+        play(&mut b, &mut r, &[Input::Use(Tool::Brush)]);
+        stroke(&mut b, &mut r, &[[196.0, 246.0], [196.0, 254.0]]);
+        play(&mut b, &mut r, &[Input::Use(Tool::Eraser)]);
+        tap(&mut b, &mut r, [196.0, 250.0]);
+        assert_eq!(r.document().len(), 4);
+        // Inside, not only at its edge.
+        play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
+        tap(&mut b, &mut r, [212.0, 254.0]);
+        assert_eq!(b.select.keys.len(), 1);
+        assert!(
+            r.drawn(b.select.keys[0])
+                .unwrap()
+                .stroke()
+                .image()
+                .is_some()
+        );
+        // Its color for the pen.
+        play(
+            &mut b,
+            &mut r,
+            &[Input::Use(Tool::Brush), Input::Use(Tool::Pipette)],
+        );
+        tap(&mut b, &mut r, [212.0, 254.0]);
+        assert_eq!(
+            (b.look.tool, b.look.color),
+            (Tool::Brush, [200, 200, 200, 255])
+        );
+        play(&mut b, &mut r, &[Input::Undo; 3]);
+        assert_eq!(r.document().len(), 3);
+    }
+
+    #[test]
+    fn a_resting_pointer_makes_a_shape() {
+        let (mut b, mut r) = board();
+        r.init(200, 100).unwrap();
+        b.filter = Filter::Line;
+        let mut now = Instant::now();
+        let mut go = |b: &mut Board, r: &mut TileRenderer, e: Input, ms: u64| {
+            now += Duration::from_millis(ms);
+            b.handle(now, e, r).unwrap();
+            b.tick(now, r);
+            b.show_live(r).unwrap();
+        };
+        let ring = |i: u32| {
+            let (sin, cos) = (f64::from(i) / 60.0 * std::f64::consts::TAU).sin_cos();
+            Input::Move([400.0 + cos * 150.0, 300.0 + sin * 146.0 + f64::from(i % 3)])
+        };
+        go(&mut b, &mut r, ring(0), 8);
+        go(&mut b, &mut r, Input::Primary(true), 8);
+        (1..=60).for_each(|i| go(&mut b, &mut r, ring(i), 8));
+        assert!(b.shaped.is_none());
+        go(&mut b, &mut r, ring(60), 700);
+        assert_eq!(b.shaped, Some(None));
+        go(&mut b, &mut r, Input::Primary(false), 8);
+        let all = r.document();
+        assert_eq!((all.len(), all[0].stroke().handles.len()), (1, 9));
+        // A line follows the pointer until the end.
+        go(&mut b, &mut r, Input::Move([100.0, 100.0]), 8);
+        go(&mut b, &mut r, Input::Primary(true), 8);
+        (0..40).for_each(|i| {
+            let i = f64::from(i);
+            go(
+                &mut b,
+                &mut r,
+                Input::Move([100.0 + i * 6.0, 100.0 + i.sin()]),
+                8,
+            );
+        });
+        go(&mut b, &mut r, Input::Move([334.0, 100.0]), 700);
+        go(&mut b, &mut r, Input::Move([300.0, 400.0]), 8);
+        go(&mut b, &mut r, Input::Primary(false), 8);
+        let line = r.document()[1].stroke().points.clone();
+        assert_eq!(line.len(), 2);
+        assert_eq!(
+            b.pixel(line[1].map(f64::from)).map(f64::round),
+            [300.0, 400.0]
+        );
+    }
+
+    #[test]
+    fn everything_can_be_shown_from_anywhere() {
+        let (mut b, mut r) = three_lines();
+        b.land(&mut r);
+        let far = |b: &mut Board, r: &mut TileRenderer, wheel: f64, n: usize| {
+            play(b, r, &at([700.0, 500.0]));
+            for _ in 0..n {
+                play(b, r, &[Input::Wheel(wheel)]);
+                b.travel(r);
+            }
+            b.handle(Instant::now(), Input::Go(View::All), r).unwrap();
+            let mut t = Instant::now();
+            while b.flight.is_some() {
+                t += Duration::from_millis(30);
+                b.tick(t, r);
+            }
+            let keys: Vec<u64> = keys_of(&r.document());
+            let f = r.bounds(&keys).unwrap();
+            let (from, to) = (b.pixel([f[0], f[1]]), b.pixel([f[2], f[3]]));
+            assert!(from[0] >= 90.0 && to[0] <= 710.0, "{from:?} {to:?}");
+            assert!(from[1] >= 90.0 && to[1] <= 510.0, "{from:?} {to:?}");
+            // One side fills the window.
+            let fills =
+                (to[0] - from[0] - 608.0).abs() < 8.0 || (to[1] - from[1] - 408.0).abs() < 8.0;
+            assert!(fills, "{from:?} {to:?}");
+        };
+        far(&mut b, &mut r, 1.0, 20);
+        far(&mut b, &mut r, 1.0, 400);
+        far(&mut b, &mut r, -1.0, 300);
+        // A place to come back to, from deep down.
+        play(&mut b, &mut r, &[Input::Wheel(1.0); 200]);
+        b.travel(&mut r);
+        act(&mut b, &mut r, Act::AddMark);
+        let (place, cam) = (r.place().clone(), b.cam);
+        play(&mut b, &mut r, &[Input::Go(View::Full)]);
+        b.land(&mut r);
+        assert_eq!((r.depth(), b.cam.zoom), (0, 1.0));
+        act(&mut b, &mut r, Act::GoToMark(0));
+        b.land(&mut r);
+        assert_eq!((r.place(), b.cam), (&place, cam));
+    }
+
+    #[test]
+    fn without_a_sensor_quick_lines_are_thinner() {
+        for pad in [false, true] {
+            let (mut b, mut r) = board();
+            r.init(200, 100).unwrap();
+            (b.filter, b.pad) = (Filter::Line, pad);
+            play(&mut b, &mut r, &[Input::UsePressure(true)]);
+            let mut now = Instant::now();
+            // px in 8 ms.
+            for step in [2.0, 40.0] {
+                b.handle(now, Input::Move([50.0, 100.0]), &mut r).unwrap();
+                b.handle(now, Input::Primary(true), &mut r).unwrap();
+                for i in 1..60 {
+                    now += Duration::from_millis(8);
+                    let to = Input::Move([50.0 + f64::from(i) * step, 100.0]);
+                    b.handle(now, to, &mut r).unwrap();
+                }
+                b.handle(now, Input::Primary(false), &mut r).unwrap();
+            }
+            let end = |d: &Drawn| *d.stroke().pressure.last().unwrap();
+            let ends: Vec<f32> = r.document().iter().map(end).collect();
+            assert!(ends[0] > 0.8 && ends[1] < 0.5, "{ends:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_erased_as_a_whole_and_nothing_else() {
+        let (mut b, mut r) = three_lines();
+        play(&mut b, &mut r, &at([200.0, 500.0]));
+        act(&mut b, &mut r, Act::PasteText("Hallo".into(), true));
+        let n = r.document().len();
+        assert!(n > 6);
+        // One group with a line, which is not a part of the text.
+        play(&mut b, &mut r, &[Input::All, Input::Group(true)]);
+        let e = |d: &&Drawn| d.stroke().extra().text.is_some();
+        let p = r.document().iter().find(e).unwrap().stroke().points[0];
+        play(&mut b, &mut r, &[Input::Use(Tool::Eraser)]);
+        let p = b.pixel(p.map(f64::from));
+        tap(&mut b, &mut r, p);
+        assert_eq!(r.document().len(), 3);
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(r.document().len(), n);
+    }
+
+    #[test]
+    fn pressure_makes_thinner_lines() {
+        let (mut b, mut r) = board();
+        r.init(200, 100).unwrap();
+        b.filter = Filter::Line;
+        play(
+            &mut b,
+            &mut r,
+            &[Input::UsePressure(true), Input::Pressure(0.1)],
+        );
+        play(&mut b, &mut r, &at([100.0, 100.0]));
+        play(&mut b, &mut r, &[Input::Primary(true)]);
+        for i in 0..100 {
+            let v = f64::from(i);
+            play(&mut b, &mut r, &[Input::Pressure((v / 100.0) as f32)]);
+            play(&mut b, &mut r, &at([100.0 + v * 5.0, 100.0]));
+        }
+        play(&mut b, &mut r, &[Input::Primary(false)]);
+        let all = r.document();
+        let s = all[0].stroke();
+        assert_eq!(s.pressure.len(), s.points.len());
+        assert!(s.pressure[2] < 0.5 && *s.pressure.last().unwrap() > 0.8);
+        assert!(s.pressure.windows(2).all(|p| p[1] > p[0] - 0.02));
+    }
+
+    #[test]
+    fn a_marker_lies_below_ink_and_above_images() {
+        let (mut b, mut r) = three_lines();
+        let order = |r: &mut TileRenderer| -> Vec<char> {
+            let kind = |s: &Stroke| match s {
+                s if s.image().is_some() => 'i',
+                s if s.color[3] < 255 => 'm',
+                _ => 'l',
+            };
+            r.document().iter().map(|d| kind(d.stroke())).collect()
+        };
+        play(&mut b, &mut r, &[Input::Marker(true)]);
+        stroke(&mut b, &mut r, &[[90.0, 100.0], [310.0, 100.0]]);
+        assert_eq!(order(&mut r), ['m', 'l', 'l', 'l']);
+        let png = crate::photo::encode(&[200; 40 * 20 * 4], 40, 20).unwrap();
+        play(&mut b, &mut r, &at([600.0, 400.0]));
+        act(
+            &mut b,
+            &mut r,
+            Act::Image(crate::photo::read(png).unwrap(), true),
+        );
+        play(&mut b, &mut r, &[Input::Marker(false)]);
+        stroke(&mut b, &mut r, &[[500.0, 400.0], [700.0, 400.0]]);
+        play(&mut b, &mut r, &[Input::Marker(true)]);
+        stroke(&mut b, &mut r, &[[500.0, 405.0], [700.0, 405.0]]);
+        assert_eq!(order(&mut r), ['m', 'l', 'l', 'l', 'i', 'm', 'l']);
+        play(
+            &mut b,
+            &mut r,
+            &[Input::Undo, Input::Undo, Input::Redo, Input::Redo],
+        );
+        assert_eq!(order(&mut r), ['m', 'l', 'l', 'l', 'i', 'm', 'l']);
     }
 }

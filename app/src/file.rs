@@ -2,14 +2,22 @@
 //!
 //! All numbers are little-endian. A list starts with its length as u32, the strokes with u64.
 //!
-//!   "STROKES\0", version u32, length of the rest without the checksum before it was compressed u64
+//!   "STROKES\0", version u32
+//!   images:  files (PNG or the like), each with its length as u64
+//!   length of the rest without the checksum before it was compressed u64
 //!   compressed with zlib from here on:
 //!   layers:  name (list of UTF-8 bytes), visible u8, opacity f32
+//!   layer that is drawn on u32, pattern of the paper u8 (none, dots, lines, squares)
 //!   places:  depth i32, x and y as lists of the bytes of whole numbers (see `bench_core::deep`)
 //!   view:    place u32, center 2 x f64, zoom f64
+//!   places to come back to:  name, place u32, center 2 x f64, zoom f64
+//!   texts:   content, width of the lines f32 (in heights of the letters, 0 = any)
 //!   strokes, bottom first:  layer u32, place u32, width f32, RGBA 4 x u8, flags u8 (1 curve,
-//!            2 pressure, 4 handles, 8 plain points), points (see below), then per point if
-//!            flagged: pressure f32, handles 4 x f32
+//!            2 pressure, 4 handles, 8 plain points, 16 more), points (see below), then per
+//!            point if flagged: pressure f32, handles 4 x f32. More: u8 (1 group, 2 locked, 4 image,
+//!            8 text, 16 arrow), then what is flagged there: group u32, image u32 and its part
+//!            4 x f32, text u32 and where it begins and its direction 4 x f32, the groups at both
+//!            ends of an arrow 2 x u32
 //!   checksum of everything before it, u64
 //!
 //! Points start with their number as u32. Plain ones are 2 x f32 each. Otherwise an i16 e follows, then
@@ -17,20 +25,25 @@
 //! similar distances, so what is written is by how much each distance differs from the one before,
 //! with 7 bits per byte, the lowest first, and the sign in the lowest bit.
 //!
-//! Version 1 was not compressed, had no length and only plain points.
+//! Version 1 was not compressed, had no length and only plain points. Neither it nor version 2 had
+//! images, texts, places to come back to, more than one layer or "more".
 //!
-//! There is one layer until the app has more. A file of a newer version is refused, never changed.
+//! A file of a newer version is refused, never changed.
 
+use crate::doc::{Doc, Layer, MOST_LAYERS, Mark};
+use crate::photo;
 use anyhow::{Context as _, bail, ensure};
 use backend_capsule::Drawn;
-use bench_core::{Stroke, camera::Camera, deep::Place};
+use backend_capsule::Pattern;
+use bench_core::{Arrow, Extra, Image, ImageData, Stroke, Text, camera::Camera, deep::Place};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 const MAGIC: &[u8; 8] = b"STROKES\0";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// The renderer counts a stroke's points with 16 bits.
 const MAX_POINTS: usize = 65_000;
 /// Steps from the middle of a world that are counted.
@@ -43,6 +56,7 @@ pub struct Document {
     pub strokes: Vec<(Place, Stroke)>,
     pub at: Place,
     pub cam: Camera,
+    pub doc: Doc,
 }
 
 /// FNV-1a over words. It finds damage, not intent.
@@ -55,19 +69,53 @@ fn checksum(b: &[u8]) -> u64 {
     rest.iter().fold(h, |h, &v| step(h, v.into()))
 }
 
-pub fn encode(strokes: &[Drawn], at: &Place, cam: Camera) -> Vec<u8> {
+pub fn encode(strokes: &[Drawn], at: &Place, cam: Camera, doc: &Doc) -> Vec<u8> {
     let all: Vec<_> = strokes.iter().map(|d| (&d.place, d.stroke())).collect();
-    encode_all(&all, at, cam)
+    encode_all(&all, at, cam, doc)
 }
 
-fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera) -> Vec<u8> {
+/// A number for each different thing.
+struct Numbers<T> {
+    all: Vec<T>,
+    by: HashMap<usize, u32>,
+}
+
+impl<T> Numbers<T> {
+    fn new() -> Self {
+        Self {
+            all: Vec::new(),
+            by: HashMap::new(),
+        }
+    }
+
+    fn of(&mut self, address: usize, make: impl FnOnce() -> T) -> u32 {
+        *self.by.entry(address).or_insert_with(|| {
+            self.all.push(make());
+            self.all.len() as u32 - 1
+        })
+    }
+}
+
+pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &Doc) -> Vec<u8> {
     let mut places: Vec<&Place> = vec![at];
     let mut index = HashMap::from([(at, 0u32)]);
-    for &(place, _) in strokes {
+    let marks = doc.marks.iter().map(|m| &m.at);
+    for place in strokes.iter().map(|s| s.0).chain(marks) {
         index.entry(place).or_insert_with(|| {
             places.push(place);
             places.len() as u32 - 1
         });
+    }
+    let mut images: Numbers<&ImageData> = Numbers::new();
+    let mut texts: Numbers<&Text> = Numbers::new();
+    for (_, s) in strokes.iter().filter(|s| s.1.extra.is_some()) {
+        let e = s.extra();
+        if let Some(i) = &e.image {
+            images.of(Arc::as_ptr(&i.data) as usize, || &i.data);
+        }
+        if let Some(t) = &e.text {
+            texts.of(t.content.as_ptr() as usize, || t);
+        }
     }
     let points: usize = strokes.iter().map(|s| s.1.points.len()).sum();
     let mut out = Vec::with_capacity(points * 3 + strokes.len() * 24 + 1024);
@@ -75,29 +123,58 @@ fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera) -> Vec<u8>
         out.extend((b.len() as u32).to_le_bytes());
         out.extend(b);
     };
-    out.extend(1u32.to_le_bytes());
-    list(&mut out, b"");
-    out.push(1);
-    out.extend(1f32.to_le_bytes());
+    let floats = |out: &mut Vec<u8>, v: &[f64]| v.iter().for_each(|v| out.extend(v.to_le_bytes()));
+    out.extend((doc.layers.len() as u32).to_le_bytes());
+    for l in &doc.layers {
+        list(&mut out, l.name.as_bytes());
+        out.push(l.visible.into());
+        out.extend(1f32.to_le_bytes());
+    }
+    out.extend(u32::from(doc.rank(doc.active)).to_le_bytes());
+    out.push(doc.pattern as u8);
     out.extend((places.len() as u32).to_le_bytes());
     for p in places {
         out.extend(p.depth.to_le_bytes());
         p.cell_bytes().iter().for_each(|b| list(&mut out, b));
     }
     out.extend(0u32.to_le_bytes());
-    for v in [cam.center[0], cam.center[1], cam.zoom] {
-        out.extend(v.to_le_bytes());
+    floats(&mut out, &[cam.center[0], cam.center[1], cam.zoom]);
+    out.extend((doc.marks.len() as u32).to_le_bytes());
+    for m in &doc.marks {
+        list(&mut out, m.name.as_bytes());
+        out.extend(index[&m.at].to_le_bytes());
+        floats(&mut out, &[m.cam.center[0], m.cam.center[1], m.cam.zoom]);
+    }
+    out.extend((texts.all.len() as u32).to_le_bytes());
+    for t in &texts.all {
+        list(&mut out, t.content.as_bytes());
+        out.extend(t.wrap.to_le_bytes());
     }
     out.extend((strokes.len() as u64).to_le_bytes());
     for &(place, s) in strokes {
-        out.extend(0u32.to_le_bytes());
+        let e = s.extra();
+        out.extend(u32::from(doc.rank(e.layer)).to_le_bytes());
         out.extend(index[place].to_le_bytes());
         out.extend(s.width.to_le_bytes());
         out.extend(s.color);
         let (pressure, handles) = (!s.pressure.is_empty(), !s.handles.is_empty());
         let grid = grid(&s.points);
-        let flags = [s.curve, pressure, handles, grid.is_none()];
-        out.push((0..4).map(|i| u8::from(flags[i]) << i).sum());
+        let kinds = [
+            e.group != 0,
+            e.locked,
+            e.image.is_some(),
+            e.text.is_some(),
+            e.arrow.is_some(),
+        ];
+        let bits = |all: &[bool]| (0..).zip(all).map(|(i, &on)| u8::from(on) << i).sum::<u8>();
+        let more = bits(&kinds);
+        out.push(bits(&[
+            s.curve,
+            pressure,
+            handles,
+            grid.is_none(),
+            more != 0,
+        ]));
         out.extend((s.points.len() as u32).to_le_bytes());
         if let Some(e) = grid {
             out.extend(e.to_le_bytes());
@@ -114,10 +191,38 @@ fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera) -> Vec<u8>
         let plain = s.points.iter().flatten().filter(|_| grid.is_none());
         let all = plain.chain(&s.pressure).chain(s.handles.iter().flatten());
         all.for_each(|v| out.extend(v.to_le_bytes()));
+        if more == 0 {
+            continue;
+        }
+        out.push(more);
+        if e.group != 0 {
+            out.extend(e.group.to_le_bytes());
+        }
+        if let Some(i) = &e.image {
+            let n = images.by[&(Arc::as_ptr(&i.data) as usize)];
+            out.extend(n.to_le_bytes());
+            i.uv.iter().for_each(|v| out.extend(v.to_le_bytes()));
+        }
+        if let Some(t) = &e.text {
+            let n = texts.by[&(t.content.as_ptr() as usize)];
+            out.extend(n.to_le_bytes());
+            let both = t.at.iter().chain(&t.em);
+            both.for_each(|v| out.extend(v.to_le_bytes()));
+        }
+        if let Some(a) = e.arrow {
+            out.extend(a.from.to_le_bytes());
+            out.extend(a.to.to_le_bytes());
+        }
     }
-    let mut file = Vec::with_capacity(out.len() / 2 + 64);
+    let files: usize = images.all.iter().map(|i| i.file.len() + 8).sum();
+    let mut file = Vec::with_capacity(out.len() / 2 + files + 64);
     file.extend(MAGIC);
     file.extend(VERSION.to_le_bytes());
+    file.extend((images.all.len() as u32).to_le_bytes());
+    for i in images.all {
+        file.extend((i.file.len() as u64).to_le_bytes());
+        file.extend(&i.file);
+    }
     file.extend((out.len() as u64).to_le_bytes());
     let mut z = ZlibEncoder::new(file, Compression::new(LEVEL));
     let mut file = z
@@ -192,6 +297,62 @@ impl<'a> Reader<'a> {
         Ok(all)
     }
 
+    fn camera(&mut self) -> anyhow::Result<Camera> {
+        let cam = Camera {
+            center: [self.f64()?, self.f64()?],
+            zoom: self.f64()?,
+        };
+        ensure!((1e-3..=1e5).contains(&cam.zoom), "the zoom is out of reach");
+        // Farther away, two pixels have the same coordinates.
+        let near = cam.center.iter().all(|v| v.abs() < 1e13);
+        ensure!(near, "the view is out of reach");
+        Ok(cam)
+    }
+
+    /// What a stroke is besides a line.
+    fn more(
+        &mut self,
+        e: &mut Extra,
+        images: &[Arc<ImageData>],
+        texts: &[(Arc<str>, f32)],
+        points: usize,
+    ) -> anyhow::Result<()> {
+        let [kinds] = self.array()?;
+        ensure!(kinds < 32, "a stroke is damaged");
+        let four = |r: &mut Self| anyhow::Ok([r.f32()?, r.f32()?, r.f32()?, r.f32()?]);
+        if kinds & 1 != 0 {
+            e.group = self.u32()?;
+        }
+        e.locked = kinds & 2 != 0;
+        if kinds & 4 != 0 {
+            let data = images.get(self.u32()? as usize);
+            ensure!(points == 4, "an image has no corners");
+            e.image = Some(Image {
+                data: data.context("an image is missing")?.clone(),
+                uv: four(self)?,
+            });
+        }
+        if kinds & 8 != 0 {
+            let text = texts.get(self.u32()? as usize);
+            let (content, wrap) = text.context("a text is missing")?.clone();
+            let [x, y, dx, dy] = four(self)?;
+            e.text = Some(Text {
+                content,
+                at: [x, y],
+                em: [dx, dy],
+                wrap,
+            });
+        }
+        if kinds & 16 != 0 {
+            ensure!(points == 5, "an arrow has no tip");
+            e.arrow = Some(Arrow {
+                from: self.u32()?,
+                to: self.u32()?,
+            });
+        }
+        Ok(())
+    }
+
     fn whole(&mut self) -> anyhow::Result<i64> {
         let mut v = 0u64;
         for i in 0..10 {
@@ -241,6 +402,14 @@ pub fn decode(b: &[u8]) -> anyhow::Result<Document> {
     );
     let mut r = Reader(body.get(MAGIC.len() + 4..).context("the file ends early")?);
     let mut inside = Vec::new();
+    let mut images = Vec::new();
+    if version > 2 {
+        for _ in 0..r.u32()? {
+            let n = u64::from_le_bytes(r.array()?);
+            let file = r.bytes(usize::try_from(n)?)?.to_vec();
+            images.push(photo::read(file.clone()).unwrap_or_else(|_| photo::unreadable(file)));
+        }
+    }
     if version > 1 {
         let length = u64::from_le_bytes(r.array()?);
         // Not more than it says, whatever comes.
@@ -249,13 +418,39 @@ pub fn decode(b: &[u8]) -> anyhow::Result<Document> {
         ensure!(inside.len() as u64 == length, "the file is damaged");
         r = Reader(&inside);
     }
+    let mut doc = Doc::default();
     let layers = r.u32()?;
     ensure!(
-        layers == 1,
-        "the file has layers, which this version has not"
+        (1..=MOST_LAYERS as u32).contains(&layers),
+        "the file has too many layers"
     );
-    r.list()?;
-    r.bytes(5)?;
+    let names = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+    doc.layers.clear();
+    for id in 0..layers as u16 {
+        let name = names(r.list()?);
+        let [visible, ..] = r.array::<5>()?;
+        doc.layers.push(Layer {
+            id,
+            name: if name.is_empty() {
+                format!("Layer {}", id + 1)
+            } else {
+                name
+            },
+            visible: visible != 0,
+        });
+    }
+    if version > 2 {
+        let active = r.u32()?;
+        ensure!(active < layers, "a layer is missing");
+        doc.active = active as u16;
+        doc.pattern = match r.array()? {
+            [0] => Pattern::None,
+            [1] => Pattern::Dots,
+            [2] => Pattern::Lines,
+            [3] => Pattern::Squares,
+            _ => bail!("the paper is damaged"),
+        };
+    }
     let mut places = Vec::new();
     for _ in 0..r.u32()? {
         let depth = i32::from_le_bytes(r.array()?);
@@ -269,21 +464,32 @@ pub fn decode(b: &[u8]) -> anyhow::Result<Document> {
             .context("a place is missing")
     };
     let at = place(r.u32()?)?;
-    let cam = Camera {
-        center: [r.f64()?, r.f64()?],
-        zoom: r.f64()?,
-    };
-    ensure!((1e-3..=1e5).contains(&cam.zoom), "the zoom is out of reach");
+    let cam = r.camera()?;
+    let mut texts: Vec<(Arc<str>, f32)> = Vec::new();
+    if version > 2 {
+        for _ in 0..r.u32()? {
+            let name = names(r.list()?);
+            doc.marks.push(Mark {
+                name,
+                at: place(r.u32()?)?,
+                cam: r.camera()?,
+            });
+        }
+        for _ in 0..r.u32()? {
+            texts.push((names(r.list()?).into(), r.f32()?));
+        }
+    }
     let count = u64::from_le_bytes(r.array()?);
     let mut strokes = Vec::new();
     for _ in 0..count {
-        ensure!(r.u32()? < layers, "a layer is missing");
+        let layer = r.u32()?;
+        ensure!(layer < layers, "a layer is missing");
         let place = place(r.u32()?)?;
         let width = r.f32()?;
         let color = r.array()?;
         let [flags] = r.array()?;
         let n = r.u32()? as usize;
-        if !(2..=MAX_POINTS).contains(&n) || flags > 15 || width < 0.0 {
+        if !(2..=MAX_POINTS).contains(&n) || flags > 31 || width < 0.0 {
             bail!("a stroke is damaged");
         }
         let points = if version == 1 || flags & 8 != 0 {
@@ -302,14 +508,23 @@ pub fn decode(b: &[u8]) -> anyhow::Result<Document> {
             r.many(n)?
         };
         let curve = flags & 1 != 0;
-        let s = Stroke {
+        let mut extra = Extra {
+            layer: layer as u16,
+            ..Extra::default()
+        };
+        if flags & 16 != 0 {
+            r.more(&mut extra, &images, &texts, points.len())?;
+        }
+        let mut s = Stroke {
             points,
             width,
             color,
             pressure,
             curve,
             handles,
+            extra: None,
         };
+        s.set_extra(|e| *e = extra);
         strokes.push((place, s));
     }
     ensure!(r.0.is_empty(), "the file goes on after its end");
@@ -320,11 +535,23 @@ pub fn decode(b: &[u8]) -> anyhow::Result<Document> {
         let last = strokes.iter_mut().filter(|(p, _)| Some(p.depth) == deepest);
         last.for_each(|(_, s)| s.tidy());
     }
-    Ok(Document { strokes, at, cam })
+    Ok(Document {
+        strokes,
+        at,
+        cam,
+        doc,
+    })
 }
 
 /// Either the whole new file is there afterwards or the old one.
 pub fn write(path: &Path, b: &[u8]) -> anyhow::Result<()> {
+    // Two at a time would write into the same part.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    write_alone(path, b)
+}
+
+fn write_alone(path: &Path, b: &[u8]) -> anyhow::Result<()> {
     let dir = path.parent().context("no folder")?;
     std::fs::create_dir_all(dir)?;
     let name = path.file_name().context("no file name")?;
@@ -338,6 +565,51 @@ pub fn write(path: &Path, b: &[u8]) -> anyhow::Result<()> {
 
 pub fn read(path: &Path) -> anyhow::Result<Document> {
     decode(&std::fs::read(path)?)
+}
+
+#[cfg(test)]
+/// Some bytes of a file changed, with a sum that is right again, as somebody with bad intentions
+/// would make it. `dice`: a number below another one.
+pub fn damaged(good: &[u8], mut dice: impl FnMut(u64) -> u64) -> Vec<u8> {
+    let start = MAGIC.len() + 4;
+    let mut r = Reader(&good[start..good.len() - 8]);
+    for _ in 0..r.u32().unwrap() {
+        let n = u64::from_le_bytes(r.array().unwrap());
+        r.bytes(n as usize).unwrap();
+    }
+    let images = good.len() - 8 - r.0.len();
+    let mut inside = Vec::new();
+    ZlibDecoder::new(&r.0[8..])
+        .read_to_end(&mut inside)
+        .unwrap();
+    let mut before = good[start..images].to_vec();
+    for _ in 0..=dice(3) {
+        // Mostly inside, where the strokes are.
+        let part = if dice(8) == 0 {
+            &mut before
+        } else {
+            &mut inside
+        };
+        let at = dice(part.len() as u64) as usize;
+        let end = (at + 4).min(part.len());
+        match dice(4) {
+            0 => part[at] ^= 1 << dice(8),
+            1 => part[at] = [0, 1, 127, 128, 255][dice(5) as usize],
+            2 => {
+                let v = [f32::MAX, 1e-40, -1e30, 1e12][dice(4) as usize].to_le_bytes();
+                part[at..end].copy_from_slice(&v[..end - at]);
+            }
+            _ => part[at..end].fill([0, 255][dice(2) as usize]),
+        }
+    }
+    let mut out = [&good[..start], &before].concat();
+    out.extend((inside.len() as u64).to_le_bytes());
+    let mut z = flate2::write::ZlibEncoder::new(out, flate2::Compression::fast());
+    std::io::Write::write_all(&mut z, &inside).unwrap();
+    let mut out = z.finish().unwrap();
+    let sum = checksum(&out);
+    out.extend(sum.to_le_bytes());
+    out
 }
 
 #[cfg(test)]
@@ -368,6 +640,7 @@ pub mod tests {
                 },
                 curve: i != 2,
                 handles: if i == 3 { vec![[0.5; 4]; 3] } else { vec![] },
+                extra: None,
             })
             .unwrap();
             for _ in 0..12 {
@@ -383,7 +656,7 @@ pub mod tests {
         let (mut r, cam) = drawing();
         assert!(r.depth() > 5);
         let all = r.document();
-        let d = decode(&encode(&all, r.place(), cam)).unwrap();
+        let d = decode(&encode(&all, r.place(), cam, &Doc::default())).unwrap();
         assert_eq!((&d.at, d.cam), (r.place(), cam));
         assert_eq!(d.strokes.len(), 6);
         for (a, b) in all.iter().zip(&d.strokes) {
@@ -450,6 +723,90 @@ pub mod tests {
     }
 
     #[test]
+    fn everything_else_survives_the_file() {
+        let mut doc = Doc {
+            pattern: Pattern::Dots,
+            ..Doc::default()
+        };
+        doc.add_layer();
+        doc.add_layer();
+        doc.move_layer(0, true);
+        doc.layers[2].visible = false;
+        doc.layers[1].name = "Entwürfe".into();
+        let place = Place::root().deeper([3.0, 9.0]);
+        doc.marks.push(Mark {
+            name: "Anfang".into(),
+            at: place.clone(),
+            cam: Camera {
+                center: [5.0, 7.0],
+                zoom: 3.5,
+            },
+        });
+        let image = photo::read(photo::encode(&[9; 6 * 4], 3, 2).unwrap()).unwrap();
+        let text: Arc<str> = "Hallo\nWelt".into();
+        let mut strokes = Vec::new();
+        for i in 0..6u16 {
+            let mut s = Stroke {
+                points: vec![[i.into(), 1.0]; [2, 4, 2, 5, 2, 4][usize::from(i)]],
+                width: 2.0,
+                color: [1, 2, 3, 4],
+                pressure: vec![],
+                curve: false,
+                handles: vec![],
+                extra: None,
+            };
+            s.set_extra(|e| {
+                e.layer = doc.layers[usize::from(i) / 2].id;
+                e.group = [0, 7, 7, 0, 9, 0][usize::from(i)];
+                e.locked = i == 4;
+                e.image = matches!(i, 1 | 5).then(|| Image {
+                    data: image.clone(),
+                    uv: [0.0, 0.25, 0.5, 1.0],
+                });
+                e.text = (i == 2).then(|| Text {
+                    content: text.clone(),
+                    at: [1.5, 2.5],
+                    em: [0.0, 14.0],
+                    wrap: 30.0,
+                });
+                e.arrow = (i == 3).then_some(Arrow { from: 7, to: 0 });
+            });
+            strokes.push((place.clone(), s));
+        }
+        let all: Vec<_> = strokes.iter().map(|(p, s)| (p, s)).collect();
+        let cam = doc.marks[0].cam;
+        let file = encode_all(&all, &place, cam, &doc);
+        let d = decode(&file).unwrap();
+        assert_eq!(d.doc.active, u16::from(doc.rank(doc.active)));
+        assert_eq!((&d.doc.marks, d.doc.pattern), (&doc.marks, doc.pattern));
+        let names = |d: &Doc| -> Vec<(String, bool)> {
+            d.layers
+                .iter()
+                .map(|l| (l.name.clone(), l.visible))
+                .collect()
+        };
+        assert_eq!(names(&d.doc), names(&doc));
+        for (i, (a, b)) in strokes.iter().zip(&d.strokes).enumerate() {
+            // Layers are numbered as they lie.
+            let mut a = a.1.clone();
+            a.set_extra(|e| e.layer = i as u16 / 2);
+            assert_eq!(a, b.1);
+        }
+        // The image is there once.
+        let count = file.windows(4).filter(|w| *w == b"IHDR").count();
+        assert_eq!(count, 1);
+        for i in (0..file.len()).step_by(3) {
+            let mut bad = file.clone();
+            bad[i] ^= 0x24;
+            assert!(decode(&bad).is_err());
+            let end = bad.len() - 8;
+            let sum = checksum(&bad[..end]);
+            bad[end..].copy_from_slice(&sum.to_le_bytes());
+            let _ = decode(&bad);
+        }
+    }
+
+    #[test]
     fn every_number_survives_the_file() {
         let line = |points: Vec<[f32; 2]>| Stroke {
             points,
@@ -458,6 +815,7 @@ pub mod tests {
             pressure: vec![],
             curve: true,
             handles: vec![],
+            extra: None,
         };
         let mut seed = 7u32;
         let mut random = || {
@@ -492,7 +850,7 @@ pub mod tests {
             center: [0.0; 2],
             zoom: 1.0,
         };
-        let d = decode(&encode_all(&all, &root, cam)).unwrap();
+        let d = decode(&encode_all(&all, &root, cam, &Doc::default())).unwrap();
         assert_eq!(d.strokes.len(), strokes.len());
         for (a, b) in strokes.iter().zip(&d.strokes) {
             assert_eq!(a, &b.1);
@@ -502,7 +860,7 @@ pub mod tests {
     #[test]
     fn damage_is_noticed_and_never_crashes() {
         let (mut r, cam) = drawing();
-        let good = encode(&r.document(), r.place(), cam);
+        let good = encode(&r.document(), r.place(), cam, &Doc::default());
         for i in 0..good.len() {
             let mut bad = good.clone();
             bad[i] ^= 0x41;
@@ -515,7 +873,7 @@ pub mod tests {
             let _ = decode(&bad);
         }
         // Damage that was there before it was compressed.
-        let start = MAGIC.len() + 12;
+        let start = MAGIC.len() + 16;
         let mut inside = Vec::new();
         let mut z = ZlibDecoder::new(&good[start..good.len() - 8]);
         z.read_to_end(&mut inside).unwrap();

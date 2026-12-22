@@ -10,6 +10,8 @@ struct LodCamera {
     size: vec2<f32>,
     // Always 0, which the compiler does not know.
     zero: vec2<u32>,
+    // x: colors are for dark paper.
+    mode: vec4<u32>,
 }
 
 @group(0) @binding(0) var<uniform> lod_camera: LodCamera;
@@ -73,6 +75,11 @@ fn lod_quad(corner: u32, before: LodPoint, a: LodPoint, b: LodPoint, after: LodP
     out = line_quad(corner, start, linear * fixed(b.position - a.position), prev, next,
         bitcast<f32>(style.x) * 0.5 * share * length(linear[0]), lod_camera.size);
     out.color = style.y;
+    if lod_camera.mode.x == 1u {
+        let c = vec3<f32>(vec3(style.y, style.y >> 8u, style.y >> 16u) & vec3(255u)) / 255.0;
+        let d = vec3<u32>(round(clamp(on_dark(c), vec3(0.0), vec3(1.0)) * 255.0));
+        out.color = d.r | (d.g << 8u) | (d.b << 16u) | (style.y & 0xff000000u);
+    }
     return out;
 }
 

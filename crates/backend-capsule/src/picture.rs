@@ -53,13 +53,42 @@ impl Shot {
         })
     }
 
+    /// The same with a longer side of at most so many pixels.
+    pub fn within(strokes: &[Drawn], longest: f64) -> Option<Self> {
+        let mut s = Self::new(strokes, None)?;
+        let by = (longest / LARGEST).min(1.0);
+        s.cam.zoom *= by;
+        s.size = s.size.map(|v| (f64::from(v) * by).ceil().max(1.0) as u32);
+        Some(s)
+    }
+
+    /// A view of a window of this size that shows everything, with some room around it, and the world
+    /// it belongs to.
+    pub fn view(&self, size: [f64; 2], room: f64) -> (Place, Camera) {
+        let sides = self
+            .size
+            .map(|v| (f64::from(v) - 2.0 * MARGIN).max(1.0) / self.cam.zoom);
+        let fit = |i: usize| (size[i] - 2.0 * room).max(1.0) / sides[i];
+        let zoom = fit(0).min(fit(1));
+        let center = self.cam.center;
+        (self.at.clone(), Camera { center, zoom })
+    }
+
+    /// The world that its camera belongs to.
+    pub fn world(&self) -> &Place {
+        &self.at
+    }
+
+    pub fn camera(&self) -> Camera {
+        self.cam
+    }
+
     /// RGBA on white, row by row. Blocks until it is done.
     pub fn draw(
         &self,
         strokes: &[Drawn],
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        format: wgpu::TextureFormat,
     ) -> anyhow::Result<Vec<u8>> {
         let [width, height] = self.size;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -72,7 +101,8 @@ impl Shot {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format,
+            // Whatever a window has, which can be the other way round.
+            format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
@@ -135,7 +165,6 @@ mod tests {
     fn it_shows_all_strokes_like_a_window() {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let gpu = Target::new(1, 1, usage).unwrap();
-        let format = gpu.texture.format();
         for doublings in [-34, 0, 5, 23] {
             let mut r = TileRenderer::new(512, [Duration::from_millis(4); 2], 1 << 24);
             r.init(64, 64).unwrap();
@@ -152,7 +181,7 @@ mod tests {
             let all = r.document();
             assert_eq!(all.len(), 80);
             let seen = Shot::new(&all, Some((r.place(), cam.zoom))).unwrap();
-            let px = seen.draw(&all, &gpu.device, &gpu.queue, format).unwrap();
+            let px = seen.draw(&all, &gpu.device, &gpu.queue).unwrap();
             let [w, h] = seen.size.map(|v| v as usize);
             assert_eq!(px.len(), w * h * 4);
             assert!((1200..1500).contains(&w), "{doublings}: {w} px wide");
@@ -190,7 +219,7 @@ mod tests {
             // As large as it goes, it is the same picture with more pixels.
             let large = Shot::new(&all, None).unwrap();
             assert_eq!(large.size.into_iter().max(), Some(4096));
-            let more = large.draw(&all, &gpu.device, &gpu.queue, format).unwrap();
+            let more = large.draw(&all, &gpu.device, &gpu.queue).unwrap();
             let share = |px: &[u8]| {
                 let ink = px.chunks_exact(4).filter(|p| p[..3] != [255; 3]).count();
                 ink as f64 / px.len() as f64
@@ -213,13 +242,13 @@ mod tests {
             pressure: Vec::new(),
             curve: true,
             handles: Vec::new(),
+            extra: None,
         })
         .unwrap();
         let all = r.document();
         let shot = Shot::new(&all, Some((r.place(), 2.0))).unwrap();
         assert_eq!(shot.size, [73, 72]);
-        let format = gpu.texture.format();
-        let px = shot.draw(&all, &gpu.device, &gpu.queue, format).unwrap();
+        let px = shot.draw(&all, &gpu.device, &gpu.queue).unwrap();
         assert_eq!(px[(36 * 73 + 36) * 4..][..4], [0, 0, 0, 255]);
     }
 }

@@ -193,7 +193,9 @@ fn lines([a, b, c, d]: &[P; 4], cut: f64) -> usize {
     (0.75 * bend(a, b, c).max(bend(b, c, d)) / cut)
         .sqrt()
         .ceil()
-        .max(1.0) as usize
+        // Whatever a file may hold, this must come to an end.
+        .max(1.0)
+        .min(65536.0) as usize
 }
 
 fn eval([a, b, c, d]: &[P; 4], t: f64) -> P {

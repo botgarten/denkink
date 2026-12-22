@@ -4,7 +4,9 @@
 //! second later, or when another app comes to the front, on another thread. Before a drawing changes for the first time on a day, a copy of it
 //! goes to the folder Backups.
 
+use crate::doc::Doc;
 use crate::file;
+use crate::gallery::Item;
 use backend_capsule::Drawn;
 use bench_core::{camera::Camera, deep::Place};
 use std::path::{Path, PathBuf};
@@ -21,11 +23,15 @@ pub struct Picture {
     pub strokes: Vec<Drawn>,
     pub at: Place,
     pub cam: Camera,
+    pub doc: Doc,
 }
 
 impl Picture {
     fn save(&self, path: &Path) -> anyhow::Result<()> {
-        file::write(path, &file::encode(&self.strokes, &self.at, self.cam))
+        file::write(
+            path,
+            &file::encode(&self.strokes, &self.at, self.cam, &self.doc),
+        )
     }
 }
 
@@ -146,6 +152,69 @@ impl Store {
         (1..).map(name).find(|p| !p.exists()).expect("a free name")
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// Drawings that were saved outside of the app's own folder.
+    fn elsewhere(&self) -> Vec<PathBuf> {
+        let text = std::fs::read_to_string(self.folder.join("recent")).unwrap_or_default();
+        text.lines().map(PathBuf::from).collect()
+    }
+
+    /// All drawings, the latest first.
+    pub fn all(&self) -> Vec<Item> {
+        let own = std::fs::read_dir(&self.folder).into_iter().flatten();
+        let own = own.filter_map(|e| Some(e.ok()?.path()));
+        let own = own.filter(|p| p.extension().is_some_and(|e| e == EXTENSION));
+        let mut all: Vec<Item> = own
+            .chain(self.elsewhere())
+            .filter_map(|path| {
+                let changed = std::fs::metadata(&path).ok()?.modified().ok()?;
+                Some(Item { path, changed })
+            })
+            .collect();
+        all.sort_by(|a, b| a.path.cmp(&b.path));
+        all.dedup_by(|a, b| a.path == b.path);
+        all.sort_by_key(|i| std::cmp::Reverse(i.changed));
+        all
+    }
+
+    /// Gives a drawing another name in the same folder. Never takes the file of another one.
+    pub fn rename(&mut self, path: &Path, name: &str) -> anyhow::Result<()> {
+        let name = name.trim().replace(['/', ':'], "-");
+        anyhow::ensure!(
+            !name.is_empty() && !name.starts_with('.'),
+            "this is no name"
+        );
+        let to = path.with_file_name(format!("{name}.{EXTENSION}"));
+        if to == path {
+            return Ok(());
+        }
+        anyhow::ensure!(!to.exists(), "there is a drawing with this name already");
+        // What is on its way must not come back under the old name.
+        self.settle();
+        std::fs::rename(path, &to)?;
+        let mut all = self.elsewhere();
+        if let Some(p) = all.iter_mut().find(|p| *p == path) {
+            p.clone_from(&to);
+            let text: Vec<_> = all.iter().map(|p| p.to_string_lossy()).collect();
+            file::write(&self.folder.join("recent"), text.join("\n").as_bytes())?;
+        }
+        if self.path == path {
+            self.path = to;
+            self.remember()?;
+        }
+        Ok(())
+    }
+
+    /// Waits for what is on its way into a file.
+    fn settle(&mut self) {
+        for _ in 0..std::mem::take(&mut self.saving) {
+            let _ = self.done.recv_timeout(Duration::from_secs(20));
+        }
+    }
+
     /// The app's own files have no name that a person gave them.
     pub fn is_named(&self) -> bool {
         self.path.parent() != Some(&self.folder)
@@ -159,6 +228,15 @@ impl Store {
     pub fn remember(&mut self) -> anyhow::Result<()> {
         let text = self.path.to_string_lossy();
         file::write(&self.folder.join("last"), text.as_bytes())?;
+        if self.is_named() {
+            // Drawings elsewhere are found again, too.
+            let mut all = self.elsewhere();
+            all.retain(|p| *p != self.path);
+            all.insert(0, self.path.clone());
+            all.truncate(200);
+            let text: Vec<_> = all.iter().map(|p| p.to_string_lossy()).collect();
+            file::write(&self.folder.join("recent"), text.join("\n").as_bytes())?;
+        }
         self.remembered = Some(self.path.clone());
         Ok(())
     }
@@ -193,9 +271,7 @@ impl Store {
 
     /// Saves before returning, after whatever is still on its way.
     pub fn save_now(&mut self, p: &Picture) -> anyhow::Result<()> {
-        for _ in 0..std::mem::take(&mut self.saving) {
-            let _ = self.done.recv_timeout(Duration::from_secs(20));
-        }
+        self.settle();
         try_back_up(&self.folder.join(BACKUPS), &self.path);
         p.save(&self.path)?;
         self.changed = None;
@@ -230,6 +306,7 @@ mod tests {
                 center: [0.0; 2],
                 zoom: 1.0,
             },
+            doc: Doc::default(),
         };
         let mut s = Store::new(dir.clone());
         assert_eq!(s.last(), None);
@@ -255,6 +332,7 @@ mod tests {
                 center: [x, 0.0],
                 zoom: 1.0,
             },
+            doc: Doc::default(),
         };
         let mut s = Store::new(dir.clone());
         let seen = |s: &Store| file::read(&s.path).unwrap().cam.center[0];
@@ -279,6 +357,44 @@ mod tests {
             reports += u32::from(s.finished().is_some_and(|r| r.is_ok()));
         }
         assert_eq!((reports, seen(&s)), (2, 2.0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn drawings_are_listed_and_get_other_names() {
+        let dir = std::env::temp_dir().join(format!("strokes-list-{}", std::process::id()));
+        let (own, other) = (dir.join("own"), dir.join("other"));
+        let mut s = Store::new(own.clone());
+        let picture = Picture {
+            strokes: Vec::new(),
+            at: Place::root(),
+            cam: Camera {
+                center: [0.0; 2],
+                zoom: 1.0,
+            },
+            doc: Doc::default(),
+        };
+        s.save_now(&picture).unwrap();
+        s.use_file(other.join("Plan.strokes"));
+        s.save_now(&picture).unwrap();
+        let names = |s: &Store| {
+            let all = s.all().into_iter();
+            let mut all: Vec<_> = all.map(|i| crate::title_of(&i.path)).collect();
+            all.sort();
+            all
+        };
+        assert_eq!(names(&s), ["Drawing 1", "Plan"]);
+        // The open one and another one.
+        let plan = s.path.clone();
+        s.rename(&plan, "Garten: neu").unwrap();
+        assert_eq!(s.path, other.join("Garten- neu.strokes"));
+        assert_eq!(s.last(), Some(s.path.clone()));
+        s.rename(&own.join("Drawing 1.strokes"), "Haus").unwrap();
+        assert_eq!(names(&s), ["Garten- neu", "Haus"]);
+        assert!(s.rename(&own.join("Haus.strokes"), " ").is_err());
+        std::fs::write(own.join("Hof.strokes"), b"x").unwrap();
+        assert!(s.rename(&own.join("Haus.strokes"), "Hof").is_err());
+        assert_eq!(std::fs::read(own.join("Hof.strokes")).unwrap(), b"x");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

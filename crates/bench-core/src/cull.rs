@@ -43,9 +43,14 @@ fn overlaps(b: &[f32; 4], v: &[f64; 4]) -> bool {
         && f64::from(b[3]) >= v[1]
 }
 
+/// Cells along each side. If something lies far out, they are larger instead of more: otherwise a
+/// single stroke could ask for more memory than there is.
+const MOST: usize = 256;
+
 pub struct Grid {
     boxes: Vec<[f32; 4]>,
     origin: [f64; 2],
+    cell: [f64; 2],
     cols: usize,
     rows: usize,
     cells: Vec<Vec<u32>>,
@@ -66,13 +71,15 @@ impl Grid {
             ];
         }
         let origin = [f64::from(b[0]), f64::from(b[1])];
-        let cols = ((f64::from(b[2]) - origin[0]) / CELL) as usize + 1;
-        let rows = ((f64::from(b[3]) - origin[1]) / CELL) as usize + 1;
+        let size = [0, 1].map(|i| f64::from(b[i + 2]) - origin[i]);
+        let cell = size.map(|v| (v / (MOST - 1) as f64).max(CELL));
+        let [cols, rows] = [0, 1].map(|i| (size[i] / cell[i]) as usize + 1);
         let mut g = Self {
             found: vec![0; boxes.len().div_ceil(64)],
             cells: vec![Vec::new(); cols * rows],
             boxes,
             origin,
+            cell,
             cols,
             rows,
         };
@@ -88,12 +95,14 @@ impl Grid {
     }
 
     fn span(&self, b: &[f64; 4]) -> (usize, usize, usize, usize) {
-        let cell = |v: f64, o: f64, n: usize| (((v - o) / CELL).max(0.0) as usize).min(n - 1);
+        let cell = |v: f64, i: usize, n: usize| {
+            (((v - self.origin[i]) / self.cell[i]).max(0.0) as usize).min(n - 1)
+        };
         (
-            cell(b[0], self.origin[0], self.cols),
-            cell(b[1], self.origin[1], self.rows),
-            cell(b[2], self.origin[0], self.cols),
-            cell(b[3], self.origin[1], self.rows),
+            cell(b[0], 0, self.cols),
+            cell(b[1], 1, self.rows),
+            cell(b[2], 0, self.cols),
+            cell(b[3], 1, self.rows),
         )
     }
 
@@ -132,12 +141,12 @@ impl Grid {
         }
     }
 
-    /// Like `remove`, but goes through each cell only once.
     /// False for a stroke that was removed.
     pub fn has(&self, i: u32) -> bool {
         self.boxes[i as usize] != EMPTY
     }
 
+    /// Like `remove`, but goes through each cell only once.
     pub fn remove_all(&mut self, ids: &[u32]) {
         let mut cells = std::collections::BTreeSet::new();
         for &i in ids {
@@ -191,6 +200,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stroke_far_out_costs_no_memory() {
+        let mut all = crate::workload::generate(200, 7, false);
+        let far = |v: f32| Stroke {
+            points: vec![[v, -v], [v * 1.01, -v]],
+            ..all[0].clone()
+        };
+        all.extend([far(1e9), far(-3e12)]);
+        let mut g = Grid::new(&all);
+        assert!(g.cells.len() <= MOST * MOST);
+        let mut out = Vec::new();
+        g.query(&[0.9e9, -1.1e9, 1.1e9, -0.9e9], &mut out);
+        assert_eq!(out, [200]);
+        g.query(&[0.0, 0.0, 2560.0, 1600.0], &mut out);
+        assert!(!out.is_empty() && !out.contains(&200) && !out.contains(&201));
+    }
+
+    #[test]
     fn box_holds_the_whole_curve() {
         // Points far apart with sharp turns, as from a fast hand.
         let at = |i: i32| [(i * 37 % 11) as f32 * 90.0, (i * 53 % 13) as f32 * 70.0];
@@ -201,6 +227,7 @@ mod tests {
             pressure: Vec::new(),
             curve: true,
             handles: Vec::new(),
+            extra: None,
         };
         let hull = bbox(&Stroke {
             curve: false,

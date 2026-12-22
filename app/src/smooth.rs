@@ -125,7 +125,7 @@ impl Smoother {
 }
 
 /// Points of the smoothed line are this far apart, in points of the screen.
-const STEP: f64 = 2.0;
+pub const STEP: f64 = 2.0;
 /// A new place counts from this distance on. Less is trembling or a resting finger.
 const MOVED: f64 = 0.5;
 /// Width of the bell curve, in steps: for the brush's width in points, and its limits.

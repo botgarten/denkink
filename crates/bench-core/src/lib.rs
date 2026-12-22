@@ -5,10 +5,13 @@ pub mod camera;
 pub mod cull;
 pub mod curve;
 pub mod deep;
+mod extra;
 pub mod lasso;
 pub mod outline;
 pub mod stats;
 pub mod workload;
+
+pub use extra::{Arrow, Extra, Image, ImageData, Text};
 
 use std::time::Duration;
 
@@ -31,6 +34,8 @@ pub struct Stroke {
     /// Where the curve leaves each point to, relative to it: to the previous point, then to the
     /// next one. Empty = as a Catmull-Rom spline has it. Only parts cut out by `deep` have them.
     pub handles: Vec<[f32; 4]>,
+    /// What it is besides a line.
+    pub extra: Option<std::sync::Arc<Extra>>,
 }
 
 impl Stroke {
@@ -133,6 +138,7 @@ mod tests {
                 pressure: Vec::new(),
                 curve: true,
                 handles: Vec::new(),
+                extra: None,
             };
             let before = s.clone();
             s.tidy();

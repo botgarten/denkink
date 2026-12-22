@@ -123,6 +123,7 @@ pub mod mac {
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, Bool};
     use objc2::{class, msg_send};
+    use std::sync::atomic::{AtomicU32, Ordering};
 
     const GESTURE_EVENTS: u64 = 1 << 29;
     /// `NSTouchTypeMaskIndirect`: touches on something that is not the screen.
@@ -198,6 +199,61 @@ pub mod mac {
             msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: GESTURE_EVENTS, handler: &*handler]
         };
         std::mem::forget(monitor);
+    }
+
+    /// How hard is pressed, in 65,536ths. `u32::MAX`: nobody knows.
+    static PRESSURE: AtomicU32 = AtomicU32::new(u32::MAX);
+
+    /// Presses and moves of the left button, and what pens and trackpads say in between.
+    const PRESSED: u64 = 1 << 1 | 1 << 6 | 1 << TABLET | 1 << TRACKPAD;
+    /// `NSEventTypeTabletPoint`, `NSEventTypePressure` and `NSEventSubtypeTabletPoint`.
+    const TABLET: usize = 23;
+    const TRACKPAD: usize = 34;
+    const PEN: i16 = 1;
+
+    /// Keeps the pressure of the trackpad, or of a pen on a tablet.
+    pub fn watch_pressure() {
+        let handler = RcBlock::new(move |event: *mut AnyObject| -> *mut AnyObject {
+            // SAFETY: AppKit calls this on the main thread with one of the events asked for. All of
+            // them have a pressure, only mouse events a subtype and only those of a trackpad a stage.
+            let p: Option<f32> = unsafe {
+                let kind: usize = msg_send![event, type];
+                let p: f32 = msg_send![event, pressure];
+                match kind {
+                    TRACKPAD => {
+                        let stage: isize = msg_send![event, stage];
+                        // It counts from 0 again after the second click.
+                        match stage {
+                            0 => None,
+                            1 => Some(0.3 + 0.7 * p.clamp(0.0, 1.0)),
+                            _ => Some(1.0),
+                        }
+                    }
+                    TABLET => Some(p),
+                    // For anything but a pen, mouse events only tell that the button is down.
+                    _ => {
+                        let subtype: i16 = msg_send![event, subtype];
+                        if subtype != PEN {
+                            return event;
+                        }
+                        Some(p)
+                    }
+                }
+            };
+            let p = p.map_or(u32::MAX, |p| (p.clamp(0.0, 1.0) * 65_536.0) as u32);
+            PRESSURE.store(p, Ordering::Relaxed);
+            event
+        });
+        // SAFETY: as in `watch`.
+        let monitor: Option<Retained<AnyObject>> = unsafe {
+            msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: PRESSED, handler: &*handler]
+        };
+        std::mem::forget(monitor);
+    }
+
+    pub fn pressure() -> Option<f32> {
+        let p = PRESSURE.load(Ordering::Relaxed);
+        (p != u32::MAX).then_some(p as f32 / 65_536.0)
     }
 
     /// Asks AppKit to report touches over the window, or no longer.

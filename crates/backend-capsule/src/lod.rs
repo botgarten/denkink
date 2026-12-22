@@ -9,9 +9,11 @@
 //! draws the nearest existing level meanwhile. `Keep::Nothing` drops everything at each change of
 //! level and builds the visible strokes within the frame.
 
+use crate::images::Images;
 use crate::{Growing, coverage_blends, pipeline};
 use anyhow::Context as _;
 use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke, cull, curve, curve::Tolerance};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
@@ -91,8 +93,10 @@ struct Unit {
 
 pub(crate) struct Item {
     pub stroke: Stroke,
-    origin: [f32; 2],
+    pub origin: [f32; 2],
     pub bbox: [f32; 4],
+    /// The number that the renderer gave it last.
+    id: AtomicU32,
 }
 
 impl Item {
@@ -102,6 +106,7 @@ impl Item {
             origin: [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0],
             bbox: b,
             stroke,
+            id: AtomicU32::new(u32::MAX),
         }
     }
 
@@ -117,6 +122,7 @@ impl Item {
             width: self.stroke.width,
             alpha: self.stroke.color[3],
             points: self.stroke.points.len() as u32,
+            image: self.stroke.image().is_some(),
         }
     }
 
@@ -147,6 +153,7 @@ pub(crate) struct Brief {
     pub width: f32,
     alpha: u8,
     pub points: u32,
+    pub image: bool,
 }
 
 struct Built {
@@ -413,6 +420,8 @@ pub(crate) struct Piece {
 pub(crate) struct Group {
     translucent: bool,
     pieces: Vec<Piece>,
+    /// Not strokes, but the image of this one.
+    image: Option<u32>,
 }
 
 impl Group {
@@ -430,6 +439,18 @@ pub(crate) struct LodCamera {
     pub center: [f64; 2],
     pub linear: [f64; 4],
     pub size: [f64; 2],
+    pub paper: Paper,
+}
+
+/// What becomes of colors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Paper {
+    #[default]
+    White,
+    /// Directly onto dark paper.
+    Dark,
+    /// Into a tile that is shown on dark paper.
+    Tile,
 }
 
 /// The level whose tolerance is 0.25 px at this zoom or finer.
@@ -453,6 +474,7 @@ pub(crate) struct Gpu {
     layouts: [wgpu::BindGroupLayout; 2],
     tapered: bool,
     camera: wgpu::Buffer,
+    images: Images,
     /// Two triangles for each group of four vertices.
     quads: wgpu::Buffer,
     chunks: RefCell<Chunks>,
@@ -559,6 +581,7 @@ impl LodRenderer {
                 concat!(
                     include_str!("capsule.wgsl"),
                     include_str!("taper.wgsl"),
+                    include_str!("theme.wgsl"),
                     include_str!("lod.wgsl"),
                     include_str!("lod_taper.wgsl")
                 )
@@ -615,11 +638,13 @@ impl LodRenderer {
             free: Vec::new(),
             blocks: Vec::new(),
         });
+        let images = Images::new(&target, &camera);
         let mut gpu = Gpu {
             target,
             layouts,
             tapered: false,
             camera,
+            images,
             quads,
             chunks: Default::default(),
             styles,
@@ -717,20 +742,58 @@ impl LodRenderer {
     /// Adds strokes on top. Every upload costs several µs, so there is only one for all of them.
     pub(crate) fn add_all(&mut self, strokes: Vec<Stroke>) -> anyhow::Result<std::ops::Range<u32>> {
         self.allow_widths(strokes.iter().any(|s| !s.pressure.is_empty()));
-        Ok(self.add_items(in_parallel(strokes, Item::new)))
+        Ok(self.add_items(in_parallel(strokes, |s| Arc::new(Item::new(s)))))
+    }
+
+    /// Takes the image from a stroke that is never shown again. True if nobody else has this stroke,
+    /// so that nobody can bring it back.
+    pub(crate) fn drop_image(&mut self, id: u32) -> bool {
+        let item = &mut self.items[id as usize];
+        // One here, and one for the workers.
+        if Arc::strong_count(item) > 2 {
+            return false;
+        }
+        let mut plain = item.stroke.clone();
+        plain.set_extra(|e| e.image = None);
+        // Its points stay, because jobs may still ask for them.
+        let plain = Arc::new(Item::new(plain));
+        *item = plain.clone();
+        self.shared.write().expect("items").1[id as usize] = plain;
+        self.gpu.as_mut().expect("init").images.remove(id);
+        true
+    }
+
+    /// Like `add_all`, for strokes that are shared with whoever drew them.
+    pub(crate) fn add_drawn(
+        &mut self,
+        items: Vec<Arc<Item>>,
+    ) -> anyhow::Result<std::ops::Range<u32>> {
+        self.allow_widths(items.iter().any(|i| !i.stroke.pressure.is_empty()));
+        Ok(self.add_items(items))
+    }
+
+    /// The number of a stroke that was here before and is still ready to be drawn.
+    pub(crate) fn number_of(&self, item: &Arc<Item>) -> Option<u32> {
+        let id = item.id.load(Ordering::Relaxed);
+        let there = self.items.get(id as usize)?;
+        Arc::ptr_eq(there, item).then_some(id)
     }
 
     /// Like `add_all`. The strokes may only have a varying width if there was one before.
-    pub(crate) fn add_items(&mut self, items: Vec<Item>) -> std::ops::Range<u32> {
+    pub(crate) fn add_items(&mut self, items: Vec<Arc<Item>>) -> std::ops::Range<u32> {
         let first = self.items.len() as u32;
-        self.make_room_for(items.iter());
-        let styles: Vec<_> = items.iter().map(Item::style).collect();
+        self.make_room_for(items.iter().map(|i| &**i));
+        let styles: Vec<_> = items.iter().map(|i| i.style()).collect();
         self.write_styles(first, &styles);
         self.styles.extend(styles);
+        let g = self.gpu.as_mut().expect("init");
+        for (id, item) in (first..).zip(&items) {
+            g.images.add(&g.target, id, item);
+        }
         {
             let mut shared = self.shared.write().expect("items");
-            for item in items {
-                let item = Arc::new(item);
+            for (id, item) in (first..).zip(items) {
+                item.id.store(id, Ordering::Relaxed);
                 self.briefs.push(item.brief());
                 self.items.push(item.clone());
                 shared.1.push(item);
@@ -764,6 +827,9 @@ impl LodRenderer {
             .iter()
             .map(|s| Arc::new(Item::new(s.clone())))
             .collect();
+        for (id, item) in (0..).zip(&self.items) {
+            item.id.store(id, Ordering::Relaxed);
+        }
         self.briefs = self.items.iter().map(|i| i.brief()).collect();
         *self.shared.write().expect("items") = (self.epoch, self.items.clone());
         self.coarse_pending = 0;
@@ -804,6 +870,10 @@ impl LodRenderer {
         self.limit = (control * own * 2).max(16 << 20);
         let g = self.gpu.as_mut().expect("init");
         g.tapered = tapered;
+        g.images.clear();
+        for (id, item) in (0..).zip(&self.items) {
+            g.images.add(&g.target, id, item);
+        }
         for a in &mut g.arenas[..LIVE] {
             a.pages.clear();
             a.free.clear();
@@ -934,6 +1004,8 @@ impl LodRenderer {
                 self.piece_boxes[p as usize] =
                     piece_box(&item.stroke, u.from as usize, u.to as usize);
             }
+            let g = self.gpu.as_mut().expect("init");
+            g.images.add(&g.target, i, &item);
             let item = Arc::new(item);
             self.briefs[i as usize] = item.brief();
             self.styles[i as usize] = item.style();
@@ -1042,6 +1114,7 @@ impl LodRenderer {
                 start: 1,
                 end,
             }],
+            image: None,
         }
     }
 
@@ -1519,16 +1592,26 @@ impl LodRenderer {
             // thousands of pipeline changes would cost more than everything else.
             let translucent = s.alpha < 255 && f64::from(s.width) * zoom >= 1.0;
             let hit = |c: &[f32; 4]| b[0] < c[2] && b[2] > c[0] && b[1] < c[3] && b[3] > c[1];
-            if boxes.len() == 64 || boxes.iter().any(hit) {
+            if s.image || boxes.len() == 64 || boxes.iter().any(hit) {
                 groups.push(Group {
                     translucent: false,
                     pieces: std::mem::take(&mut opaque),
+                    image: None,
                 });
                 groups.push(Group {
                     translucent: true,
                     pieces: std::mem::take(&mut above),
+                    image: None,
                 });
                 boxes.clear();
+            }
+            if s.image {
+                groups.push(Group {
+                    translucent: false,
+                    pieces: Vec::new(),
+                    image: Some(i),
+                });
+                continue;
             }
             if translucent {
                 boxes.push(b);
@@ -1545,12 +1628,14 @@ impl LodRenderer {
         groups.push(Group {
             translucent: false,
             pieces: opaque,
+            image: None,
         });
         groups.push(Group {
             translucent: true,
             pieces: above,
+            image: None,
         });
-        groups.retain(|g| !g.pieces.is_empty());
+        groups.retain(|g| !g.pieces.is_empty() || g.image.is_some());
         self.mark_used(&groups);
         (groups, fallback)
     }
@@ -1572,12 +1657,17 @@ impl LodRenderer {
             c.size[1] as f32,
             0.0,
             0.0,
+            // Bits of whole numbers.
+            f32::from_bits(u32::from(c.paper == Paper::Dark)),
+            f32::from_bits(u32::from(c.paper == Paper::Tile)),
+            0.0,
+            0.0,
         ];
         let g = self.gpu.as_ref().expect("init");
         g.target
             .queue
             .write_buffer(&g.camera, slot * CAMERA_STRIDE, bytemuck::cast_slice(&data));
-        trace::uploaded(48);
+        trace::uploaded(64);
     }
 
     /// Returns the number of draw calls.
@@ -1589,12 +1679,14 @@ impl LodRenderer {
         pass.set_index_buffer(g.quads.slice(..), wgpu::IndexFormat::Uint16);
         let steps = groups.iter().flat_map(|group| {
             let steps = if group.translucent { 1..3 } else { 0..1 };
-            steps.flat_map(move |p| group.pieces.iter().map(move |r| (p, r)))
+            let pieces = steps.flat_map(move |p| group.pieces.iter().map(move |r| (p, Ok(r))));
+            pieces.chain(group.image.map(|i| (0, Err(i))))
         });
         // One draw call per run of pieces with the same pipeline and buffers.
         let mut current = (usize::MAX, 0, 0);
         let mut begin = data.len();
         let mut bound = usize::MAX;
+        let rebind = Cell::new(false);
         let mut flush = |pass: &mut wgpu::RenderPass, from: usize, to: usize, quads: u32| {
             let mut at = from;
             while at < to {
@@ -1609,7 +1701,7 @@ impl LodRenderer {
                         mapped_at_creation: false,
                     }));
                 }
-                if bound != b {
+                if bound != b || rebind.take() {
                     pass.set_vertex_buffer(0, buffers[b].slice(..));
                     bound = b;
                 }
@@ -1620,6 +1712,19 @@ impl LodRenderer {
             }
         };
         for (p, r) in steps {
+            let r = match r {
+                Ok(r) => r,
+                Err(image) => {
+                    flush(pass, begin, data.len(), CHUNK);
+                    begin = data.len();
+                    g.images.draw(pass, (camera * CAMERA_STRIDE) as u32, image);
+                    // It has its own of everything.
+                    current = (usize::MAX, 0, 0);
+                    pass.set_index_buffer(g.quads.slice(..), wgpu::IndexFormat::Uint16);
+                    rebind.set(true);
+                    continue;
+                }
+            };
             let size = g.arenas[r.arena].page_blocks * BLOCK;
             let page = (r.start / size) as usize;
             if (r.arena, page, p) != current {
@@ -1939,6 +2044,7 @@ impl Renderer for LodRenderer {
                 center,
                 linear: [zoom, 0.0, 0.0, zoom],
                 size,
+                paper: Paper::White,
             },
         );
         let g = self.gpu.as_ref().context("init not called")?;

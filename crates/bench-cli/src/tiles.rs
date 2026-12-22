@@ -449,6 +449,7 @@ fn append(r: &mut TileRenderer, pace: &mut Pace, seed: u64) -> anyhow::Result<(V
                 points: s.points[..points].to_vec(),
                 pressure: Vec::new(),
                 handles: Vec::new(),
+                extra: None,
                 ..*s
             };
             r.draw_live(&live, points - 1);
@@ -575,6 +576,7 @@ pub fn check(
                     points: s.points[..n].to_vec(),
                     pressure: s.pressure.get(..n).map_or(Vec::new(), <[f32]>::to_vec),
                     handles: Vec::new(),
+                    extra: None,
                     ..*s
                 },
                 if n == 61 { 60 } else { 0 },
@@ -596,6 +598,7 @@ pub fn check(
         pressure: Vec::new(),
         curve: true,
         handles: Vec::new(),
+        extra: None,
     })?;
     step(&mut r, &mut free, far)?;
     compare(&mut r, "tapped-0.27x", far)?;

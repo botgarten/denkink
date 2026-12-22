@@ -2,6 +2,7 @@
 //! fragment shader (see `capsule.wgsl`). Retained mode keeps the points in GPU buffers, so a
 //! camera move only changes a uniform and the list of draws.
 
+mod images;
 mod lod;
 mod picture;
 mod resident;
@@ -11,7 +12,7 @@ mod worlds;
 pub use lod::{Keep, LodRenderer};
 pub use picture::Shot;
 pub use resident::Resident;
-pub use tiles::{Clip, Drawn, FrameInfo, Motion, TileRenderer};
+pub use tiles::{Clip, Drawn, FrameInfo, Motion, PaperLook, Pattern, TileRenderer};
 
 use anyhow::Context as _;
 use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke};
@@ -267,7 +268,7 @@ fn bind_camera(
                 wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer,
                     offset: 0,
-                    size: std::num::NonZeroU64::new(48),
+                    size: std::num::NonZeroU64::new(64),
                 })
             } else {
                 buffer.as_entire_binding()

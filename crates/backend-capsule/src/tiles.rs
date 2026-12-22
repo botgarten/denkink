@@ -8,7 +8,7 @@
 
 use crate::{
     Growing, Resident,
-    lod::{CAMERAS, Group, Item, Keep, LodCamera, LodRenderer, boxed, level_for},
+    lod::{CAMERAS, Group, Item, Keep, LodCamera, LodRenderer, Paper, boxed, level_for},
     worlds::Worlds,
 };
 use anyhow::Context as _;
@@ -60,6 +60,10 @@ const DROP_PART: usize = 128;
 const SELECTION_CAMERA: u64 = CAMERAS - 1;
 const FROZEN_CAMERA: u64 = CAMERAS - 2;
 /// Stands for the frozen picture in a list of pages.
+/// The uniform `Screen` in tiles.wgsl.
+const SCREEN_BYTES: u64 = 48;
+/// The lines of a pattern are at least this many points apart, and less than twice that.
+const PATTERN_PT: f64 = 24.0;
 const FROZEN_PAGE: u32 = u32::MAX;
 const EVERYWHERE: [f64; 4] = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
 
@@ -178,7 +182,7 @@ struct Selection {
 }
 
 impl Selection {
-    fn camera(&self, center: [f64; 2], zoom: f64, size: [f64; 2]) -> LodCamera {
+    fn camera(&self, center: [f64; 2], zoom: f64, size: [f64; 2], paper: Paper) -> LodCamera {
         let (sin, cos) = self.rotation.sin_cos();
         // px = zoom * M * (p - c), with c the point that the transform puts at the view's center.
         let to = [0, 1].map(|i| (center[i] - self.pivot[i] - self.shift[i]) / self.scale);
@@ -190,6 +194,7 @@ impl Selection {
             ],
             linear: [z * cos, z * sin, -z * sin, z * cos],
             size,
+            paper,
         }
     }
 }
@@ -246,11 +251,25 @@ struct Shown {
 pub struct Drawn {
     pub place: Place,
     /// Stays the same when the stroke is changed, and says what is above what.
-    pub key: u32,
-    item: std::sync::Arc<Item>,
+    pub key: u64,
+    pub(crate) item: std::sync::Arc<Item>,
 }
 
 impl Drawn {
+    /// The same stroke at another place in the order.
+    pub fn with_key(self, key: u64) -> Self {
+        Self { key, ..self }
+    }
+
+    /// A stroke that no renderer has yet.
+    pub fn new(place: Place, stroke: Stroke) -> Self {
+        Self {
+            place,
+            key: 0,
+            item: std::sync::Arc::new(Item::new(stroke)),
+        }
+    }
+
     pub fn stroke(&self) -> &Stroke {
         &self.item.stroke
     }
@@ -265,10 +284,11 @@ impl Drawn {
     fn moved(&self, mut place: Place, m: &Motion, mut shift: [f64; 2], tidy: bool) -> Self {
         let b = self.bbox().map(f64::from);
         let c = m.turn([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]);
-        if place.depth != 0 && (0..2).any(|i| (c[i] + shift[i]).abs() > deep::CELL) {
-            let cells = [0, 1].map(|i| ((c[i] + shift[i]) / deep::CELL).round() * deep::CELL);
-            place = place.beside(cells);
-            shift = [0, 1].map(|i| shift[i] - cells[i]);
+        if (0..2).any(|i| (c[i] + shift[i]).abs() > place.room()) {
+            let next = place.beside([0, 1].map(|i| c[i] + shift[i]));
+            let there = place.to(&next).offset;
+            shift = [0, 1].map(|i| shift[i] + there[i]);
+            place = next;
         }
         let moved = self.changed(|s| {
             for p in &mut s.points {
@@ -279,6 +299,14 @@ impl Drawn {
                 let [a, b, c, d] = h.map(f64::from);
                 let (from, to) = (m.turn([a, b]), m.turn([c, d]));
                 *h = [from[0], from[1], to[0], to[1]].map(|v| v as f32);
+            }
+            if s.extra().text.is_some() {
+                s.set_extra(|e| {
+                    let t = e.text.as_mut().expect("just seen");
+                    let (at, em) = (m.turn(t.at.map(f64::from)), m.turn(t.em.map(f64::from)));
+                    t.at = [0, 1].map(|i| (at[i] + shift[i]) as f32);
+                    t.em = em.map(|v| v as f32);
+                });
             }
             s.width *= m.scale as f32;
             if tidy {
@@ -400,6 +428,29 @@ pub struct TileRenderer {
     /// Tiles whose curves the workers were asked for, with their area and strokes. Forgotten when
     /// the raster scale or a stroke changes.
     asked: HashMap<Key, Contents>,
+    /// The layer that new strokes go to.
+    rank: u8,
+    look: PaperLook,
+    /// For composing pictures that are shown like tiles: white paper without a pattern.
+    plain: Option<(wgpu::Buffer, Option<wgpu::BindGroup>)>,
+}
+
+/// What is below the strokes. Only on the screen, never in a picture.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PaperLook {
+    pub dark: bool,
+    pub pattern: Pattern,
+    /// Pixels per point.
+    pub scale: f64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pattern {
+    #[default]
+    None,
+    Dots,
+    Lines,
+    Squares,
 }
 
 impl TileRenderer {
@@ -446,6 +497,9 @@ impl TileRenderer {
             submitted: None,
             watch: Default::default(),
             asked: HashMap::new(),
+            rank: 0,
+            look: PaperLook::default(),
+            plain: None,
         }
     }
 
@@ -463,7 +517,12 @@ impl TileRenderer {
     fn init_tiles(&mut self) -> anyhow::Result<()> {
         let target = &self.lod.gpu.as_ref().context("init")?.target;
         let d = &target.device;
-        let shader = d.create_shader_module(wgpu::include_wgsl!("tiles.wgsl"));
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("tiles"),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(include_str!("theme.wgsl"), include_str!("tiles.wgsl")).into(),
+            ),
+        });
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -487,7 +546,11 @@ impl TileRenderer {
         let layouts = [
             [entry(0, fragment, page), entry(1, fragment, filter)],
             [
-                entry(0, vertex, buffer(wgpu::BufferBindingType::Uniform)),
+                entry(
+                    0,
+                    vertex | fragment,
+                    buffer(wgpu::BufferBindingType::Uniform),
+                ),
                 entry(1, vertex, buffer(list)),
             ],
         ]
@@ -546,17 +609,20 @@ impl TileRenderer {
             drop(crate::begin(&mut encoder, view, 0.0, None));
         }
         target.queue.submit([encoder.finish()]);
-        let size = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("size"),
-            size: 16,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let [size, plain] = [(), ()].map(|()| {
+            d.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("screen"),
+                size: SCREEN_BYTES,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
-        target.queue.write_buffer(
-            &size,
-            0,
-            bytemuck::cast_slice(&[target.width as f32, target.height as f32, 0.0, 0.0]),
-        );
+        let mut data = [0u32; SCREEN_BYTES as usize / 4];
+        data[..2].copy_from_slice(&[target.width, target.height].map(|v| (v as f32).to_bits()));
+        for b in [&size, &plain] {
+            target.queue.write_buffer(b, 0, bytemuck::cast_slice(&data));
+        }
+        self.plain = Some((plain, None));
         let mut quads = Growing::new(d, "quads");
         quads.reserve(target, 4096 * 32);
         self.quads = Some(quads);
@@ -738,16 +804,20 @@ impl TileRenderer {
     /// Deletes strokes while a sweep goes on. Unlike with `replace`, every tile changes as soon as it
     /// is ready, and one that is being rendered goes on: otherwise a sweep that comes back in every
     /// frame would show nothing before its end.
-    pub fn erase(&mut self, keys: &[u32]) -> anyhow::Result<()> {
+    /// `new`: what is left of them.
+    pub fn erase(&mut self, keys: &[u64], new: &[Drawn]) -> anyhow::Result<()> {
         self.finish_drop();
         self.unpick();
         self.release();
         let ids: Vec<u32> = keys.iter().filter_map(|&k| self.worlds.id(k)).collect();
-        let boxes = self.worlds.replace(&ids, &[], &mut self.lod)?.changed;
+        let news = self.worlds.replace(&ids, new, &mut self.lod)?;
+        let boxes = news.changed;
         let here = self.worlds.here();
         self.bake.retain(|&i| here.shows(i));
+        self.bake.extend(&news.added);
         let mut work = self.work.take();
         if let Some(w) = &mut work {
+            w.strokes.extend(&news.added);
             let mut hit = false;
             for b in &boxes {
                 self.touching(b, &[w.key.scale], |k| hit |= k == w.key);
@@ -778,23 +848,76 @@ impl TileRenderer {
     }
 
     /// Turns the live stroke into a finished one, drawn onto the tiles it touches.
-    /// Returns its id, which stays the same as long as the document is loaded.
-    pub fn finish_live(&mut self, stroke: Stroke) -> anyhow::Result<u32> {
+    /// Returns its key, which stays the same as long as the document is loaded.
+    pub fn finish_live(&mut self, stroke: Stroke) -> anyhow::Result<u64> {
         let b = cull::bbox(&stroke);
-        let id = self.lod.add(stroke)?;
-        self.worlds.add(id, b);
-        if let Some(w) = &mut self.work {
-            w.strokes.push(id);
+        if !self
+            .worlds
+            .here()
+            .is_top(self.lod.items.len() as u32, self.rank)
+        {
+            // It belongs below others, so the tiles have to be drawn again.
+            self.freeze_with_live();
         }
-        self.asked.clear();
-        self.bake.push(id);
+        let id = self.lod.add(stroke)?;
+        if self.worlds.add(id, b, self.rank) {
+            if let Some(w) = &mut self.work {
+                w.strokes.push(id);
+            }
+            self.asked.clear();
+            self.bake.push(id);
+        } else {
+            self.invalidate(&[b]);
+        }
         self.live = None;
-        Ok(id)
+        Ok(self.worlds.key(id))
+    }
+
+    /// The same with a place in the order of its own.
+    pub fn finish_live_at(&mut self, stroke: Stroke, key: u64) -> anyhow::Result<()> {
+        self.finish_drop();
+        self.freeze_with_live();
+        let new = Drawn::new(self.place().clone(), stroke).with_key(key);
+        self.live = None;
+        self.replace(&[], &[new])
+    }
+
+    /// Keeps the picture with the live stroke on top until the new one is ready.
+    fn freeze_with_live(&mut self) {
+        let camera = LodCamera {
+            center: self.shown_center,
+            linear: [self.last_zoom, 0.0, 0.0, self.last_zoom],
+            size: self.size(),
+            paper: self.paper(true),
+        };
+        self.lod.write_camera(0, &camera);
+        self.freeze_as(None, true);
+    }
+
+    /// New strokes go on top of this layer.
+    pub fn use_layer(&mut self, rank: u8) {
+        self.rank = rank;
+    }
+
+    /// Keys that put `count` strokes in front of or behind the rest of a layer, in ascending order.
+    /// They are for the next call of `replace`.
+    pub fn keys_at_end(&mut self, count: usize, rank: u8, front: bool) -> Vec<u64> {
+        if front {
+            let first = self.lod.items.len() as u32;
+            let ids = first..first + count as u32;
+            return ids.map(|i| Worlds::front(i, rank)).collect();
+        }
+        self.worlds.back(count, rank).collect()
+    }
+
+    /// Keys for pieces of a stroke, which take its place in the order.
+    pub fn keys_of_pieces(&mut self, key: u64, count: usize) -> Vec<u64> {
+        self.worlds.cut(key, count).collect()
     }
 
     /// Deletes the strokes with the keys `old` and adds others: changed ones, or some that were
     /// deleted before. Each gets the place in the draw order that its key had. Ends a selection.
-    pub fn replace(&mut self, old: &[u32], new: &[Drawn]) -> anyhow::Result<()> {
+    pub fn replace(&mut self, old: &[u64], new: &[Drawn]) -> anyhow::Result<()> {
         self.finish_drop();
         let old: Vec<u32> = old.iter().filter_map(|&k| self.worlds.id(k)).collect();
         match self.selection.take() {
@@ -815,8 +938,19 @@ impl TileRenderer {
         Ok(())
     }
 
+    /// Frees the images of deleted strokes. Of those that somebody still has, as for an undo, they
+    /// stay.
+    pub fn drop_images(&mut self) {
+        self.worlds.drop_images(&mut self.lod);
+    }
+
+    /// The key of a stroke by its number.
+    pub fn key_of(&self, id: u32) -> u64 {
+        self.worlds.key(id)
+    }
+
     /// The stroke with this key, unless it is deleted.
-    pub fn drawn(&self, key: u32) -> Option<Drawn> {
+    pub fn drawn(&self, key: u64) -> Option<Drawn> {
         self.worlds.id(key).map(|i| self.drawn_as(i))
     }
 
@@ -837,7 +971,7 @@ impl TileRenderer {
 
     /// What is shown in a box, bottom first, with the keys of the strokes. One from another depth
     /// can consist of several parts, and only of what is near.
-    pub fn look(&mut self, view: &[f64; 4]) -> Vec<(u32, &Stroke)> {
+    pub fn look(&mut self, view: &[f64; 4]) -> Vec<(u64, &Stroke)> {
         let mut ids = Vec::new();
         self.query(view, &mut ids);
         let stroke = |i: u32| (self.worlds.key(i), &self.lod.items[i as usize].stroke);
@@ -845,7 +979,7 @@ impl TileRenderer {
     }
 
     /// The box around what these strokes show here.
-    pub fn bounds(&self, keys: &[u32]) -> Option<[f64; 4]> {
+    pub fn bounds(&self, keys: &[u64]) -> Option<[f64; 4]> {
         let here = self.worlds.here();
         let ids = keys.iter().filter_map(|&k| self.worlds.id(k));
         ids.flat_map(|i| here.parts(i))
@@ -861,7 +995,7 @@ impl TileRenderer {
     }
 
     /// The middle and half the size of the box around these strokes that is turned by `angle`.
-    pub fn box_around(&self, keys: &[u32], angle: f64) -> Option<[[f64; 2]; 2]> {
+    pub fn box_around(&self, keys: &[u64], angle: f64) -> Option<[[f64; 2]; 2]> {
         let b = self.bounds(keys)?;
         let pivot = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
         if angle == 0.0 {
@@ -909,7 +1043,7 @@ impl TileRenderer {
 
     /// Like `select`, for strokes from any depth, and the document stays as it is: `unpick` puts
     /// them back, `replace` with what `moved` returns drops them.
-    pub fn pick(&mut self, keys: &[u32], pivot: [f64; 2]) {
+    pub fn pick(&mut self, keys: &[u64], pivot: [f64; 2]) {
         self.finish_drop();
         self.unpick();
         self.freeze(None);
@@ -941,7 +1075,7 @@ impl TileRenderer {
     }
 
     /// These strokes after a motion here, each still at its own depth.
-    pub fn moved(&self, keys: &[u32], m: &Motion) -> Vec<Drawn> {
+    pub fn moved(&self, keys: &[u64], m: &Motion) -> Vec<Drawn> {
         let mut maps = HashMap::new();
         let mut found = Vec::new();
         for d in keys.iter().filter_map(|&k| self.drawn(k)) {
@@ -965,7 +1099,7 @@ impl TileRenderer {
     }
 
     /// Remembers strokes, to put them somewhere else with `paste`. `zoom`: how large they are seen.
-    pub fn copy(&self, keys: &[u32], zoom: f64) -> Option<Clip> {
+    pub fn copy(&self, keys: &[u64], zoom: f64) -> Option<Clip> {
         let [middle, _] = self.box_around(keys, 0.0)?;
         let mut strokes: Vec<Drawn> = keys.iter().filter_map(|&k| self.drawn(k)).collect();
         strokes.sort_by_key(|d| d.key);
@@ -979,7 +1113,14 @@ impl TileRenderer {
 
     /// Adds copies above everything else, as large on the screen as they were, with their middle
     /// at `to`. It does not matter at which depth or in which document they were copied.
-    pub fn paste(&mut self, clip: &Clip, to: [f64; 2], zoom: f64) -> anyhow::Result<Vec<Drawn>> {
+    /// `f` gets them before they are added.
+    pub fn paste(
+        &mut self,
+        clip: &Clip,
+        to: [f64; 2],
+        zoom: f64,
+        f: impl FnOnce(&mut [Drawn]),
+    ) -> anyhow::Result<Vec<Drawn>> {
         self.finish_drop();
         let here = self.place().clone();
         let size = clip.zoom / zoom;
@@ -1014,10 +1155,10 @@ impl TileRenderer {
         self.worlds.homes(&new, &mut self.lod);
         // A new stroke's key is its id.
         for (d, id) in new.iter_mut().zip(self.lod.items.len() as u32..) {
-            d.key = id;
+            d.key = Worlds::front(id, self.rank);
         }
+        f(&mut new);
         self.replace(&[], &new)?;
-        debug_assert!(new.iter().all(|d| self.worlds.id(d.key) == Some(d.key)));
         Ok(new)
     }
 
@@ -1033,23 +1174,34 @@ impl TileRenderer {
 
     /// Replaces the document. `strokes` are in draw order, and the view starts in the world `at`.
     pub fn open(&mut self, strokes: Vec<(Place, Stroke)>, at: &Place) -> anyhow::Result<()> {
+        self.open_layers(strokes, at, |_| 0)
+    }
+
+    /// The same with the rank of the layer that a stroke is in, which only ascends.
+    pub fn open_layers(
+        &mut self,
+        strokes: Vec<(Place, Stroke)>,
+        at: &Place,
+        rank: impl Fn(&Stroke) -> u8,
+    ) -> anyhow::Result<()> {
         let root = Place::root();
-        let mut runs: Vec<(Place, Vec<Stroke>)> = Vec::new();
+        let mut runs: Vec<((Place, u8), Vec<Stroke>)> = Vec::new();
         for (place, s) in strokes {
+            let at = (place, rank(&s));
             match runs.last_mut() {
-                Some((p, run)) if *p == place => run.push(s),
-                _ => runs.push((place, vec![s])),
+                Some((p, run)) if *p == at => run.push(s),
+                _ => runs.push((at, vec![s])),
             }
         }
         let mut runs = runs.into_iter().peekable();
-        let first = runs.next_if(|(p, _)| *p == root);
+        let first = runs.next_if(|(p, _)| *p == (root, 0));
         self.load(&first.map(|(_, s)| s).unwrap_or_default());
         // In the order they were drawn: a world then gets its copies of others in the right order.
-        for (place, run) in runs {
+        for ((place, rank), run) in runs {
             self.worlds.enter(&place, &mut self.lod);
             let boxes: Vec<_> = run.iter().map(cull::bbox).collect();
             for (id, b) in self.lod.add_all(run)?.zip(boxes) {
-                self.worlds.add(id, b);
+                self.worlds.add(id, b, rank);
             }
         }
         self.worlds.enter(at, &mut self.lod);
@@ -1166,6 +1318,10 @@ impl TileRenderer {
     /// Keeps the current picture on the screen, with a selection on top, until everything that
     /// changes from now on can appear together.
     fn freeze(&mut self, on_top: Option<&Selection>) {
+        self.freeze_as(on_top, false);
+    }
+
+    fn freeze_as(&mut self, on_top: Option<&Selection>, with_live: bool) {
         if !self.cached || self.last_zoom == 0.0 || self.raster == 0.0 {
             return;
         }
@@ -1181,13 +1337,14 @@ impl TileRenderer {
         let missing = visible.iter().any(|k| self.outdated(k));
         self.compose(center, zoom, &visible, missing, &mut quads, &mut runs);
         self.write_quads(&quads);
+        let tile = self.paper(true);
         let selected = on_top.map(|s| {
             let z = zoom * s.scale;
             self.lod
-                .write_camera(SELECTION_CAMERA, &s.camera(center, zoom, size));
+                .write_camera(SELECTION_CAMERA, &s.camera(center, zoom, size, tile));
             self.lod.groups(level_for(z), z, &s.ids, &EVERYWHERE).0
         });
-        let live = self.live.take();
+        let live = if with_live { None } else { self.live.take() };
         let before = std::mem::replace(
             &mut self.shown,
             Shown {
@@ -1198,11 +1355,16 @@ impl TileRenderer {
         );
         let target = &self.lod.gpu.as_ref().expect("init").target;
         let mut encoder = target.device.create_command_encoder(&Default::default());
-        self.paint(&mut crate::begin(&mut encoder, &page.layers[0], 0.0, None));
+        let plain = self.plain.as_ref().and_then(|p| p.1.as_ref());
+        self.paint_with(
+            &mut crate::begin(&mut encoder, &page.layers[0], 0.0, None),
+            plain,
+        );
         let commands = [self.lod.take_uploads(), Some(encoder.finish())];
         let target = &self.lod.gpu.as_ref().expect("init").target;
         target.queue.submit(commands.into_iter().flatten());
-        (self.shown, self.live) = (before, live);
+        self.shown = before;
+        self.live = self.live.take().or(live);
         self.frozen = Some(Frozen { page, center, zoom });
         self.held = Some(HashMap::new());
     }
@@ -1215,6 +1377,59 @@ impl TileRenderer {
         Some(Page::new(target, layout, sampler, size))
     }
 
+    /// What becomes of colors: directly on the screen, or in what is shown like a tile.
+    fn paper(&self, tile: bool) -> Paper {
+        match (self.look.dark, tile) {
+            (false, _) => Paper::White,
+            (true, true) => Paper::Tile,
+            (true, false) => Paper::Dark,
+        }
+    }
+
+    pub fn set_paper(&mut self, look: PaperLook) {
+        // Only images are drawn differently into tiles.
+        if look.dark != self.look.dark && self.lod.briefs.iter().any(|b| b.image) {
+            self.clear_cache();
+        }
+        self.look = look;
+        self.rest = 0;
+    }
+
+    fn write_screen(&self, center: [f64; 2], zoom: f64) {
+        let Some((.., uniform)) = &self.composite else {
+            return;
+        };
+        let size = self.size();
+        let scale = self.look.scale.max(0.5);
+        // The depth of the zoom changes at powers of two, and all worlds begin at whole steps.
+        let step = ((PATTERN_PT * scale / zoom).log2().ceil()).exp2();
+        let px = step * zoom;
+        let from = [0, 1].map(|i| {
+            let at = (center[i] - size[i] / 2.0 / zoom) / step;
+            (at.ceil() - at) * px
+        });
+        let finer = (px / (PATTERN_PT * scale)).log2().clamp(0.0, 1.0);
+        let f = |v: f64| (v as f32).to_bits();
+        let data: [u32; SCREEN_BYTES as usize / 4] = [
+            f(size[0]),
+            f(size[1]),
+            u32::from(self.look.dark),
+            self.look.pattern as u32,
+            f(from[0]),
+            f(from[1]),
+            f(px),
+            f(finer),
+            f(scale * 0.25),
+            0,
+            0,
+            0,
+        ];
+        let target = &self.lod.gpu.as_ref().expect("init").target;
+        target
+            .queue
+            .write_buffer(uniform, 0, bytemuck::cast_slice(&data));
+    }
+
     fn write_quads(&mut self, quads: &[[u32; 8]]) {
         let (Some((_, layout, uniform)), Some(q)) = (&self.composite, &mut self.quads) else {
             return;
@@ -1224,6 +1439,9 @@ impl TileRenderer {
             && (q.write(target, 0, bytemuck::cast_slice(quads)) || self.quad_bind.is_none())
         {
             self.quad_bind = Some(crate::bind(&target.device, layout, &[uniform, &q.buffer]));
+            if let Some((uniform, bind)) = &mut self.plain {
+                *bind = Some(crate::bind(&target.device, layout, &[uniform, &q.buffer]));
+            }
         }
     }
 
@@ -1265,7 +1483,8 @@ impl TileRenderer {
                 let end = d.done + part.len();
                 d.boxes.extend(part.iter().map(|i| i.bbox));
                 let ids: Vec<u32> = if d.raise {
-                    self.lod.add_items(part).collect()
+                    let part = part.into_iter().map(std::sync::Arc::new);
+                    self.lod.add_items(part.collect()).collect()
                 } else {
                     let ids = d.ids[d.done..end].to_vec();
                     self.lod.replace(ids.iter().copied().zip(part).collect());
@@ -1273,7 +1492,7 @@ impl TileRenderer {
                 };
                 for (i, b) in ids.iter().zip(&d.boxes[d.done..]) {
                     if d.raise {
-                        self.worlds.add(*i, *b);
+                        self.worlds.add(*i, *b, 0);
                     } else {
                         self.worlds.moved(*i, *b);
                     }
@@ -1322,6 +1541,12 @@ impl TileRenderer {
         // tile at 256x would seem to take 90 times as long as it does.
         let area = if area > ROUGH_PX {
             area.min(self.lod.covers(i, rect) * zoom * zoom)
+        } else {
+            area
+        };
+        let area = if s.image {
+            let side = |k: usize| (b[k + 2].min(rect[k + 2]) - b[k].max(rect[k])).max(0.0);
+            side(0) * side(1) * zoom * zoom
         } else {
             area
         };
@@ -1378,18 +1603,14 @@ impl TileRenderer {
         }
         let from = &self.worlds.here().place;
         let (mut place, mut to) = (from.clone(), *cam);
-        loop {
+        // A few steps are enough for every view that numbers can hold.
+        for _ in 0..100 {
             let away = to.center.iter().fold(0.0, |a: f64, v| a.max(v.abs()));
-            let back = if place.depth == 0 {
-                1.0 / 64.0
-            } else {
-                deep::BACK
-            };
             let next = if to.zoom > deep::DEEPER {
                 place.deeper(to.center)
-            } else if to.zoom < back {
+            } else if to.zoom < place.back() {
                 place.above()
-            } else if place.depth != 0 && away > deep::CELL {
+            } else if away > place.room() {
                 place.beside(to.center)
             } else {
                 break;
@@ -1412,6 +1633,20 @@ impl TileRenderer {
             }
             return false;
         }
+        self.enter(&place);
+        *cam = to;
+        true
+    }
+
+    /// Goes to another place at once. The caller has to use its coordinates from now on. Not while
+    /// something is live or picked.
+    pub fn visit(&mut self, place: &Place) {
+        if *place != self.worlds.here().place {
+            self.enter(place);
+        }
+    }
+
+    fn enter(&mut self, place: &Place) {
         self.finish_drop();
         self.release();
         self.spare = self.frozen.take().map(|f| f.page).or(self.spare.take());
@@ -1424,16 +1659,14 @@ impl TileRenderer {
         if let Some(w) = self.work.take() {
             self.free.push(w.slot);
         }
-        let map = self.worlds.here().place.to(&place);
-        let news = self.worlds.enter(&place, &mut self.lod);
+        let map = self.worlds.here().place.to(place);
+        let news = self.worlds.enter(place, &mut self.lod);
         self.last_zoom /= map.scale;
         self.raster /= map.scale;
         self.last_center = map.at(self.last_center);
         self.shown_center = map.at(self.shown_center);
         self.invalidate(&news.changed);
         self.bake = news.added;
-        *cam = to;
-        true
     }
 
     /// How many times the zoom has doubled ten times: the depth of the current world.
@@ -1579,6 +1812,12 @@ impl TileRenderer {
             if info.missing == 0 && self.dropping.is_none() && self.held.is_none() {
                 self.spare = self.frozen.take().map(|f| f.page).or(self.spare.take());
             }
+            if info.missing > 0 && !self.pages.is_empty() {
+                // Paper where there is no tile yet.
+                let side = size.map(|v| (v as f32).to_bits());
+                quads.push([0, 0, side[0], side[1], 0, 2, 0, 0]);
+                runs.push((0, 0..1));
+            }
             self.compose(
                 center,
                 cam.zoom,
@@ -1595,6 +1834,11 @@ impl TileRenderer {
             direct = Some(self.lod.groups(level, cam.zoom, &ids, &view).0);
             info.missing = u32::from(!ready);
             self.frozen = None;
+            if self.look != PaperLook::default() && !self.pages.is_empty() {
+                let side = size.map(|v| (v as f32).to_bits());
+                quads.push([0, 0, side[0], side[1], 0, 2, 0, 0]);
+                runs.push((0, 0..1));
+            }
         }
         trace::phase("compose");
         self.quad_mpx = quads
@@ -1618,6 +1862,7 @@ impl TileRenderer {
                 center,
                 linear: [zoom, 0.0, 0.0, zoom],
                 size,
+                paper: self.paper(false),
             },
         );
         let selected = self.selection_groups(center, zoom, size);
@@ -1627,6 +1872,7 @@ impl TileRenderer {
         let waiting = self.dropping.is_some() || self.held.is_some();
         info.sharp = exact && info.missing == 0 && coarse == 0 && !waiting;
         self.write_quads(&quads);
+        self.write_screen(center, zoom);
         self.shown = Shown {
             runs,
             direct,
@@ -1640,10 +1886,14 @@ impl TileRenderer {
     /// Draws what `prepare` planned: tiles, then the selection and the live stroke. The pass must
     /// cover a target of the size and format given to `init_on`, with alpha 0 where nothing is.
     pub fn paint(&self, pass: &mut wgpu::RenderPass) {
+        self.paint_with(pass, self.quad_bind.as_ref());
+    }
+
+    fn paint_with(&self, pass: &mut wgpu::RenderPass, bind: Option<&wgpu::BindGroup>) {
         let (Some((pipeline, ..)), Shown { runs, .. }) = (&self.composite, &self.shown) else {
             return;
         };
-        if let Some(bind) = self.quad_bind.as_ref().filter(|_| !runs.is_empty()) {
+        if let Some(bind) = bind.filter(|_| !runs.is_empty()) {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(1, bind, &[]);
             for (page, range) in runs {
@@ -1685,6 +1935,7 @@ impl TileRenderer {
                 center: f.center,
                 linear: [f.zoom, 0.0, 0.0, f.zoom],
                 size: self.size(),
+                paper: self.paper(true),
             };
             self.lod.write_camera(FROZEN_CAMERA, &camera);
             let (groups, _) = self.lod.groups(level, f.zoom, &ids, &EVERYWHERE);
@@ -1754,6 +2005,7 @@ impl TileRenderer {
                 center: [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0],
                 linear: [s, 0.0, 0.0, s],
                 size: [t, t],
+                paper: self.paper(true),
             },
         );
     }
@@ -1963,6 +2215,8 @@ impl TileRenderer {
             [x, y, w, h, 0, u32::from(s == 1.0), 0, 0]
         });
         if let Some(quad) = frozen.filter(|_| self.held.is_some()) {
+            quads.clear();
+            runs.clear();
             quads.push(quad);
             runs.push((FROZEN_PAGE, 0..1));
             return;
@@ -2058,9 +2312,10 @@ impl TileRenderer {
         zoom: f64,
         size: [f64; 2],
     ) -> Option<(Vec<Group>, u32)> {
+        let paper = self.paper(false);
         let s = self.selection.as_ref().filter(|s| s.shown)?;
         self.lod
-            .write_camera(SELECTION_CAMERA, &s.camera(center, zoom, size));
+            .write_camera(SELECTION_CAMERA, &s.camera(center, zoom, size, paper));
         let z = zoom * s.scale;
         let level = level_for(z);
         self.lod.want(level, &s.ids, &EVERYWHERE);
@@ -2087,10 +2342,12 @@ impl TileRenderer {
             return;
         };
         (g.target.width, g.target.height) = (width, height);
-        let data = [width as f32, height as f32, 0.0, 0.0];
-        g.target
-            .queue
-            .write_buffer(size, 0, bytemuck::cast_slice(&data));
+        let data = [width as f32, height as f32];
+        for b in [Some(size), self.plain.as_ref().map(|p| &p.0)] {
+            let b = b.expect("init");
+            let bytes = bytemuck::cast_slice(&data);
+            g.target.queue.write_buffer(b, 0, bytes);
+        }
     }
 
     /// Overrides how much memory the levels may take.

@@ -39,11 +39,11 @@ From its readme, manual and source, not yet from use.
 | Saves on its own | no, asks when quitting | about a second after each change, daily copies |
 | Eraser | yes, whole objects | yes, whole strokes (added after this comparison) |
 | Copy and paste | yes | yes, also between drawings (added after this comparison) |
-| Export as PNG or SVG | yes | PNG, and a picture on the clipboard (added after this comparison) |
-| Pen pressure | yes | the engine has it, the app does not read it from a pen |
-| Text, shapes, images | yes | no |
-| Bookmarks, to find places again | yes | no |
-| Layers | yes | no, left out of version 1 on purpose |
+| Export as PNG or SVG | yes | PNG, PDF, SVG, and a picture on the clipboard (added after this comparison) |
+| Pen pressure | yes | yes, from a pen or the trackpad (added) |
+| Text, shapes, images | yes | yes (added) |
+| Bookmarks, to find places again | yes | yes (added) |
+| Layers | yes | yes (added) |
 | Drawing together | yes | no |
 | Platforms | Linux, macOS, Windows, Android, web | macOS |
 
@@ -73,6 +73,59 @@ small when they are saved next.
 | 208 strokes by hand | 240 kB | 46 kB | 1.3 ms | 0.4 ms |
 | 9,630 strokes, most of them pasted copies | 28,398 kB | 1,650 kB | 86 ms | 31 ms |
 | 20,000 generated strokes, not smoothed | 20,426 kB | 7,785 kB | 242 ms | 49 ms |
+
+## What was added after that
+
+| What | How it works |
+|---|---|
+| Show everything, actual size | F and 0. The view flies there, except across more than two depths |
+| Places | K. Kept in the drawing |
+| All drawings | G. Small pictures, other names, the trash |
+| Text | W. Letters are single strokes with round ends, so they are sharp at any zoom. Latin, Greek in part, Cyrillic |
+| Images | From files, the clipboard and other apps |
+| Shapes | Resting at the end of a stroke makes a line, rectangle, triangle, circle or ellipse |
+| Arrows | A. They hold on to what they point at |
+| Marker | M. Lies below ink and above images |
+| Any color, pipette | In the panel of the brush, I |
+| Erasing parts | In the panel of the eraser, with three sizes. A text goes as a whole. An image goes if nothing drawn on it was hit |
+| Pressure | In the panel of the pen. Without a sensor, as when a finger draws on the trackpad, quick lines get thinner |
+| Groups, locking, front and back | For what is chosen |
+| Layers | L |
+| Dark paper, dots, lines, squares | N, and Paper in the menu. Pictures always have white paper |
+| PDF and SVG | Export |
+
+The file is version 3 now. Versions 1 and 2 can still be read.
+
+Speed before and after, 480 frames of zooming and panning, M1 Max:
+
+| | CPU p50 / p99 before | after | GPU and CPU p99 before | after |
+|---|---|---|---|---|
+| 20,000 strokes, zoom | 0.29 / 2.44 ms | 0.28 / 2.56 ms | 7.75 ms | 7.71 ms |
+| 20,000 strokes, pan | 0.30 / 1.60 ms | 0.30 / 1.75 ms | 7.27 ms | 6.14 ms |
+| 100,000 strokes, zoom | 1.07 / 3.09 ms | 1.08 / 3.07 ms | 8.84 ms | 8.73 ms |
+| 100,000 strokes, pan | 1.12 / 3.18 ms | 1.16 / 3.15 ms | 9.10 ms | 8.55 ms |
+| 20,000 strokes, zoom, squares on dark paper | | 0.31 / 2.59 ms | | 7.65 ms |
+
+At rest the app uses 0.1 to 0.2 % of one core, as before.
+
+### What the first use by hand found
+
+The first version of all this froze and showed wrong pictures. `app/src/trial.rs` uses the app at random
+since then: it draws, erases, moves, zooms, changes layers and undoes, and compares the window with a
+fresh drawing of the same document, and the document with what undo and redo must lead to.
+
+| What was wrong | Why |
+|---|---|
+| Actual size froze the app, and parts of the picture stayed old or empty | Lines without handles got an endless handle at another depth. The window, or the threads that prepare curves, never came to an end |
+| A drawing with something far out never opened | The search grid grew with the distance |
+| Lines far out had steps | Depth 0 was the only one with a single world. Now lines are as fine 10^12 screens away |
+| Showing a layer took 2.9 s | All strokes were made anew. Now they are used again: 0.02 to 0.05 s |
+| Opening took 2.4 s until everything was sharp | Thousands of small uploads. Now it is one: 0.06 s |
+| A lasso had to hold every letter of a text | Now most of them are enough, or a line across |
+| Deleted images stayed in memory, 14 MB each | Now they are freed once no undo can bring them back |
+| Times of all frames were kept for good | Now only those of the last few thousand |
+
+Times are for a drawing of 9,600 strokes, M1 Max.
 
 ## The five tasks, by a program
 

@@ -13,6 +13,30 @@ pub enum Tool {
     Brush,
     Select,
     Eraser,
+    Text,
+    Arrow,
+    /// Takes the color of what it touches, then goes back to the tool before it.
+    Pipette,
+}
+
+impl Tool {
+    const ALL: [Self; 6] = [
+        Self::Brush,
+        Self::Select,
+        Self::Eraser,
+        Self::Text,
+        Self::Arrow,
+        Self::Pipette,
+    ];
+}
+
+/// Where the view goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// So that everything is seen, or what is chosen.
+    All,
+    /// One pixel of the canvas on one of the screen.
+    Full,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,8 +57,23 @@ pub enum Input {
     Color(u8),
     /// One step thicker or thinner.
     Width(bool),
-    /// Of the brush: which of its widths.
+    /// Of the pen, the marker, the letters or the eraser: which of its widths.
     Size(u8),
+    /// Any color, as RGBA in one number.
+    Ink(u32),
+    /// The marker, or the pen.
+    Marker(bool),
+    /// The line follows how hard is pressed.
+    UsePressure(bool),
+    /// How hard is pressed from now on, 0 to 1.
+    Pressure(f32),
+    /// The eraser takes only what it touches, not whole strokes.
+    Parts(bool),
+    Go(View),
+    Group(bool),
+    Lock(bool),
+    /// In front of or behind everything else in the layer.
+    Front(bool),
     Delete,
     Copy,
     Cut,
@@ -95,6 +134,15 @@ impl Input {
             Self::Color(i) => format!("color,{i},0"),
             Self::Width(up) => format!("width,{},0", u8::from(up)),
             Self::Size(i) => format!("size,{i},0"),
+            Self::Ink(c) => format!("ink,{c},0"),
+            Self::Marker(on) => format!("marker,{},0", u8::from(on)),
+            Self::UsePressure(on) => format!("use-pressure,{},0", u8::from(on)),
+            Self::Pressure(p) => format!("pressure,{p:.3},0"),
+            Self::Parts(on) => format!("parts,{},0", u8::from(on)),
+            Self::Go(v) => format!("go,{},0", u8::from(v == View::Full)),
+            Self::Group(on) => format!("group,{},0", u8::from(on)),
+            Self::Lock(on) => format!("lock,{},0", u8::from(on)),
+            Self::Front(on) => format!("front,{},0", u8::from(on)),
             Self::Delete => "delete,0,0".into(),
             Self::Copy => "copy,0,0".into(),
             Self::Cut => "cut,0,0".into(),
@@ -114,11 +162,16 @@ impl Input {
             "cancel" => Self::Cancel,
             "undo" => Self::Undo,
             "redo" => Self::Redo,
-            "select" => Self::Use(match a as u8 {
-                0 => Tool::Brush,
-                1 => Tool::Select,
-                _ => Tool::Eraser,
-            }),
+            "select" => Self::Use(*Tool::ALL.get(a as usize)?),
+            "ink" => Self::Ink(a as u32),
+            "marker" => Self::Marker(a != 0.0),
+            "use-pressure" => Self::UsePressure(a != 0.0),
+            "pressure" => Self::Pressure(a as f32),
+            "parts" => Self::Parts(a != 0.0),
+            "go" => Self::Go(if a == 0.0 { View::All } else { View::Full }),
+            "group" => Self::Group(a != 0.0),
+            "lock" => Self::Lock(a != 0.0),
+            "front" => Self::Front(a != 0.0),
             "leave" => Self::Leave,
             "color" => Self::Color(a as u8),
             "width" => Self::Width(a != 0.0),

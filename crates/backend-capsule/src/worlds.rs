@@ -3,8 +3,9 @@
 //! A stroke belongs to the world it was drawn in. Other worlds get copies of it, once they are
 //! entered: they follow a list of everything that changed. All ids are those of the renderer.
 //!
-//! A changed stroke is a new one with a new id. What stays is its key: the first id it had. Keys are
-//! also the draw order, in every world.
+//! A changed stroke is a new one with a new id. What stays is its key. Keys are also the draw order, in
+//! every world: the rank of the layer in the upper byte, below it a place that grows with every stroke,
+//! and in the lowest bits a number for the pieces that a stroke was cut into.
 
 use crate::lod::{Item, LodRenderer};
 use crate::tiles::Drawn;
@@ -16,19 +17,30 @@ use bench_core::{
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+/// The first place that a stroke gets on its own. Those before it are for what is put behind.
+const MIDDLE: u64 = 1 << 32;
+const RANK: u32 = 56;
+const PIECES: u32 = 20;
+
+fn plain(id: u32) -> u64 {
+    (MIDDLE + u64::from(id)) << PIECES
+}
+
 pub(crate) struct World {
     pub place: Place,
     grid: Grid,
     /// Strokes in here, ascending. Their position is their index in the grid.
     ids: Vec<u32>,
     /// Their keys.
-    keys: Vec<u32>,
+    keys: Vec<u64>,
     /// The largest key so far.
-    top: u32,
+    top: u64,
     /// Some key is smaller than the one before it.
     mixed: bool,
     /// What stands for a stroke of another world.
     copies: HashMap<u32, Vec<u32>>,
+    /// The copies of strokes that are gone. They can come back, as with an undo or a layer.
+    spare: HashMap<u32, Vec<u32>>,
     /// Changes that are in here already.
     seen: usize,
     /// Some of them, that the tiles of this world do not show yet.
@@ -41,10 +53,11 @@ impl World {
             place,
             grid: Grid::new(strokes),
             ids: (first..first + strokes.len() as u32).collect(),
-            keys: (first..first + strokes.len() as u32).collect(),
-            top: first + (strokes.len() as u32).saturating_sub(1),
+            keys: (first..first + strokes.len() as u32).map(plain).collect(),
+            top: plain(first + (strokes.len() as u32).saturating_sub(1)),
             mixed: false,
             copies: HashMap::new(),
+            spare: HashMap::new(),
             seen,
             untold: News::default(),
         }
@@ -64,17 +77,23 @@ impl World {
     }
 
     /// Adds a stroke, which must be the newest one, or moves it. True if it is above all others.
-    pub fn insert(&mut self, id: u32, key: u32, b: [f32; 4]) -> bool {
+    pub fn insert(&mut self, id: u32, key: u64, b: [f32; 4]) -> bool {
         let i = self.index(id).unwrap_or_else(|| {
             self.ids.push(id);
             self.keys.push(key);
             self.ids.len() as u32 - 1
         });
+        self.keys[i as usize] = key;
         self.grid.insert(i, b);
         let above = key >= self.top;
         self.mixed |= !above;
         self.top = self.top.max(key);
         above
+    }
+
+    /// Whether the next stroke in this layer is above all others.
+    pub fn is_top(&self, id: u32, rank: u8) -> bool {
+        Worlds::front(id, rank) >= self.top
     }
 
     /// The strokes that show a stroke in here: itself or its copies.
@@ -168,9 +187,15 @@ pub(crate) struct Worlds {
     source: Vec<(u32, u32)>,
     /// Strokes that were removed. Their own world may not have heard of it yet.
     removed: HashSet<u32>,
+    /// Strokes that are not what they were when others got their copies.
+    altered: HashSet<u32>,
     /// Keys of the strokes that have another id than their key, and the other way round.
-    keys: HashMap<u32, u32>,
-    current: HashMap<u32, u32>,
+    keys: HashMap<u32, u64>,
+    current: HashMap<u64, u32>,
+    /// The next place behind everything.
+    behind: u64,
+    /// How many pieces were cut off strokes, by the place of the stroke.
+    pieces: HashMap<u64, u64>,
 }
 
 /// What changed in a world.
@@ -207,8 +232,11 @@ impl Worlds {
             changes: Vec::new(),
             source: (0..strokes.len() as u32).map(|i| (i, 0)).collect(),
             removed: HashSet::new(),
+            altered: HashSet::new(),
             keys: HashMap::new(),
             current: HashMap::new(),
+            behind: MIDDLE - 1,
+            pieces: HashMap::new(),
             ahead: None,
         }
     }
@@ -226,24 +254,85 @@ impl Worlds {
         self.source[id as usize] == (id, self.here as u32)
     }
 
-    /// Adds a stroke that was drawn in the current world.
-    pub fn add(&mut self, id: u32, b: [f32; 4]) {
+    /// Adds a stroke that was drawn in the current world, on top of its layer. True if it is above all
+    /// others here.
+    pub fn add(&mut self, id: u32, b: [f32; 4], rank: u8) -> bool {
         debug_assert_eq!(id as usize, self.source.len());
         self.source.push((id, self.here as u32));
-        self.here_mut().insert(id, id, b);
+        let key = Self::front(id, rank);
+        if rank > 0 {
+            self.keys.insert(id, key);
+            self.current.insert(key, id);
+        }
+        let above = self.here_mut().insert(id, key, b);
         self.note(id, true);
+        above
+    }
+
+    /// The key of a new stroke on top of a layer.
+    pub fn front(id: u32, rank: u8) -> u64 {
+        u64::from(rank) << RANK | plain(id)
+    }
+
+    /// Keys behind everything else in a layer, in ascending order.
+    pub fn back(&mut self, count: usize, rank: u8) -> impl Iterator<Item = u64> + use<> {
+        self.behind -= count as u64;
+        let first = self.behind + 1;
+        (first..first + count as u64).map(move |v| u64::from(rank) << RANK | v << PIECES)
+    }
+
+    /// Keys for pieces of a stroke, right above it.
+    pub fn cut(&mut self, key: u64, count: usize) -> impl Iterator<Item = u64> + use<> {
+        let stroke = key >> PIECES << PIECES;
+        let used = self.pieces.entry(stroke << 8).or_default();
+        let first = *used + 1;
+        *used += count as u64;
+        // More than fit would only lose their order.
+        (first..first + count as u64).map(move |n| stroke + n)
     }
 
     /// What stays the same when a stroke is changed.
-    pub fn key(&self, id: u32) -> u32 {
+    pub fn key(&self, id: u32) -> u64 {
         let source = self.source[id as usize].0;
-        self.keys.get(&source).copied().unwrap_or(source)
+        let own = self.keys.get(&source).copied();
+        own.unwrap_or(plain(source))
     }
 
     /// The stroke that has this key now, or None if it is deleted.
-    pub fn id(&self, key: u32) -> Option<u32> {
-        let id = self.current.get(&key).copied().unwrap_or(key);
+    pub fn id(&self, key: u64) -> Option<u32> {
+        let id = match self.current.get(&key) {
+            Some(&id) => id,
+            None => {
+                if key & ((1 << PIECES) - 1) != 0 {
+                    return None;
+                }
+                let id = u32::try_from((key >> PIECES).checked_sub(MIDDLE)?).ok()?;
+                let there = self.source.get(id as usize).is_some_and(|s| s.0 == id);
+                if !there || self.keys.contains_key(&id) {
+                    return None;
+                }
+                id
+            }
+        };
         Some(id).filter(|i| !self.removed.contains(i))
+    }
+
+    /// Frees the images of deleted strokes, if nobody can bring them back.
+    pub fn drop_images(&mut self, lod: &mut LodRenderer) {
+        let has = |lod: &LodRenderer, id: u32| lod.items[id as usize].stroke.image().is_some();
+        let all: Vec<u32> = self.removed.iter().copied().collect();
+        for id in all {
+            if !has(lod, id) || !lod.drop_image(id) {
+                continue;
+            }
+            for w in &mut self.all {
+                // Where the news of its end have not arrived yet, they do before anything is shown.
+                let late = w.copies.get(&id).cloned();
+                for copy in w.spare.remove(&id).into_iter().chain(late).flatten() {
+                    lod.drop_image(copy);
+                }
+            }
+        }
     }
 
     /// The world a stroke was drawn in, by its number.
@@ -299,10 +388,42 @@ impl Worlds {
             changed: self.remove(old),
         };
         let homes = self.homes(new, lod);
-        let ids = lod.add_all(new.iter().map(|d| d.stroke().clone()).collect())?;
-        for ((d, w), id) in new.iter().zip(homes).zip(ids) {
-            debug_assert_eq!(id as usize, self.source.len());
-            self.source.push((id, w as u32));
+        // One that was here before is still ready to be drawn.
+        let mut back = HashSet::new();
+        let old: Vec<Option<u32>> = new
+            .iter()
+            .zip(&homes)
+            .map(|(d, &w)| {
+                // Keys at the end of a layer are those of the next new strokes. One that took such
+                // a key without becoming new would share it with a stroke that comes later.
+                let place = (d.key >> PIECES) & ((1 << (RANK - PIECES)) - 1);
+                if place >= MIDDLE + lod.items.len() as u64 {
+                    return None;
+                }
+                let id = lod.number_of(&d.item)?;
+                let same = self.source[id as usize] == (id, w as u32);
+                (same && self.removed.contains(&id) && back.insert(id)).then_some(id)
+            })
+            .collect();
+        let fresh = new.iter().zip(&old).filter(|(_, id)| id.is_none());
+        let mut ids = lod.add_drawn(fresh.map(|(d, _)| d.item.clone()).collect())?;
+        for ((d, w), old) in new.iter().zip(homes).zip(old) {
+            let id = match old {
+                Some(id) => {
+                    self.removed.remove(&id);
+                    let before = self.key(id);
+                    if self.current.get(&before) == Some(&id) {
+                        self.current.remove(&before);
+                    }
+                    id
+                }
+                None => {
+                    let id = ids.next().expect("one for each");
+                    debug_assert_eq!(id as usize, self.source.len());
+                    self.source.push((id, w as u32));
+                    id
+                }
+            };
             self.keys.insert(id, d.key);
             self.current.insert(d.key, id);
             let b = d.bbox();
@@ -357,6 +478,7 @@ impl Worlds {
     pub fn moved(&mut self, id: u32, b: [f32; 4]) {
         let key = self.key(id);
         self.here_mut().insert(id, key, b);
+        self.altered.insert(id);
         self.removed.remove(&id);
         self.note(id, false);
         self.note(id, true);
@@ -380,7 +502,9 @@ impl Worlds {
         let boxes = ids.iter().map(|&i| w.bbox(i)).collect();
         w.remove_all(&ids);
         for s in sources {
-            w.copies.remove(s);
+            if let Some(c) = w.copies.remove(s) {
+                w.spare.insert(*s, c);
+            }
         }
         boxes
     }
@@ -511,8 +635,10 @@ impl Worlds {
         if parts.is_empty() {
             return news;
         }
-        let (sources, items): (Vec<u32>, Vec<Item>) =
-            parts.into_iter().map(|(i, s)| (i, Item::new(s))).unzip();
+        let (sources, items): (Vec<u32>, Vec<Arc<Item>>) = parts
+            .into_iter()
+            .map(|(i, s)| (i, Arc::new(Item::new(s))))
+            .unzip();
         let boxes: Vec<_> = items.iter().map(|i| i.bbox).collect();
         for ((id, source), b) in lod.add_items(items).zip(sources).zip(boxes) {
             debug_assert_eq!(id as usize, self.source.len());
@@ -523,6 +649,18 @@ impl Worlds {
             world.copies.entry(source).or_default().push(id);
         }
         news
+    }
+
+    /// Adds copies of strokes, or of their copies in the world above.
+    fn copy(&mut self, w: usize, found: Vec<Found>, lod: &mut LodRenderer) -> News {
+        let reach = self.all[w].place.reach();
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let made = in_threads(&found, threads, |(_, id, map)| {
+            derive(&lod.items[*id as usize].stroke, map, reach).0
+        });
+        let parts = found.iter().zip(made);
+        let parts = parts.flat_map(|(f, made)| made.into_iter().map(|s| (f.0, s)));
+        self.put(w, parts.collect(), lod)
     }
 
     /// Brings a world up to date, for copying from it only.
@@ -544,6 +682,8 @@ impl Worlds {
             self.follow(a, lod);
         }
         let mut gone = Vec::new();
+        // All at once: thousands of small uploads would take many frames.
+        let mut found: Vec<Found> = Vec::new();
         for k in from..self.changes.len() {
             let Change { stroke, added } = self.changes[k];
             if !added {
@@ -552,11 +692,23 @@ impl Worlds {
             }
             // Before a stroke that has moved is added again.
             if !gone.is_empty() {
+                news.extend(self.copy(w, std::mem::take(&mut found), lod));
                 news.changed.extend(self.take(w, &gone));
                 gone.clear();
             }
             let home = self.source[stroke as usize].1 as usize;
             if home == w {
+                continue;
+            }
+            if !self.altered.contains(&stroke)
+                && let Some(ids) = self.all[w].spare.remove(&stroke)
+            {
+                let key = self.key(stroke);
+                for &id in &ids {
+                    let b = lod.items[id as usize].bbox;
+                    news.add(id, b, self.all[w].insert(id, key, b));
+                }
+                self.all[w].copies.insert(stroke, ids);
                 continue;
             }
             let deeper = self.all[home].place.depth - place.depth;
@@ -570,13 +722,9 @@ impl Worlds {
                 _ => continue,
             };
             let map = self.all[from].place.to(&place);
-            let mut parts = Vec::new();
-            for id in ids {
-                let (made, _) = derive(&lod.items[id as usize].stroke, &map, place.reach());
-                parts.extend(made.into_iter().map(|s| (stroke, s)));
-            }
-            news.extend(self.put(w, parts, lod));
+            found.extend(ids.into_iter().map(|id| (stroke, id, map)));
         }
+        news.extend(self.copy(w, std::mem::take(&mut found), lod));
         news.changed.extend(self.take(w, &gone));
         self.all[w].seen = self.changes.len();
         news
