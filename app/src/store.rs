@@ -1,7 +1,7 @@
 //! Where drawings are, and saving them without being asked.
 //!
 //! A new drawing gets a file in the app's own folder at once. Whatever is drawn is saved about a
-//! second later, on another thread. Before a drawing changes for the first time on a day, a copy of it
+//! second later, or when another app comes to the front, on another thread. Before a drawing changes for the first time on a day, a copy of it
 //! goes to the folder Backups.
 
 use crate::file;
@@ -92,7 +92,10 @@ pub struct Store {
     last: Option<Instant>,
     jobs: Sender<(PathBuf, Picture)>,
     done: Receiver<Saved>,
-    saving: bool,
+    /// Pictures that are still on their way into a file.
+    saving: u32,
+    /// What the file `last` says, as far as this app wrote it.
+    remembered: Option<PathBuf>,
 }
 
 impl Store {
@@ -118,7 +121,8 @@ impl Store {
             last: None,
             jobs,
             done,
-            saving: false,
+            saving: 0,
+            remembered: None,
         };
         s.path = s.unused();
         s
@@ -152,9 +156,11 @@ impl Store {
         self.changed = None;
     }
 
-    pub fn remember(&self) -> anyhow::Result<()> {
+    pub fn remember(&mut self) -> anyhow::Result<()> {
         let text = self.path.to_string_lossy();
-        file::write(&self.folder.join("last"), text.as_bytes())
+        file::write(&self.folder.join("last"), text.as_bytes())?;
+        self.remembered = Some(self.path.clone());
+        Ok(())
     }
 
     /// Returns how long to wait before `due` is worth asking.
@@ -169,20 +175,26 @@ impl Store {
 
     pub fn due(&self) -> bool {
         let quiet = self.changed.is_some_and(|t| t.elapsed() >= QUIET);
-        quiet && !self.saving && self.last.is_none_or(|t| t.elapsed() >= self.pause)
+        quiet && self.saving == 0 && self.last.is_none_or(|t| t.elapsed() >= self.pause)
     }
 
     /// Saves on the other thread.
     pub fn save(&mut self, p: Picture) {
         self.changed = None;
-        self.saving = self.jobs.send((self.path.clone(), p)).is_ok();
+        // Now, because nobody may ask for the result before the app ends. A file that does not get
+        // written is not opened the next time.
+        if self.remembered.as_ref() != Some(&self.path)
+            && let Err(e) = self.remember()
+        {
+            eprintln!("the drawing will not be opened again: {e:#}");
+        }
+        self.saving += u32::from(self.jobs.send((self.path.clone(), p)).is_ok());
     }
 
     /// Saves before returning, after whatever is still on its way.
     pub fn save_now(&mut self, p: &Picture) -> anyhow::Result<()> {
-        if self.saving {
+        for _ in 0..std::mem::take(&mut self.saving) {
             let _ = self.done.recv_timeout(Duration::from_secs(20));
-            self.saving = false;
         }
         try_back_up(&self.folder.join(BACKUPS), &self.path);
         p.save(&self.path)?;
@@ -193,14 +205,14 @@ impl Store {
     /// What became of the last save, once.
     pub fn finished(&mut self) -> Option<anyhow::Result<()>> {
         let (result, time) = self.done.try_recv().ok()?;
-        self.saving = false;
+        self.saving = self.saving.saturating_sub(1);
         self.last = Some(Instant::now());
         self.pause = QUIET.max(time * 10);
         if result.is_err() {
             // Tried again with the next change, or when the app ends.
             self.changed.get_or_insert_with(Instant::now);
         }
-        Some(result.and_then(|()| self.remember()))
+        Some(result)
     }
 }
 
@@ -230,6 +242,43 @@ mod tests {
         let s = Store::new(dir.clone());
         assert_ne!(s.path, first);
         assert_eq!(s.last(), Some(first));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_last_of_several_saves_stays() {
+        let dir = std::env::temp_dir().join(format!("strokes-saves-{}", std::process::id()));
+        let picture = |x: f64| Picture {
+            strokes: Vec::new(),
+            at: Place::root(),
+            cam: Camera {
+                center: [x, 0.0],
+                zoom: 1.0,
+            },
+        };
+        let mut s = Store::new(dir.clone());
+        let seen = |s: &Store| file::read(&s.path).unwrap().cam.center[0];
+        for round in 0..20 {
+            let x = f64::from(round) * 10.0;
+            s.note_change();
+            s.save(picture(x));
+            assert_eq!(s.remembered.as_ref(), Some(&s.path));
+            s.note_change();
+            s.save(picture(x + 1.0));
+            assert!(!s.due() && !s.has_changes());
+            s.save_now(&picture(x + 2.0)).unwrap();
+            assert_eq!(seen(&s), x + 2.0);
+            assert!(s.finished().is_none());
+        }
+        // Both are reported, one after the other.
+        s.save(picture(1.0));
+        s.save(picture(2.0));
+        let start = Instant::now();
+        let mut reports = 0;
+        while reports < 2 && start.elapsed() < Duration::from_secs(10) {
+            reports += u32::from(s.finished().is_some_and(|r| r.is_ok()));
+        }
+        assert_eq!((reports, seen(&s)), (2, 2.0));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

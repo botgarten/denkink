@@ -200,6 +200,8 @@ struct Shared {
     look: Look,
     shown_look: Look,
     controls: Controls,
+    /// Something is being drawn, moved or erased.
+    pressed: bool,
 }
 
 struct PadMode {
@@ -318,6 +320,23 @@ fn save_at_the_end(state: &mut State, _: &mut Tx) {
         && let Err(e) = store.save_now(&picture(r, cam))
     {
         eprintln!("could not save {}: {e:#}", store.path.display());
+    }
+}
+
+/// Another app comes to the front. If it covers the window there are no more frames, and with them no
+/// saving, until the window is seen again.
+fn save_when_left(shared: &Link) {
+    let Ok(mut s) = shared.try_borrow_mut() else {
+        return;
+    };
+    let (r, cam) = DRAWING.with(Clone::clone);
+    let pressed = s.pressed;
+    let (Some(store), Ok(mut r), Some(cam)) = (&mut s.store, r.try_borrow_mut(), *cam.borrow())
+    else {
+        return;
+    };
+    if let Some(r) = r.as_mut().filter(|_| store.has_changes() && !pressed) {
+        store.save(picture(r, cam));
     }
 }
 
@@ -602,6 +621,9 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         } else {
             on_key(state, key, m.shift, tx)
         };
+    }
+    if matches!(e, WindowEvent::Focused(false) | WindowEvent::Occluded(true)) {
+        save_when_left(&state.0);
     }
     if matches!(e, WindowEvent::Focused(true)) && state.0.borrow().pad.wanted {
         use_pad(state, true, tx);
@@ -1053,6 +1075,7 @@ impl Canvas {
         for (at, e) in events {
             self.board.handle(at, e, &mut r)?;
         }
+        shared.pressed = self.board.drawing();
         self.keep(&mut shared, &mut r, f);
         if self.board.look != shared.look {
             shared.look = self.board.look;
