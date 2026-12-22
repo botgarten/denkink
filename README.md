@@ -90,6 +90,7 @@ drawn, so the adapter splits the frame into several scenes.
 `app/` holds a window with one canvas and one brush, built on [rune](https://github.com/anomalyco/rune).
 
 ```
+app/bundle.sh --install                                    # Strokes.app in ~/Applications, for daily use
 cd app && cargo build --release
 target/release/stroke-app --strokes 100000                 # draw, pan with two fingers, pinch to zoom
 target/release/stroke-app --record traces/new.csv          # 20 s from the first press on
@@ -97,6 +98,10 @@ target/release/stroke-app --replay traces/sketching.csv --log out.csv --check
 python3 window.py out.csv                                  # frame times and latency
 python3 trace.py traces/*.csv                              # what a recording contains
 ```
+
+Drawings are in `~/Library/Application Support/Strokes`, with a copy for each day on which one changed
+in `Backups` (the last 10). Messages of the installed app go to `~/Library/Logs/Strokes.log`.
+[PHASE5.md](PHASE5.md) has the plan for the week of real use.
 
 `./phase3-2.sh` repeats the offscreen measurement (7 minutes), `./phase3-3.sh` the one in the window
 (4 minutes, opens windows). `scripts/width.py` compares variable with constant width, and

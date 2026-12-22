@@ -20,7 +20,8 @@
 //!   --warm MS         how often to do so, to keep the document mapped for the GPU, 0 = never
 //!   --steps           also logs when the GPU began, with threads that watch it all the time
 //!   --rest            lets the window rest between the strokes of a recording
-//!   --smooth FILTER   none, window, exponential or one-euro
+//!   --smooth FILTER   none, window, exponential or one-euro. Drawing by hand starts with
+//!                     exponential, recordings and benchmarks with none
 //!   --smooth-table F  prints lag, jitter and cost of all filters for recordings, no window
 //!   --pad             starts with the trackpad as a drawing pad
 //!   --pad-size SHARE  part of the window that the trackpad covers, 0.7 by default
@@ -56,6 +57,8 @@ use rune::{
 };
 use smooth::Filter;
 use std::cell::RefCell;
+use std::io::IsTerminal;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -662,7 +665,11 @@ impl Canvas {
         let warm = args.warm.unwrap_or(WARM_MS);
         let steps = args.steps;
         let mut board = Board::new(HOME);
-        board.filter = args.smooth.unwrap_or(Filter::None);
+        let by_hand = args.keeps_drawings();
+        board.filter = args.smooth.unwrap_or(match by_hand {
+            true => Filter::parse("exponential").context("filter")?,
+            false => Filter::None,
+        });
         let (r, last_cam) = DRAWING.with(Clone::clone);
         Ok(Self {
             recorder: args.record.is_some().then(|| Recorder::new(RECORDING)),
@@ -1121,8 +1128,42 @@ fn deliver_every_move() {
     }
 }
 
+/// Started from the Finder, nobody would see what went wrong. Then it goes to a file.
+fn keep_messages() -> anyhow::Result<()> {
+    if std::io::stderr().is_terminal() {
+        return Ok(());
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").context("no home folder")?);
+    let folder = home.join("Library/Logs");
+    std::fs::create_dir_all(&folder)?;
+    let file = std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(folder.join("Strokes.log"))?;
+    unsafe extern "C" {
+        fn dup2(from: i32, to: i32) -> i32;
+    }
+    // SAFETY: both are open files, and 2 stays open afterwards.
+    let result = unsafe { dup2(file.as_raw_fd(), 2) };
+    anyhow::ensure!(result == 2, std::io::Error::last_os_error());
+    let now = std::time::SystemTime::now();
+    let seconds = now.duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    eprintln!(
+        "started {} at {seconds} s, version {}",
+        store::date(now),
+        env!("CARGO_PKG_VERSION")
+    );
+    Ok(())
+}
+
 fn main() -> anyhow::Result<()> {
     let args = Args::parse()?;
+    // Tests and recordings are read where they were started.
+    if args.keeps_drawings()
+        && let Err(e) = keep_messages()
+    {
+        eprintln!("no log file: {e:#}");
+    }
     if !args.table.is_empty() {
         let load = |p: &PathBuf| {
             let name = p.file_stem().unwrap_or_default().to_string_lossy().into();
