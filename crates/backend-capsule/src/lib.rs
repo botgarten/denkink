@@ -3,11 +3,13 @@
 //! camera move only changes a uniform and the list of draws.
 
 mod lod;
+mod picture;
 mod resident;
 mod tiles;
 mod worlds;
 
 pub use lod::{Keep, LodRenderer};
+pub use picture::Shot;
 pub use resident::Resident;
 pub use tiles::{Clip, Drawn, FrameInfo, Motion, TileRenderer};
 

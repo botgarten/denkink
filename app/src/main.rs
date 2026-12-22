@@ -15,6 +15,9 @@
 //! Command-C, X and V copy, cut and paste what is chosen, also from one drawing to another. It
 //! comes out at the pointer, as large on the screen as it was. Command-A chooses everything.
 //!
+//! Other apps get a picture of what is copied. Shift-Command-E saves what is chosen, or everything,
+//! as a PNG file.
+//!
 //! T turns the trackpad into a drawing pad and back, Escape also ends it: one finger draws where it
 //! lies within the frame, two fingers move and zoom.
 //!
@@ -42,23 +45,26 @@ mod file;
 mod input;
 mod log;
 mod pad;
+mod picture;
 mod select;
 mod smooth;
 mod store;
 mod warm;
 
 use anyhow::Context as _;
-use backend_capsule::TileRenderer;
+use backend_capsule::{Drawn, Shot, TileRenderer};
 use bench_core::camera::{Camera, Cameras, Scenario};
 use bench_core::{Stroke, WORLD_H, WORLD_W, workload};
 use board::{Board, Look};
 use controls::{Controls, Goes};
 use input::{Input, Recorder, Tool, Trace};
+
 use log::{GpuClock, Log, Row};
+use picture::{Job, Painter, To, clipboard};
 use rune::compose::{Compositor, Frame};
 use rune::{
-    App, AppSpec, Color, Cx, El, FileDialogOptions, LogicalKey, PointerGrab, PointerMode, Tx,
-    Waker, WindowEvent, el,
+    App, AppSpec, Color, Cx, El, FileDialogOptions, FileDialogResult, LogicalKey, PointerGrab,
+    PointerMode, Tx, Waker, WindowEvent, el,
 };
 use smooth::Filter;
 use std::cell::RefCell;
@@ -172,6 +178,8 @@ enum Command {
     Open(PathBuf),
     SaveAs(PathBuf),
     Save,
+    /// Of what is chosen, or everything.
+    Picture(PathBuf),
 }
 
 /// What the window's callbacks share.
@@ -185,6 +193,7 @@ struct Shared {
     pad: PadMode,
     commands: Vec<Command>,
     store: Option<Store>,
+    painter: Option<Painter>,
     /// For the window's title: the drawing, or what went wrong.
     title: String,
     shown_title: String,
@@ -268,6 +277,13 @@ fn state() -> State {
 /// Called when a thread has woken the window. True asks for a frame.
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     let mut s = state.0.borrow_mut();
+    // Not with a frame: there are none while another app covers the window, which is where a copied
+    // picture is wanted.
+    if let Some(p) = &mut s.painter
+        && let Err(e) = p.receive()
+    {
+        s.title = format!("No picture: {e:#}");
+    }
     if !s.pad.on && s.title != s.shown_title {
         s.shown_title = s.title.clone();
         tx.set_title(s.title.clone());
@@ -286,6 +302,11 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
 /// The end of the window or the app: nothing drawn may be lost.
 fn save_at_the_end(state: &mut State, _: &mut Tx) {
     let mut s = state.0.borrow_mut();
+    if let Some(p) = &mut s.painter
+        && let Err(e) = p.finish()
+    {
+        eprintln!("no picture: {e:#}");
+    }
     let (r, cam) = DRAWING.with(Clone::clone);
     let (Some(store), Ok(mut r), Some(cam)) = (&mut s.store, r.try_borrow_mut(), *cam.borrow())
     else {
@@ -426,6 +447,18 @@ fn dialog(shared: &Link) -> FileDialogOptions {
     .filter("Drawing", &[store::EXTENSION])
 }
 
+/// The answer of a dialog. Nothing happens if it was cancelled.
+fn chosen(shared: &Link, answer: FileDialogResult, c: fn(PathBuf) -> Command) {
+    match answer {
+        Ok(Some(path)) => ask(shared, c(path)),
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("no dialog: {e}");
+            shared.borrow_mut().title = format!("No dialog: {e}");
+        }
+    }
+}
+
 fn save_as(state: &mut State, tx: &mut Tx) {
     let mut options = dialog(&state.0);
     let name = state.0.borrow().title.clone();
@@ -433,17 +466,24 @@ fn save_as(state: &mut State, tx: &mut Tx) {
     // Not next to the app's own files, where nobody would look for it.
     options.directory = None;
     tx.save_file(options, |s: &mut State, path, _| {
-        if let Ok(Some(path)) = path {
-            ask(&s.0, Command::SaveAs(path));
-        }
+        chosen(&s.0, path, Command::SaveAs);
+    });
+}
+
+fn save_picture(state: &mut State, tx: &mut Tx) {
+    let name = state.0.borrow().title.clone();
+    let options = FileDialogOptions {
+        file_name: Some(format!("{name}.png")),
+        ..Default::default()
+    };
+    tx.save_file(options.filter("PNG", &["png"]), |s: &mut State, path, _| {
+        chosen(&s.0, path, Command::Picture);
     });
 }
 
 fn choose_file(state: &mut State, tx: &mut Tx) {
     tx.open_file(dialog(&state.0), |s: &mut State, path, _| {
-        if let Ok(Some(path)) = path {
-            ask(&s.0, Command::Open(path));
-        }
+        chosen(&s.0, path, Command::Open);
     });
 }
 
@@ -475,12 +515,13 @@ fn on_shortcut(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) ->
     match c.as_str() {
         "n" => ask(&state.0, Command::New),
         "s" if named && !shift => ask(&state.0, Command::Save),
-        "s" | "o" if state.0.borrow().pad.on => {
+        "s" | "o" | "e" if state.0.borrow().pad.on => {
             // A dialog needs the pointer.
             use_pad(state, false, tx);
             return on_shortcut(state, key, shift, tx);
         }
         "s" => save_as(state, tx),
+        "e" if shift => save_picture(state, tx),
         "o" => choose_file(state, tx),
         _ => return false,
     }
@@ -744,21 +785,56 @@ impl Canvas {
     }
 
     /// What was asked for with the keyboard, and saving on its own.
-    fn keep(&mut self, shared: &mut Shared, r: &mut TileRenderer) {
+    fn keep(&mut self, shared: &mut Shared, r: &mut TileRenderer, f: &Frame<'_, State>) {
         let Some(store) = &mut shared.store else {
             return;
         };
+        let scale = self.board.scale;
+        let mut paint = |strokes: Vec<Drawn>, shot: Option<Shot>, to| {
+            let shot = shot.context("there is nothing to be seen")?;
+            let (due, waker) = (shared.due.clone(), shared.waker.clone());
+            let painter = shared.painter.get_or_insert_with(|| {
+                Painter::new(move || {
+                    due.store(true, Ordering::Relaxed);
+                    waker.iter().for_each(|w| w());
+                })
+            });
+            painter.start(Job {
+                strokes,
+                shot,
+                device: f.device.clone(),
+                queue: f.queue.clone(),
+                format: f.format,
+                scale,
+                to,
+            });
+            anyhow::Ok(())
+        };
+        if std::mem::take(&mut self.board.copied) {
+            let seen = Some((r.place(), self.board.cam.zoom));
+            let to = To::Clipboard(clipboard::count());
+            let strokes = self.board.clip().to_vec();
+            let shot = Shot::new(&strokes, seen);
+            if let Err(e) = paint(strokes, shot, to) {
+                eprintln!("no picture of the copy: {e:#}");
+            }
+        }
         for c in std::mem::take(&mut shared.commands) {
             // The drawing that is left, or the one that goes on elsewhere, is saved first.
             let changed = store.has_changes() || self.board.changes != self.told;
             let result = match &c {
-                Command::SaveAs(_) => Ok(()),
+                Command::SaveAs(_) | Command::Picture(_) => Ok(()),
                 Command::Save => store.save_now(&picture(r, self.board.cam)),
                 _ if changed => store.save_now(&picture(r, self.board.cam)),
                 _ => Ok(()),
             };
             let result = result.and_then(|()| match c {
                 Command::Save => Ok(()),
+                Command::Picture(path) => {
+                    let strokes = self.board.chosen_or_all(r);
+                    let shot = Shot::new(&strokes, None);
+                    paint(strokes, shot, To::File(path))
+                }
                 Command::New => {
                     store.use_file(store.unused());
                     r.load(&[]);
@@ -967,7 +1043,7 @@ impl Canvas {
         for (at, e) in events {
             self.board.handle(at, e, &mut r)?;
         }
-        self.keep(&mut shared, &mut r);
+        self.keep(&mut shared, &mut r, f);
         if self.board.look != shared.look {
             shared.look = self.board.look;
             // The window sees the pointer's new look.

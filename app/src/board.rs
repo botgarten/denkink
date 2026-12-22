@@ -46,6 +46,8 @@ pub struct Board {
     erasing: Option<Erasing>,
     /// What was copied. It outlives the drawing.
     clip: Option<Clip>,
+    /// Something was copied just now, and other apps should get a picture of it.
+    pub copied: bool,
     /// Where it was pasted last, and how often.
     pasted: ([f64; 2], u32),
     /// The trackpad is drawn on, so no pointer shows where the finger is.
@@ -130,6 +132,7 @@ impl Board {
             select: Select::default(),
             erasing: None,
             clip: None,
+            copied: false,
             pasted: ([0.0; 2], 0),
             pad: false,
         }
@@ -275,10 +278,26 @@ impl Board {
         Ok(())
     }
 
+    pub fn clip(&self) -> &[Drawn] {
+        self.clip.as_ref().map_or(&[], Clip::strokes)
+    }
+
+    /// The chosen strokes, or all if there are none. Bottom first.
+    pub fn chosen_or_all(&self, r: &mut TileRenderer) -> Vec<Drawn> {
+        if self.select.keys.is_empty() {
+            return r.document();
+        }
+        let keys = self.select.keys.iter();
+        let mut chosen: Vec<Drawn> = keys.filter_map(|&k| r.drawn(k)).collect();
+        chosen.sort_by_key(|d| d.key);
+        chosen
+    }
+
     fn copy(&mut self, r: &TileRenderer) {
         if let Some(c) = r.copy(&self.select.keys, self.cam.zoom) {
             self.clip = Some(c);
             self.pasted.1 = 0;
+            self.copied = true;
         }
     }
 

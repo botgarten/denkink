@@ -4,7 +4,7 @@
 use crate::board::Look;
 use crate::cursor::{COLORS, WIDTHS_PT};
 use crate::input::{Input, Tool};
-use crate::{Command, State, ask, choose_file, push, save_as, use_pad};
+use crate::{Command, State, ask, choose_file, push, save_as, save_picture, use_pad};
 use rune::tok::type_;
 use rune::{Color, Cursor, El, Icon, Tx, col, el, icon, oklch, oklcha, row, text};
 
@@ -211,7 +211,7 @@ impl Controls {
         let mut all = vec![surface("bar", bar(window)).opacity(seen).child(tools(look))];
         if let Some(p) = self.panel(look, pad) {
             let inside = match p {
-                Panel::Menu => menu(files, look.can_paste),
+                Panel::Menu => menu(files, look),
                 Panel::Brush => brush(look),
                 Panel::Chosen => chosen(look),
             };
@@ -395,9 +395,11 @@ fn chosen(look: Look) -> El {
     )
 }
 
+const PICTURE: &str = "Save as image…";
+
 type Action = fn(&mut State, &mut Tx);
 /// Name, keys, whether it needs a file, and what it does.
-const ITEMS: [(&str, &str, bool, Action); 7] = [
+const ITEMS: [(&str, &str, bool, Action); 8] = [
     ("Redo", "⇧U", false, |s, _| push(s, Input::Redo)),
     ("Paste", "⌘V", false, |s, _| push(s, Input::Paste(false))),
     ("Draw with the trackpad", "T", false, |s, tx| {
@@ -409,26 +411,31 @@ const ITEMS: [(&str, &str, bool, Action); 7] = [
     ("New drawing", "⌘N", true, |s, _| ask(&s.0, Command::New)),
     ("Open…", "⌘O", true, choose_file),
     ("Save as…", "⇧⌘S", true, save_as),
+    (PICTURE, "⇧⌘E", true, save_picture),
 ];
 
-fn menu(files: bool, can_paste: bool) -> El {
+fn menu(files: bool, look: Look) -> El {
     let item = |&(name, keys, file, action): &(&'static str, &'static str, bool, Action)| {
+        let shown = match name {
+            PICTURE if look.chosen => "Save chosen as image…",
+            _ => name,
+        };
         let e = row()
             .key(name)
             .role("menuitem")
-            .label(name)
+            .label(shown)
             .size(ITEM[0], ITEM[1])
             .items_center()
             .px(10.0)
             .radius(8.0)
             .cursor(Cursor::Default)
-            .child(text(name).font(type_::BODY).color(ink()).grow(1.0))
+            .child(text(shown).font(type_::BODY).color(ink()).grow(1.0))
             .child(
                 text(keys)
                     .font(type_::LABEL)
                     .color(oklch(0.55, 0.01, 280.0)),
             );
-        if file && !files || name == "Paste" && !can_paste {
+        if file && !files || name == "Paste" && !look.can_paste {
             return e.opacity(0.35);
         }
         e.hover(oklcha(0.2, 0.01, 280.0, 0.06))
@@ -564,6 +571,8 @@ mod tests {
         assert_eq!(press(&mut rt, "more"), []);
         assert_eq!(press(&mut rt, "Paste"), [Input::Paste(false)]);
         assert_eq!(press(&mut rt, "more"), []);
+        assert_eq!(press(&mut rt, "Save as image…"), []);
+        assert!(shared.borrow().controls.open.is_some());
         assert_eq!(press(&mut rt, "Hide controls"), []);
         assert!(rt.find("bar").is_none());
     }

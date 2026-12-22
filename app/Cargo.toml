@@ -24,7 +24,8 @@ bench-core.workspace = true
 block2 = "0.6"
 objc2 = "0.6"
 objc2-metal = "0.3"
-rune = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
+png = "0.18"
+rune = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2", features = ["native-file-dialog"] }
 rune-objc = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 wgpu.workspace = true
 wgpu-target.workspace = true

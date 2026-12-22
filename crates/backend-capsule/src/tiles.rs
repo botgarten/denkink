@@ -304,6 +304,13 @@ pub struct Clip {
     zoom: f64,
 }
 
+impl Clip {
+    /// Bottom first.
+    pub fn strokes(&self) -> &[Drawn] {
+        &self.strokes
+    }
+}
+
 /// How strokes are moved: turned and scaled around `pivot`, then shifted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Motion {

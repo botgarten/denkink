@@ -39,7 +39,7 @@ From its readme, manual and source, not yet from use.
 | Saves on its own | no, asks when quitting | about a second after each change, daily copies |
 | Eraser | yes, whole objects | yes, whole strokes (added after this comparison) |
 | Copy and paste | yes | yes, also between drawings (added after this comparison) |
-| Export as PNG or SVG | yes | no |
+| Export as PNG or SVG | yes | PNG, and a picture on the clipboard (added after this comparison) |
 | Pen pressure | yes | the engine has it, the app does not read it from a pen |
 | Text, shapes, images | yes | no |
 | Bookmarks, to find places again | yes | no |
