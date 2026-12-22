@@ -1,11 +1,11 @@
 //! What the pointer does to the canvas. Knows nothing about windows or the GPU's frame.
 
-use crate::cursor::{COLORS, WIDTHS_PT};
-use crate::input::Input;
-use crate::select::{Done, Select};
+use crate::cursor::{COLORS, ERASER, ERASER_PT, WIDTHS_PT};
+use crate::input::{Input, Tool};
+use crate::select::{self, Done, Select};
 use crate::smooth::{Filter, Line, Smoother};
 use backend_capsule::{Drawn, TileRenderer};
-use bench_core::{Stroke, camera::Camera};
+use bench_core::{Stroke, camera::Camera, deep::BITS};
 use std::time::Instant;
 
 /// What one step makes the width of chosen strokes.
@@ -41,6 +41,17 @@ pub struct Board {
     pub changes: u64,
     pub look: Look,
     select: Select,
+    erasing: Option<Erasing>,
+    /// The trackpad is drawn on, so no pointer shows where the finger is.
+    pub pad: bool,
+}
+
+/// A sweep with the eraser.
+struct Erasing {
+    /// The way on the canvas since the last frame. What lies on it goes at once, because deleting
+    /// one stroke costs nearly as much as deleting many.
+    way: Vec<[f64; 2]>,
+    gone: Vec<Drawn>,
 }
 
 /// The part of the live stroke that `Line` still works on.
@@ -56,7 +67,7 @@ struct Growing {
 /// What the pointer does, and what it looks like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
-    pub selecting: bool,
+    pub tool: Tool,
     /// Strokes are chosen.
     pub chosen: bool,
     /// Into `WIDTHS_PT` and `COLORS`.
@@ -68,7 +79,7 @@ pub struct Look {
 impl Default for Look {
     fn default() -> Self {
         Self {
-            selecting: false,
+            tool: Tool::Brush,
             chosen: false,
             width: 2,
             color: 0,
@@ -85,7 +96,7 @@ struct Step {
     angles: [f64; 2],
 }
 
-fn keys(all: &[Drawn]) -> Vec<u32> {
+fn keys_of(all: &[Drawn]) -> Vec<u32> {
     all.iter().map(|d| d.key).collect()
 }
 
@@ -109,6 +120,8 @@ impl Board {
             changes: 0,
             look: Look::default(),
             select: Select::default(),
+            erasing: None,
+            pad: false,
         }
     }
 
@@ -132,7 +145,7 @@ impl Board {
 
     fn undo(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
         if let Some(step) = self.done.pop() {
-            r.replace(&keys(&step.after), &step.before)?;
+            r.replace(&keys_of(&step.after), &step.before)?;
             self.turn_frame(&step.before, step.angles[0]);
             self.undone.push(step);
             self.changed(r);
@@ -142,7 +155,7 @@ impl Board {
 
     fn redo(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
         if let Some(step) = self.undone.pop() {
-            r.replace(&keys(&step.before), &step.after)?;
+            r.replace(&keys_of(&step.before), &step.after)?;
             self.turn_frame(&step.after, step.angles[1]);
             self.done.push(step);
             self.changed(r);
@@ -152,7 +165,7 @@ impl Board {
 
     /// If these are the chosen strokes, their frame turns back with them.
     fn turn_frame(&mut self, strokes: &[Drawn], angle: f64) {
-        if keys(strokes) == self.select.keys {
+        if keys_of(strokes) == self.select.keys {
             self.select.angle = angle;
         }
     }
@@ -182,7 +195,7 @@ impl Board {
             return Ok(());
         }
         let after = f(r, &before);
-        r.replace(&keys(&before), &after)?;
+        r.replace(&keys_of(&before), &after)?;
         let angle = self.select.angle;
         self.select.angle += turn;
         let step = Step {
@@ -196,7 +209,7 @@ impl Board {
 
     /// A press is under way.
     pub fn drawing(&self) -> bool {
-        self.live.is_some() || self.select.dragging()
+        self.live.is_some() || self.select.dragging() || self.erasing.is_some()
     }
 
     /// Canvas units per point.
@@ -204,15 +217,62 @@ impl Board {
         self.scale / self.cam.zoom
     }
 
-    /// Changes from drawing to choosing strokes or back.
-    fn use_select(&mut self, on: bool, r: &mut TileRenderer) -> anyhow::Result<()> {
+    /// Erases what lies on the way of the sweep.
+    fn erase(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let pt = self.pt();
+        let Some(e) = self.erasing.as_mut().filter(|e| e.way.len() > 1) else {
+            return Ok(());
+        };
+        let near = ERASER_PT / 2.0 * pt;
+        let keys = select::touched(&e.way, near, pt, r);
+        e.way.drain(..e.way.len() - 1);
+        // From deep inside a stroke that is wider than the window, nobody sees what would go.
+        let most = self.size[0].min(self.size[1]) / self.cam.zoom;
+        let depth = r.place().depth;
+        let small = |d: &Drawn| {
+            let up = f64::from(depth - d.place.depth) * f64::from(BITS);
+            f64::from(d.stroke().width) * up.exp2() < most
+        };
+        let gone = keys.iter().filter_map(|&k| r.drawn(k)).filter(small);
+        let gone: Vec<Drawn> = gone.collect();
+        if !gone.is_empty() {
+            r.erase(&keys_of(&gone))?;
+            e.gone.extend(gone);
+        }
+        Ok(())
+    }
+
+    /// Ends a sweep. `keep`: what it erased stays away.
+    fn end_erasing(&mut self, keep: bool, r: &mut TileRenderer) -> anyhow::Result<()> {
+        if keep {
+            self.erase(r)?;
+        }
+        let Some(e) = self.erasing.take() else {
+            return Ok(());
+        };
+        r.overlay(None);
+        if !keep {
+            r.replace(&[], &e.gone)?;
+        } else if !e.gone.is_empty() {
+            let step = Step {
+                before: e.gone,
+                after: Vec::new(),
+                angles: [0.0; 2],
+            };
+            self.note(step, r);
+        }
+        Ok(())
+    }
+
+    fn use_tool(&mut self, tool: Tool, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.end_erasing(true, r)?;
         self.smoother = None;
         self.line = None;
         self.finish(r)?;
         self.select.cancel(r);
         self.select = Select::default();
         r.overlay(None);
-        self.look.selecting = on;
+        self.look.tool = tool;
         Ok(())
     }
 
@@ -240,7 +300,7 @@ impl Board {
     /// Lets the renderer change to the coordinates of another depth. Between strokes only.
     pub fn travel(&mut self, r: &mut TileRenderer) {
         if !self.drawing() {
-            if self.look.selecting {
+            if self.look.tool == Tool::Select {
                 r.overlay(None);
             }
             if r.travel(&mut self.cam) {
@@ -347,6 +407,10 @@ impl Board {
                     let (at, pt) = (self.world(p), self.pt());
                     self.select.drag(at, pt, r);
                 }
+                let to = self.world(p);
+                if let Some(e) = &mut self.erasing {
+                    e.way.push(to);
+                }
                 self.draw_line(r)?;
                 let t = self.seconds(at);
                 if let Some(f) = &mut self.smoother {
@@ -354,15 +418,25 @@ impl Board {
                     self.draw_to(p, r)?;
                 }
             }
-            Input::Primary(true) if self.look.selecting => {
+            Input::Primary(true) if self.look.tool == Tool::Select => {
                 self.select.cancel(r);
                 self.travel(r);
                 self.select.press(self.world(self.pointer), self.pt());
             }
-            Input::Primary(false) if self.look.selecting => {
+            Input::Primary(true) if self.look.tool == Tool::Eraser => {
+                self.end_erasing(true, r)?;
+                self.travel(r);
+                self.erasing = Some(Erasing {
+                    // A tap erases, too.
+                    way: vec![self.world(self.pointer); 2],
+                    gone: Vec::new(),
+                });
+            }
+            Input::Primary(false) if self.erasing.is_some() => self.end_erasing(true, r)?,
+            Input::Primary(false) if self.look.tool == Tool::Select => {
                 let pt = self.pt();
                 if let Done::Move(m) = self.select.release(pt, r) {
-                    self.edit(r, m.rotation, |r, old| r.moved(&keys(old), &m))?;
+                    self.edit(r, m.rotation, |r, old| r.moved(&keys_of(old), &m))?;
                 }
             }
             Input::Primary(true) => {
@@ -393,6 +467,7 @@ impl Board {
                 self.finish(r)?;
             }
             Input::Cancel => {
+                self.end_erasing(false, r)?;
                 self.smoother = None;
                 self.line = None;
                 self.goes_on = false;
@@ -406,9 +481,9 @@ impl Board {
             Input::Undo => self.undo(r)?,
             Input::Redo if self.drawing() => {}
             Input::Redo => self.redo(r)?,
-            Input::Select(on) => {
-                if on != self.look.selecting {
-                    self.use_select(on, r)?;
+            Input::Use(tool) => {
+                if tool != self.look.tool {
+                    self.use_tool(tool, r)?;
                 }
             }
             // Not in the middle of a stroke or a move.
@@ -417,10 +492,17 @@ impl Board {
             Input::Delete => self.edit(r, 0.0, |_, _| Vec::new())?,
             Input::Leave => {
                 if self.select.keys.is_empty() {
-                    self.use_select(false, r)?;
+                    self.use_tool(Tool::Brush, r)?;
                 } else {
                     self.select.set(Vec::new(), r);
                 }
+            }
+            // The eraser has none, so it is meant for the brush.
+            Input::Color(_) | Input::Width(_) | Input::Size(_)
+                if self.look.tool == Tool::Eraser =>
+            {
+                self.use_tool(Tool::Brush, r)?;
+                self.handle(at, e, r)?;
             }
             Input::Color(i) => {
                 self.look.color = usize::from(i).min(COLORS.len() - 1);
@@ -478,12 +560,34 @@ impl Board {
         Ok(())
     }
 
-    /// Hands the points that came since the last frame to the renderer.
-    pub fn show_live(&mut self, r: &mut TileRenderer) {
-        if self.look.selecting {
+    /// The eraser's ring, for a finger on the trackpad.
+    fn eraser(&self) -> Stroke {
+        let (at, pt) = (self.world(self.pointer), self.pt());
+        let circle = (0..=24).map(|k| {
+            let (sin, cos) = (f64::from(k) / 24.0 * std::f64::consts::TAU).sin_cos();
+            let r = ERASER_PT / 2.0 * pt;
+            [at[0] + cos * r, at[1] + sin * r].map(|v| v as f32)
+        });
+        Stroke {
+            points: circle.collect(),
+            width: pt as f32,
+            color: ERASER,
+            pressure: Vec::new(),
+            curve: true,
+            handles: Vec::new(),
+        }
+    }
+
+    /// Hands what came since the last frame to the renderer.
+    pub fn show_live(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.erase(r)?;
+        if self.look.tool == Tool::Select {
             r.overlay(self.select.line(self.pt()).as_ref());
         }
-        let Some(s) = &self.live else { return };
+        if self.erasing.is_some() && self.pad {
+            r.overlay(Some(&self.eraser()));
+        }
+        let Some(s) = &self.live else { return Ok(()) };
         if let [p] = s.points[..]
             && self.drawn == 0
         {
@@ -498,6 +602,7 @@ impl Board {
             r.draw_live(s, self.drawn);
             self.drawn = s.points.len();
         }
+        Ok(())
     }
 }
 
@@ -589,15 +694,84 @@ mod tests {
         for y in [100.0, 200.0, 300.0] {
             stroke(&mut b, &mut r, &[[100.0, y], [200.0, y], [300.0, y]]);
         }
-        play(&mut b, &mut r, &[Input::Select(true)]);
+        play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
         (b, r)
+    }
+
+    /// Three lines, and one sweep across the second and the third.
+    #[test]
+    fn a_sweep_of_the_eraser_is_one_step() {
+        let (mut b, mut r) = three_lines();
+        let before: Vec<u32> = keys_of(&r.document());
+        let down = [
+            Input::Use(Tool::Eraser),
+            Input::Move([200.0, 150.0]),
+            Input::Primary(true),
+        ];
+        play(&mut b, &mut r, &down);
+        assert_eq!(r.document().len(), 3);
+        // Two events far apart, with both lines between them.
+        play(&mut b, &mut r, &[Input::Move([210.0, 350.0])]);
+        assert_eq!(keys_of(&r.document()), before[..1]);
+        // Until the release, it can be taken back like a stroke.
+        play(&mut b, &mut r, &[Input::Cancel]);
+        assert_eq!(keys_of(&r.document()), before);
+        play(&mut b, &mut r, &[Input::Primary(false)]);
+        play(&mut b, &mut r, &down);
+        play(
+            &mut b,
+            &mut r,
+            &[Input::Move([200.0, 350.0]), Input::Primary(false)],
+        );
+        assert_eq!(keys_of(&r.document()), before[..1]);
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(keys_of(&r.document()), before);
+        play(&mut b, &mut r, &[Input::Redo]);
+        assert_eq!(keys_of(&r.document()), before[..1]);
+        // Beside everything it leaves no step.
+        let changes = b.changes;
+        play(&mut b, &mut r, &down);
+        play(&mut b, &mut r, &[Input::Primary(false)]);
+        assert_eq!(b.changes, changes);
+        // A color is for the brush.
+        play(&mut b, &mut r, &[Input::Color(2)]);
+        assert_eq!((b.look.tool, b.look.color), (Tool::Brush, 2));
+    }
+
+    #[test]
+    fn a_stroke_wider_than_the_window_is_not_erased_from_inside() {
+        let (mut b, mut r) = three_lines();
+        // On the first line, first from close and then from another depth.
+        for zoom in [100.0, 2000.0] {
+            play(&mut b, &mut r, &[Input::Move([200.0, 100.0])]);
+            while f64::from(r.place().depth * BITS).exp2() * b.cam.zoom < zoom {
+                play(&mut b, &mut r, &[Input::Wheel(1.0)]);
+            }
+            let tap = [
+                Input::Use(Tool::Eraser),
+                Input::Primary(true),
+                Input::Primary(false),
+            ];
+            play(&mut b, &mut r, &tap);
+            assert_eq!(r.document().len(), 3, "{zoom}");
+        }
+        assert!(r.depth() > 0);
+        while r.depth() > 0 || b.cam.zoom > 2.0 {
+            play(&mut b, &mut r, &[Input::Wheel(-1.0)]);
+        }
+        play(
+            &mut b,
+            &mut r,
+            &[Input::Primary(true), Input::Primary(false)],
+        );
+        assert_eq!(r.document().len(), 2);
     }
 
     fn play(b: &mut Board, r: &mut TileRenderer, all: &[Input]) {
         for &e in all {
             b.handle(Instant::now(), e, r).unwrap();
             b.travel(r);
-            b.show_live(r);
+            b.show_live(r).unwrap();
         }
     }
 
@@ -728,8 +902,8 @@ mod tests {
         let (mut b, mut r) = three_lines();
         stroke(&mut b, &mut r, &[[150.0, 200.0]]);
         let start = begins(&b, &mut r);
-        for end in [Input::Cancel, Input::Undo, Input::Select(false)] {
-            play(&mut b, &mut r, &[Input::Select(true)]);
+        for end in [Input::Cancel, Input::Undo, Input::Use(Tool::Brush)] {
+            play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
             stroke(&mut b, &mut r, &[[150.0, 200.0]]);
             let drag = [
                 Input::Move([200.0, 200.0]),
@@ -883,7 +1057,7 @@ mod tests {
                     while frame + Duration::from_micros(8333) < t {
                         frame += Duration::from_micros(8333);
                         b.settle(start + frame, &mut r).unwrap();
-                        b.show_live(&mut r);
+                        b.show_live(&mut r).unwrap();
                     }
                     b.handle(start + t, e, &mut r).unwrap();
                 }
@@ -916,13 +1090,13 @@ mod tests {
             .unwrap();
         b.handle(Instant::now(), Input::Primary(true), &mut r)
             .unwrap();
-        b.show_live(&mut r);
+        b.show_live(&mut r).unwrap();
         assert_eq!(b.drawn, 1);
-        b.show_live(&mut r);
+        b.show_live(&mut r).unwrap();
         assert_eq!(b.drawn, 1);
         b.handle(Instant::now(), Input::Move([20.0, 10.0]), &mut r)
             .unwrap();
-        b.show_live(&mut r);
+        b.show_live(&mut r).unwrap();
         assert_eq!(b.drawn, 2);
     }
 

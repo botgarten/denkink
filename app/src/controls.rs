@@ -3,7 +3,7 @@
 
 use crate::board::Look;
 use crate::cursor::{COLORS, WIDTHS_PT};
-use crate::input::Input;
+use crate::input::{Input, Tool};
 use crate::{Command, State, ask, choose_file, push, save_as, use_pad};
 use rune::tok::type_;
 use rune::{Color, Cursor, El, Icon, Tx, col, el, icon, oklch, oklcha, row, text};
@@ -23,6 +23,10 @@ const LARGEST: f64 = 22.0;
 static SELECT: Icon = Icon::svg(
     "strokes-select",
     r#"<svg viewBox="0 0 20 20"><path d="M10 3.5c4 0 7 2.2 7 5.2s-3 5.3-7 5.3-7-2.3-7-5.3 3-5.2 7-5.2z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="2.6 2.6"/><path d="M6.6 13.6c-1.4.6-1.9 1.6-1.2 2.4.6.7 1.900.7 2.6.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>"#,
+);
+static ERASER: Icon = Icon::svg(
+    "strokes-eraser",
+    r#"<svg viewBox="0 0 20 20"><path d="M8 16L3.800 11.800A1.400 1.400 0 0 1 3.800 9.800L9.800 3.800A1.400 1.400 0 0 1 11.800 3.800L16.200 8.200A1.400 1.400 0 0 1 16.200 10.200L10.400 16H8M7 6.600L13.400 13M10.400 16H16.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
 static UNDO: Icon = Icon::svg(
     "strokes-undo",
@@ -107,7 +111,7 @@ fn length(cells: usize) -> f32 {
 }
 
 fn bar(window: [f32; 2]) -> Rect {
-    let (w, h) = (length(4), length(1));
+    let (w, h) = (length(5), length(1));
     // Whole points stay sharp.
     let x = ((window[0] - w) / 2.0).round();
     [x, window[1] - MARGIN - h, w, h]
@@ -297,27 +301,27 @@ fn cells() -> El {
 fn tools(look: Look) -> El {
     let width = WIDTHS_PT[look.width].min(LARGEST);
     let brush = dot(width, color(COLORS[look.color]));
+    let tool = |key: &'static str, help, tool, i| {
+        button(key, help, look.tool == tool, sign(i)).on_press(move |s: &mut State| {
+            s.0.borrow_mut().controls.open = None;
+            push(s, Input::Use(tool));
+        })
+    };
     let undo = button("undo", ["Undo", "U"], false, sign(&UNDO));
     cells()
         .child(
-            button("brush", ["Brush", "B"], !look.selecting, brush).on_press(
+            button("brush", ["Brush", "B"], look.tool == Tool::Brush, brush).on_press(
                 move |s: &mut State| {
-                    if look.selecting {
-                        push(s, Input::Select(false));
+                    if look.tool != Tool::Brush {
+                        push(s, Input::Use(Tool::Brush));
                     } else {
                         s.0.borrow_mut().controls.toggle(Open::Brush);
                     }
                 },
             ),
         )
-        .child(
-            button("select", ["Select", "V"], look.selecting, sign(&SELECT)).on_press(
-                |s: &mut State| {
-                    s.0.borrow_mut().controls.open = None;
-                    push(s, Input::Select(true));
-                },
-            ),
-        )
+        .child(tool("eraser", ["Eraser", "E"], Tool::Eraser, &ERASER))
+        .child(tool("select", ["Select", "V"], Tool::Select, &SELECT))
         .child(
             undo.opacity(if look.can_undo { 1.0 } else { 0.3 })
                 .on_press(|s: &mut State| push(s, Input::Undo)),
@@ -532,7 +536,8 @@ mod tests {
             let queue = std::mem::take(&mut shared.borrow_mut().queue);
             queue.into_iter().map(|e| e.1).collect::<Vec<_>>()
         };
-        assert_eq!(press(&mut rt, "select"), [Input::Select(true)]);
+        assert_eq!(press(&mut rt, "eraser"), [Input::Use(Tool::Eraser)]);
+        assert_eq!(press(&mut rt, "select"), [Input::Use(Tool::Select)]);
         assert_eq!(press(&mut rt, "undo"), [Input::Undo]);
         assert_eq!(press(&mut rt, "brush"), []);
         assert_eq!(press(&mut rt, "color-3"), [Input::Color(3)]);
@@ -541,7 +546,7 @@ mod tests {
         assert_eq!(press(&mut rt, "Redo"), [Input::Redo]);
         assert!(shared.borrow().controls.open.is_none());
         shared.borrow_mut().look.chosen = true;
-        assert_eq!(press(&mut rt, "select"), [Input::Select(true)]);
+        assert_eq!(press(&mut rt, "select"), [Input::Use(Tool::Select)]);
         assert_eq!(press(&mut rt, "delete"), [Input::Delete]);
         assert_eq!(press(&mut rt, "thicker"), [Input::Width(true)]);
         assert_eq!(press(&mut rt, "more"), []);

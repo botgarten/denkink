@@ -1,6 +1,7 @@
 //! The pointer over the canvas: a small ring whose middle is where a stroke begins.
 
 use crate::board::Look;
+use crate::input::Tool;
 use rune::{Cursor, CursorImage, El};
 use std::sync::OnceLock;
 
@@ -20,6 +21,10 @@ pub const COLORS: [[u8; 4]; 6] = [
     [36, 104, 214, 255],
     [128, 72, 190, 255],
 ];
+
+/// Everything inside is erased.
+pub const ERASER_PT: f64 = 16.0;
+pub const ERASER: [u8; 4] = [120, 120, 130, 255];
 
 /// Of the middle of the line, in pixels.
 fn radius(width_pt: f64) -> f64 {
@@ -59,21 +64,28 @@ fn pixels(width_pt: f64, color: [u8; 4]) -> Vec<u8> {
     out
 }
 
-/// The ring in the size and color of what the brush draws, or a cross for choosing strokes.
+/// The ring in the size and color of what the brush draws, a gray one for the eraser, or a cross for
+/// choosing strokes.
 pub fn of(look: Look) -> Cursor {
-    if look.selecting {
-        return Cursor::Crosshair;
+    let image = |w: f64, c: [u8; 4]| {
+        let side = side(w);
+        CursorImage::rgba(side, side, &pixels(w, c), [side / 2; 2], SCALE)
+    };
+    match look.tool {
+        Tool::Select => return Cursor::Crosshair,
+        Tool::Eraser => {
+            static RING: OnceLock<Option<CursorImage>> = OnceLock::new();
+            let ring = *RING.get_or_init(|| image(ERASER_PT, ERASER));
+            return ring.map_or(Cursor::Crosshair, Cursor::Image);
+        }
+        Tool::Brush => {}
     }
     static RINGS: OnceLock<Vec<Option<CursorImage>>> = OnceLock::new();
     let rings = RINGS.get_or_init(|| {
         let all = WIDTHS_PT
             .iter()
             .flat_map(|&w| COLORS.iter().map(move |&c| (w, c)));
-        all.map(|(w, c)| {
-            let side = side(w);
-            CursorImage::rgba(side, side, &pixels(w, c), [side / 2; 2], SCALE)
-        })
-        .collect()
+        all.map(|(w, c)| image(w, c)).collect()
     });
     let image = rings[look.width * COLORS.len() + look.color];
     image.map_or(Cursor::Crosshair, Cursor::Image)

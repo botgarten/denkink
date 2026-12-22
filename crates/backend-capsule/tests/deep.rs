@@ -486,6 +486,29 @@ fn undo_reaches_tiles_that_are_not_shown_yet() {
     }
 }
 
+/// A sweep erases something in every frame, also from tiles that are just being rendered.
+#[test]
+fn erasing_in_every_frame_ends_with_the_right_picture() {
+    let strokes = workload::generate(2_000, 4, false);
+    let mut r = TileRenderer::new(512, [Duration::from_micros(300); 2], 128 << 20);
+    r.init(SIZE[0], SIZE[1]).unwrap();
+    r.load(&strokes);
+    picture(&mut r, HOME);
+    let keys: Vec<u32> = (0..600).map(|i| i * 3).collect();
+    let mut rendered = 0;
+    for some in keys.chunks(10) {
+        r.erase(some).unwrap();
+        r.finish();
+        rendered += r.frame(HOME).unwrap().tiles_rendered;
+    }
+    // Not only after the last one.
+    assert!(rendered > 0);
+    let after = picture(&mut r, HOME);
+    assert_eq!(all(&mut r).len(), 1_400);
+    r.clear_cache();
+    assert_eq!(differ(&after, &picture(&mut r, HOME)), 0);
+}
+
 /// Shortly before the next world is entered, its strokes are prepared on other threads. What
 /// changes after that must be in it, too.
 #[test]

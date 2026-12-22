@@ -10,6 +10,8 @@
 //! it. Backspace deletes them, B goes back to the brush. 1 to 6 are colors, + and - the width, of
 //! the chosen strokes or the brush.
 //!
+//! E erases every stroke that is touched. One sweep is one step for undoing.
+//!
 //! T turns the trackpad into a drawing pad and back, Escape also ends it: one finger draws where it
 //! lies within the frame, two fingers move and zoom.
 //!
@@ -48,7 +50,7 @@ use bench_core::camera::{Camera, Cameras, Scenario};
 use bench_core::{Stroke, WORLD_H, WORLD_W, workload};
 use board::{Board, Look};
 use controls::{Controls, Goes};
-use input::{Input, Recorder, Trace};
+use input::{Input, Recorder, Tool, Trace};
 use log::{GpuClock, Log, Row};
 use rune::compose::{Compositor, Frame};
 use rune::{
@@ -482,8 +484,9 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
     };
     if let LogicalKey::Character(c) = key {
         let input = match &*c.to_lowercase() {
-            "v" => Some(Input::Select(true)),
-            "b" => Some(Input::Select(false)),
+            "v" => Some(Input::Use(Tool::Select)),
+            "e" => Some(Input::Use(Tool::Eraser)),
+            "b" => Some(Input::Use(Tool::Brush)),
             "+" | "=" | "]" => Some(Input::Width(true)),
             "-" | "[" => Some(Input::Width(false)),
             n => n
@@ -508,7 +511,9 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
         }
         LogicalKey::Named(n) if n == "Backspace" || n == "Delete" => push(state, Input::Delete),
         // First what is chosen, then the tool, then the drawing pad.
-        LogicalKey::Named(n) if n == "Escape" && look.selecting => push(state, Input::Leave),
+        LogicalKey::Named(n) if n == "Escape" && look.tool != Tool::Brush => {
+            push(state, Input::Leave)
+        }
         LogicalKey::Character(c) if c.eq_ignore_ascii_case("u") => {
             push(state, if shift { Input::Redo } else { Input::Undo });
         }
@@ -880,6 +885,7 @@ impl Canvas {
         let shared = self.shared.clone();
         let mut shared = shared.borrow_mut();
         shared.pad.scale = self.board.scale;
+        self.board.pad = shared.pad.on;
         shared.pad.window = size.map(|v| v / self.board.scale);
         for (i, clock) in self.steps.iter().flatten().enumerate() {
             for (k, at) in clock.finished() {
@@ -956,7 +962,7 @@ impl Canvas {
             }
         }
         self.board.travel(&mut r);
-        self.board.show_live(&mut r);
+        self.board.show_live(&mut r)?;
         *self.last_cam.borrow_mut() = Some(self.board.cam);
 
         let mut encoder = f.device.create_command_encoder(&Default::default());

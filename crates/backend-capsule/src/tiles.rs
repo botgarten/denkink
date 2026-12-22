@@ -89,6 +89,9 @@ struct Work {
     slot: u32,
     strokes: Vec<u32>,
     next: usize,
+    /// Something in it was erased in the meantime. It is still newer than what is shown, but has to
+    /// be rendered once more.
+    outdated: bool,
 }
 
 /// A tile's area with one pixel around it, and the strokes in there.
@@ -685,6 +688,30 @@ impl TileRenderer {
         let here = self.worlds.here();
         self.bake.retain(|&i| here.shows(i));
         self.invalidate(&boxes);
+    }
+
+    /// Deletes strokes while a sweep goes on. Unlike with `replace`, every tile changes as soon as it
+    /// is ready, and one that is being rendered goes on: otherwise a sweep that comes back in every
+    /// frame would show nothing before its end.
+    pub fn erase(&mut self, keys: &[u32]) -> anyhow::Result<()> {
+        self.finish_drop();
+        self.unpick();
+        self.release();
+        let ids: Vec<u32> = keys.iter().filter_map(|&k| self.worlds.id(k)).collect();
+        let boxes = self.worlds.replace(&ids, &[], &mut self.lod)?.changed;
+        let here = self.worlds.here();
+        self.bake.retain(|&i| here.shows(i));
+        let mut work = self.work.take();
+        if let Some(w) = &mut work {
+            let mut hit = false;
+            for b in &boxes {
+                self.touching(b, &[w.key.scale], |k| hit |= k == w.key);
+            }
+            w.outdated |= hit;
+        }
+        self.invalidate(&boxes);
+        self.work = work;
+        Ok(())
     }
 
     /// Shows a stroke that is still growing. Of its points, the first `unchanged` are the same as
@@ -1730,6 +1757,7 @@ impl TileRenderer {
                     slot,
                     strokes,
                     next: 0,
+                    outdated: false,
                 });
             }
             let mut w = self.work.take().expect("work");
@@ -1774,7 +1802,7 @@ impl TileRenderer {
             }
             let tile = Tile {
                 slot: w.slot,
-                dirty: false,
+                dirty: w.outdated,
                 used: self.frame,
             };
             let into = self.held.as_mut().unwrap_or(&mut self.tiles);

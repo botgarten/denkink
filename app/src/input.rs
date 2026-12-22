@@ -6,6 +6,15 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// What a press on the canvas does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Brush,
+    Select,
+    Eraser,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Input {
     /// px from the window's upper left corner.
@@ -17,8 +26,7 @@ pub enum Input {
     /// Takes back the last stroke, or brings it back.
     Undo,
     Redo,
-    /// The tool that chooses strokes, or the brush.
-    Select(bool),
+    Use(Tool),
     /// Chooses nothing any more, and without a choice goes back to the brush.
     Leave,
     /// Of the chosen strokes, or the brush.
@@ -76,7 +84,7 @@ impl Input {
             Self::Cancel => "cancel,0,0".into(),
             Self::Undo => "undo,0,0".into(),
             Self::Redo => "redo,0,0".into(),
-            Self::Select(on) => format!("select,{},0", u8::from(on)),
+            Self::Use(tool) => format!("select,{},0", tool as u8),
             Self::Leave => "leave,0,0".into(),
             Self::Color(i) => format!("color,{i},0"),
             Self::Width(up) => format!("width,{},0", u8::from(up)),
@@ -96,7 +104,11 @@ impl Input {
             "cancel" => Self::Cancel,
             "undo" => Self::Undo,
             "redo" => Self::Redo,
-            "select" => Self::Select(a != 0.0),
+            "select" => Self::Use(match a as u8 {
+                0 => Tool::Brush,
+                1 => Tool::Select,
+                _ => Tool::Eraser,
+            }),
             "leave" => Self::Leave,
             "color" => Self::Color(a as u8),
             "width" => Self::Width(a != 0.0),
@@ -236,7 +248,9 @@ mod tests {
             (ms(6), Input::Cancel),
             (ms(6), Input::Undo),
             (ms(6), Input::Redo),
-            (ms(6), Input::Select(true)),
+            (ms(6), Input::Use(Tool::Select)),
+            (ms(6), Input::Use(Tool::Eraser)),
+            (ms(6), Input::Use(Tool::Brush)),
             (ms(6), Input::Leave),
             (ms(6), Input::Color(3)),
             (ms(6), Input::Width(false)),

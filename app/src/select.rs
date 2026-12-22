@@ -4,7 +4,11 @@
 //! of the canvas; `pt` is how long a point of the screen is in them.
 
 use backend_capsule::{Motion, TileRenderer};
-use bench_core::{Stroke, curve, lasso::Lasso};
+use bench_core::{
+    Stroke,
+    curve::{self, Tolerance},
+    lasso::Lasso,
+};
 
 type P = [f64; 2];
 
@@ -233,7 +237,7 @@ impl Select {
         let view = [at[0] - near, at[1] - near, at[0] + near, at[1] + near];
         let hit = r.look(&view).into_iter().rev();
         let hit = hit
-            .filter(|(_, s)| distance(s, at, pt) <= near)
+            .filter(|(_, s)| distance(s, at, at, near, pt) <= near)
             .map(|(k, _)| k)
             .next();
         self.set(hit.into_iter().collect(), r);
@@ -318,18 +322,75 @@ fn outline(frame: &Frame, m: Option<&Motion>, pt: f64) -> Vec<P> {
     out.into_iter().map(at).collect()
 }
 
-/// From a point to the edge of a stroke, 0 inside.
-fn distance(s: &Stroke, at: P, pt: f64) -> f64 {
+/// From a point to the line from `a` to `b`.
+fn to_line(at: P, a: P, b: P) -> f64 {
+    let way = sub(b, a);
+    let t = (dot(sub(at, a), way) / dot(way, way).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+    far([a[0] + way[0] * t, a[1] + way[1] * t], at)
+}
+
+/// Between the lines from `a` to `b` and from `c` to `d`.
+fn between(a: P, b: P, c: P, d: P) -> f64 {
+    let side = |a: P, b: P, p: P| {
+        let (u, v) = (sub(b, a), sub(p, a));
+        u[0] * v[1] - u[1] * v[0]
+    };
+    if side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0 {
+        return 0.0;
+    }
+    let ends = [
+        to_line(a, c, d),
+        to_line(b, c, d),
+        to_line(c, a, b),
+        to_line(d, a, b),
+    ];
+    ends.into_iter().fold(f64::MAX, f64::min)
+}
+
+/// The strokes closer than `near` to a way.
+pub fn touched(way: &[P], near: f64, pt: f64, r: &mut TileRenderer) -> Vec<u32> {
+    let mut keys = Vec::new();
+    for w in way.windows(2) {
+        let (from, to) = (w[0], w[1]);
+        let view = [
+            from[0].min(to[0]) - near,
+            from[1].min(to[1]) - near,
+            from[0].max(to[0]) + near,
+            from[1].max(to[1]) + near,
+        ];
+        let hit = r.look(&view).into_iter();
+        let hit = hit.filter(|(_, s)| distance(s, from, to, near, pt) <= near);
+        keys.extend(hit.map(|(k, _)| k));
+    }
+    // One can be touched several times, or have several parts.
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+/// From the line between two points to the edge of a stroke, 0 inside. Exact only up to `near`: what
+/// is farther away counts as endlessly far.
+fn distance(s: &Stroke, from: P, to: P, near: f64, pt: f64) -> f64 {
+    let half = f64::from(s.width) / 2.0;
     let mut best = f64::MAX;
-    let mut last: Option<P> = None;
-    curve::flatten(s, pt / 2.0, |p, w| {
-        let a = last.unwrap_or(p);
-        let way = sub(p, a);
-        let t = (dot(sub(at, a), way) / dot(way, way).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
-        let d = far([a[0] + way[0] * t, a[1] + way[1] * t], at);
-        best = best.min(d - f64::from(s.width) / 2.0 * w);
-        last = Some(p);
-    });
+    for i in 0..s.points.len().saturating_sub(1) {
+        // A curve lies within the box of its control points. Most parts are far away.
+        let c = curve::cubic(s, i);
+        let apart = (0..2).any(|k| {
+            let (lo, hi) = (from[k].min(to[k]), from[k].max(to[k]));
+            let reach = near + half;
+            c.iter().all(|p| p[k] < lo - reach) || c.iter().all(|p| p[k] > hi + reach)
+        });
+        if apart {
+            continue;
+        }
+        let mut last: Option<P> = None;
+        curve::flatten_part(s, i, i + 1, Tolerance::cut(pt / 2.0), |p, w| {
+            let d = between(last.unwrap_or(p), p, from, to);
+            best = best.min(d - half * w);
+            last = Some(p);
+        });
+    }
     best.max(0.0)
 }
 
