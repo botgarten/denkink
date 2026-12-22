@@ -634,6 +634,12 @@ impl TileRenderer {
         self.rest = 0;
     }
 
+    /// Takes the live stroke away again.
+    pub fn cancel_live(&mut self) {
+        self.live = None;
+        self.rest = 0;
+    }
+
     /// Turns the live stroke into a finished one, drawn onto the tiles it touches.
     pub fn finish_live(&mut self, stroke: Stroke) -> anyhow::Result<()> {
         let b = cull::bbox(&stroke);

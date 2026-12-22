@@ -12,6 +12,8 @@ pub enum Input {
     Move([f64; 2]),
     /// Draws.
     Primary(bool),
+    /// Takes back what has been drawn since the press.
+    Cancel,
     /// Moves the canvas: right or middle button.
     Pan(bool),
     /// Trackpad, in points.
@@ -57,6 +59,7 @@ impl Input {
         match self {
             Self::Move([x, y]) => format!("move,{x:.3},{y:.3}"),
             Self::Primary(on) => format!("primary,{},0", u8::from(on)),
+            Self::Cancel => "cancel,0,0".into(),
             Self::Pan(on) => format!("pan,{},0", u8::from(on)),
             Self::Scroll([x, y]) => format!("scroll,{x:.3},{y:.3}"),
             Self::Wheel(n) => format!("wheel,{n:.4},0"),
@@ -68,6 +71,7 @@ impl Input {
         Some(match kind {
             "move" => Self::Move([a, b]),
             "primary" => Self::Primary(a != 0.0),
+            "cancel" => Self::Cancel,
             "pan" => Self::Pan(a != 0.0),
             "scroll" => Self::Scroll([a, b]),
             "wheel" => Self::Wheel(a),
@@ -199,6 +203,7 @@ mod tests {
             (ms(4), Input::Wheel(-0.25)),
             (ms(5), Input::Pinch(0.0125)),
             (ms(6), Input::Pan(false)),
+            (ms(6), Input::Cancel),
             (ms(7), Input::Primary(false)),
         ]);
         assert_eq!(Trace::parse(&t.text()).unwrap(), t);

@@ -3,6 +3,9 @@
 //! Draw with the left button. Move the canvas with two fingers or the right button, zoom by
 //! pinching or with the wheel.
 //!
+//! T turns the trackpad into a drawing pad and back, Escape also ends it: one finger draws where it
+//! lies within the frame, two fingers move and zoom.
+//!
 //! stroke-app [--strokes N] [--taper] [--log out.csv]
 //!   --record FILE     records 20 s of input from the first press on, then ends
 //!   --replay FILE     plays a recording with its original timing, then ends
@@ -12,6 +15,8 @@
 //!   --rest            lets the window rest between the strokes of a recording
 //!   --smooth FILTER   none, window, exponential or one-euro
 //!   --smooth-table F  prints lag, jitter and cost of all filters for recordings, no window
+//!   --pad             starts with the trackpad as a drawing pad
+//!   --pad-size SHARE  part of the window that the trackpad covers, 0.7 by default
 //!   --run SCENARIO    pan, zoom, append or idle at the display's own pace, then ends
 //!   --frames N        length of `--run`
 //!   --queue N         pictures that may wait for the display, 1 or 2
@@ -21,6 +26,7 @@ mod board;
 mod cursor;
 mod input;
 mod log;
+mod pad;
 mod smooth;
 mod warm;
 
@@ -32,7 +38,9 @@ use board::Board;
 use input::{Input, Recorder, Trace};
 use log::{GpuClock, Log, Row};
 use rune::compose::{Compositor, Frame};
-use rune::{App, AppSpec, Color, Cx, El, Tx, Waker, WindowEvent, el};
+use rune::{
+    App, AppSpec, Color, Cx, El, LogicalKey, PointerGrab, PointerMode, Tx, Waker, WindowEvent, el,
+};
 use smooth::Filter;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -58,6 +66,11 @@ const WARM_MS: u64 = 250;
 const KEEP_WARM: Duration = Duration::from_secs(10);
 /// Frames after the last measured one, until its time on the screen is known.
 const TAIL: usize = 12;
+const TITLE: &str = "Strokes";
+const PAD_TITLE: &str = "Drawing with the trackpad. Esc ends it";
+const PAD_SHARE: f64 = 0.7;
+/// Shape of a trackpad, until the first touch tells it.
+const PAD_SHAPE: [f64; 2] = [1.6, 1.0];
 
 #[derive(Default)]
 struct Args {
@@ -73,6 +86,8 @@ struct Args {
     table: Vec<PathBuf>,
     queue: Option<u32>,
     log: Option<PathBuf>,
+    pad: bool,
+    pad_size: Option<f64>,
     record: Option<PathBuf>,
     replay: Option<PathBuf>,
     run: Option<Scenario>,
@@ -102,6 +117,12 @@ impl Args {
                 "--rest" => a.rest = true,
                 "--smooth" => a.smooth = Some(Filter::parse(&value()?).context("unknown filter")?),
                 "--smooth-table" => a.table = it.by_ref().map(PathBuf::from).collect(),
+                "--pad" => a.pad = true,
+                "--pad-size" => {
+                    let v: f64 = value()?.parse()?;
+                    anyhow::ensure!((0.1..=1.0).contains(&v), "--pad-size goes from 0.1 to 1");
+                    a.pad_size = Some(v);
+                }
                 "--taper" => a.taper = true,
                 "--check" => a.check = true,
                 _ => anyhow::bail!("unknown option {name}"),
@@ -119,6 +140,63 @@ struct Shared {
     waker: Option<Waker>,
     /// A recorded event is due while the window rests.
     due: Arc<AtomicBool>,
+    pad: PadMode,
+}
+
+struct PadMode {
+    on: bool,
+    /// Turn it on with the first event of the window.
+    wanted: bool,
+    fingers: pad::Pad,
+    /// When fingers were reported since the pad was turned on.
+    reports: Vec<Instant>,
+    /// Width and height of the trackpad.
+    shape: [f64; 2],
+    share: f64,
+    /// Points.
+    window: [f64; 2],
+    scale: f64,
+}
+
+impl Default for PadMode {
+    fn default() -> Self {
+        Self {
+            on: false,
+            wanted: false,
+            fingers: Default::default(),
+            reports: Vec::new(),
+            shape: PAD_SHAPE,
+            share: PAD_SHARE,
+            window: [WINDOW.0, WINDOW.1].map(f64::from),
+            scale: 2.0,
+        }
+    }
+}
+
+impl PadMode {
+    /// In points.
+    fn frame(&self) -> [f64; 4] {
+        pad::frame(self.window, self.shape, self.share)
+    }
+
+    /// How often the trackpad reported while a finger was down.
+    fn summary(&mut self) -> String {
+        let times = std::mem::take(&mut self.reports);
+        let mut gaps: Vec<f64> = times
+            .windows(2)
+            .map(|t| (t[1] - t[0]).as_secs_f64() * 1e3)
+            .filter(|&ms| ms < 50.0)
+            .collect();
+        gaps.sort_by(f64::total_cmp);
+        let at = |share: f64| gaps.get((gaps.len() as f64 * share) as usize);
+        match (at(0.5), at(0.95)) {
+            (Some(p50), Some(p95)) => format!(
+                "trackpad: {} reports, one every {p50:.1} ms (p95 {p95:.1} ms)",
+                times.len()
+            ),
+            _ => format!("trackpad: {} reports", times.len()),
+        }
+    }
 }
 
 type Link = Rc<RefCell<Shared>>;
@@ -157,17 +235,107 @@ fn wake_at(times: Vec<Instant>, waker: Waker, due: Arc<AtomicBool>) {
     });
 }
 
-fn view(_: &State, _: &mut Cx<State>) -> El {
-    el().w_full()
+fn view(state: &State, _: &mut Cx<State>) -> El {
+    let page = el()
+        .w_full()
         .h_full()
         .fill(Color::WHITE)
-        .child(cursor::canvas(SLOT))
+        .child(cursor::canvas(SLOT));
+    let pad = &state.0.borrow().pad;
+    if !pad.on {
+        return page;
+    }
+    let [x, y, w, h] = pad.frame().map(|v| v as f32);
+    page.child(
+        el().size(w, h)
+            .absolute(x, y)
+            .radius(12.0)
+            .border(1.0, rune::oklch(0.85, 0.0, 0.0)),
+    )
+}
+
+/// What a finger on the trackpad does while it is a drawing pad.
+fn on_touch(shared: &Link, fingers: &[pad::Finger], shape: [f64; 2]) {
+    // AppKit can report touches while a frame is being made.
+    let Ok(mut s) = shared.try_borrow_mut() else {
+        return;
+    };
+    if !s.pad.on {
+        return;
+    }
+    s.pad.shape = shape;
+    if !fingers.is_empty() {
+        s.pad.reports.push(Instant::now());
+    }
+    let (frame, scale) = (s.pad.frame(), s.pad.scale);
+    let now = Instant::now();
+    let events = s.pad.fingers.touch(now, fingers, frame.map(|v| v * scale));
+    if events.is_empty() {
+        return;
+    }
+    s.queue.extend(events.into_iter().map(|e| (now, e)));
+    s.due.store(true, Ordering::Relaxed);
+    if let Some(wake) = &s.waker {
+        wake();
+    }
+}
+
+fn use_pad(state: &mut State, on: bool, tx: &mut Tx) {
+    let mut s = state.0.borrow_mut();
+    if s.pad.on && !on {
+        println!("{}", s.pad.summary());
+    }
+    s.pad.on = on;
+    s.pad.wanted = false;
+    let rest = s.pad.fingers.leave();
+    s.queue.extend(rest.map(|e| (Instant::now(), e)));
+    drop(s);
+    #[cfg(target_os = "macos")]
+    pad::mac::report_touches(on);
+    // The pointer would follow the finger as well, and could leave the window.
+    tx.set_pointer_mode(if on {
+        PointerMode::new(PointerGrab::Locked, true)
+    } else {
+        PointerMode::FREE
+    });
+    tx.set_title(if on { PAD_TITLE } else { TITLE });
+}
+
+/// True if the key means something.
+fn on_key(state: &mut State, key: &LogicalKey, tx: &mut Tx) -> bool {
+    let on = state.0.borrow().pad.on;
+    match key {
+        LogicalKey::Character(c) if c.eq_ignore_ascii_case("t") => use_pad(state, !on, tx),
+        LogicalKey::Named(n) if n == "Escape" && on => use_pad(state, false, tx),
+        _ => return false,
+    }
+    true
 }
 
 fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
+    if let WindowEvent::Key(k) = e {
+        let plain = !(k.mods.cmd || k.mods.ctrl || k.mods.alt);
+        return k.pressed && !k.repeat && plain && on_key(state, &k.logical_key, tx);
+    }
+    if matches!(e, WindowEvent::Focused(true)) && state.0.borrow().pad.wanted {
+        use_pad(state, true, tx);
+        return true;
+    }
+    // Fingers that are lifted elsewhere are not reported here.
+    if matches!(e, WindowEvent::Focused(false)) && state.0.borrow().pad.on {
+        use_pad(state, false, tx);
+        return true;
+    }
     let Some(input) = Input::from_window(e) else {
         return false;
     };
+    if state.0.borrow().pad.on
+        && matches!(input, Input::Move(_) | Input::Primary(_) | Input::Pan(_))
+    {
+        // The same finger as a pointer.
+        tx.live_only();
+        return true;
+    }
     state.0.borrow_mut().queue.push((Instant::now(), input));
     // Rune does not see these events, so it would not show the canvas's cursor on its own. It
     // keeps one set here until the pointer leaves the window.
@@ -375,6 +543,8 @@ impl Canvas {
 
         let shared = self.shared.clone();
         let mut shared = shared.borrow_mut();
+        shared.pad.scale = self.board.scale;
+        shared.pad.window = size.map(|v| v / self.board.scale);
         for (i, clock) in self.steps.iter().flatten().enumerate() {
             for (k, at) in clock.finished() {
                 shared.log.rows[k as usize - 1].steps[i] = Some(at);
@@ -604,8 +774,18 @@ fn main() -> anyhow::Result<()> {
     let shared = state().0;
     let title = match &args.record {
         Some(p) => format!("Recording {}: 20 s from the first press", p.display()),
-        None => "Strokes".into(),
+        None => TITLE.into(),
     };
+    {
+        let mut s = shared.borrow_mut();
+        s.pad.wanted = args.pad;
+        s.pad.share = args.pad_size.unwrap_or(PAD_SHARE);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let shared = shared.clone();
+        pad::mac::watch(move |fingers, shape| on_touch(&shared, fingers, shape));
+    }
     let (encoded, presented) = (shared.clone(), shared.clone());
     let queue = args.queue.unwrap_or(2);
     let canvas = Canvas::new(args, shared)?;

@@ -1056,6 +1056,7 @@ dependencies = [
  "anyhow",
  "backend-capsule",
  "bench-core",
+ "block2",
  "objc2",
  "objc2-metal",
  "rune",

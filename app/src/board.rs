@@ -156,6 +156,12 @@ impl Board {
                 }
                 self.finish(r)?;
             }
+            Input::Cancel => {
+                self.smoother = None;
+                if self.live.take().is_some() {
+                    r.cancel_live();
+                }
+            }
             Input::Pan(on) => self.panning = on,
             Input::Scroll(d) => self.pan_by(d.map(|d| d * self.scale)),
             Input::Wheel(n) => self.zoom_by(NOTCH.powf(n)),
@@ -222,6 +228,23 @@ mod tests {
             .unwrap();
         let after = b.world(b.pointer);
         assert!((0..2).all(|i| (before[i] - after[i]).abs() < 1e-9));
+    }
+
+    #[test]
+    fn a_stroke_can_be_taken_back() {
+        let (mut b, mut r) = board();
+        let now = Instant::now();
+        for e in [
+            Input::Primary(true),
+            Input::Move([10.0, 10.0]),
+            Input::Cancel,
+            Input::Move([90.0, 10.0]),
+            Input::Primary(false),
+        ] {
+            b.handle(now, e, &mut r).unwrap();
+        }
+        assert!(!b.drawing());
+        assert_eq!(r.stroke_count(), 0);
     }
 
     /// Down to 2^350x and back, with a stroke on every stop.
