@@ -317,9 +317,12 @@ impl Worlds {
         Some(id).filter(|i| !self.removed.contains(i))
     }
 
-    /// Frees the images of deleted strokes, if nobody can bring them back.
+    /// Frees the images of deleted strokes, and what is inside of them, if nobody can bring them back.
     pub fn drop_images(&mut self, lod: &mut LodRenderer) {
-        let has = |lod: &LodRenderer, id: u32| lod.items[id as usize].stroke.image().is_some();
+        let has = |lod: &LodRenderer, id: u32| {
+            let e = lod.items[id as usize].stroke.extra();
+            e.image.is_some() || e.fill.is_some()
+        };
         let all: Vec<u32> = self.removed.iter().copied().collect();
         for id in all {
             if !has(lod, id) || !lod.drop_image(id) {

@@ -10,7 +10,9 @@
 //! its edge and wide ones inside, so that no pixel is judged by its distance to something far away.
 
 use crate::{
-    Image, Stroke, cull,
+    Extra, HALO, Image, Part, Stroke,
+    area::{self, Area},
+    cull,
     curve::{cubic, flatten},
 };
 use num_bigint::BigInt;
@@ -192,6 +194,10 @@ impl Place {
 /// What a world that `map` leads to shows of a stroke, bottom first. `covers` tells if nothing
 /// below it can be seen.
 pub fn derive(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
+    if let Some(Part::Area(a)) = &s.extra().part {
+        let seen = area_stroke(a.seen(map, reach), s.color);
+        return (seen.into_iter().collect(), false);
+    }
     if let Some(image) = s.image() {
         return (
             derive_image(s, image, map, reach).into_iter().collect(),
@@ -199,7 +205,7 @@ pub fn derive(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
         );
     }
     if map.scale > 1.0 {
-        return finer(s, map, reach);
+        return closer(s, map, reach);
     }
     let b = map.back([-reach, -reach, reach, reach]);
     let c = cull::bbox(s).map(f64::from);
@@ -221,22 +227,96 @@ pub fn derive(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
             pressure.clear();
         }
         let small = Stroke {
-            points,
             width: (f64::from(s.width) * map.scale) as f32,
             color: s.color,
             pressure,
-            curve: false,
-            handles: Vec::new(),
-            extra: None,
+            // Straight from point to point. A curve through them would leave their box: there are
+            // few, and they are far apart.
+            curve: true,
+            handles: vec![[0.0; 4]; points.len()],
+            points,
+            extra: looks(s),
         };
         return (vec![small], false);
     }
     let mut out = s.clone();
-    out.extra = None;
+    out.extra = looks(s);
     for p in &mut out.points {
         *p = map.at(p.map(f64::from)).map(|v| v as f32);
     }
     (vec![out], false)
+}
+
+/// Of everything that a stroke is besides a line, what a copy of it needs.
+fn looks(s: &Stroke) -> Option<std::sync::Arc<Extra>> {
+    let e = s.extra.as_ref()?;
+    let looks = Extra {
+        fill: e.fill,
+        glow: e.glow,
+        part: e.part.clone(),
+        ..Extra::default()
+    };
+    (looks != Extra::default()).then(|| looks.into())
+}
+
+/// Something with a place in the order like a stroke, that only shows an area.
+fn area_stroke(a: Area, color: [u8; 4]) -> Option<Stroke> {
+    let b = a.bbox()?.map(|v| v as f32);
+    let mut s = Stroke {
+        points: vec![[b[0], b[1]], [b[2], b[3]]],
+        width: 0.0,
+        color,
+        pressure: Vec::new(),
+        curve: false,
+        handles: Vec::new(),
+        extra: None,
+    };
+    s.set_extra(|e| e.part = Some(Part::Area(a.into())));
+    Some(s)
+}
+
+/// The parts of a stroke one or more levels deeper: what is inside of it, its light, and the line.
+fn closer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
+    let Some(e) = &s.extra else {
+        return finer(s, map, reach);
+    };
+    if e.part == Some(Part::Halo) {
+        return (halo(s, map, reach), false);
+    }
+    let (line, covers) = finer(s, map, reach);
+    if covers {
+        return (line, true);
+    }
+    let mut out = Vec::new();
+    if let Some(fill) = e.fill {
+        let seen = area::of(s, fill).seen(map, reach);
+        out.extend(area_stroke(seen, fill.shown(s.color)));
+    }
+    if e.glow {
+        out.extend(halo(s, map, reach));
+    }
+    out.extend(line);
+    (out, false)
+}
+
+/// The light around a stroke. It is soft, so it does not matter that its line is far away.
+fn halo(s: &Stroke, map: &Map, reach: f64) -> Vec<Stroke> {
+    let radius = f64::from(s.width) / 2.0 * map.scale * f64::from(HALO);
+    let (cubics, pressures) = cubics(s, map, reach);
+    if radius > GIANT || cubics.is_empty() {
+        return Vec::new();
+    }
+    let mut cutter = Cutter::new(s, radius, reach);
+    for (&q, &p) in cubics.iter().zip(&pressures) {
+        cutter.follow(&Beside { q, aside: 0.0 }, p);
+    }
+    cutter.end();
+    let mut out = cutter.out;
+    for s in &mut out {
+        s.width /= HALO;
+        s.set_extra(|e| e.part = Some(Part::Halo));
+    }
+    out
 }
 
 /// The part of an image that is within reach.
@@ -586,8 +666,8 @@ fn comes_within(q: &[P; 4], distance: f64, depth: u32) -> bool {
                 || comes_within(&part(q, 0.5, 1.0), distance, depth + 1)))
 }
 
-fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
-    let radius = f64::from(s.width) / 2.0 * map.scale;
+/// The parts of a stroke that come near a world, and its width at their ends.
+fn cubics(s: &Stroke, map: &Map, reach: f64) -> (Vec<[P; 4]>, Vec<[f64; 2]>) {
     let b = map.back([-reach, -reach, reach, reach]);
     let mut cubics = Vec::new();
     let mut pressures = Vec::new();
@@ -608,6 +688,12 @@ fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
             pressures.push([i, i + 1].map(|k| f64::from(s.pressure_at(k))));
         }
     }
+    (cubics, pressures)
+}
+
+fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
+    let radius = f64::from(s.width) / 2.0 * map.scale;
+    let (cubics, pressures) = cubics(s, map, reach);
     if cubics.is_empty() {
         return (Vec::new(), false);
     }
@@ -738,6 +824,24 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What is outside of its box is missing in some tiles.
+    #[test]
+    fn copies_from_afar_stay_in_their_box() {
+        // Long ways with sharp turns, of which few points are left.
+        let at = |i: usize| [(i * 37 % 11) as f32 * 90.0, (i * 53 % 13) as f32 * 70.0];
+        let s = stroke((0..40).map(at).collect(), 3.0, true);
+        let map = Map {
+            scale: 1.0 / STEP,
+            offset: [0.3, -0.2],
+        };
+        let (all, _) = derive(&s, &map, REACH);
+        let b = cull::bbox(&all[0]).map(f64::from);
+        flatten(&all[0], 1e-5, |p, _| {
+            let inside = (0..2).all(|i| p[i] >= b[i] && p[i] <= b[i + 2]);
+            assert!(inside, "{p:?} {b:?}");
+        });
     }
 
     #[test]

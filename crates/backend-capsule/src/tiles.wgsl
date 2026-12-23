@@ -55,23 +55,27 @@ fn pattern(px: vec2<f32>, step: f32) -> f32 {
     return max(lines.x, lines.y);
 }
 
-fn on_paper(ink: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
-    var c = ink;
-    if screen.pattern != 0u {
-        // Only where nothing is drawn.
-        let empty = smoothstep(0.9, 1.0, min(min(c.r, c.g), c.b));
-        if empty > 0.0 {
-            var p = pattern(px, screen.step);
-            // Lines to write on keep their distance.
-            if screen.finer > 0.0 && screen.pattern != 2u {
-                p = max(p, pattern(px, screen.step * 0.5) * screen.finer);
-            }
-            let strength = select(0.17, 0.42, screen.pattern == 1u);
-            c = c * (1.0 - p * empty * strength);
-        }
+fn paper() -> vec3<f32> {
+    return select(vec3(1.0), PAPER, screen.dark == 1u);
+}
+
+// The alpha of a tile says where something is drawn that looks like paper.
+fn on_paper(tile: vec4<f32>, px: vec2<f32>) -> vec4<f32> {
+    let ink = tile.rgb;
+    if screen.pattern == 0u { return vec4(ink, 0.0); }
+    // Only where nothing is drawn.
+    let dark = screen.dark == 1u;
+    let away = abs(ink - paper());
+    let far = max(max(away.r, away.g), away.b) * select(1.0, 1.16, dark);
+    let empty = (1.0 - smoothstep(0.0, 0.1, far)) * (1.0 - tile.a);
+    if empty <= 0.0 { return vec4(ink, 0.0); }
+    var p = pattern(px, screen.step);
+    // Lines to write on keep their distance.
+    if screen.finer > 0.0 && screen.pattern != 2u {
+        p = max(p, pattern(px, screen.step * 0.5) * screen.finer);
     }
-    if screen.dark == 1u { c = on_dark(c); }
-    return vec4(c, 0.0);
+    let strength = select(0.17, 0.42, screen.pattern == 1u);
+    return vec4(mix(ink, select(vec3(0.0), vec3(0.965), dark), p * empty * strength), 0.0);
 }
 
 @fragment
@@ -79,8 +83,8 @@ fn fs(in: Out) -> @location(0) vec4<f32> {
     // Alpha 0: translucent strokes on top collect their coverage there.
     if in.exact == 1u {
         let texel = vec2<i32>(in.uv * vec2<f32>(textureDimensions(pages)));
-        return on_paper(textureLoad(pages, texel, in.layer, 0).rgb, in.position.xy);
+        return on_paper(textureLoad(pages, texel, in.layer, 0), in.position.xy);
     }
-    if in.exact == 2u { return on_paper(vec3(1.0), in.position.xy); }
-    return on_paper(textureSampleLevel(pages, smooth_sampler, in.uv, in.layer, 0.0).rgb, in.position.xy);
+    if in.exact == 2u { return on_paper(vec4(paper(), 0.0), in.position.xy); }
+    return on_paper(textureSampleLevel(pages, smooth_sampler, in.uv, in.layer, 0.0), in.position.xy);
 }

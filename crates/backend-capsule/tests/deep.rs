@@ -392,7 +392,7 @@ fn strokes_from_every_depth_move_together() {
     let pivot = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
     let old: Vec<_> = ids.iter().map(|&k| r.drawn(k).unwrap()).collect();
 
-    r.pick(&ids, pivot);
+    r.pick(&ids, &[], pivot);
     assert_eq!(
         r.document().len(),
         ids.len(),
@@ -428,7 +428,7 @@ fn strokes_from_every_depth_move_together() {
     r.replace(&ids, &old).unwrap();
     assert_eq!(differ(&picture(&mut r, cam), &before), 0);
     // Picked up and let go.
-    r.pick(&ids, pivot);
+    r.pick(&ids, &[], pivot);
     r.transform(1.0, 1.0, [0.0; 2]);
     r.frame(cam).unwrap();
     r.unpick();
@@ -829,7 +829,7 @@ fn dark_paper_changes_ink_but_not_images() {
     r.set_paper(look);
     let dark = picture(&mut r, HOME);
     assert!(near(at(&white, 5, 5), [255; 3]));
-    assert!(near(at(&dark, 5, 5), [27, 28, 32]), "{:?}", at(&dark, 5, 5));
+    assert!(near(at(&dark, 5, 5), [17, 19, 28]), "{:?}", at(&dark, 5, 5));
     assert!(
         near(at(&dark, 640, 700), [246; 3]),
         "{:?}",
@@ -840,7 +840,7 @@ fn dark_paper_changes_ink_but_not_images() {
     assert!(near(photo, [220, 30, 32]), "{photo:?}");
     // Drawn directly, a moving stroke looks like in the tiles.
     let keys: Vec<u64> = r.document().iter().map(|d| d.key).collect();
-    r.pick(&keys, HOME.center);
+    r.pick(&keys, &[], HOME.center);
     r.transform(0.0, 1.0, [0.0; 2]);
     let off = differ(&picture(&mut r, HOME), &dark);
     assert_eq!(off, 0);

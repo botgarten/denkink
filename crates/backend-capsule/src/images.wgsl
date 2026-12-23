@@ -1,4 +1,4 @@
-// Images among the strokes. Appended to theme.wgsl.
+// Images among the strokes. They look the same on any paper.
 
 struct ImageCamera {
     linear: vec4<f32>,
@@ -6,7 +6,6 @@ struct ImageCamera {
     center_lo: vec2<f32>,
     size: vec2<f32>,
     zero: vec2<u32>,
-    // x: colors are for dark paper. y: images in tiles that are shown on dark paper.
     mode: vec4<u32>,
 }
 
@@ -47,9 +46,5 @@ fn fs_image(in: Shown) -> @location(0) vec4<f32> {
     let px = max(fwidth(in.uv), vec2(1e-12));
     let inside = min(in.uv, 1.0 - in.uv) / px + 0.5;
     let edge = clamp(min(inside.x, inside.y), 0.0, 1.0);
-    var c = texel.rgb;
-    if camera.mode.y == 1u {
-        c = before_dark(c / max(texel.a, 1e-4)) * texel.a;
-    }
-    return vec4(c, texel.a) * edge;
+    return texel * edge;
 }

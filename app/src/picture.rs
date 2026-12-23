@@ -29,8 +29,8 @@ pub struct Gpu {
 
 pub enum Job {
     Shot(Box<Take>),
-    /// A small picture of a file.
-    Look(PathBuf, Gpu),
+    /// A small picture of a file, on dark paper or not.
+    Look(PathBuf, bool, Gpu),
 }
 
 pub struct Take {
@@ -46,7 +46,7 @@ pub struct Take {
 /// What a small picture shows: its size and RGBA.
 pub type Small = ([u32; 2], Vec<u8>);
 
-fn look(path: &Path, gpu: &Gpu) -> anyhow::Result<Option<Small>> {
+fn look(path: &Path, dark: bool, gpu: &Gpu) -> anyhow::Result<Option<Small>> {
     let d = file::read(path)?;
     let seen = |s: &bench_core::Stroke| d.doc.is_visible(s.extra().layer);
     let strokes = d.strokes.iter().filter(|(_, s)| seen(s));
@@ -56,6 +56,7 @@ fn look(path: &Path, gpu: &Gpu) -> anyhow::Result<Option<Small>> {
     let Some(shot) = Shot::within(&strokes, SMALL) else {
         return Ok(None);
     };
+    let shot = shot.on_dark(dark);
     let px = shot.draw(&strokes, &gpu.device, &gpu.queue)?;
     Ok(Some((shot.size, px)))
 }
@@ -108,7 +109,7 @@ enum Done {
     Clipboard(isize, anyhow::Result<Vec<u8>>),
     /// A later copy takes its place.
     Skipped,
-    Look(PathBuf, Option<Small>),
+    Look(PathBuf, bool, Option<Small>),
 }
 
 pub struct Painter {
@@ -118,7 +119,7 @@ pub struct Painter {
     /// The clipboard's count after this app used it.
     pub own: Option<isize>,
     /// Small pictures that are done.
-    pub small: Vec<(PathBuf, Option<Small>)>,
+    pub small: Vec<(PathBuf, bool, Option<Small>)>,
     /// How many of what is waited for are small pictures, which nobody misses at the end.
     looks: usize,
 }
@@ -137,12 +138,12 @@ impl Painter {
                 for (i, job) in all.into_iter().enumerate() {
                     let job = match job {
                         Job::Shot(take) => take,
-                        Job::Look(path, gpu) => {
-                            let small = look(&path, &gpu).unwrap_or_else(|e| {
+                        Job::Look(path, dark, gpu) => {
+                            let small = look(&path, dark, &gpu).unwrap_or_else(|e| {
                                 eprintln!("no picture of {}: {e:#}", path.display());
                                 None
                             });
-                            if tell.send(Done::Look(path, small)).is_err() {
+                            if tell.send(Done::Look(path, dark, small)).is_err() {
                                 return;
                             }
                             wake();
@@ -202,9 +203,9 @@ impl Painter {
         match d {
             Done::File(result) => result,
             Done::Skipped => Ok(()),
-            Done::Look(path, small) => {
+            Done::Look(path, dark, small) => {
                 self.looks -= 1;
-                self.small.push((path, small));
+                self.small.push((path, dark, small));
                 Ok(())
             }
             Done::Clipboard(count, png) => {

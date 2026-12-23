@@ -3,16 +3,17 @@
 //! Draw with the left button. Move the canvas with two fingers or the right button, zoom by
 //! pinching or with the wheel.
 //!
-//! B is the pen, M the marker, E the eraser, W writes text, A draws arrows that hold on to things, V
-//! chooses strokes, I takes a color. 1 to 6 are colors, + and - the width. A stroke at whose end the
-//! pointer rests becomes a line, a rectangle, a triangle or a circle.
+//! B is the pen, M the marker, S a pen that glows, E the eraser, W writes text, A draws arrows that hold
+//! on to things, V chooses strokes, D moves and bends them, I takes a color. 1 to 6 are colors, + and -
+//! the width. A stroke at whose end the pointer rests becomes a line, a rectangle, a triangle or a
+//! circle. C colors its inside: that of what is chosen, or of the shape at the pointer.
 //!
 //! What is chosen can be dragged, scaled at the corners and turned at the knob. Command-C, X and V
 //! also work between drawings and with other apps, Command-G makes a group, Command-] and [ put it in
 //! front or behind, Shift-Command-L locks it. Backspace deletes it.
 //!
 //! F shows everything, 0 the actual size, K the places to come back to, L the layers, N dark paper, G
-//! all drawings, H hides the controls. U or Command-Z takes back, with Shift it comes back.
+//! all drawings, H hides the controls, ? shows all keys. U or Command-Z takes back, with Shift it comes back.
 //!
 //! Drawings are saved on their own. Command-S gives one a name and a place, Command-O opens one,
 //! Command-N starts a new one, Shift-Command-E exports, Shift-Command-I inserts an image.
@@ -38,6 +39,7 @@
 //!   --check           compares the last picture with the same strokes drawn directly
 
 mod board;
+mod brand;
 mod controls;
 mod cursor;
 mod cut;
@@ -47,6 +49,8 @@ mod font;
 mod gallery;
 mod icons;
 mod input;
+mod keys;
+mod library;
 mod log;
 mod pad;
 mod panels;
@@ -58,6 +62,7 @@ mod select;
 mod settings;
 mod shapes;
 mod smooth;
+mod soft;
 mod store;
 #[cfg(test)]
 mod trial;
@@ -71,7 +76,8 @@ use bench_core::{Stroke, WORLD_H, WORLD_W, workload};
 use board::{Act, Board, Look, Rest};
 use controls::{Controls, Goes, Naming, Open, Seen};
 use doc::Doc;
-use input::{Also, Input, Recorder, Tool, Trace, View};
+use input::{Also, Input, Inside, Recorder, Tool, Trace, View};
+use library::{Glance, Library, News, Spot};
 
 use log::{GpuClock, Log, Row};
 use picture::{Gpu, Job, Painter, Take, To, clipboard};
@@ -80,7 +86,8 @@ use rune::{
     App, AppSpec, Color, Cx, El, FileDialogOptions, FileDialogResult, LogicalKey, PointerGrab,
     PointerMode, TextEdit, Tx, Waker, WindowEvent, el,
 };
-use settings::Settings;
+use search::Kind;
+use settings::{Nib, Settings};
 use smooth::Filter;
 use std::cell::RefCell;
 use std::io::IsTerminal;
@@ -201,6 +208,16 @@ enum Command {
     List,
     Trash(PathBuf),
     Rename(PathBuf, String),
+    /// Opens a drawing where something with this name was found.
+    Visit(PathBuf, String, Spot),
+}
+
+/// What was found in another drawing, as it looks there.
+struct Peek {
+    source: Arc<library::Source>,
+    spot: Spot,
+    /// None: it is still being made, or it cannot be.
+    picture: Option<rune::Pixels>,
 }
 
 /// What the window's callbacks share.
@@ -238,10 +255,17 @@ struct Shared {
     search: search::Search,
     /// There is something else to search in.
     new_search: bool,
+    /// Knows the other drawings, since the first search.
+    library: Option<Library>,
+    peek: Option<Peek>,
+    /// Where the pictures for it are made.
+    gpu: Option<Gpu>,
     settings: Settings,
     controls: Controls,
     /// Something is being drawn, moved or erased.
     pressed: bool,
+    /// The app says hello on paper with nothing on it: since when, until somebody begins.
+    hello: Option<Instant>,
 }
 
 struct PadMode {
@@ -350,13 +374,14 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         let result = p.receive();
         let small = std::mem::take(&mut p.small);
         new_pictures = !small.is_empty();
-        for (path, px) in small {
-            s.gallery.put(&path, px);
+        for (path, dark, px) in small {
+            s.gallery.put(&path, dark, px);
         }
         if let Err(e) = result {
             s.title = format!("No picture: {e:#}");
         }
     }
+    new_pictures |= hear_library(&mut s);
     if !s.pad.on && s.title != s.shown_title {
         s.shown_title = s.title.clone();
         tx.set_title(s.title.clone());
@@ -381,6 +406,31 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     s.due.swap(false, Ordering::Relaxed) || new_look
 }
 
+/// Takes over what the library has found. True if it is something to look at.
+fn hear_library(s: &mut Shared) -> bool {
+    let news: Vec<News> = s.library.iter().flat_map(|l| l.news.try_iter()).collect();
+    let mut new = false;
+    for n in news {
+        match n {
+            News::Found(entries, more) => {
+                s.search.set_far(entries, more);
+                // It may have been closed in the meantime.
+                new |= s.controls.open == Some(Open::Search);
+            }
+            News::Picture(source, spot, picture) => {
+                if let Some(p) = &mut s.peek
+                    && p.source == source
+                    && p.spot == spot
+                {
+                    p.picture = picture.map(|([w, h], px)| rune::Pixels::from_rgba(w, h, px));
+                    new = true;
+                }
+            }
+        }
+    }
+    new
+}
+
 /// The end of the window or the app: nothing drawn may be lost.
 fn save_at_the_end(state: &mut State, _: &mut Tx) {
     let mut s = state.0.borrow_mut();
@@ -401,7 +451,7 @@ fn save_at_the_end(state: &mut State, _: &mut Tx) {
     }
     // Also without changes, for the view, but not for a drawing that is still empty.
     if let Some(r) = r.as_mut()
-        && (store.path.exists() || store.has_changes())
+        && (store.path.exists() || store.has_changes() || rest.landed())
         && let Err(e) = store.save_now(&rest.picture(r))
     {
         eprintln!("could not save {}: {e:#}", store.path.display());
@@ -421,7 +471,9 @@ fn save_when_left(shared: &Link) {
     else {
         return;
     };
-    if let Some(r) = r.as_mut().filter(|_| store.has_changes() && !pressed) {
+    // What was let go is in there already, even if it still moves.
+    let ready = rest.landed() || store.has_changes() && !pressed;
+    if let Some(r) = r.as_mut().filter(|_| ready) {
         store.save(rest.picture(r));
     }
 }
@@ -465,6 +517,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         gallery: &shared.gallery,
         name: &state.1.name,
         search: &shared.search,
+        peek: shared.peek.as_ref(),
         find: &state.1.find,
     });
     let [r, g, b, _] = look.shown([255; 4]);
@@ -488,6 +541,12 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .child(field),
         );
     }
+    let seen = !pad.on && !shared.controls.hidden;
+    if let Some(since) = shared.hello.filter(|_| seen) {
+        let skin = panels::Skin { dark: look.dusk };
+        let t = since.elapsed().as_secs_f64();
+        page = page.child(brand::hello(cx.window_size().into(), skin, t));
+    }
     page = page.children(controls);
     if !pad.on {
         return page;
@@ -497,7 +556,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         el().size(w, h)
             .absolute(x, y)
             .radius(12.0)
-            .border(1.0, rune::oklcha(0.6, 0.0, 0.0, 0.4)),
+            .border(1.0, brand::clear(brand::BLUE, 0.5)),
     )
 }
 
@@ -555,6 +614,7 @@ fn tell_search(state: &State) {
     let Some(before) = &mut *asked else { return };
     if state.0.borrow().controls.open != Some(Open::Search) {
         *asked = None;
+        end_peek(&state.0);
         act(state, Act::EndSearch(true));
         return;
     }
@@ -564,6 +624,8 @@ fn tell_search(state: &State) {
         s.search.look_for(before);
     }
     s.controls.found = s.search.hits.len();
+    let far = |e: &search::Entry| matches!(e.kind, Kind::Far(..));
+    s.controls.peek = s.search.seen && s.search.chosen().is_some_and(far);
 }
 
 /// With what was looked for last, marked, so that typing replaces it.
@@ -576,25 +638,97 @@ fn open_search(state: &mut State, tx: &mut Tx) {
         c.toggle(Open::Search);
         c.open = Some(Open::Search);
     }
+    ask_library(&state.0);
     act(state, Act::Search);
     tx.focus_when_shown("find", false);
+}
+
+/// Looks what is in the other drawings, which can have changed since the last time.
+fn ask_library(shared: &Link) {
+    let s = &mut *shared.borrow_mut();
+    let Some(store) = &s.store else { return };
+    s.search.is_open(&store.path);
+    let library = s.library.get_or_insert_with(|| {
+        let (due, waker) = (s.due.clone(), s.waker.clone());
+        Library::new(move || {
+            due.store(true, Ordering::Relaxed);
+            waker.iter().for_each(|w| w());
+        })
+    });
+    library.list(store.folder(), &store.path);
+}
+
+/// Shows something in this or in another drawing, without leaving this one.
+fn look_at_hit(state: &State, kind: Kind) {
+    let Kind::Far(source, spot) = kind else {
+        act(state, Act::LookAt(kind, false));
+        return;
+    };
+    let s = &mut *state.0.borrow_mut();
+    let same = |p: &Peek| p.source == source && p.spot == spot;
+    if s.peek.as_ref().is_some_and(same) {
+        return;
+    }
+    let window = s.pad.window.map(|v| v as f32);
+    let area = controls::peek(window, s.search.hits.len());
+    if let (Some(area), Some(gpu), Some(library)) = (area, &s.gpu, &s.library) {
+        let size = controls::peek_picture(area).map(f64::from);
+        library.look(Glance {
+            dark: s.look.dark,
+            source: source.clone(),
+            spot: spot.clone(),
+            size,
+            share: size[0] / s.pad.window[0].max(1.0),
+            scale: s.pad.scale,
+            gpu: gpu.clone(),
+        });
+    }
+    s.peek = Some(Peek {
+        source,
+        spot,
+        picture: None,
+    });
+    s.new_view = true;
+    s.due.store(true, Ordering::Relaxed);
+    if let Some(wake) = &s.waker {
+        wake();
+    }
+}
+
+/// However the search ends, nobody looks at other drawings anymore.
+fn end_peek(shared: &Link) {
+    let s = &mut *shared.borrow_mut();
+    (s.peek, s.controls.peek) = (None, false);
+    if let Some(l) = &s.library {
+        l.rest();
+    }
 }
 
 fn close_search(state: &State, stay: bool) {
     *state.1.asked.borrow_mut() = None;
     state.0.borrow_mut().controls.close();
+    end_peek(&state.0);
     act(state, Act::EndSearch(stay));
 }
 
 fn go_to_hit(state: &State, i: usize) {
-    let kind = {
+    let found = {
         let mut s = state.0.borrow_mut();
         s.search.at = i;
-        s.search.chosen().map(|e| e.kind.clone())
+        let e = s.search.chosen();
+        e.map(|e| (e.kind.clone(), e.name.clone()))
     };
-    if let Some(kind) = kind {
-        act(state, Act::LookAt(kind, true));
-        close_search(state, true);
+    match found {
+        Some((Kind::Far(source, spot), name)) => {
+            // This drawing is left as it was before the search.
+            close_search(state, false);
+            ask(&state.0, Command::Visit(source.path.clone(), name, spot));
+        }
+        Some((kind, _)) => {
+            act(state, Act::LookAt(kind, true));
+            close_search(state, true);
+        }
+        None => {}
     }
 }
 
@@ -620,7 +754,14 @@ fn on_search(state: &mut State, k: &rune::RawKeyEvent, tx: &mut Tx) -> bool {
         _ if named("Tab") || k.mods.cmd && typed("g") => Some(!k.mods.shift),
         _ => None,
     };
-    let Some(next) = next else { return false };
+    if let Some(next) = next {
+        step_hits(state, next, tx);
+    }
+    next.is_some()
+}
+
+/// Looks at the next or the previous find.
+fn step_hits(state: &mut State, next: bool, tx: &mut Tx) {
     let found = {
         let search = &mut state.0.borrow_mut().search;
         search.step(next);
@@ -628,10 +769,9 @@ fn on_search(state: &mut State, k: &rune::RawKeyEvent, tx: &mut Tx) -> bool {
         search.chosen().map(|e| (search.at, e.kind.clone()))
     };
     if let Some((at, kind)) = found {
-        act(state, Act::LookAt(kind, false));
+        look_at_hit(state, kind);
         tx.scroll_into_view(format!("hit-{at}"));
     }
-    true
 }
 
 fn act(state: &State, a: Act) {
@@ -649,7 +789,8 @@ fn begin_naming(state: &mut State, what: Naming, old: &str, tx: &mut Tx) {
     let mut edit = TextEdit::new(old);
     (edit.anchor, edit.focus) = (0, old.len());
     state.1.name = edit;
-    state.0.borrow_mut().controls.naming = Some(what);
+    let controls = &mut state.0.borrow_mut().controls;
+    (controls.naming, controls.leaving) = (Some(what), None);
     tx.focus_when_shown("name", false);
 }
 
@@ -955,15 +1096,33 @@ fn way(key: &LogicalKey) -> Option<[i32; 2]> {
     }
 }
 
-/// A new layer or place.
+/// A new layer or place, with the field for its name.
 fn add_to(state: &mut State, list: Open, tx: &mut Tx) {
-    if list == Open::Marks {
-        let n = state.0.borrow().doc.marks.len();
+    let (what, name, row) = if list == Open::Marks {
         act(state, Act::AddMark);
-        tx.scroll_into_view(format!("mark-{n}"));
+        let doc = &mut state.0.borrow_mut().doc;
+        let (n, name) = (doc.marks.len(), doc.new_mark_name());
+        // Only until the next picture, when the canvas tells where it is. The field needs its row.
+        doc.marks.push(doc::Mark {
+            name: name.clone(),
+            at: bench_core::deep::Place::root(),
+            cam: HOME,
+        });
+        (Naming::Mark(n), name, format!("mark-{n}"))
     } else {
         act(state, Act::AddLayer);
-    }
+        let doc = &mut state.0.borrow_mut().doc;
+        let before = doc.layers.len();
+        doc.add_layer();
+        if doc.layers.len() == before {
+            return;
+        }
+        let id = doc.active;
+        let name = doc.layers[usize::from(doc.rank(id))].name.clone();
+        (Naming::Layer(id), name, format!("layer-{id}"))
+    };
+    begin_naming(state, what, &name, tx);
+    tx.scroll_into_view(row);
 }
 
 /// Flies to the next or the previous place, round and round.
@@ -1108,8 +1267,10 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
         let input = match c.as_str() {
             "v" => Some(Input::Use(Tool::Select)),
             "e" => Some(Input::Use(Tool::Eraser)),
-            "b" => Some(Input::Marker(false)),
-            "m" => Some(Input::Marker(true)),
+            "b" => Some(Input::Nib(Nib::Pen)),
+            "m" => Some(Input::Nib(Nib::Marker)),
+            "s" => Some(Input::Nib(Nib::Glow)),
+            "c" => Some(Input::Fill(Inside::Next)),
             "w" => Some(Input::Use(Tool::Text)),
             "a" => Some(Input::Use(Tool::Arrow)),
             "d" => Some(Input::Use(Tool::Hand)),
@@ -1151,7 +1312,12 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
         }
     }
     let open = state.0.borrow().controls.open.is_some();
+    let leaving = state.0.borrow().controls.leaving.is_some();
     match key {
+        // The answer to the question.
+        LogicalKey::Named(n) if leaving && (n == "Escape" || n == "Enter") => {
+            gallery::answer(state, n == "Enter");
+        }
         LogicalKey::Named(n) if n == "Escape" && open => {
             state.0.borrow_mut().controls.close();
         }
@@ -1164,6 +1330,12 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
                 }
                 gallery::open(state);
             }
+        }
+        LogicalKey::Character(c) if gallery && c.eq_ignore_ascii_case("n") => {
+            gallery::change_paper(state, !look.dark);
+        }
+        LogicalKey::Character(c) if c == "?" && !gallery => {
+            state.0.borrow_mut().controls.toggle(Open::Keys);
         }
         // Over all drawings, nothing is drawn.
         _ if gallery => return false,
@@ -1193,6 +1365,20 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
             matches!(key, LogicalKey::Character(c) if matches!(&*c.to_lowercase(), "u" | "z"));
         if state.0.borrow().controls.open == Some(Open::Search) {
             return on_search(state, k, tx);
+        }
+        // Any key ends the page with all keys, and then does what it says there.
+        let held = [
+            "Shift", "Control", "Alt", "AltGraph", "Super", "Meta", "CapsLock", "Fn",
+        ];
+        let held = matches!(key, LogicalKey::Named(n) if held.contains(&n.as_str()));
+        if k.pressed && !k.repeat && !held && state.0.borrow().controls.open == Some(Open::Keys) {
+            state.0.borrow_mut().controls.close();
+            show_again(&mut state.0.borrow_mut());
+            if matches!(key, LogicalKey::Named(n) if n == "Escape")
+                || matches!(key, LogicalKey::Character(c) if c == "?")
+            {
+                return true;
+            }
         }
         let find = matches!(key, LogicalKey::Character(c) if c.eq_ignore_ascii_case("f"));
         if k.pressed && !k.repeat && m.cmd && find {
@@ -1267,6 +1453,12 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         use_pad(state, false, tx);
         return true;
     }
+    if matches!(e, WindowEvent::PointerLeft { .. }) {
+        let s = &mut *state.0.borrow_mut();
+        s.controls.leave();
+        show_again(s);
+        return false;
+    }
     let Some(input) = Input::from_window(e) else {
         return false;
     };
@@ -1286,13 +1478,18 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         other => other,
     };
     let (goes, changed) = s.controls.route(points, window, look, &s.doc);
-    if s.controls.watch(Instant::now())
+    let open = s.controls.open;
+    if let Some(wait) = s.controls.watch(Instant::now())
         && let Some(wake) = s.waker.clone()
     {
         std::thread::spawn(move || {
-            std::thread::sleep(controls::LINGER + Duration::from_millis(20));
+            std::thread::sleep(wait + Duration::from_millis(20));
             wake();
         });
+    }
+    // Rune only looks again on its own if something of its own has changed.
+    if goes == Goes::Controls && changed || open != s.controls.open {
+        show_again(s);
     }
     // The canvas always knows where the pointer is, for zooming.
     if goes == Goes::Canvas || matches!(input, Input::Move(_)) {
@@ -1314,6 +1511,14 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         tx.live_only();
     }
     true
+}
+
+fn show_again(s: &mut Shared) {
+    s.new_view = true;
+    s.due.store(true, Ordering::Relaxed);
+    if let Some(wake) = &s.waker {
+        wake();
+    }
 }
 
 /// Something that plays on its own and ends the app.
@@ -1456,6 +1661,54 @@ impl Canvas {
         Ok(r)
     }
 
+    /// On empty paper the app shows its name until something is done. True while that is moving.
+    fn greet(&mut self, s: &mut Shared) -> bool {
+        let blank = self.board.untouched() && matches!(self.script, Script::None);
+        if blank != s.hello.is_some() {
+            s.hello = blank.then(Instant::now);
+            s.new_view = true;
+        }
+        // A little longer, so that the last picture is the whole one.
+        let writes = |t: Instant| t.elapsed().as_secs_f64() < brand::HELLO + 0.1;
+        let writes = s.hello.is_some_and(writes);
+        s.new_view |= writes;
+        writes
+    }
+
+    fn change_to(
+        &mut self,
+        path: PathBuf,
+        store: &mut Store,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        self.open(&path, r)?;
+        store.use_file(path);
+        store.remember()
+    }
+
+    fn start_new(&mut self, store: &mut Store, r: &mut TileRenderer) {
+        store.use_file(store.unused());
+        r.load(&[]);
+        let pattern = self.board.doc.pattern;
+        let doc = Doc {
+            pattern,
+            ..Doc::default()
+        };
+        self.board.reset(HOME, doc, r);
+    }
+
+    /// The file of the drawing is gone. Goes on with the latest of the others, or an empty one.
+    fn leave(&mut self, store: &mut Store, r: &mut TileRenderer) {
+        let gone = store.path.clone();
+        for other in store.all().into_iter().filter(|i| i.path != gone) {
+            match self.change_to(other.path, store, r) {
+                Ok(()) => return,
+                Err(e) => eprintln!("not the next one: {e:#}"),
+            }
+        }
+        self.start_new(store, r);
+    }
+
     fn open(&mut self, path: &Path, r: &mut TileRenderer) -> anyhow::Result<()> {
         let d = file::read(path)?;
         let doc = d.doc;
@@ -1474,6 +1727,7 @@ impl Canvas {
             device: f.device.clone(),
             queue: f.queue.clone(),
         };
+        shared.gpu.get_or_insert_with(|| gpu.clone());
         let mut start = |job: Job| {
             let (due, waker) = (shared.due.clone(), shared.waker.clone());
             let painter = shared.painter.get_or_insert_with(|| {
@@ -1509,8 +1763,18 @@ impl Canvas {
         }
         let mut looks = Vec::new();
         for c in std::mem::take(&mut shared.commands) {
-            if let Err(e) = self.board.end_typing(r) {
+            let ended = self.board.land_change(r);
+            if let Err(e) = ended.and_then(|()| self.board.end_typing(r)) {
                 eprintln!("the text: {e:#}");
+            }
+            if matches!(c, Command::New | Command::Open(_) | Command::Visit(..)) {
+                // Not left in the middle of a flight.
+                self.board.land(r);
+            }
+            if !matches!(c, Command::List | Command::Picture(_)) {
+                // If a save on its way does not work, there is something to save again. And it must not
+                // bring a file back that is deleted.
+                store.settle();
             }
             // The drawing that is left, or the one that goes on elsewhere, is saved first.
             let changed = store.has_changes() || self.board.changes != self.told;
@@ -1529,24 +1793,29 @@ impl Canvas {
                     paint(strokes, shot, To::File(path))
                 }
                 Command::New => {
-                    store.use_file(store.unused());
-                    r.load(&[]);
-                    let pattern = self.board.doc.pattern;
-                    let doc = Doc {
-                        pattern,
-                        ..Doc::default()
-                    };
-                    self.board.reset(HOME, doc, r);
+                    self.start_new(store, r);
                     shared.controls.mark = None;
                     Ok(())
                 }
                 // Undoing and the view stay as they are.
                 Command::Open(path) if path == store.path => Ok(()),
                 Command::Open(path) => {
-                    self.open(&path, r)?;
+                    self.change_to(path, store, r)?;
                     shared.controls.mark = None;
-                    store.use_file(path);
-                    store.remember()
+                    Ok(())
+                }
+                Command::Visit(path, name, spot) => {
+                    if path != store.path {
+                        self.change_to(path, store, r)?;
+                        shared.controls.mark = None;
+                    }
+                    let before = self.board.changes;
+                    self.board.visit(&name, &spot, r)?;
+                    // A layer that was hidden is shown now.
+                    if self.board.changes != before {
+                        store.note_change();
+                    }
+                    Ok(())
                 }
                 Command::SaveAs(mut path) => {
                     path.set_extension(store::EXTENSION);
@@ -1559,16 +1828,20 @@ impl Canvas {
                 }
                 Command::List => Ok(()),
                 Command::Trash(path) => {
-                    anyhow::ensure!(path != store.path, "this drawing is open");
                     #[cfg(target_os = "macos")]
                     photo::mac::trash(&path)?;
+                    if path == store.path {
+                        self.leave(store, r);
+                        shared.controls.mark = None;
+                    }
                     Ok(())
                 }
                 Command::Rename(path, name) => store.rename(&path, &name),
             });
             if shared.controls.open == Some(Open::Gallery) {
-                for path in shared.gallery.set(store.all(), store.path.clone()) {
-                    looks.push(Job::Look(path, gpu.clone()));
+                let dark = self.board.settings.dark;
+                for path in shared.gallery.set(store.all(), store.path.clone(), dark) {
+                    looks.push(Job::Look(path, dark, gpu.clone()));
                 }
             }
             self.told = self.board.changes;
@@ -1740,6 +2013,9 @@ impl Canvas {
             state.title = title_of(&store.path);
             state.settings = Settings::load(store.folder());
             self.board.use_settings(state.settings, &mut r);
+            if old.is_none() {
+                self.board.blank = Some(self.board.cam);
+            }
             if let Some(path) = old {
                 match self.open(&path, &mut r) {
                     Ok(()) => {
@@ -1781,6 +2057,7 @@ impl Canvas {
         if events.is_empty() {
             self.board.settle(row.start, &mut r)?;
         }
+        self.board.clock(row.start);
         for (at, e) in events {
             self.board.handle(at, e, &mut r)?;
         }
@@ -1799,15 +2076,18 @@ impl Canvas {
             shared.new_search = true;
         }
         let opened = self.board.opened.take();
+        let writes = self.greet(&mut shared);
         let new = self.board.look != shared.look
             || self.board.doc != shared.doc
             || caret != shared.caret
             || shared.new_search
-            || opened.is_some();
+            || opened.is_some()
+            || shared.new_view;
         if new {
             shared.look = self.board.look;
             if self.board.doc != shared.doc {
                 shared.doc = self.board.doc.clone();
+                shared.controls.check(&self.board.doc);
                 shared.new_view = true;
             }
             shared.new_view |= caret != shared.caret || shared.new_search;
@@ -1854,6 +2134,7 @@ impl Canvas {
         self.sharp = info.sharp;
         self.busy = !info.sharp
             || self.board.moving()
+            || writes
             || self.recorder.is_some()
             || match self.script {
                 Script::None => false,

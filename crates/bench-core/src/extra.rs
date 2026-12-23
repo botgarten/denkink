@@ -1,7 +1,7 @@
 //! What a stroke can be besides a line: an image, a part of a text, an arrow that holds on to
 //! something, a member of a group. Nearly all strokes have none of it.
 
-use crate::Stroke;
+use crate::{Stroke, area::Area};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -15,6 +15,43 @@ pub struct Extra {
     pub image: Option<Image>,
     pub text: Option<Text>,
     pub arrow: Option<Arrow>,
+    /// What is inside of the line.
+    pub fill: Option<Fill>,
+    /// Light around the line, `HALO` times as wide.
+    pub glow: bool,
+    /// Only in copies for other depths, see `deep`: what this one shows instead of a line.
+    pub part: Option<Part>,
+}
+
+/// How wide the light around a glowing line is, in widths of the line.
+pub const HALO: f32 = 5.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fill {
+    /// Drawn as lines beside each other, not as a plain face.
+    pub hatch: bool,
+    /// None: like the line.
+    pub color: Option<[u8; 3]>,
+}
+
+impl Fill {
+    /// RGBA, straight alpha. One can see through it, so that a box around a text does not hide it.
+    pub fn shown(&self, line: [u8; 4]) -> [u8; 4] {
+        let [r, g, b, a] = line;
+        let [r, g, b] = self.color.unwrap_or([r, g, b]);
+        let part = if self.hatch { 0.62 } else { 0.22 };
+        // What can be seen through already becomes no paler than half of this.
+        let a = (f32::from(a) / 255.0).max(0.5) * part;
+        [r, g, b, (a * 255.0).round() as u8]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    /// The light around the line, without the line.
+    Halo,
+    /// What is inside of it.
+    Area(Arc<Area>),
 }
 
 /// The points of the stroke are the corners: upper left, upper right, lower right, lower left.
@@ -73,6 +110,9 @@ static NOTHING: Extra = Extra {
     image: None,
     text: None,
     arrow: None,
+    fill: None,
+    glow: false,
+    part: None,
 };
 
 impl Stroke {
@@ -84,6 +124,16 @@ impl Stroke {
         let mut e = self.extra().clone();
         f(&mut e);
         self.extra = (e != NOTHING).then(|| Arc::new(e));
+    }
+
+    /// How far it can be seen from the middle of its line, in halves of its width.
+    pub fn spread(&self) -> f32 {
+        let Some(e) = &self.extra else { return 1.0 };
+        if e.glow || e.part == Some(Part::Halo) {
+            HALO
+        } else {
+            1.0
+        }
     }
 
     pub fn image(&self) -> Option<&Image> {

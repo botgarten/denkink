@@ -1,6 +1,7 @@
 //! Workload, camera paths, culling, statistics and the `Renderer` trait.
 //! Everything here is backend independent, so all backends get identical input.
 
+pub mod area;
 pub mod camera;
 pub mod cull;
 pub mod curve;
@@ -11,7 +12,7 @@ pub mod outline;
 pub mod stats;
 pub mod workload;
 
-pub use extra::{Arrow, Extra, Image, ImageData, Text};
+pub use extra::{Arrow, Extra, Fill, HALO, Image, ImageData, Part, Text};
 
 use std::time::Duration;
 

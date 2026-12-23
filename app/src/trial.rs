@@ -1,9 +1,12 @@
 //! Uses the app like a person does, and compares what is on the screen with what should be there.
 
 use crate::board::{Act, Board};
-use crate::input::{Input, Tool, View};
+use crate::input::{Input, Inside, Tool, View};
+use crate::library::Spot;
+use crate::search::Kind;
+use crate::settings::Nib;
 use crate::smooth::Filter;
-use backend_capsule::TileRenderer;
+use backend_capsule::{Drawn, TileRenderer};
 use bench_core::{ImageData, camera::Camera};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -25,9 +28,18 @@ pub struct Trial {
 
 impl Trial {
     pub fn new() -> Self {
-        rune::gpu::register_wgsl_compiler();
         let ms = Duration::from_millis;
-        let mut r = TileRenderer::new(512, [ms(4), ms(7)], 128 << 20);
+        Self::with_time([ms(4), ms(7)])
+    }
+
+    /// As with a drawing so large that every tile takes a frame of its own.
+    fn slow() -> Self {
+        Self::with_time([Duration::from_micros(150); 2])
+    }
+
+    fn with_time(time: [Duration; 2]) -> Self {
+        rune::gpu::register_wgsl_compiler();
+        let mut r = TileRenderer::new(512, time, 128 << 20);
         r.init(SIZE[0], SIZE[1]).unwrap();
         r.load(&[]);
         let mut b = Board::new(Camera {
@@ -68,6 +80,7 @@ impl Trial {
 
     pub fn input(&mut self, e: Input) {
         self.said.push(format!("{e:?}"));
+        self.b.clock(self.now);
         self.b.handle(self.now, e, &mut self.r).unwrap();
         self.frame();
     }
@@ -75,6 +88,7 @@ impl Trial {
     pub fn act(&mut self, a: Act) {
         let text = format!("{a:?}");
         self.said.push(text.chars().take(80).collect());
+        self.b.clock(self.now);
         self.b.act(a, &mut self.r).unwrap();
         self.frame();
     }
@@ -119,8 +133,8 @@ impl Trial {
             let (n, first) = (s.points.len(), &s.points[0]);
             let last = s.points[n - 1];
             format!(
-                "{} {:?} {n} {first:?} {last:?} {} {:?} {i:?} {} {}",
-                d.key, d.place, s.width, s.color, e.group, e.layer
+                "{} {:?} {n} {first:?} {last:?} {} {:?} {i:?} {} {} {:?} {}",
+                d.key, d.place, s.width, s.color, e.group, e.layer, e.fill, e.glow
             )
         };
         let all = self.b.rest().picture(&mut self.r).strokes;
@@ -168,6 +182,522 @@ impl Trial {
             let n = self.said.len().saturating_sub(40);
             panic!("{off} pixels are wrong after {:#?}", &self.said[n..]);
         }
+    }
+}
+
+/// All looks of a shape and of light, on both papers and from far and near.
+#[test]
+fn shapes_are_filled_and_lines_glow() {
+    let mut t = Trial::new();
+    let ring = |x: f64, y: f64, rx: f64, ry: f64| -> Vec<P> {
+        let at = |i: i32| (f64::from(i) / 40.0 * std::f64::consts::TAU).sin_cos();
+        (0..=40)
+            .map(|i| [x + at(i).1 * rx, y + at(i).0 * ry])
+            .collect()
+    };
+    let boxed = |x: f64, y: f64| {
+        let (w, h) = (x + 200.0, y + 150.0);
+        vec![[x, y], [w, y], [w, h], [x, h], [x, y]]
+    };
+    let kinds = [Inside::Nothing, Inside::Color, Inside::Hatching];
+    text(&mut t, [350.0, 120.0], "Hallo Welt");
+    for (i, kind) in (0..).zip(kinds) {
+        let x = 60.0 + f64::from(i) * 260.0;
+        for (way, middle) in [
+            (boxed(x, 60.0), [x + 100.0, 130.0]),
+            (ring(x + 100.0, 330.0, 100.0, 80.0), [x + 100.0, 330.0]),
+        ] {
+            t.input(Input::Use(Tool::Brush));
+            t.input(Input::Color(i * 2));
+            t.input(Input::Nib(Nib::Pen));
+            t.input(Input::Move(way[0]));
+            t.input(Input::Primary(true));
+            for w in way.windows(2) {
+                let mix = |k: i32, i: usize| w[0][i] + (w[1][i] - w[0][i]) * f64::from(k) / 5.0;
+                (1..=5).for_each(|k| t.input(Input::Move([mix(k, 0), mix(k, 1)])));
+            }
+            t.now += Duration::from_secs(1);
+            t.frame();
+            t.input(Input::Primary(false));
+            t.input(Input::Move(middle));
+            t.input(Input::Fill(kind));
+        }
+    }
+    t.input(Input::Nib(Nib::Glow));
+    for i in 0..6 {
+        let y = 60.0 + f64::from(i) * 60.0;
+        t.input(Input::Color(i as u8));
+        t.input(Input::Size(i as u8 % 4));
+        t.drag(&[
+            [900.0, y],
+            [1000.0, y + 40.0],
+            [1100.0, y - 20.0],
+            [1200.0, y + 20.0],
+        ]);
+    }
+    let fills = |t: &mut Trial| -> usize {
+        let all = t.r.document();
+        all.iter()
+            .filter(|d| d.stroke().extra().fill.is_some())
+            .count()
+    };
+    t.input(Input::Move([1000.0, 700.0]));
+    assert_eq!(fills(&mut t), 4);
+    for dark in [false, true] {
+        t.act(Act::Dark(dark));
+        t.check();
+        save(&mut t, &format!("looks-{dark}"));
+        // Into the hatching, and out again.
+        t.input(Input::Move([700.0, 330.0]));
+        for (way, n) in [(1.0, 90), (-1.0, 90), (-1.0, 40), (1.0, 40)] {
+            (0..n).for_each(|_| t.input(Input::Wheel(way)));
+            t.check();
+            save(&mut t, &format!("looks-{dark}-{way}-{n}"));
+        }
+    }
+    // Rubbed inside, only what is inside goes.
+    t.act(Act::Dark(false));
+    t.input(Input::Use(Tool::Eraser));
+    t.drag(&[[620.0, 330.0], [720.0, 330.0]]);
+    assert_eq!((fills(&mut t), t.r.document().len()), (3, 25));
+    t.input(Input::Undo);
+    assert_eq!(fills(&mut t), 4);
+    // Moved by the hand and with the frame, it comes along.
+    t.input(Input::Use(Tool::Hand));
+    t.drag(&[[780.0, 210.0], [840.0, 250.0]]);
+    t.input(Input::Use(Tool::Select));
+    t.tap([440.0, 330.0]);
+    t.drag(&[[440.0, 330.0], [500.0, 500.0]]);
+    t.check();
+    save(&mut t, "looks-moved");
+    let same = |t: &mut Trial| {
+        let doc = t.b.picture(&mut t.r);
+        let bytes = crate::file::encode(&doc.strokes, &doc.at, doc.cam, &doc.doc);
+        let back = crate::file::decode(&bytes).unwrap();
+        let all = doc.strokes.iter().map(|d| d.stroke().clone());
+        all.eq(back.strokes.into_iter().map(|s| s.1))
+    };
+    assert!(same(&mut t));
+    let all = t.r.document();
+    let shot = backend_capsule::Shot::new(&all, None).unwrap();
+    let (svg, pdf) = (
+        crate::vector::svg(&all, &shot),
+        crate::vector::pdf(&all, &shot),
+    );
+    let count = |what: &str| {
+        svg.windows(what.len())
+            .filter(|w| *w == what.as_bytes())
+            .count()
+    };
+    // Two faces, two times hatching, and six lines with ten times light.
+    assert_eq!((count("fill-opacity"), count("stroke-opacity")), (2, 62));
+    if let Ok(dir) = std::env::var("TRIAL_OUT") {
+        std::fs::write(format!("{dir}/looks.svg"), svg).unwrap();
+        std::fs::write(format!("{dir}/looks.pdf"), pdf).unwrap();
+    }
+}
+
+/// What is on the screen at the moment, finished or not.
+fn now(t: &mut Trial, name: &str) -> Vec<u8> {
+    let px = t.r.read_pixels().unwrap();
+    if let Ok(dir) = std::env::var("TRIAL_OUT") {
+        let png = crate::photo::encode(&px, SIZE[0], SIZE[1]).unwrap();
+        std::fs::write(format!("{dir}/{name}.png"), png).unwrap();
+    }
+    px
+}
+
+fn at(px: &[u8], [x, y]: P) -> [i32; 3] {
+    let i = (y as usize * SIZE[0] as usize + x as usize) * 4;
+    [0, 1, 2].map(|k| px[i + k].into())
+}
+
+/// Draws around corners, as a neat shape with straight sides.
+fn outline(t: &mut Trial, way: &[P]) {
+    t.input(Input::Use(Tool::Brush));
+    t.input(Input::Move(way[0]));
+    t.input(Input::Primary(true));
+    for w in way.windows(2) {
+        for k in 1..=5 {
+            let part = f64::from(k) / 5.0;
+            let to = [0, 1].map(|i| w[0][i] + (w[1][i] - w[0][i]) * part);
+            t.input(Input::Move(to));
+        }
+    }
+    t.now += Duration::from_secs(1);
+    t.frame();
+    t.input(Input::Primary(false));
+}
+
+fn boxed([x, y]: P, [w, h]: P) -> Vec<P> {
+    vec![[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]
+}
+
+#[test]
+fn paper_and_shapes_change_softly() {
+    let mut t = Trial::new();
+    outline(&mut t, &boxed([300.0, 200.0], [300.0, 200.0]));
+    t.input(Input::Move([900.0, 600.0]));
+    t.act(Act::Image(screenshot(200, 100), true));
+    t.input(Input::Use(Tool::Brush));
+    t.picture();
+    let image = at(&now(&mut t, "soft-0"), [900.0, 600.0]);
+    // From white to dark without a jump, while an image stays as it is.
+    t.act(Act::Dark(true));
+    let mut last = 255;
+    let (mut frames, mut largest) = (0, 0);
+    while t.b.moving() {
+        let px = now(&mut t, &format!("soft-dark-{frames}"));
+        let light = at(&px, [100.0, 100.0])[0];
+        assert!(light <= last, "{light} after {last}");
+        largest = largest.max(last - light);
+        last = light;
+        let there = at(&px, [900.0, 600.0]);
+        assert!(
+            (0..3).all(|i| (there[i] - image[i]).abs() < 4),
+            "{there:?} {image:?}"
+        );
+        t.frame();
+        frames += 1;
+        assert!(frames < 300);
+    }
+    assert!(
+        (25..60).contains(&frames) && largest < 24,
+        "{frames} {largest}"
+    );
+    assert_eq!(t.b.look.dusk, 1.0);
+    t.check();
+    t.act(Act::Dark(false));
+    t.check();
+    // Hatching comes from the upper left.
+    t.input(Input::Move([450.0, 300.0]));
+    t.input(Input::Fill(Inside::Color));
+    let paper = at(&now(&mut t, "soft-fill"), [320.0, 380.0]);
+    assert_eq!(paper, [255; 3]);
+    let mut first = [None; 2];
+    for k in 0..200 {
+        if !t.b.moving() {
+            break;
+        }
+        let px = now(&mut t, &format!("soft-fill-{k}"));
+        for (i, p) in [[320.0, 220.0], [580.0, 380.0]].into_iter().enumerate() {
+            if first[i].is_none() && at(&px, p)[0] < 235 {
+                first[i] = Some(k);
+            }
+        }
+        t.frame();
+    }
+    let [Some(a), Some(b)] = first else {
+        panic!("{first:?}")
+    };
+    assert!(b > a + 10, "{first:?}");
+    t.check();
+    // Whatever comes next does not wait for it.
+    t.input(Input::Fill(Inside::Next));
+    t.input(Input::Fill(Inside::Next));
+    t.input(Input::Wheel(3.0));
+    t.act(Act::Dark(true));
+    t.act(Act::Dark(false));
+    t.act(Act::Dark(true));
+    t.input(Input::Undo);
+    t.check();
+}
+
+/// White ink covers the lines of white paper, and so does a white picture. In no frame anything of them
+/// shines through.
+#[test]
+fn ink_of_the_color_of_the_paper_covers_its_pattern() {
+    let mut t = Trial::new();
+    t.act(Act::Pattern(backend_capsule::Pattern::Squares));
+    let white = crate::photo::encode(&[255; 200 * 120 * 4], 200, 120).unwrap();
+    t.input(Input::Move([300.0, 600.0]));
+    t.act(Act::Image(crate::photo::read(white).unwrap(), true));
+    t.input(Input::Use(Tool::Brush));
+    t.picture();
+    // The lines of the paper from left to right at this height, outside and inside.
+    let lines = |t: &Trial, paper: i32, [from, to]: [i32; 2], y: f64| {
+        let px = t.r.read_pixels().unwrap();
+        let off = |x: &i32| (at(&px, [f64::from(*x), y])[0] - paper).abs() > 3;
+        (from..to).filter(off).count()
+    };
+    for (dark, paper) in [(false, 255), (true, 17)] {
+        t.act(Act::Dark(dark));
+        if dark {
+            t.input(Input::Use(Tool::Eraser));
+            t.input(Input::Size(2));
+            t.drag(&[[200.0, 300.0], [1100.0, 300.0]]);
+            t.input(Input::Use(Tool::Brush));
+        }
+        // White is shown as dark as dark paper.
+        t.input(Input::Ink(0xffff_ffff));
+        t.input(Input::Size(5));
+        t.picture();
+        assert!(lines(&t, paper, [250, 1050], 300.0) > 10);
+        t.input(Input::Move([200.0, 300.0]));
+        t.input(Input::Primary(true));
+        (0..=30).for_each(|k| t.input(Input::Move([200.0 + f64::from(k) * 30.0, 300.0])));
+        t.input(Input::Primary(false));
+        for k in 0..40 {
+            assert_eq!(lines(&t, paper, [250, 1050], 300.0), 0, "{dark} frame {k}");
+            t.frame();
+        }
+        if !dark {
+            assert_eq!(lines(&t, 255, [210, 390], 590.0), 0, "the picture");
+        }
+        // Something that mixes goes across it, in its own color.
+        t.input(Input::Color(3));
+        t.input(Input::Nib(Nib::Marker));
+        t.input(Input::Color(3));
+        t.drag(&[[500.0, 200.0], [500.0, 400.0]]);
+        t.input(Input::Nib(Nib::Glow));
+        t.input(Input::Color(2));
+        t.input(Input::Size(3));
+        t.drag(&[[900.0, 200.0], [900.0, 400.0]]);
+        for k in 0..40 {
+            assert_eq!(lines(&t, paper, [250, 440], 300.0), 0, "{dark} later {k}");
+            assert_eq!(lines(&t, paper, [560, 800], 300.0), 0, "{dark} later {k}");
+            t.frame();
+        }
+        t.picture();
+        save(&mut t, &format!("pale-{dark}"));
+        // Next to its line, light is not as strong as the line itself.
+        let px = now(&mut t, "pale");
+        let (line, beside, paper) = (
+            at(&px, [900.0, 300.0]),
+            at(&px, [918.0, 300.0]),
+            at(&px, [700.0, 300.0]),
+        );
+        let far = |a: [i32; 3], b: [i32; 3]| (0..3).map(|i| (a[i] - b[i]).abs()).max().unwrap();
+        assert!(
+            far(beside, paper) > 8 && far(beside, line) > 60,
+            "{line:?} {beside:?}"
+        );
+        t.check();
+        // From other distances, on the way there and at rest, and while something is moved.
+        for (e, n) in [(Input::Pinch(0.03), 20), (Input::Pinch(-0.03), 20)] {
+            t.input(Input::Move([700.0, 300.0]));
+            for _ in 0..n {
+                t.input(e);
+                let there = at(&now(&mut t, "pale"), [700.0, 300.0])[0];
+                assert_eq!(lines(&t, there, [650, 750], 300.0), 0);
+            }
+        }
+        t.input(Input::Use(Tool::Select));
+        t.tap([250.0, 300.0]);
+        t.input(Input::Color(1));
+        t.input(Input::Undo);
+        t.picture();
+        t.input(Input::Leave);
+        t.check();
+        t.input(Input::Use(Tool::Brush));
+        t.input(Input::Nib(Nib::Pen));
+    }
+}
+
+#[test]
+fn a_shape_and_what_is_pulled_come_to_rest() {
+    let mut t = Trial::new();
+    // Drawn crooked, it becomes straight on a way that can be seen.
+    let way = [
+        [300.0, 200.0],
+        [610.0, 212.0],
+        [598.0, 405.0],
+        [305.0, 392.0],
+        [302.0, 206.0],
+    ];
+    t.input(Input::Move(way[0]));
+    t.input(Input::Primary(true));
+    for w in way.windows(2) {
+        for k in 1..=8 {
+            let part = f64::from(k) / 8.0;
+            t.input(Input::Move(
+                [0, 1].map(|i| w[0][i] + (w[1][i] - w[0][i]) * part),
+            ));
+        }
+    }
+    t.now += Duration::from_secs(1);
+    let mut pictures = Vec::new();
+    for k in 0..60 {
+        t.frame();
+        if k == 5 {
+            t.input(Input::Primary(false));
+        }
+        if k % 4 == 0 {
+            pictures.push(now(&mut t, &format!("snap-{k}")));
+        }
+    }
+    let different = pictures.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!((8..=12).contains(&different), "{different}");
+    assert_eq!(t.r.document().len(), 1);
+    assert!(!t.b.moving());
+    t.check();
+    // Pulled at its right edge, it goes on a little and comes back.
+    let right = |px: &[u8]| {
+        let dark = |x: &u32| at(px, [f64::from(*x), 300.0])[0] < 128;
+        (0..SIZE[0]).rev().find(dark).unwrap()
+    };
+    t.input(Input::Use(Tool::Hand));
+    let from = f64::from(right(&pictures[14])) - 4.0;
+    t.input(Input::Move([from, 300.0]));
+    t.input(Input::Primary(true));
+    (1..=10).for_each(|k| t.input(Input::Move([from + f64::from(k) * 15.0, 300.0])));
+    let there = right(&now(&mut t, "swing"));
+    t.input(Input::Primary(false));
+    let mut ends = Vec::new();
+    while t.b.moving() {
+        ends.push(right(&now(&mut t, &format!("swing-{}", ends.len()))));
+        t.frame();
+        assert!(ends.len() < 100);
+    }
+    let (least, most) = (*ends.iter().min().unwrap(), *ends.iter().max().unwrap());
+    assert!(most > there + 2 && most < there + 14, "{there}: {ends:?}");
+    assert!(
+        least < there && ends.last().unwrap().abs_diff(there) < 2,
+        "{ends:?}"
+    );
+    t.check();
+    let before = t.all();
+    t.input(Input::Undo);
+    t.input(Input::Redo);
+    assert_eq!(t.all(), before);
+}
+
+#[test]
+fn arrows_come_along_while_something_is_moved() {
+    let mut t = Trial::new();
+    outline(&mut t, &boxed([200.0, 200.0], [160.0, 100.0]));
+    outline(&mut t, &boxed([700.0, 200.0], [160.0, 100.0]));
+    t.input(Input::Use(Tool::Arrow));
+    t.drag(&[[280.0, 250.0], [780.0, 250.0]]);
+    t.picture();
+    t.input(Input::Use(Tool::Select));
+    t.tap([860.0, 250.0]);
+    assert!(t.b.look.chosen);
+    let before = t.all();
+    let shaft = |px: &[u8], p: P| at(px, p)[0] < 128;
+    assert!(shaft(&now(&mut t, "along-0"), [530.0, 250.0]));
+    // Held in the middle of its frame, which is where it can be moved.
+    t.input(Input::Move([780.0, 250.0]));
+    t.input(Input::Primary(true));
+    (1..=10).for_each(|k| t.input(Input::Move([780.0, 250.0 + f64::from(k) * 30.0])));
+    for _ in 0..200 {
+        t.frame();
+    }
+    // Between both boxes, and not where it was.
+    let px = now(&mut t, "along-1");
+    let on = |px: &[u8], x: f64| {
+        let dark = |y: &u32| at(px, [x, f64::from(*y)])[0] < 128;
+        (0..SIZE[1]).filter(dark).map(f64::from).collect::<Vec<_>>()
+    };
+    let there = on(&px, 530.0);
+    let middle = there.iter().sum::<f64>() / there.len() as f64;
+    assert!(
+        there.len() < 20 && (middle - 400.0).abs() < 6.0,
+        "{there:?}"
+    );
+    // It never disappears on the way into the drawing.
+    t.input(Input::Primary(false));
+    for k in 0..40 {
+        let there = on(&now(&mut t, &format!("along-2-{k}")), 530.0);
+        assert!((4..20).contains(&there.len()), "{k}: {there:?}");
+        t.frame();
+    }
+    t.check();
+    t.input(Input::Undo);
+    t.check();
+    assert_eq!(t.all(), before);
+    // Taken back while it is held.
+    t.input(Input::Move([780.0, 250.0]));
+    t.input(Input::Primary(true));
+    (1..=5).for_each(|k| t.input(Input::Move([780.0, 250.0 + f64::from(k) * 30.0])));
+    t.input(Input::Cancel);
+    t.input(Input::Primary(false));
+    t.check();
+    assert_eq!(t.all(), before);
+}
+
+/// Thousands of shapes and glowing lines, against the same ones without anything.
+#[test]
+#[ignore = "a measurement"]
+fn how_long_looks_take() {
+    use bench_core::{Fill, Stroke, deep::Place, workload};
+    let shape = |i: usize, looks: bool| {
+        let (x, y) = ((i % 60) as f64 * 90.0, (i / 60) as f64 * 70.0);
+        let mut s = Stroke {
+            points: Vec::new(),
+            width: 3.0,
+            color: crate::cursor::COLORS[i % 6],
+            pressure: Vec::new(),
+            curve: true,
+            handles: Vec::new(),
+            extra: None,
+        };
+        let shape = if i.is_multiple_of(2) {
+            crate::shapes::Shape::Ellipse([x, y], [40.0, 30.0])
+        } else {
+            crate::shapes::Shape::Lines(boxed([x - 40.0, y - 30.0], [80.0, 60.0]))
+        };
+        crate::shapes::put(&shape, &mut s);
+        if looks {
+            let (hatch, color) = (i % 4 < 2, None);
+            s.set_extra(|e| e.fill = Some(Fill { hatch, color }));
+        }
+        s
+    };
+    for looks in [false, true] {
+        let mut all: Vec<(Place, Stroke)> = Vec::new();
+        for mut s in workload::generate(3000, 5, false) {
+            s.set_extra(|e| e.glow = looks);
+            all.push((Place::root(), s));
+        }
+        all.extend((0..3000).map(|i| (Place::root(), shape(i, looks))));
+        let mut t = Trial::new();
+        let start = Instant::now();
+        t.r.open(all, &Place::root()).unwrap();
+        let opened = start.elapsed().as_secs_f64() * 1e3;
+        let mut times = Vec::new();
+        let mut step = |t: &mut Trial, e: Input| {
+            t.b.handle(t.now, e, &mut t.r).unwrap();
+            let start = Instant::now();
+            t.frame();
+            times.push(start.elapsed().as_secs_f64() * 1e3);
+        };
+        step(&mut t, Input::Move([640.0, 400.0]));
+        for (e, n) in [
+            (Input::Pinch(0.02), 150),
+            (Input::Pinch(-0.02), 260),
+            (Input::Pinch(0.02), 110),
+            (Input::Scroll([-9.0, -5.0]), 150),
+        ] {
+            (0..n).for_each(|_| step(&mut t, e));
+        }
+        times.sort_by(f64::total_cmp);
+        let part = |p: f64| times[((times.len() - 1) as f64 * p) as usize];
+        t.picture();
+        let (start, mut frames) = (Instant::now(), 1);
+        t.act(Act::Dark(true));
+        while t.r.fading() == Some(false) {
+            t.frame();
+            frames += 1;
+        }
+        println!(
+            "looks {looks}: opened in {opened:.0} ms, frames p50 {:.2} p95 {:.2} p99 {:.2} max {:.1} ms, \
+             dark after {:.0} ms in {frames} frames",
+            part(0.5),
+            part(0.95),
+            part(0.99),
+            part(1.0),
+            start.elapsed().as_secs_f64() * 1e3
+        );
+    }
+}
+
+/// For looking at it.
+fn save(t: &mut Trial, name: &str) {
+    if let Ok(dir) = std::env::var("TRIAL_OUT") {
+        let px = t.picture();
+        let png = crate::photo::encode(&px, SIZE[0], SIZE[1]).unwrap();
+        std::fs::write(format!("{dir}/{name}.png"), png).unwrap();
     }
 }
 
@@ -394,9 +924,9 @@ impl Dice {
 
 fn anything(t: &mut Trial, d: &mut Dice) {
     let (a, b, c) = (d.place(), d.place(), d.place());
-    match d.next(43) {
+    match d.next(52) {
         0..=3 => {
-            t.input(Input::Marker(d.next(4) == 0));
+            t.input(Input::Nib(Nib::ALL[d.next(6).saturating_sub(3) as usize]));
             t.drag(&[a, b, c]);
         }
         4 => {
@@ -451,6 +981,23 @@ fn anything(t: &mut Trial, d: &mut Dice) {
             let all = t.b.entries.take().unwrap();
             for _ in 0..d.next(3) {
                 let e = &all[d.next(all.len() as u64) as usize];
+                if d.next(4) == 0 {
+                    // As if it was found from another drawing.
+                    let spot = match &e.kind {
+                        Kind::Place(i) => Spot::Place(*i),
+                        Kind::Layer(id) => Spot::Layer(*id),
+                        Kind::Text(keys, _) => {
+                            let d = keys.iter().find_map(|&k| t.r.drawn(k));
+                            let text = |d: Drawn| {
+                                let at = d.stroke().extra().text.as_ref()?.at;
+                                Some(Spot::Text(d.place.clone(), at))
+                            };
+                            d.and_then(text).unwrap_or(Spot::Whole)
+                        }
+                        Kind::Far(..) => Spot::Whole,
+                    };
+                    t.b.visit(&e.name, &spot, &mut t.r).unwrap();
+                }
                 t.act(Act::LookAt(e.kind.clone(), d.next(2) == 0));
                 (0..d.next(80)).for_each(|_| {
                     t.frame();
@@ -493,6 +1040,37 @@ fn anything(t: &mut Trial, d: &mut Dice) {
                 2 | 3 if i < t.b.doc.marks.len() => Act::GoToMark(i),
                 4 => Act::MoveMark(i, d.next(2) == 0),
                 _ => Act::RemoveMark(i),
+            });
+        }
+        43..=46 => {
+            // Around something, often as a neat shape.
+            t.input(Input::Nib(Nib::ALL[d.next(6).saturating_sub(3) as usize]));
+            t.input(Input::Move(a));
+            t.input(Input::Primary(true));
+            for p in [[b[0], a[1]], b, [a[0], b[1]], a] {
+                let from = t.b.pointer();
+                for k in 1..=6 {
+                    let part = f64::from(k) / 6.0;
+                    let at = [0, 1].map(|i| from[i] + (p[i] - from[i]) * part);
+                    t.input(Input::Move(at));
+                }
+            }
+            if d.next(3) > 0 {
+                t.now += Duration::from_secs(1);
+            }
+            (0..d.next(50)).for_each(|_| {
+                t.frame();
+            });
+            t.input(Input::Primary(false));
+        }
+        47..=50 => {
+            t.input(Input::Move(a));
+            t.input(match d.next(6) {
+                0 => Input::Fill(Inside::Nothing),
+                1 => Input::Fill(Inside::Color),
+                2 => Input::Fill(Inside::Hatching),
+                3 => Input::FillColor(d.next(6) as u8),
+                _ => Input::Fill(Inside::Next),
             });
         }
         _ => t.act(Act::Dark(d.next(2) == 0)),
@@ -857,4 +1435,274 @@ fn damaged_drawings_do_no_harm() {
         crate::file::encode(&p.strokes, &p.at, p.cam, &p.doc);
     }
     assert!(read > 5 && shown > 3, "{read} {shown}");
+}
+
+/// A curve that is held where it is thousands of times larger than the window.
+#[test]
+fn the_hand_holds_a_curve_from_very_near() {
+    for wheels in [0, 20, 60, 180] {
+        let mut t = Trial::new();
+        t.b.filter = Filter::Line;
+        t.drag(&[
+            [100.0, 100.0],
+            [400.0, 300.0],
+            [640.0, 400.0],
+            [900.0, 350.0],
+            [1200.0, 700.0],
+        ]);
+        let line = t.r.document()[0].stroke().clone();
+        t.input(Input::Leave);
+        t.input(Input::Use(Tool::Hand));
+        // Onto a point of the line, and in at it.
+        let p = line.points[line.points.len() / 2].map(f64::from);
+        let cam = t.b.cam;
+        let at = [0, 1].map(|i| (p[i] - cam.center[i]) * cam.zoom + f64::from(SIZE[i]) / 2.0);
+        t.input(Input::Move(at));
+        (0..wheels).for_each(|_| t.input(Input::Wheel(1.0)));
+        t.input(Input::Move(at));
+        t.input(Input::Primary(true));
+        for i in 1..12 {
+            t.input(Input::Move([
+                at[0] + 4.0 * f64::from(i),
+                at[1] - 9.0 * f64::from(i),
+            ]));
+            t.frame();
+        }
+        let held = t.r.read_pixels().unwrap();
+        t.input(Input::Primary(false));
+        let done = t.picture();
+        assert_ne!(
+            *t.r.document()[0].stroke(),
+            line,
+            "{wheels}: nothing was held"
+        );
+        let pairs = held.chunks_exact(4).zip(done.chunks_exact(4));
+        let far = |(a, b): &(&[u8], &[u8])| (0..3).any(|i| a[i].abs_diff(b[i]) > 90);
+        let off = pairs.filter(far).count();
+        assert!(off < 1500, "{wheels}: {off} pixels differ");
+        t.check();
+    }
+}
+
+/// The name of the app is on paper only until somebody does something there.
+#[test]
+fn empty_paper_is_untouched_until_something_is_done() {
+    let fresh = || {
+        let mut t = Trial::new();
+        t.r.load(&[]);
+        t.b.reset(t.b.cam, Default::default(), &mut t.r);
+        assert!(t.b.untouched());
+        t
+    };
+    let mut t = fresh();
+    // Choosing how to begin is not a beginning.
+    t.input(Input::Move([300.0, 300.0]));
+    t.input(Input::Color(2));
+    t.act(Act::Dark(true));
+    assert!(t.b.untouched());
+    t.input(Input::Primary(true));
+    assert!(!t.b.untouched());
+    t.input(Input::Primary(false));
+    t.input(Input::Undo);
+    t.picture();
+    assert!(!t.b.untouched(), "it does not come back");
+    let mut t = fresh();
+    t.input(Input::Pinch(0.2));
+    t.frame();
+    assert!(!t.b.untouched());
+    // A drawing is not empty.
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[200.0, 300.0], [600.0, 300.0]]);
+    t.picture();
+    t.b.reset(t.b.cam, Default::default(), &mut t.r);
+    assert!(!t.b.untouched());
+}
+
+/// The hand moves an arrow after a box: only that arrow is on its way.
+#[test]
+fn an_arrow_in_the_hand_brings_no_other_one() {
+    let mut t = Trial::new();
+    outline(&mut t, &boxed([200.0, 200.0], [160.0, 100.0]));
+    outline(&mut t, &boxed([700.0, 200.0], [160.0, 100.0]));
+    t.input(Input::Use(Tool::Arrow));
+    t.drag(&[[280.0, 250.0], [780.0, 250.0]]);
+    t.drag(&[[300.0, 600.0], [800.0, 600.0]]);
+    t.picture();
+    t.input(Input::Use(Tool::Hand));
+    // A box, whose arrow comes along.
+    t.drag(&[[780.0, 250.0], [780.0, 280.0]]);
+    t.picture();
+    let dark = |px: &[u8], x: f64, y: [u32; 2]| -> Vec<u32> {
+        let dark = |y: &u32| at(px, [x, f64::from(*y)])[0] < 128;
+        (y[0]..y[1]).filter(dark).collect()
+    };
+    let px = now(&mut t, "arrow-0");
+    let before = [420.0, 530.0, 640.0].map(|x| dark(&px, x, [150, 500]));
+    assert!(before.iter().all(|b| !b.is_empty()));
+    t.input(Input::Move([550.0, 600.0]));
+    t.input(Input::Primary(true));
+    (1..=10).for_each(|k| t.input(Input::Move([550.0, 600.0 + f64::from(k) * 12.0])));
+    for _ in 0..100 {
+        t.frame();
+    }
+    let px = now(&mut t, "arrow-1");
+    assert_eq!(
+        [420.0, 530.0, 640.0].map(|x| dark(&px, x, [150, 500])),
+        before
+    );
+    let own = dark(&px, 530.0, [500, 800]).len();
+    assert!((1..20).contains(&own), "{own}");
+    t.input(Input::Primary(false));
+    t.check();
+}
+
+/// Let go, but still on its way: whoever leaves the app now does not lose it.
+#[test]
+fn what_is_on_its_way_can_be_saved() {
+    let mut t = Trial::new();
+    assert!(!t.b.rest().landed());
+    outline(&mut t, &boxed([200.0, 200.0], [160.0, 100.0]));
+    assert!(t.r.document().is_empty() && t.b.rest().landed());
+    assert_eq!(t.b.rest().picture(&mut t.r).strokes.len(), 1);
+    t.picture();
+    assert!(!t.b.rest().landed());
+    assert_eq!(t.r.document().len(), 1);
+}
+
+/// A line that is far larger than what is seen does not blink when it is let go.
+#[test]
+fn a_line_from_above_stays_when_it_is_let_go() {
+    let mut t = Trial::slow();
+    let y = |x: f64| 300.0 + (x / 200.0).sin() * 60.0;
+    let way: Vec<P> = (0..20)
+        .map(|i| f64::from(i) * 60.0 + 60.0)
+        .map(|x| [x, y(x)])
+        .collect();
+    // Just before the next world begins, so that the line is not much wider in there.
+    t.input(Input::Move([640.0, 400.0]));
+    (0..54).for_each(|_| t.input(Input::Wheel(1.0)));
+    t.drag(&way);
+    // Something lies on it, so it cannot just be drawn onto what is there.
+    t.drag(&[[60.0, 100.0], [1200.0, 110.0]]);
+    t.input(Input::Use(Tool::Hand));
+    let line = t.r.document()[0].stroke().clone();
+    let p = line.points[line.points.len() / 2].map(f64::from);
+    let cam = t.b.cam;
+    let on = [0, 1].map(|i| (p[i] - cam.center[i]) * cam.zoom + f64::from(SIZE[i]) / 2.0);
+    t.input(Input::Move(on));
+    // Only so far that it is one from above. Its edge can still be seen.
+    let mut wheels = 0;
+    while t.r.document()[0].place.to(t.r.place()).scale <= 1.0 {
+        t.input(Input::Wheel(1.0));
+        wheels += 1;
+        assert!(wheels < 200);
+    }
+    t.picture();
+    t.input(Input::Move(on));
+    t.input(Input::Primary(true));
+    (1..=10).for_each(|k| t.input(Input::Move([on[0], on[1] + 6.0 * f64::from(k)])));
+    let ink = |t: &mut Trial, name: &str| {
+        let px = now(t, name);
+        px.chunks_exact(4).filter(|p| p[0] < 128).count()
+    };
+    for _ in 0..100 {
+        t.frame();
+    }
+    let held = ink(&mut t, "above-held");
+    let all = (SIZE[0] * SIZE[1]) as usize;
+    assert!(held > 1000 && held < all * 9 / 10, "{held} after {wheels}");
+    t.input(Input::Primary(false));
+    for k in 0..60 {
+        let there = ink(&mut t, &format!("above-{k}"));
+        assert!(there * 2 > held, "{k}: {there} of {held}");
+        t.frame();
+    }
+    t.check();
+}
+
+/// The old picture stays until the new one is there, also if nothing happened for a long time.
+#[test]
+fn a_change_after_a_rest_is_soft_as_well() {
+    let mut t = Trial::slow();
+    outline(&mut t, &boxed([200.0, 200.0], [160.0, 100.0]));
+    t.picture();
+    t.now += Duration::from_secs(20);
+    t.act(Act::Dark(true));
+    let mut waited = 0;
+    while t.b.look.dusk == 0.0 {
+        t.frame();
+        waited += 1;
+        assert!(waited < 60);
+    }
+    // Not before everything is there that comes.
+    assert_eq!(t.r.fading(), Some(true));
+    assert!(waited > 1, "{waited}");
+    t.check();
+}
+
+#[test]
+fn the_pipette_takes_what_is_under_it() {
+    let mut t = Trial::new();
+    outline(&mut t, &boxed([200.0, 200.0], [400.0, 300.0]));
+    t.picture();
+    t.input(Input::Move([400.0, 350.0]));
+    t.input(Input::Fill(Inside::Color));
+    let pink = [236, 44, 124];
+    for inside in [None, Some(pink)] {
+        let old = t.r.document().remove(0);
+        let line = old.stroke().color;
+        let line = [line[0], line[1], line[2]];
+        let new = old.changed(|s| {
+            s.set_extra(|e| e.fill.as_mut().expect("a fill").color = inside);
+        });
+        t.r.replace(&[old.key], &[new]).unwrap();
+        for (p, right) in [
+            ([400.0, 350.0], inside.unwrap_or(line)),
+            ([200.0, 350.0], line),
+        ] {
+            t.input(Input::Use(Tool::Brush));
+            t.input(Input::Color(3));
+            t.input(Input::Use(Tool::Pipette));
+            t.tap(p);
+            assert_eq!(t.b.look.color[..3], right, "{p:?} {inside:?}");
+        }
+    }
+}
+
+/// What has a color inside can always lose it again.
+#[test]
+fn a_fill_in_an_open_shape_can_be_taken_out() {
+    let mut t = Trial::new();
+    outline(&mut t, &boxed([200.0, 200.0], [400.0, 300.0]));
+    t.picture();
+    t.input(Input::Move([400.0, 350.0]));
+    t.input(Input::Fill(Inside::Color));
+    // As the hand can leave it.
+    let old = t.r.document().remove(0);
+    let new = old.changed(|s| s.points[0][0] += 700.0);
+    assert!(!bench_core::area::is_closed(new.stroke()));
+    t.r.replace(&[old.key], &[new]).unwrap();
+    t.input(Input::Use(Tool::Select));
+    t.tap([600.0, 400.0]);
+    assert!(t.b.look.chosen);
+    assert!(matches!(t.b.look.fill, Some(Some(_))));
+    t.input(Input::Fill(Inside::Nothing));
+    assert_eq!(t.r.document()[0].stroke().extra().fill, None);
+}
+
+/// Nobody has to move the pointer to see that it is over.
+#[test]
+fn the_controls_know_when_something_has_landed() {
+    let mut t = Trial::new();
+    outline(&mut t, &boxed([200.0, 200.0], [400.0, 300.0]));
+    t.picture();
+    assert!(t.b.look.can_undo);
+    t.input(Input::Use(Tool::Hand));
+    t.input(Input::Move([600.0, 350.0]));
+    t.input(Input::Primary(true));
+    (1..=10).for_each(|k| t.input(Input::Move([600.0 + 10.0 * f64::from(k), 350.0])));
+    assert!(t.b.look.holding);
+    t.input(Input::Primary(false));
+    t.picture();
+    assert!(!t.b.look.holding);
 }

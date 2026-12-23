@@ -106,3 +106,35 @@ fn outside() -> Varyings {
     out.position = vec4(2.0, 2.0, 0.0, 1.0);
     return out;
 }
+
+// The light around a line: the same quads, but wider.
+const HALO = 5.0;
+const LIGHT = 0.55;
+
+@vertex
+fn vs_lod_halo(@builtin(vertex_index) v: u32, @location(0) chunk: vec2<u32>) -> Varyings {
+    if (v >> 2u) >= chunk.y { return outside(); }
+    let i = chunk.x + (v >> 2u);
+    return lod_quad(v & 3u, exact_point(i - 1u), exact_point(i), exact_point(i + 1u), exact_point(i + 2u), HALO);
+}
+
+@vertex
+fn vs_lod_compact_halo(@builtin(vertex_index) v: u32, @location(0) chunk: vec2<u32>) -> Varyings {
+    if (v >> 2u) >= chunk.y { return outside(); }
+    let i = chunk.x + (v >> 2u);
+    return lod_quad(v & 3u, compact_point(i - 1u), compact_point(i), compact_point(i + 1u), compact_point(i + 2u), HALO);
+}
+
+// Strongest at the line and gone at `radius`.
+fn light(d: f32, radius: f32) -> f32 {
+    let t = clamp((1.0 - d / max(radius, 1e-6)) * HALO / (HALO - 1.0), 0.0, 1.0);
+    return LIGHT * t * t;
+}
+
+// Like fs_mask: the largest one of all segments counts, which is the one of the nearest.
+@fragment
+fn fs_halo_mask(in: Varyings) -> @location(0) vec4<f32> {
+    let t = clamp(dot(in.position.xy - in.start, in.seg) / max(dot(in.seg, in.seg), 1e-12), 0.0, 1.0);
+    let c = light(distance(in.position.xy - in.start, in.seg * t), in.radius);
+    return vec4(0.0, 0.0, 0.0, c * premultiplied(in.color).a);
+}

@@ -80,10 +80,16 @@ small when they are saved next.
 |---|---|
 | Show everything, actual size | F and 0. The view flies there, except across more than two depths |
 | Places | K, and ← → fly from one to the next at any time. Kept in the drawing |
-| All drawings | G. Small pictures, other names, the trash |
+| All drawings | G. Small pictures on the paper in use, N changes it here as well. Other names, the trash. Every drawing can be deleted, the open one too, always after a question (Enter deletes, Escape does not). It is saved first, and the latest of the others opens |
+| All keys | A quiet word in the lower right corner. A second on it, a click or ? shows all keys and what the mouse and the trackpad do. A click, any key or a quick move closes it |
+| Names at once | A new layer or place starts with the cursor in its name, which is marked: typing replaces it, Enter or a press elsewhere keeps it |
 | Text | W. Letters are single strokes with round ends, so they are sharp at any zoom. Latin, Greek in part, Cyrillic |
 | Emojis | In texts, drawn by the system as small pictures. They move, turn and go with their text |
 | Hand | D. Corners and edges of straight shapes move alone, and a rectangle pulled at an edge stays one. Curves give way like a wire. Inside of a shape, on texts and images, or with ⇧ it moves the whole thing, on the ends of an arrow it aims anew, and beside everything it moves the canvas |
+| Inside of shapes | C colors what is chosen, or the shape at the pointer: plain, hatched, empty again. One can see through it, so a box around a text does not hide it. Other colors are in the panel of what is chosen, once there is something inside. The eraser rubs it out where no line is |
+| Glowing pen | S. Light around the line that gets weaker, 5 times as wide |
+| Soft changes | A drawn line glides into its neat shape (0.34 s), what the hand has pulled swings a little (0.42 s), an arrow glides to what it points at (0.15 s) and stays with it while that is moved. White and dark paper, and patterns, blend (0.24 s), a fill comes from the upper left corner (0.34 s). None of it holds anything up: whatever comes next puts everything into its place at once |
+| Looks like the film | `brand.rs` has the logo (a line and the ring of the pen), the name in the app's own letters, and the colors: ink, blue, warm white and night. What is in use is blue. The six pens have the film's colors, a little deeper, so that they can be read on both papers; pens that were left in one of the old colors get the new one in its place, drawings stay as they are. On empty paper the logo draws itself (1.7 s) and goes away with the first stroke, H hides it. The icons come from the same line, which a test compares |
 | Images | From files, the clipboard and other apps |
 | Shapes | Resting at the end of a stroke makes a line, rectangle, triangle, circle or ellipse |
 | Arrows | A. They hold on to what they point at |
@@ -95,12 +101,13 @@ small when they are saved next.
 | Choosing | The line is smoothed like one of the pen and shown as walking dashes, then a tinted frame with round handles. ⇧ adds, ⌥ takes away, arrow keys move by 1 pt, with ⇧ by 10 |
 | Settings of a tool, menu, paper, colors | Close when the pointer has been over the canvas for 1.5 s |
 | Layers | L |
-| Search | ⌘F, over texts, places and layers. Forgives wrong, missing and swapped letters, accents and capitals. ↑↓ fly from find to find, ↩ stays there, Esc goes back. 5,000 texts take 1 to 11 ms |
+| Search | ⌘F, over texts, places and layers, in all drawings. Forgives wrong, missing and swapped letters, accents and capitals. ↑↓ fly from find to find, ↩ stays there, Esc goes back. 5,000 texts take 1 to 11 ms |
+| Search in other drawings | A find there is shown as a picture beside the list, and ↩ opens that drawing at it. The name of a drawing narrows it down: "garden invoice". Places and layers count if somebody named them. Another thread reads the files when ⌘F is pressed, and later only those that changed: ten drawings with 20,000 strokes take 57 ms the first time and 0.2 ms after that, a picture mostly 25 to 40 ms |
 | Lists with keys alone | In both lists: ↑↓ choose, ⌥↑↓ sort, ↩ name, ⌫ delete, + add. Space hides a layer, ⇧↩ puts what is chosen into it, 1 to 9 fly to a place. ⇧K and ⇧L add without opening the list first. Names are kept as they are typed |
 | Dark paper, dots, lines, squares | N, and P for the pattern. Pictures always have white paper |
 | PDF and SVG | Export |
 
-The file is version 3 now. Versions 1 and 2 can still be read.
+The file is version 3 now, and 4 if something is filled or glows. Older versions can still be read.
 
 Speed before and after, 480 frames of zooming and panning, M1 Max:
 
@@ -113,6 +120,14 @@ Speed before and after, 480 frames of zooming and panning, M1 Max:
 | 20,000 strokes, zoom, squares on dark paper | | 0.31 / 2.59 ms | | 7.65 ms |
 
 At rest the app uses 0.1 to 0.2 % of one core, as before.
+
+Shapes and light, 3,000 filled shapes and 3,000 glowing lines, zoomed and panned, against the same ones
+without either: p50 0.32 and 0.32 ms, p99 3.3 and 1.9 ms per frame, CPU and GPU. Without them, nothing in
+the table above has changed beyond what differs from run to run.
+
+Tiles have the colors of their paper since then. Before, dark paper was made on the way to the screen, and
+what can be seen through had wrong colors over images. They also note where ink or an image looks like
+paper: before, dots and lines of the paper were seen through white ink.
 
 ### What the first use by hand found
 

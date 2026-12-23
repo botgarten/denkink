@@ -186,6 +186,11 @@ impl Grab {
         }
     }
 
+    /// Not a corner or an edge of something straight.
+    pub fn is_curve(&self) -> bool {
+        matches!(self.hold, Hold::Curve(_))
+    }
+
     /// The stroke when the hand is at `to`.
     pub fn pulled(&self, to: P) -> Stroke {
         let d = sub(to, self.from);

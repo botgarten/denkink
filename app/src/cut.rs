@@ -49,6 +49,8 @@ pub fn cut(s: &Stroke, way: &[P], radius: f64) -> Option<Vec<Stroke>> {
     let piece = |s: &Stroke| {
         let mut p = s.clone();
         (p.points, p.pressure, p.handles) = (Vec::new(), Vec::new(), Vec::new());
+        // It no longer goes around anything.
+        p.set_extra(|e| e.fill = None);
         p
     };
     let single = |v: f64| v as f32;

@@ -12,10 +12,17 @@ if [ icon.swift -nt "$app/Contents/Resources/Drawing.icns" ]; then
         iconutil -c icns -o "$app/Contents/Resources/$icon.icns" "target/$icon.iconset"
     done
 fi
+# What the window about the app says below its name.
+cat > "$app/Contents/Resources/Credits.rtf" <<'RTF'
+{\rtf1\ansi{\fonttbl{\f0\fswiss Helvetica;}}{\colortbl;\red38\green118\blue255;}
+\qc\f0\fs24 Th{\b\cf1 ink} in {\b\cf1 ink}. Without edges.}
+RTF
 # A new file, so that a running app keeps its own.
 cp target/release/denkink "$app/Contents/MacOS/new"
 mv "$app/Contents/MacOS/new" "$app/Contents/MacOS/Denkink"
 version=$(sed -n '/^\[package\]/,/^version/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+# The system keeps the first icon it has seen for a type of file, whatever is installed later. If the
+# icon of the drawings changes, only another UTTypeIdentifier shows it.
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -33,7 +40,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>UTExportedTypeDeclarations</key>
   <array><dict>
-    <key>UTTypeIdentifier</key><string>local.strokes.drawing</string>
+    <key>UTTypeIdentifier</key><string>local.denkink.drawing</string>
     <key>UTTypeDescription</key><string>Denkink Drawing</string>
     <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
     <key>UTTypeIconFile</key><string>Drawing</string>
@@ -46,7 +53,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleTypeRole</key><string>Editor</string>
     <key>CFBundleTypeIconFile</key><string>Drawing</string>
     <key>LSHandlerRank</key><string>Owner</string>
-    <key>LSItemContentTypes</key><array><string>local.strokes.drawing</string></array>
+    <key>LSItemContentTypes</key><array><string>local.denkink.drawing</string></array>
   </dict></array>
 </dict>
 </plist>
@@ -78,6 +85,8 @@ if [ "${1:-}" = --install ]; then
         rm -r "$old"
         echo "removed $old, the app under its old name"
     fi
+    # Otherwise the Finder and the Dock may go on with an old icon.
+    touch "$HOME/Applications/Denkink.app"
     "$register" -f "$HOME/Applications/Denkink.app"
     echo "installed $HOME/Applications/Denkink.app"
 fi

@@ -1,9 +1,37 @@
 //! What the app remembers for itself: how the pens were left and the color of the paper.
 
+use crate::cursor::{COLORS, OLD_COLORS};
 use crate::file;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
+
+/// What the brush draws with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Nib {
+    #[default]
+    Pen,
+    Marker,
+    /// A pen with light around its line.
+    Glow,
+}
+
+impl Nib {
+    pub const ALL: [Self; 3] = [Self::Pen, Self::Marker, Self::Glow];
+
+    /// Which one of `Settings::pens` it uses. The letters lie between them.
+    pub fn pen(self) -> usize {
+        match self {
+            Self::Pen => 0,
+            Self::Marker => MARKER,
+            Self::Glow => 3,
+        }
+    }
+}
+
+/// The number of the marker's pen, and that of the letters.
+pub const MARKER: usize = 1;
+pub const LETTERS: usize = 2;
 
 /// A pen, the marker or the letters: which width, and the color.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -15,8 +43,8 @@ pub struct Pen {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub dark: bool,
-    pub pens: [Pen; 3],
-    pub marker: bool,
+    pub pens: [Pen; 4],
+    pub nib: Nib,
     /// The line gets thinner when the trackpad or a pen is pressed less.
     pub pressure: bool,
     pub eraser: usize,
@@ -30,11 +58,12 @@ impl Default for Settings {
         Self {
             dark: false,
             pens: [
-                pen(2, crate::cursor::COLORS[0]),
+                pen(2, COLORS[0]),
                 pen(2, crate::cursor::MARKERS[0]),
-                pen(2, crate::cursor::COLORS[0]),
+                pen(2, COLORS[0]),
+                pen(2, crate::cursor::GLOWS[0]),
             ],
-            marker: false,
+            nib: Nib::Pen,
             pressure: false,
             eraser: 1,
             parts: false,
@@ -49,12 +78,13 @@ impl Settings {
             format!("{} {} {} {} {}", p.width, c[0], c[1], c[2], c[3])
         });
         format!(
-            "dark {}\npen {}\nmarker {}\nletters {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\n",
+            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\n",
             u8::from(self.dark),
             pens[0],
             pens[1],
             pens[2],
-            u8::from(self.marker),
+            pens[3],
+            self.nib as u8,
             u8::from(self.pressure),
             self.eraser,
             u8::from(self.parts)
@@ -80,11 +110,22 @@ impl Settings {
                 "pen" => pen(&mut s.pens[0]),
                 "marker" => pen(&mut s.pens[1]),
                 "letters" => pen(&mut s.pens[2]),
-                "use-marker" => s.marker = on,
+                "glow" => pen(&mut s.pens[3]),
+                "use-marker" => {
+                    let i = v.first().copied().unwrap_or(0);
+                    s.nib = Nib::ALL.get(i).copied().unwrap_or_default();
+                }
                 "pressure" => s.pressure = on,
                 "eraser" => s.eraser = v.first().copied().unwrap_or(1).min(2),
                 "parts" => s.parts = on,
                 _ => {}
+            }
+        }
+        if !text.lines().any(|l| l == "palette 2") {
+            // The pens keep their places among the colors, which are others now.
+            for i in [0, LETTERS] {
+                let old = OLD_COLORS.iter().position(|c| *c == s.pens[i].color);
+                s.pens[i].color = old.map_or(s.pens[i].color, |k| COLORS[k]);
             }
         }
         s
@@ -153,7 +194,14 @@ mod tests {
     fn settings_survive_the_file() {
         let mut s = Settings::default();
         assert_eq!(Settings::parse(&s.text()), s);
-        (s.dark, s.marker, s.eraser, s.parts) = (true, true, 2, true);
+        for nib in Nib::ALL {
+            s.nib = nib;
+            assert_eq!(Settings::parse(&s.text()), s);
+        }
+        (s.dark, s.eraser, s.parts) = (true, 2, true);
+        // One of the old colors, taken from an old drawing.
+        s.pens[0].color = OLD_COLORS[1];
+        s.pens[3].color = [9, 8, 7, 255];
         s.pens[1] = Pen {
             width: 4,
             color: [1, 2, 3, 99],
@@ -163,5 +211,9 @@ mod tests {
             Settings::parse("pen 9 999\nnonsense\ndark x\n"),
             Settings::default()
         );
+        // Written before there were these colors.
+        let s = Settings::parse("pen 3 24 24 32 255\nletters 1 9 8 7 255\n");
+        assert_eq!((s.pens[0].width, s.pens[0].color), (3, COLORS[0]));
+        assert_eq!(s.pens[LETTERS].color, [9, 8, 7, 255]);
     }
 }

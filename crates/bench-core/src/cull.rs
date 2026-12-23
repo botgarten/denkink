@@ -6,7 +6,7 @@ const CELL: f64 = 128.0;
 /// Overlaps nothing.
 const EMPTY: [f32; 4] = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
 
-/// Bounding box `[x0, y0, x1, y1]` including half the stroke width.
+/// Bounding box `[x0, y0, x1, y1]` including half the stroke width, and the light around it.
 pub fn bbox(s: &Stroke) -> [f32; 4] {
     bbox_part(s, 0, s.points.len() - 1)
 }
@@ -32,7 +32,7 @@ pub fn bbox_part(s: &Stroke, from: usize, to: usize) -> [f32; 4] {
             add(x + dx, y + dy);
         }
     }
-    let r = s.width / 2.0;
+    let r = s.width / 2.0 * s.spread();
     [b[0] - r, b[1] - r, b[2] + r, b[3] + r]
 }
 

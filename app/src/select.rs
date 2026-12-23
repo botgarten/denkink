@@ -3,11 +3,12 @@
 //! Drawing around strokes chooses them, and so does a tap on one. Everything here is in the units
 //! of the canvas; `pt` is how long a point of the screen is in them.
 
+use crate::cursor;
 use crate::input::Also;
 use crate::smooth::Line;
 use backend_capsule::{Face, Lines, Motion, TileRenderer};
 use bench_core::{
-    Stroke,
+    Fill, Stroke, area,
     curve::{self, Tolerance},
     lasso::Lasso as Area,
 };
@@ -21,7 +22,7 @@ const LINE_PT: f64 = 1.5;
 /// Inside the frame.
 const FACE: [u8; 4] = [38, 118, 255, 26];
 const LIGHT: [u8; 4] = [255, 255, 255, 255];
-const DARK: [u8; 4] = [24, 24, 32, 255];
+const DARK: [u8; 4] = cursor::COLORS[0];
 /// The line around what is being chosen: dark dashes that walk along a light line.
 const LASSO_PT: f64 = 2.0;
 const DASH_PT: f64 = 5.0;
@@ -140,6 +141,12 @@ pub struct Select {
     /// They are one group, and locked.
     pub grouped: bool,
     pub locked: bool,
+    /// What is inside of the first one that goes around something, or None if none does.
+    pub fill: Option<Option<Fill>>,
+    /// The same with the color that is seen, also if it is that of the line.
+    pub seen: Option<Option<Fill>>,
+    /// Arrows that hold on to them. While they are moved, `Board` shows these where they will be.
+    pub along: Vec<u64>,
     /// How far they have been turned since they were chosen, and their frame with them.
     pub angle: f64,
     frame: Option<Frame>,
@@ -204,6 +211,17 @@ impl Select {
     /// After a change of the strokes or of the units.
     pub fn update(&mut self, r: &TileRenderer) {
         self.keys.retain(|&k| r.drawn(k).is_some());
+        let drawn = self.keys.iter().filter_map(|&k| r.drawn(k));
+        let first = drawn.into_iter().find(|d| can_be_filled(d.stroke()));
+        self.fill = first.as_ref().map(|d| d.stroke().extra().fill);
+        self.seen = first.map(|d| {
+            let [r, g, b, _] = d.stroke().color;
+            let color = |f: Fill| f.color.or(Some([r, g, b]));
+            d.stroke().extra().fill.map(|f| Fill {
+                color: color(f),
+                ..f
+            })
+        });
         let angle = self.angle;
         let frame = r.box_around(&self.keys, angle);
         self.frame = frame.map(|[middle, half]| Frame {
@@ -253,13 +271,17 @@ impl Select {
         }
         if let Some(m) = self.motion().filter(|_| self.moved) {
             if first {
-                r.pick(&self.keys, m.pivot);
+                r.pick(&self.keys, &self.along, m.pivot);
             }
             r.transform(m.rotation, m.scale, m.shift);
         }
     }
 
     /// What the strokes do at the moment.
+    pub fn moving(&self) -> Option<Motion> {
+        self.motion().filter(|_| self.moved)
+    }
+
     fn motion(&self) -> Option<Motion> {
         let (Some(Drag::Grip { grip, from, to }), Some(f)) = (&self.drag, self.frame) else {
             return None;
@@ -347,7 +369,7 @@ impl Select {
 
     /// Chooses the topmost stroke here with its group, or nothing.
     fn tap(&mut self, at: P, pt: f64, r: &mut TileRenderer) {
-        let keys = match topmost(at, pt, r) {
+        let keys = match topmost(at, pt, r).map(|t| t.0) {
             Some(k) => with_group(k, r),
             None => Vec::new(),
         };
@@ -448,15 +470,61 @@ fn dashes(way: &[P], walked: f64, [long, gap]: [f64; 2]) -> Vec<Vec<P>> {
     out
 }
 
-/// The topmost stroke or image at a place. What is locked only if there is nothing else.
-pub fn topmost(at: P, pt: f64, r: &mut TileRenderer) -> Option<u64> {
+/// The topmost stroke or image at a place. What is locked only if there is nothing else. The second is
+/// true if only its color inside is there, not its line.
+pub fn topmost(at: P, pt: f64, r: &mut TileRenderer) -> Option<(u64, bool)> {
     let near = NEAR_PT * pt;
     let view = [at[0] - near, at[1] - near, at[0] + near, at[1] + near];
     let hit = r.look(&view).into_iter().rev();
     let hit = hit.filter(|(_, s)| distance(s, at, at, near, pt) <= near);
     let hit: Vec<u64> = hit.map(|(k, _)| k).collect();
     let free = |k: &&u64| r.drawn(**k).is_some_and(|d| !d.stroke().extra().locked);
-    hit.iter().find(free).or(hit.first()).copied()
+    if let Some(&k) = hit.iter().find(free) {
+        return Some((k, false));
+    }
+    // Then what is filled there.
+    let filled = r.filled_at(at);
+    let free = |k: &&u64| r.drawn(**k).is_some_and(|d| !d.stroke().extra().locked);
+    let filled = filled.iter().rev().find(free).map(|&k| (k, true));
+    filled.or(hit.first().map(|&k| (k, false)))
+}
+
+/// Whether a stroke goes around something that can get a color, or has one that can be taken away.
+pub fn can_be_filled(s: &Stroke) -> bool {
+    let e = s.extra();
+    e.image.is_none()
+        && e.text.is_none()
+        && e.arrow.is_none()
+        && (e.fill.is_some() || area::is_closed(s))
+}
+
+/// The smallest shape around a place, or the one whose line is there.
+pub fn shape_at(at: P, pt: f64, r: &mut TileRenderer) -> Option<u64> {
+    let near = NEAR_PT * pt;
+    let view = [at[0] - near, at[1] - near, at[0] + near, at[1] + near];
+    let found = r.look(&view).into_iter();
+    let found = found.map(|(k, s)| (k, distance(s, at, at, near, pt) <= near));
+    let mut keys: Vec<(u64, bool)> = found.collect();
+    // From deep inside, no line is near.
+    keys.extend(r.filled_at(at).into_iter().map(|k| (k, false)));
+    let mut best: Option<(f64, u64)> = None;
+    for (key, on_line) in keys {
+        let Some(d) = r.drawn(key) else { continue };
+        let s = d.stroke();
+        if s.extra().locked || !can_be_filled(s) {
+            continue;
+        }
+        let map = r.place().to(&d.place);
+        if !on_line && !area::holds(s, map.at(at)) {
+            continue;
+        }
+        let b = bench_core::cull::bbox(s).map(f64::from);
+        let size = (b[2] - b[0]) * (b[3] - b[1]) / map.scale / map.scale;
+        if best.is_none_or(|(least, _)| size <= least) {
+            best = Some((size, key));
+        }
+    }
+    best.map(|b| b.1)
 }
 
 /// This stroke and those of its group.

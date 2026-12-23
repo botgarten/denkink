@@ -101,6 +101,30 @@ fn moved(support: &Path) -> PathBuf {
     new
 }
 
+/// Drawings that were saved outside of the app's own folder.
+fn elsewhere(folder: &Path) -> Vec<PathBuf> {
+    let text = std::fs::read_to_string(folder.join("recent")).unwrap_or_default();
+    text.lines().map(PathBuf::from).collect()
+}
+
+/// All drawings, the latest first.
+pub fn all(folder: &Path) -> Vec<Item> {
+    let own = std::fs::read_dir(folder).into_iter().flatten();
+    let own = own.filter_map(|e| Some(e.ok()?.path()));
+    let own = own.filter(|p| p.extension().is_some_and(|e| e == EXTENSION));
+    let mut all: Vec<Item> = own
+        .chain(elsewhere(folder))
+        .filter_map(|path| {
+            let changed = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some(Item { path, changed })
+        })
+        .collect();
+    all.sort_by(|a, b| a.path.cmp(&b.path));
+    all.dedup_by(|a, b| a.path == b.path);
+    all.sort_by_key(|i| std::cmp::Reverse(i.changed));
+    all
+}
+
 type Saved = (anyhow::Result<()>, Duration);
 
 pub struct Store {
@@ -115,6 +139,8 @@ pub struct Store {
     done: Receiver<Saved>,
     /// Pictures that are still on their way into a file.
     saving: u32,
+    /// Why a save did not work that somebody has waited for.
+    failed: Option<anyhow::Error>,
     /// What the file `last` says, as far as this app wrote it.
     remembered: Option<PathBuf>,
 }
@@ -143,6 +169,7 @@ impl Store {
             jobs,
             done,
             saving: 0,
+            failed: None,
             remembered: None,
         };
         s.path = s.unused();
@@ -174,28 +201,12 @@ impl Store {
         &self.folder
     }
 
-    /// Drawings that were saved outside of the app's own folder.
     fn elsewhere(&self) -> Vec<PathBuf> {
-        let text = std::fs::read_to_string(self.folder.join("recent")).unwrap_or_default();
-        text.lines().map(PathBuf::from).collect()
+        elsewhere(&self.folder)
     }
 
-    /// All drawings, the latest first.
     pub fn all(&self) -> Vec<Item> {
-        let own = std::fs::read_dir(&self.folder).into_iter().flatten();
-        let own = own.filter_map(|e| Some(e.ok()?.path()));
-        let own = own.filter(|p| p.extension().is_some_and(|e| e == EXTENSION));
-        let mut all: Vec<Item> = own
-            .chain(self.elsewhere())
-            .filter_map(|path| {
-                let changed = std::fs::metadata(&path).ok()?.modified().ok()?;
-                Some(Item { path, changed })
-            })
-            .collect();
-        all.sort_by(|a, b| a.path.cmp(&b.path));
-        all.dedup_by(|a, b| a.path == b.path);
-        all.sort_by_key(|i| std::cmp::Reverse(i.changed));
-        all
+        all(&self.folder)
     }
 
     /// Gives a drawing another name in the same folder. Never takes the file of another one.
@@ -227,10 +238,18 @@ impl Store {
     }
 
     /// Waits for what is on its way into a file.
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         for _ in 0..std::mem::take(&mut self.saving) {
-            let _ = self.done.recv_timeout(Duration::from_secs(20));
+            if let Ok((Err(e), _)) = self.done.recv_timeout(Duration::from_secs(20)) {
+                self.fail(e);
+            }
         }
+    }
+
+    /// It is tried again, and `finished` tells about it.
+    fn fail(&mut self, e: anyhow::Error) {
+        self.failed = Some(e);
+        self.changed.get_or_insert_with(Instant::now);
     }
 
     /// The app's own files have no name that a person gave them.
@@ -291,6 +310,9 @@ impl Store {
     pub fn save_now(&mut self, p: &Picture) -> anyhow::Result<()> {
         self.settle();
         try_back_up(&self.folder.join(BACKUPS), &self.path);
+        // Whatever went wrong before, only this one counts, and it is told by itself.
+        self.failed = None;
+        self.changed.get_or_insert_with(Instant::now);
         p.save(&self.path)?;
         self.changed = None;
         self.remember()
@@ -298,6 +320,9 @@ impl Store {
 
     /// What became of the last save, once.
     pub fn finished(&mut self) -> Option<anyhow::Result<()>> {
+        if let Some(e) = self.failed.take() {
+            return Some(Err(e));
+        }
         let (result, time) = self.done.try_recv().ok()?;
         self.saving = self.saving.saturating_sub(1);
         self.last = Some(Instant::now());
@@ -396,6 +421,39 @@ mod tests {
             reports += u32::from(s.finished().is_some_and(|r| r.is_ok()));
         }
         assert_eq!((reports, seen(&s)), (2, 2.0));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_that_failed_is_not_forgotten() {
+        let dir = std::env::temp_dir().join(format!("denkink-failed-{}", std::process::id()));
+        let picture = || Picture {
+            strokes: Vec::new(),
+            at: Place::root(),
+            cam: Camera {
+                center: [0.0; 2],
+                zoom: 1.0,
+            },
+            doc: Doc::default(),
+        };
+        let mut s = Store::new(dir.join("own"));
+        // No folder can be made where a file is.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("gone"), b"x").unwrap();
+        s.use_file(dir.join("gone/Plan.strokes"));
+        s.note_change();
+        s.save(picture());
+        assert!(!s.has_changes());
+        // Somebody has to wait for it, and does not want to know what became of it.
+        s.settle();
+        assert!(s.has_changes());
+        assert!(s.finished().is_some_and(|r| r.is_err()) && s.finished().is_none());
+        // Neither does the next try hide it.
+        s.changed = None;
+        assert!(s.save_now(&picture()).is_err() && s.has_changes());
+        std::fs::remove_file(dir.join("gone")).unwrap();
+        s.save_now(&picture()).unwrap();
+        assert!(!s.has_changes() && s.finished().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

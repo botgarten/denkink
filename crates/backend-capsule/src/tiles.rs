@@ -6,14 +6,20 @@
 //! scales show through. Rendering tiles takes a limited time per frame; a tile that needs more
 //! continues in the next frame. The live stroke and the selection are drawn on top.
 
+use crate::fade::{Fader, Wiper};
 use crate::images::Face;
 use crate::{
     Growing, Resident,
-    lod::{CAMERAS, Group, Item, Keep, LodCamera, LodRenderer, Paper, boxed, level_for},
+    lod::{CAMERAS, Group, Item, Keep, LodCamera, LodRenderer, Paper, Shows, boxed, level_for},
     worlds::Worlds,
 };
 use anyhow::Context as _;
-use bench_core::{Mode, Renderer, Stroke, camera::Camera, cull, deep, deep::Place};
+use bench_core::{
+    Mode, Part, Renderer, Stroke, area,
+    camera::Camera,
+    cull, curve, deep,
+    deep::{Map, Place, derive},
+};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
     ops::RangeInclusive,
@@ -60,11 +66,11 @@ const DROP_PART: usize = 128;
 /// The last cameras of a frame belong to the selection and the frozen picture.
 const SELECTION_CAMERA: u64 = CAMERAS - 1;
 const FROZEN_CAMERA: u64 = CAMERAS - 2;
-/// Stands for the frozen picture in a list of pages.
 /// The uniform `Screen` in tiles.wgsl.
 const SCREEN_BYTES: u64 = 48;
 /// The lines of a pattern are at least this many points apart, and less than twice that.
 const PATTERN_PT: f64 = 24.0;
+/// Stands for the frozen picture in a list of pages.
 const FROZEN_PAGE: u32 = u32::MAX;
 const EVERYWHERE: [f64; 4] = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
 
@@ -78,6 +84,32 @@ pub struct Lines {
     pub runs: Vec<Vec<[f64; 2]>>,
     pub width: f64,
     pub color: [u8; 4],
+}
+
+/// The parts of a line of this radius that can be seen within `reach` of the origin.
+fn near(path: &[[f64; 2]], radius: f64, reach: f64) -> Vec<&[[f64; 2]]> {
+    let far = |p: &[f64]| {
+        let (a, v) = ([p[0], p[1]], [p[2] - p[0], p[3] - p[1]]);
+        let t = -(a[0] * v[0] + a[1] * v[1]) / (v[0] * v[0] + v[1] * v[1]).max(f64::MIN_POSITIVE);
+        let t = t.clamp(0.0, 1.0);
+        (a[0] + v[0] * t).hypot(a[1] + v[1] * t)
+    };
+    let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+    for (i, p) in path.windows(2).enumerate() {
+        let far = far(p.as_flattened());
+        if far + reach < radius {
+            // Everything that is seen lies inside of it.
+            return vec![&path[i..i + 2]];
+        }
+        if far > radius + reach {
+            continue;
+        }
+        match runs.last_mut().filter(|r| r.end == i + 1) {
+            Some(r) => r.end = i + 2,
+            None => runs.push(i..i + 2),
+        }
+    }
+    runs.into_iter().map(|r| &path[r]).collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -232,6 +264,17 @@ struct Frozen {
     page: Page,
     center: [f64; 2],
     zoom: f64,
+}
+
+/// The picture as it was, in the colors of the screen. It goes away over the new one.
+struct Fade {
+    page: Page,
+    center: [f64; 2],
+    zoom: f64,
+    /// 0 to 1.
+    gone: f64,
+    /// Goes from corner to corner of this box, not everywhere at once.
+    over: Option<[f64; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -411,13 +454,23 @@ pub struct TileRenderer {
     frame: u64,
     /// Finished live strokes that still have to be drawn onto existing tiles.
     bake: Vec<u32>,
-    live: Option<Group>,
+    /// What is being drawn: its area, its light and its line.
+    live: Vec<Group>,
     /// What `above` shows.
     above: Vec<Group>,
+    /// So many of them at the end belong to the drawing.
+    own_above: usize,
+    /// All of them are the live stroke, which was too large for `live`.
+    live_above: bool,
     shown: Shown,
     selection: Option<Selection>,
     dropping: Option<Dropping>,
     frozen: Option<Frozen>,
+    fade: Option<Fade>,
+    fader: Option<Fader>,
+    wiper: Option<Wiper>,
+    /// Everything visible was there in the last frame.
+    complete: bool,
     /// For the next frozen picture. Making a new one takes a few ms.
     spare: Option<Page>,
     page_layout: Option<(wgpu::BindGroupLayout, wgpu::Sampler)>,
@@ -443,7 +496,7 @@ pub struct TileRenderer {
     /// The layer that new strokes go to.
     rank: u8,
     look: PaperLook,
-    /// For composing pictures that are shown like tiles: white paper without a pattern.
+    /// For composing pictures that are shown like tiles: without a pattern.
     plain: Option<(wgpu::Buffer, Option<wgpu::BindGroup>)>,
 }
 
@@ -490,11 +543,17 @@ impl TileRenderer {
             rest: 0,
             frame: 0,
             bake: Vec::new(),
-            live: None,
+            live: Vec::new(),
             above: Vec::new(),
+            own_above: 0,
+            live_above: false,
             selection: None,
             dropping: None,
             frozen: None,
+            fade: None,
+            fader: None,
+            wiper: None,
+            complete: false,
             spare: None,
             page_layout: None,
             held: None,
@@ -641,6 +700,8 @@ impl TileRenderer {
         self.quads = Some(quads);
         self.sink = Some(Resident::sink(&target.device));
         self.composite = Some((pipeline, layouts[1].clone(), size));
+        self.fader = Some(Fader::new(target, &layouts[0]));
+        self.wiper = Some(Wiper::new(target));
         self.page_layout = Some((layouts[0].clone(), sampler));
         Ok(())
     }
@@ -650,7 +711,8 @@ impl TileRenderer {
         self.worlds = Worlds::new(strokes);
         self.selection = None;
         self.dropping = None;
-        self.live = None;
+        self.fade = None;
+        self.live.clear();
         self.bake.clear();
         self.clear_cache();
     }
@@ -850,13 +912,80 @@ impl TileRenderer {
         } else {
             1.0
         };
-        self.live = Some(self.lod.live(stroke, unchanged, zoom));
+        self.live = self.lod.live(stroke, unchanged, zoom);
         self.rest = 0;
+    }
+
+    /// The same for a stroke of any world. `view`: the middle of what is seen, and how far one can
+    /// see from there. A curve that is far larger than that would have more points than there is
+    /// room for, so only what is near is drawn.
+    pub fn draw_held(&mut self, stroke: &Stroke, place: &Place, view: ([f64; 2], f64)) {
+        let mut map = place.to(self.place());
+        if map.scale <= 1.0 {
+            // It fits into this world.
+            self.above.clear();
+            match &derive(stroke, &map, self.place().reach()).0[..] {
+                [one] => self.draw_live(one, 0),
+                _ => self.live.clear(),
+            }
+            return;
+        }
+        let (center, reach) = view;
+        map.offset = [0, 1].map(|i| map.offset[i] - center[i]);
+        let tolerance = self.lod.tolerance(self.last_zoom);
+        let pieces = derive(stroke, &map, reach).0;
+        let is_halo = |s: &&Stroke| s.extra().part == Some(Part::Halo);
+        let halos = pieces.iter().filter(is_halo).count();
+        let area = pieces.iter().find_map(|s| {
+            let Some(Part::Area(a)) = &s.extra().part else {
+                return None;
+            };
+            let back = Map {
+                scale: 1.0,
+                offset: center,
+            };
+            // Nothing is farther away than that already.
+            let mut s = s.clone();
+            let far = reach * 4.0 + center[0].abs() + center[1].abs();
+            s.set_extra(|e| e.part = Some(Part::Area(a.seen(&back, far).into())));
+            for p in &mut s.points {
+                *p = back.at(p.map(f64::from)).map(|v| v as f32);
+            }
+            Some(s)
+        });
+        let lines = pieces
+            .iter()
+            .filter(|s| s.points.len() > 1 && s.width > 0.0);
+        let lines = lines.map(|s| {
+            let (mut path, mut share) = (Vec::new(), 0.0);
+            curve::flatten(s, tolerance, |p, w| {
+                path.push(p);
+                share += w;
+            });
+            // So near nobody sees that the width changes on the way.
+            let width = f64::from(s.width) * share / path.len() as f64;
+            Lines {
+                runs: near(&path, width / 2.0 * f64::from(s.spread()), reach)
+                    .into_iter()
+                    .map(|run| {
+                        run.iter()
+                            .map(|p| [0, 1].map(|i| p[i] + center[i]))
+                            .collect()
+                    })
+                    .collect(),
+                width,
+                color: s.color,
+            }
+        });
+        let lines: Vec<Lines> = lines.collect();
+        self.live.clear();
+        self.above = self.lod.above(&[], area.as_ref(), halos, &lines);
+        (self.own_above, self.live_above) = (0, true);
     }
 
     /// Takes the live stroke away again.
     pub fn cancel_live(&mut self) {
-        self.live = None;
+        self.live.clear();
         self.rest = 0;
     }
 
@@ -882,7 +1011,7 @@ impl TileRenderer {
         } else {
             self.invalidate(&[b]);
         }
-        self.live = None;
+        self.live.clear();
         Ok(self.worlds.key(id))
     }
 
@@ -891,7 +1020,7 @@ impl TileRenderer {
         self.finish_drop();
         self.freeze_with_live();
         let new = Drawn::new(self.place().clone(), stroke).with_key(key);
-        self.live = None;
+        self.live.clear();
         self.replace(&[], &[new])
     }
 
@@ -899,7 +1028,7 @@ impl TileRenderer {
     pub fn finish_live_as(&mut self, new: &Drawn) -> anyhow::Result<()> {
         self.finish_drop();
         self.freeze_with_live();
-        self.live = None;
+        self.live.clear();
         self.replace(&[], std::slice::from_ref(new))
     }
 
@@ -909,7 +1038,7 @@ impl TileRenderer {
             center: self.shown_center,
             linear: [self.last_zoom, 0.0, 0.0, self.last_zoom],
             size: self.size(),
-            paper: self.paper(true),
+            paper: self.paper(),
         };
         self.lod.write_camera(0, &camera);
         self.freeze_as(None, true);
@@ -942,8 +1071,15 @@ impl TileRenderer {
         self.finish_drop();
         let old: Vec<u32> = old.iter().filter_map(|&k| self.worlds.id(k)).collect();
         match self.selection.take() {
-            Some(s) if s.shown => self.freeze(Some(&s)),
-            Some(_) => {}
+            Some(s) => {
+                if s.shown {
+                    self.freeze(Some(&s));
+                }
+                // What was only hidden is there again.
+                let also = s.hidden.get(s.ids.len()..).unwrap_or_default();
+                self.worlds.show(also);
+                self.invalidate(&also.iter().map(|h| h.1).collect::<Vec<_>>());
+            }
             // What changes together appears together.
             None if old.len() + new.len() > 1 => self.freeze(None),
             None => {}
@@ -995,8 +1131,29 @@ impl TileRenderer {
     pub fn look(&mut self, view: &[f64; 4]) -> Vec<(u64, &Stroke)> {
         let mut ids = Vec::new();
         self.query(view, &mut ids);
+        // Nobody means the light around a line, or finds what is inside of it as a line.
+        ids.retain(|&i| self.lod.briefs[i as usize].part == Shows::Line);
         let stroke = |i: u32| (self.worlds.key(i), &self.lod.items[i as usize].stroke);
         ids.into_iter().map(stroke).collect()
+    }
+
+    /// The keys of the strokes that are filled at this place, bottom first.
+    pub fn filled_at(&mut self, p: [f64; 2]) -> Vec<u64> {
+        let mut ids = Vec::new();
+        self.query(&[p[0], p[1], p[0], p[1]], &mut ids);
+        ids.retain(|&i| {
+            let b = &self.lod.briefs[i as usize];
+            b.filled || b.part == Shows::Area
+        });
+        let mut keys: Vec<u64> = ids.iter().map(|&i| self.worlds.key(i)).collect();
+        keys.dedup();
+        keys.retain(|&k| {
+            self.drawn(k).is_some_and(|d| {
+                let at = self.place().to(&d.place).at(p);
+                area::holds(d.stroke(), at)
+            })
+        });
+        keys
     }
 
     /// The box around what these strokes show here.
@@ -1063,18 +1220,23 @@ impl TileRenderer {
     }
 
     /// Like `select`, for strokes from any depth, and the document stays as it is: `unpick` puts
-    /// them back, `replace` with what `moved` returns drops them.
-    pub fn pick(&mut self, keys: &[u64], pivot: [f64; 2]) {
+    /// them back, `replace` with what `moved` returns drops them. `also`: hidden as long, but not shown
+    /// moving. Whoever asks for that shows them with `above_with`.
+    pub fn pick(&mut self, keys: &[u64], also: &[u64], pivot: [f64; 2]) {
         self.finish_drop();
         self.unpick();
         self.freeze(None);
-        let sources: Vec<u32> = keys.iter().filter_map(|&k| self.worlds.id(k)).collect();
-        let hidden = self.worlds.hide(&sources);
+        let sources =
+            |keys: &[u64]| -> Vec<u32> { keys.iter().filter_map(|&k| self.worlds.id(k)).collect() };
+        let (moving, also) = (sources(keys), sources(also));
+        let mut hidden = self.worlds.hide(&moving);
+        let ids = hidden.iter().map(|h| h.0).collect();
+        hidden.extend(self.worlds.hide(&also));
         let here = self.worlds.here();
         self.bake.retain(|&i| here.shows(i));
         self.invalidate(&hidden.iter().map(|h| h.1).collect::<Vec<_>>());
         self.selection = Some(Selection {
-            ids: hidden.iter().map(|h| h.0).collect(),
+            ids,
             hidden,
             pivot,
             rotation: 0.0,
@@ -1191,14 +1353,21 @@ impl TileRenderer {
         } else {
             1.0
         };
-        self.live = line.map(|s| self.lod.live(s, 0, zoom));
+        self.live = line.map_or_else(Vec::new, |s| self.lod.live(s, 0, zoom));
     }
 
     /// The same with any number of faces and lines, for a frame around something or a line that is
     /// not a part of the drawing.
     pub fn above(&mut self, faces: &[Face], lines: &[Lines]) {
-        self.live = None;
-        self.above = self.lod.above(faces, lines);
+        self.above_with(faces, lines, &[]);
+    }
+
+    /// The same with lines that are a part of the drawing, and only on their way.
+    pub fn above_with(&mut self, faces: &[Face], lines: &[Lines], own: &[Lines]) {
+        self.live.clear();
+        let all: Vec<Lines> = lines.iter().chain(own).cloned().collect();
+        self.above = self.lod.above(faces, None, 0, &all);
+        (self.own_above, self.live_above) = (own.len().min(self.above.len()), false);
     }
 
     /// Replaces the document. `strokes` are in draw order, and the view starts in the world `at`.
@@ -1366,15 +1535,36 @@ impl TileRenderer {
         let missing = visible.iter().any(|k| self.outdated(k));
         self.compose(center, zoom, &visible, missing, &mut quads, &mut runs);
         self.write_quads(&quads);
-        let tile = self.paper(true);
+        let tile = self.paper();
         let selected = on_top.map(|s| {
             let z = zoom * s.scale;
             self.lod
                 .write_camera(SELECTION_CAMERA, &s.camera(center, zoom, size, tile));
             self.lod.groups(level_for(z), z, &s.ids, &EVERYWHERE).0
         });
-        let live = if with_live { None } else { self.live.take() };
-        let above = std::mem::take(&mut self.above);
+        let live = if with_live {
+            Vec::new()
+        } else {
+            std::mem::take(&mut self.live)
+        };
+        let mut above = std::mem::take(&mut self.above);
+        let own = if with_live && self.live_above {
+            above.len()
+        } else {
+            self.own_above
+        };
+        if own > 0 && above.len() >= own {
+            self.above = above.split_off(above.len() - own);
+            self.lod.write_camera(
+                0,
+                &LodCamera {
+                    center,
+                    linear: [zoom, 0.0, 0.0, zoom],
+                    size,
+                    paper: tile,
+                },
+            );
+        }
         let before = std::mem::replace(
             &mut self.shown,
             Shown {
@@ -1383,21 +1573,139 @@ impl TileRenderer {
                 selected,
             },
         );
+        // Where something looks like paper, see `Brief::pale`.
+        let half = [0, 1].map(|i| size[i] / 2.0 / zoom);
+        let view = [0, 1, 2, 3].map(|i| {
+            let away = half[i % 2];
+            center[i % 2] + if i < 2 { -away } else { away }
+        });
+        let mut there = Vec::new();
+        self.worlds.here_mut().query(&view, &mut there);
+        self.lod.write_camera(
+            FROZEN_CAMERA,
+            &LodCamera {
+                center,
+                linear: [zoom, 0.0, 0.0, zoom],
+                size,
+                paper: tile,
+            },
+        );
+        let ink = self
+            .lod
+            .ink(level_for(zoom), zoom, &self.lod.pale(&there), &view);
+        let over = self.live.iter().chain(&self.above);
+        let over: Vec<Group> = over
+            .flat_map(|g| LodRenderer::as_ink(std::slice::from_ref(g)))
+            .collect();
+        let selected_ink = on_top.map(|s| {
+            let z = zoom * s.scale;
+            self.lod
+                .ink(level_for(z), z, &self.lod.pale(&s.ids), &EVERYWHERE)
+        });
         let target = &self.lod.gpu.as_ref().expect("init").target;
         let mut encoder = target.device.create_command_encoder(&Default::default());
         let plain = self.plain.as_ref().and_then(|p| p.1.as_ref());
-        self.paint_with(
-            &mut crate::begin(&mut encoder, &page.layers[0], 0.0, None),
-            plain,
-        );
+        {
+            let mut pass = crate::begin_on(&mut encoder, &page.layers[0], tile.color(), None);
+            self.paint_with(&mut pass, plain, false);
+            self.lod.draw(&mut pass, FROZEN_CAMERA, &ink);
+            self.lod.draw(&mut pass, 0, &over);
+            if let Some(ink) = selected_ink {
+                self.lod.draw(&mut pass, SELECTION_CAMERA, &ink);
+            }
+        }
         let commands = [self.lod.take_uploads(), Some(encoder.finish())];
         let target = &self.lod.gpu.as_ref().expect("init").target;
         target.queue.submit(commands.into_iter().flatten());
         self.shown = before;
-        self.live = self.live.take().or(live);
+        if !with_live {
+            self.live = live;
+        }
+        above.append(&mut self.above);
         self.above = above;
         self.frozen = Some(Frozen { page, center, zoom });
         self.held = Some(HashMap::new());
+    }
+
+    /// The next change of the picture comes softly: until `fade_to` says otherwise, what is seen now
+    /// stays on top of it. `over`: it goes from the upper left to the lower right corner of this box.
+    pub fn soften(&mut self, over: Option<[f64; 4]>) {
+        if !self.cached || self.last_zoom == 0.0 || self.raster == 0.0 {
+            return;
+        }
+        let Some(page) = self.page_like_screen() else {
+            return;
+        };
+        let (center, zoom) = (self.shown_center, self.last_zoom);
+        let (mut quads, mut runs) = (Vec::new(), Vec::new());
+        let visible = self.covering(center, 0);
+        let missing = visible.iter().any(|k| self.outdated(k));
+        if missing && !self.pages.is_empty() {
+            let side = self.size().map(|v| (v as f32).to_bits());
+            quads.push([0, 0, side[0], side[1], 0, 2, 0, 0]);
+            runs.push((0, 0..1));
+        }
+        self.compose(center, zoom, &visible, missing, &mut quads, &mut runs);
+        self.write_quads(&quads);
+        self.write_screen(center, zoom);
+        self.write_fade(center, zoom);
+        let target = &self.lod.gpu.as_ref().expect("init").target;
+        let mut encoder = target.device.create_command_encoder(&Default::default());
+        {
+            let mut pass =
+                crate::begin_on(&mut encoder, &page.layers[0], self.paper().color(), None);
+            self.paint_tiles(&mut pass, &runs, self.quad_bind.as_ref());
+            self.paint_fade(&mut pass);
+        }
+        target.queue.submit([encoder.finish()]);
+        self.fade = Some(Fade {
+            page,
+            center,
+            zoom,
+            gone: 0.0,
+            over,
+        });
+        self.complete = false;
+    }
+
+    /// Whether something goes away softly, and whether what comes after it is there.
+    pub fn fading(&self) -> Option<bool> {
+        self.fade.as_ref().map(|_| self.complete)
+    }
+
+    /// From 0 to 1, where it is over.
+    pub fn fade_to(&mut self, gone: f64) {
+        if let Some(f) = &mut self.fade {
+            f.gone = gone.max(0.0);
+        }
+        self.fade.take_if(|f| f.gone >= 1.0);
+    }
+
+    fn write_fade(&self, center: [f64; 2], zoom: f64) {
+        let (Some(f), Some(fader)) = (&self.fade, &self.fader) else {
+            return;
+        };
+        let size = self.size();
+        let at = |p: [f64; 2]| [0, 1].map(|i| (p[i] - center[i]) * zoom + size[i] / 2.0);
+        let s = zoom / f.zoom;
+        let middle = at(f.center);
+        let corner = [0, 1].map(|i| {
+            let v = middle[i] - size[i] / 2.0 * s;
+            if s == 1.0 { v.round() } else { v }
+        });
+        let over = f.over.map(|b| {
+            let (a, b) = (at([b[0], b[1]]), at([b[2], b[3]]));
+            [a[0], a[1], b[0] - a[0], b[1] - a[1]]
+        });
+        let target = &self.lod.gpu.as_ref().expect("init").target;
+        let rect = [corner[0], corner[1], size[0] * s, size[1] * s];
+        fader.write(target, rect, f.gone, over);
+    }
+
+    fn paint_fade(&self, pass: &mut wgpu::RenderPass) {
+        if let (Some(f), Some(fader)) = (&self.fade, &self.fader) {
+            fader.draw(pass, &f.page.bind);
+        }
     }
 
     /// A texture of the target's size that can be shown like a tile.
@@ -1408,18 +1716,16 @@ impl TileRenderer {
         Some(Page::new(target, layout, sampler, size))
     }
 
-    /// What becomes of colors: directly on the screen, or in what is shown like a tile.
-    fn paper(&self, tile: bool) -> Paper {
-        match (self.look.dark, tile) {
-            (false, _) => Paper::White,
-            (true, true) => Paper::Tile,
-            (true, false) => Paper::Dark,
+    fn paper(&self) -> Paper {
+        if self.look.dark {
+            Paper::Dark
+        } else {
+            Paper::White
         }
     }
 
     pub fn set_paper(&mut self, look: PaperLook) {
-        // Only images are drawn differently into tiles.
-        if look.dark != self.look.dark && self.lod.briefs.iter().any(|b| b.image) {
+        if look.dark != self.look.dark {
             self.clear_cache();
         }
         self.look = look;
@@ -1575,11 +1881,18 @@ impl TileRenderer {
         } else {
             area
         };
-        let area = if s.image {
-            let side = |k: usize| (b[k + 2].min(rect[k + 2]) - b[k].max(rect[k])).max(0.0);
-            side(0) * side(1) * zoom * zoom
+        let side = |k: usize| (b[k + 2].min(rect[k + 2]) - b[k].max(rect[k])).max(0.0);
+        let face = side(0) * side(1) * zoom * zoom;
+        let area = if s.is_flat() {
+            face
         } else {
-            area
+            // Its light is drawn in two passes.
+            let light = if s.spread() > 1.0 {
+                (area * f64::from(s.spread()) * 2.0).min(face * 4.0)
+            } else {
+                0.0
+            };
+            area + light + if s.filled { face } else { 0.0 }
         };
         let lines = f64::from(self.lod.lines(level, i, rect));
         // Only the parts that touch the tile are drawn.
@@ -1629,7 +1942,7 @@ impl TileRenderer {
     /// returns is in the units of the current world, too. A live stroke or a selection cannot
     /// change worlds, so the caller must wait for their end. True if the world changed.
     pub fn travel(&mut self, cam: &mut Camera) -> bool {
-        if self.selection.is_some() || self.live.is_some() || !self.above.is_empty() {
+        if self.selection.is_some() || !self.live.is_empty() || !self.above.is_empty() {
             return false;
         }
         let from = &self.worlds.here().place;
@@ -1696,6 +2009,13 @@ impl TileRenderer {
         self.raster /= map.scale;
         self.last_center = map.at(self.last_center);
         self.shown_center = map.at(self.shown_center);
+        if let Some(f) = &mut self.fade {
+            (f.center, f.zoom) = (map.at(f.center), f.zoom / map.scale);
+            f.over = f.over.map(|b| {
+                let (a, b) = (map.at([b[0], b[1]]), map.at([b[2], b[3]]));
+                [a[0], a[1], b[0], b[1]]
+            });
+        }
         self.invalidate(&news.changed);
         self.bake = news.added;
     }
@@ -1729,7 +2049,12 @@ impl TileRenderer {
         let view = target.view.clone();
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut info = self.prepare(cam, &mut encoder)?;
-        self.paint(&mut crate::begin(&mut encoder, &view, 0.0, None));
+        self.paint(&mut crate::begin_on(
+            &mut encoder,
+            &view,
+            self.paper().color(),
+            None,
+        ));
         info.cpu = t0.elapsed();
         trace::phase("encode");
         let frame = self.uploads().into_iter().chain([encoder.finish()]);
@@ -1893,7 +2218,7 @@ impl TileRenderer {
                 center,
                 linear: [zoom, 0.0, 0.0, zoom],
                 size,
-                paper: self.paper(false),
+                paper: self.paper(),
             },
         );
         let selected = self.selection_groups(center, zoom, size);
@@ -1904,6 +2229,8 @@ impl TileRenderer {
         info.sharp = exact && info.missing == 0 && coarse == 0 && !waiting;
         self.write_quads(&quads);
         self.write_screen(center, zoom);
+        self.write_fade(center, zoom);
+        self.complete = info.missing == 0 && !waiting;
         self.shown = Shown {
             runs,
             direct,
@@ -1917,36 +2244,55 @@ impl TileRenderer {
     /// Draws what `prepare` planned: tiles, then the selection and the live stroke. The pass must
     /// cover a target of the size and format given to `init_on`, with alpha 0 where nothing is.
     pub fn paint(&self, pass: &mut wgpu::RenderPass) {
-        self.paint_with(pass, self.quad_bind.as_ref());
+        self.paint_with(pass, self.quad_bind.as_ref(), true);
     }
 
-    fn paint_with(&self, pass: &mut wgpu::RenderPass, bind: Option<&wgpu::BindGroup>) {
-        let (Some((pipeline, ..)), Shown { runs, .. }) = (&self.composite, &self.shown) else {
-            return;
-        };
-        if let Some(bind) = bind.filter(|_| !runs.is_empty()) {
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(1, bind, &[]);
-            for (page, range) in runs {
-                let page = match &self.frozen {
-                    Some(f) if *page == FROZEN_PAGE => &f.page,
-                    _ => &self.pages[*page as usize],
-                };
-                pass.set_bind_group(0, &page.bind, &[]);
-                pass.draw(0..4, range.clone());
-            }
-        }
+    /// `on_screen`: with what goes away, which has the pattern of the paper already.
+    fn paint_with(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        bind: Option<&wgpu::BindGroup>,
+        on_screen: bool,
+    ) {
+        self.paint_tiles(pass, &self.shown.runs, bind);
         if let Some(groups) = &self.shown.direct {
             self.lod.draw(pass, 0, groups);
+        }
+        if on_screen {
+            self.paint_fade(pass);
         }
         if let Some(groups) = &self.shown.selected {
             self.lod.draw(pass, SELECTION_CAMERA, groups);
         }
-        if let Some(live) = &self.live {
-            self.lod.draw(pass, 0, std::slice::from_ref(live));
+        if !self.live.is_empty() {
+            self.lod.draw(pass, 0, &self.live);
         }
         if !self.above.is_empty() {
             self.lod.draw(pass, 0, &self.above);
+        }
+    }
+
+    fn paint_tiles(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        runs: &[(u32, std::ops::Range<u32>)],
+        bind: Option<&wgpu::BindGroup>,
+    ) {
+        let (Some((pipeline, ..)), Some(bind)) = (&self.composite, bind) else {
+            return;
+        };
+        if runs.is_empty() {
+            return;
+        }
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(1, bind, &[]);
+        for (page, range) in runs {
+            let page = match &self.frozen {
+                Some(f) if *page == FROZEN_PAGE => &f.page,
+                _ => &self.pages[*page as usize],
+            };
+            pass.set_bind_group(0, &page.bind, &[]);
+            pass.draw(0..4, range.clone());
         }
     }
 
@@ -1964,17 +2310,34 @@ impl TileRenderer {
         // Also for the tile in progress, which has these strokes on its list.
         self.lod
             .build_missing(level, &ids, &[f64::MIN, f64::MIN, f64::MAX, f64::MAX]);
+        let mixes = self.lod.mixes(&ids);
         if let Some(f) = &self.frozen {
+            let half = self.size().map(|v| v / 2.0 / f.zoom);
+            let c = f.center;
+            let view = [
+                c[0] - half[0],
+                c[1] - half[1],
+                c[0] + half[0],
+                c[1] + half[1],
+            ];
+            let mut there = Vec::new();
+            self.worlds.here_mut().query(&view, &mut there);
+            let pale = self.lod.pale(if mixes { &there } else { &ids });
+            let ink = self.lod.ink(level, f.zoom, &pale, &EVERYWHERE);
             let camera = LodCamera {
                 center: f.center,
                 linear: [f.zoom, 0.0, 0.0, f.zoom],
                 size: self.size(),
-                paper: self.paper(true),
+                paper: self.paper(),
             };
             self.lod.write_camera(FROZEN_CAMERA, &camera);
             let (groups, _) = self.lod.groups(level, f.zoom, &ids, &EVERYWHERE);
             let mut pass = crate::resume(encoder, &f.page.layers[0]);
+            if mixes && let Some(w) = &self.wiper {
+                w.draw(&mut pass);
+            }
             let _ = self.lod.draw(&mut pass, FROZEN_CAMERA, &groups);
+            let _ = self.lod.draw(&mut pass, FROZEN_CAMERA, &ink);
         }
         let mut per_tile: HashMap<Key, Vec<u32>> = HashMap::new();
         let scales = self.scales();
@@ -2001,9 +2364,22 @@ impl TileRenderer {
             let (groups, coarse) = self.lod.groups(level, self.raster, &ids, &rect);
             self.coarse_in_tiles += coarse;
             self.tile_camera(k, *camera);
+            // What was noted of others is in the way of strokes that mix, and comes back after them.
+            let (around, there) = if mixes {
+                self.contents(k)
+            } else {
+                (self.around(k), ids)
+            };
+            let ink = self
+                .lod
+                .ink(level, self.raster, &self.lod.pale(&there), &around);
             for slot in slots {
                 let mut pass = self.tile_pass(encoder, slot, false);
+                if mixes && let Some(w) = &self.wiper {
+                    w.draw(&mut pass);
+                }
                 let _ = self.lod.draw(&mut pass, *camera, &groups);
+                let _ = self.lod.draw(&mut pass, *camera, &ink);
             }
             *camera += 1;
         }
@@ -2039,7 +2415,7 @@ impl TileRenderer {
                 center: [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0],
                 linear: [s, 0.0, 0.0, s],
                 size: [t, t],
-                paper: self.paper(true),
+                paper: self.paper(),
             },
         );
     }
@@ -2052,7 +2428,7 @@ impl TileRenderer {
     ) -> wgpu::RenderPass<'a> {
         let view = &self.pages[(slot / PAGE_LAYERS) as usize].layers[(slot % PAGE_LAYERS) as usize];
         if clear {
-            crate::begin(encoder, view, 0.0, None)
+            crate::begin_on(encoder, view, self.paper().color(), None)
         } else {
             crate::resume(encoder, view)
         }
@@ -2163,7 +2539,13 @@ impl TileRenderer {
             let draws;
             {
                 let mut pass = self.tile_pass(encoder, w.slot, first == 0);
-                draws = self.lod.draw(&mut pass, *camera, &groups);
+                let mut all = self.lod.draw(&mut pass, *camera, &groups);
+                if w.next == w.strokes.len() {
+                    let pale = self.lod.pale(&w.strokes);
+                    let ink = self.lod.ink(level, self.raster, &pale, &around);
+                    all += self.lod.draw(&mut pass, *camera, &ink);
+                }
+                draws = all;
             }
             self.draws += draws;
             *camera += 1;
@@ -2346,7 +2728,7 @@ impl TileRenderer {
         zoom: f64,
         size: [f64; 2],
     ) -> Option<(Vec<Group>, u32)> {
-        let paper = self.paper(false);
+        let paper = self.paper();
         let s = self.selection.as_ref().filter(|s| s.shown)?;
         self.lod
             .write_camera(SELECTION_CAMERA, &s.camera(center, zoom, size, paper));
@@ -2371,7 +2753,7 @@ impl TileRenderer {
     /// Follows a window whose size changed.
     pub fn resize(&mut self, width: u32, height: u32) {
         self.release();
-        (self.frozen, self.spare) = (None, None);
+        (self.frozen, self.spare, self.fade) = (None, None, None);
         let (Some(g), Some((.., size))) = (&mut self.lod.gpu, &self.composite) else {
             return;
         };

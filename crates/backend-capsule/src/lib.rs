@@ -2,6 +2,8 @@
 //! fragment shader (see `capsule.wgsl`). Retained mode keeps the points in GPU buffers, so a
 //! camera move only changes a uniform and the list of draws.
 
+mod areas;
+mod fade;
 mod images;
 mod lod;
 mod picture;
@@ -389,6 +391,19 @@ fn begin<'a>(
     alpha: f64,
     depth: Option<&wgpu::TextureView>,
 ) -> wgpu::RenderPass<'a> {
+    let white = wgpu::Color {
+        a: alpha,
+        ..wgpu::Color::WHITE
+    };
+    begin_on(encoder, view, white, depth)
+}
+
+fn begin_on<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    paper: wgpu::Color,
+    depth: Option<&wgpu::TextureView>,
+) -> wgpu::RenderPass<'a> {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: None,
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -396,10 +411,7 @@ fn begin<'a>(
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color {
-                    a: alpha,
-                    ..wgpu::Color::WHITE
-                }),
+                load: wgpu::LoadOp::Clear(paper),
                 store: wgpu::StoreOp::Store,
             },
         })],

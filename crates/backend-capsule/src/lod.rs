@@ -9,11 +9,14 @@
 //! draws the nearest existing level meanwhile. `Keep::Nothing` drops everything at each change of
 //! level and builds the visible strokes within the frame.
 
+use crate::areas::{Areas, LIVE_AREA};
 use crate::images::{Face, Images};
 use crate::tiles::Lines;
 use crate::{Growing, coverage_blends, pipeline};
 use anyhow::Context as _;
-use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke, cull, curve, curve::Tolerance};
+use bench_core::{
+    Frame, FrameStats, HALO, Mode, Part, Renderer, Stroke, cull, curve, curve::Tolerance,
+};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{
     cell::{Cell, RefCell},
@@ -124,6 +127,20 @@ impl Item {
             alpha: self.stroke.color[3],
             points: self.stroke.points.len() as u32,
             image: self.stroke.image().is_some(),
+            glow: self.stroke.extra().glow,
+            part: match self.stroke.extra().part {
+                None => Shows::Line,
+                Some(Part::Halo) => Shows::Halo,
+                Some(Part::Area(_)) => Shows::Area,
+            },
+            filled: self.stroke.extra().fill.is_some(),
+            pale: {
+                let s = &self.stroke;
+                // On dark paper, this is the way to its color, too.
+                let away = 255 - s.color[..3].iter().min().copied().unwrap_or(0);
+                let seen = u32::from(away) * u32::from(s.color[3]) / 255;
+                s.image().is_some() || seen < 32 && !matches!(s.extra().part, Some(Part::Area(_)))
+            },
         }
     }
 
@@ -155,6 +172,38 @@ pub(crate) struct Brief {
     alpha: u8,
     pub points: u32,
     pub image: bool,
+    /// There is light around the line.
+    pub glow: bool,
+    pub part: Shows,
+    /// There is something inside of the line.
+    pub filled: bool,
+    /// It can look like paper. Tiles note where such a one is, so that the pattern of the paper does
+    /// not show there.
+    pub pale: bool,
+}
+
+impl Brief {
+    /// How far it can be seen from the middle of its line, in halves of its width.
+    pub fn spread(&self) -> f32 {
+        if self.glow || self.part == Shows::Halo {
+            HALO
+        } else {
+            1.0
+        }
+    }
+
+    /// Nothing but an area or an image, so there are no lines.
+    pub fn is_flat(&self) -> bool {
+        self.image || self.part == Shows::Area
+    }
+}
+
+/// What is shown of a stroke. Copies for other depths have parts of their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Shows {
+    Line,
+    Halo,
+    Area,
 }
 
 struct Built {
@@ -230,8 +279,11 @@ fn build(device: &wgpu::Device, job: Job, items: &[Arc<Item>]) -> Built {
             }
             if boxed(job.level) {
                 let first = b.ids.len();
-                b.boxes
-                    .push(line_boxes(&b.points[first..], item.origin, s.width / 2.0));
+                b.boxes.push(line_boxes(
+                    &b.points[first..],
+                    item.origin,
+                    s.width / 2.0 * s.spread(),
+                ));
             }
             b.ids.resize(b.points.len(), u.stroke);
         } else {
@@ -417,12 +469,97 @@ pub(crate) struct Piece {
     end: u32,
 }
 
-/// Opaque strokes in draw order, or translucent ones that do not overlap each other.
+/// How strokes are drawn that need the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// In draw order.
+    Opaque,
+    /// They do not overlap each other.
+    Translucent,
+    /// Only the light around them. They do not overlap each other either.
+    Halo,
+    /// Not lines, but the image of this one.
+    Image(u32),
+    /// What is inside of this one.
+    Area(u32),
+    /// Only notes where lines are, in the alpha of the target. After everything else: until then,
+    /// alpha has to be 0.
+    Ink,
+    /// The same for an image.
+    InkImage(u32),
+}
+
+impl Kind {
+    fn of(alpha: u8) -> Self {
+        if alpha < 255 {
+            Self::Translucent
+        } else {
+            Self::Opaque
+        }
+    }
+}
+
 pub(crate) struct Group {
-    translucent: bool,
+    kind: Kind,
     pieces: Vec<Piece>,
-    /// Not strokes, but the image of this one.
-    image: Option<u32>,
+}
+
+/// Strokes in draw order, with as few changes between them as possible. A batch draws areas first, then
+/// light, opaque strokes and translucent ones, each kind at once. That is right as long as what is moved
+/// ahead or behind like this does not overlap anything that it passes.
+#[derive(Default)]
+struct Batch {
+    groups: Vec<Group>,
+    areas: Vec<u32>,
+    halos: Vec<Piece>,
+    opaque: Vec<Piece>,
+    above: Vec<Piece>,
+    /// Boxes of the translucent ones, and of all if there are not too many.
+    seen: Vec<[f32; 4]>,
+    all: Vec<[f32; 4]>,
+}
+
+impl Batch {
+    const MOST: usize = 64;
+
+    /// Before a stroke with this box is added. `below`: a part of it goes below the rest.
+    fn make_room(&mut self, b: [f32; 4], translucent: bool, below: bool) {
+        let hit = |c: &[f32; 4]| b[0] < c[2] && b[2] > c[0] && b[1] < c[3] && b[3] > c[1];
+        if self.seen.len() == Self::MOST
+            || self.seen.iter().any(hit)
+            || below && (self.all.len() > Self::MOST || self.all.iter().any(hit))
+        {
+            self.end();
+        }
+        if translucent {
+            self.seen.push(b);
+        }
+        // One more than fits says that there are too many.
+        if self.all.len() <= Self::MOST {
+            self.all.push(b);
+        }
+    }
+
+    fn end(&mut self) {
+        for i in self.areas.drain(..) {
+            self.groups.push(Group {
+                kind: Kind::Area(i),
+                pieces: Vec::new(),
+            });
+        }
+        for (kind, pieces) in [
+            (Kind::Halo, &mut self.halos),
+            (Kind::Opaque, &mut self.opaque),
+            (Kind::Translucent, &mut self.above),
+        ] {
+            if !pieces.is_empty() {
+                let pieces = std::mem::take(pieces);
+                self.groups.push(Group { kind, pieces });
+            }
+        }
+        self.seen.clear();
+        self.all.clear();
+    }
 }
 
 impl Group {
@@ -431,7 +568,7 @@ impl Group {
             .iter()
             .map(|p| u64::from(p.end - p.start - 1))
             .sum::<u64>()
-            * if self.translucent { 2 } else { 1 }
+            * if self.kind == Kind::Opaque { 1 } else { 2 }
     }
 }
 
@@ -448,10 +585,18 @@ pub(crate) struct LodCamera {
 pub(crate) enum Paper {
     #[default]
     White,
-    /// Directly onto dark paper.
     Dark,
-    /// Into a tile that is shown on dark paper.
-    Tile,
+}
+
+impl Paper {
+    /// Its color, as in theme.wgsl, with alpha 0: see `TileRenderer::paint`.
+    pub(crate) fn color(self) -> wgpu::Color {
+        let [r, g, b] = match self {
+            Self::White => [1.0; 3],
+            Self::Dark => [0.0667, 0.0745, 0.11],
+        };
+        wgpu::Color { r, g, b, a: 0.0 }
+    }
 }
 
 /// The level whose tolerance is 0.25 px at this zoom or finer.
@@ -476,6 +621,7 @@ pub(crate) struct Gpu {
     tapered: bool,
     camera: wgpu::Buffer,
     images: Images,
+    areas: Areas,
     /// Two triangles for each group of four vertices.
     quads: wgpu::Buffer,
     chunks: RefCell<Chunks>,
@@ -493,8 +639,8 @@ struct Chunks {
 }
 
 struct Arena {
-    /// Opaque, mask, cover; for constant and for variable width.
-    pipelines: [[wgpu::RenderPipeline; 3]; 2],
+    /// Opaque, mask, cover, and the last two for light; for constant and for variable width.
+    pipelines: [[wgpu::RenderPipeline; 5]; 2],
     /// Buffers of `page_blocks` blocks each.
     pages: Vec<ArenaPage>,
     page_blocks: u32,
@@ -619,20 +765,34 @@ impl LodRenderer {
         let arenas = ["vs_lod_compact", "vs_lod", "vs_lod"].map(|vs| Arena {
             pipelines: [0, 1].map(|taper| {
                 let names = [
-                    ["fs", "fs_mask", "fs_cover"],
-                    ["fs_taper", "fs_taper_mask", "fs_taper_cover"],
+                    ["fs", "fs_mask", "fs_cover", "fs_halo_mask", "fs_cover"],
+                    [
+                        "fs_taper",
+                        "fs_taper_mask",
+                        "fs_taper_cover",
+                        "fs_halo_taper_mask",
+                        "fs_taper_cover",
+                    ],
                 ];
-                let vs = [vs.to_string(), format!("{vs}_taper")];
-                [(over, W::COLOR), (mask, W::ALPHA), (cover, W::ALL)]
-                    .into_iter()
-                    .zip(names[taper])
-                    .map(|((blend, write), fs)| {
-                        let (layout, vs) = (&layouts[taper], &vs[taper]);
-                        pipeline(d, &shader, layout, format, vs, fs, blend, write, None)
-                    })
-                    .collect::<Vec<_>>()
-                    .try_into()
-                    .expect("three pipelines")
+                let end = ["", "_taper"][taper];
+                let line = format!("{vs}{end}");
+                let halo = format!("{vs}_halo{end}");
+                [
+                    (over, W::COLOR, &line),
+                    (mask, W::ALPHA, &line),
+                    (cover, W::ALL, &line),
+                    (mask, W::ALPHA, &halo),
+                    (cover, W::ALL, &halo),
+                ]
+                .into_iter()
+                .zip(names[taper])
+                .map(|((blend, write, vs), fs)| {
+                    let layout = &layouts[taper];
+                    pipeline(d, &shader, layout, format, vs, fs, blend, write, None)
+                })
+                .collect::<Vec<_>>()
+                .try_into()
+                .expect("five pipelines")
             }),
             pages: Vec::new(),
             page_blocks: 64,
@@ -640,12 +800,14 @@ impl LodRenderer {
             blocks: Vec::new(),
         });
         let images = Images::new(&target, &camera);
+        let areas = Areas::new(&target, &camera);
         let mut gpu = Gpu {
             target,
             layouts,
             tapered: false,
             camera,
             images,
+            areas,
             quads,
             chunks: Default::default(),
             styles,
@@ -746,7 +908,7 @@ impl LodRenderer {
         Ok(self.add_items(in_parallel(strokes, |s| Arc::new(Item::new(s)))))
     }
 
-    /// Takes the image from a stroke that is never shown again. True if nobody else has this stroke,
+    /// Takes the image, and what is inside of it, from a stroke that is never shown again. True if nobody else has this stroke,
     /// so that nobody can bring it back.
     pub(crate) fn drop_image(&mut self, id: u32) -> bool {
         let item = &mut self.items[id as usize];
@@ -755,12 +917,14 @@ impl LodRenderer {
             return false;
         }
         let mut plain = item.stroke.clone();
-        plain.set_extra(|e| e.image = None);
+        plain.set_extra(|e| (e.image, e.fill, e.part) = (None, None, None));
         // Its points stay, because jobs may still ask for them.
         let plain = Arc::new(Item::new(plain));
         *item = plain.clone();
         self.shared.write().expect("items").1[id as usize] = plain;
-        self.gpu.as_mut().expect("init").images.remove(id);
+        let g = self.gpu.as_mut().expect("init");
+        g.images.remove(id);
+        g.areas.remove(id);
         true
     }
 
@@ -790,6 +954,7 @@ impl LodRenderer {
         let g = self.gpu.as_mut().expect("init");
         for (id, item) in (first..).zip(&items) {
             g.images.add(&g.target, id, item);
+            g.areas.add(&g.target, id, item);
         }
         {
             let mut shared = self.shared.write().expect("items");
@@ -872,8 +1037,10 @@ impl LodRenderer {
         let g = self.gpu.as_mut().expect("init");
         g.tapered = tapered;
         g.images.clear();
+        g.areas.clear();
         for (id, item) in (0..).zip(&self.items) {
             g.images.add(&g.target, id, item);
+            g.areas.add(&g.target, id, item);
         }
         for a in &mut g.arenas[..LIVE] {
             a.pages.clear();
@@ -1007,6 +1174,7 @@ impl LodRenderer {
             }
             let g = self.gpu.as_mut().expect("init");
             g.images.add(&g.target, i, &item);
+            g.areas.add(&g.target, i, &item);
             let item = Arc::new(item);
             self.briefs[i as usize] = item.brief();
             self.styles[i as usize] = item.style();
@@ -1034,24 +1202,37 @@ impl LodRenderer {
         self.request_coarse(ids);
     }
 
-    /// Puts faces and lines on the GPU that lie over everything, in this order. They take the place
-    /// of a live stroke.
-    pub(crate) fn above(&mut self, faces: &[Face], lines: &[Lines]) -> Vec<Group> {
+    /// Puts faces, areas and lines on the GPU that lie over everything, in this order. They take the
+    /// place of a live stroke. Of the first `halos` lines, only the light is shown.
+    pub(crate) fn above(
+        &mut self,
+        faces: &[Face],
+        area: Option<&Stroke>,
+        halos: usize,
+        lines: &[Lines],
+    ) -> Vec<Group> {
         // A live stroke has to begin from its first point again.
         self.live = Live::default();
         let g = self.gpu.as_mut().expect("init");
         let faces = g.images.show(&g.target, faces);
         let mut groups: Vec<Group> = faces
             .map(|i| Group {
-                translucent: false,
+                kind: Kind::Image(i),
                 pieces: Vec::new(),
-                image: Some(i),
             })
             .collect();
+        if let Some(s) = area
+            && g.areas.put(&g.target, LIVE_AREA, s, s.points[0])
+        {
+            groups.push(Group {
+                kind: Kind::Area(LIVE_AREA),
+                pieces: Vec::new(),
+            });
+        }
         // The first point stays unused, and one after every run says that it ends.
         let (mut points, mut ids) = (vec![[0f32; 2]], vec![NONE]);
         let first = self.items.len() as u32;
-        for (id, l) in (first..).zip(lines) {
+        for ((id, l), n) in (first..).zip(lines).zip(0..) {
             let Some(origin) = l.runs.iter().flatten().next() else {
                 continue;
             };
@@ -1068,13 +1249,16 @@ impl LodRenderer {
                 ids.push(NONE);
             }
             groups.push(Group {
-                translucent: l.color[3] < 255,
+                kind: if n < halos {
+                    Kind::Halo
+                } else {
+                    Kind::of(l.color[3])
+                },
                 pieces: vec![Piece {
                     arena: LIVE,
                     start,
                     end: points.len() as u32 - 1,
                 }],
-                image: None,
             });
         }
         points.extend([[0.0; 2]; 2]);
@@ -1093,12 +1277,18 @@ impl LodRenderer {
         groups
     }
 
+    /// How exact curves have to be at this zoom.
+    pub(crate) fn tolerance(&self, zoom: f64) -> f64 {
+        let zoom = if zoom > 0.0 { zoom } else { 1.0 };
+        TOLERANCE_PX / f64::from(level_for(zoom)).exp2()
+    }
+
     /// Puts a growing stroke on the GPU, and only the part that changed. `unchanged` control points
     /// are the same as in the last call.
-    pub(crate) fn live(&mut self, s: &Stroke, unchanged: usize, zoom: f64) -> Group {
+    pub(crate) fn live(&mut self, s: &Stroke, unchanged: usize, zoom: f64) -> Vec<Group> {
         self.allow_widths(!s.pressure.is_empty());
         let id = self.items.len() as u32;
-        let cut = TOLERANCE_PX / f64::from(level_for(zoom)).exp2();
+        let cut = self.tolerance(zoom);
         let n = s.points.len();
         let new = self.live.id != id || self.live.cut != cut || unchanged == 0;
         // The curve between points i and i + 1 also depends on point i + 2.
@@ -1167,15 +1357,26 @@ impl LodRenderer {
         if grown {
             g.rebind();
         }
-        Group {
-            translucent: s.color[3] < 255,
+        let group = |kind| Group {
+            kind,
             pieces: vec![Piece {
                 arena: LIVE,
                 start: 1,
                 end,
             }],
-            image: None,
+        };
+        let mut all = Vec::new();
+        if g.areas.put(&g.target, LIVE_AREA, s, origin) {
+            all.push(Group {
+                kind: Kind::Area(LIVE_AREA),
+                pieces: Vec::new(),
+            });
         }
+        if s.extra().glow {
+            all.push(group(Kind::Halo));
+        }
+        all.push(group(Kind::of(s.color[3])));
+        all
     }
 
     /// Builds what `level` lacks and waits for it.
@@ -1637,46 +1838,42 @@ impl LodRenderer {
         view: &[f64; 4],
     ) -> (Vec<Group>, u32) {
         let mut fallback = 0;
-        let mut groups: Vec<Group> = Vec::new();
-        // One batch draws its opaque strokes first and its translucent ones after them, all with
-        // two pipeline changes. That is right as long as no stroke overlaps an earlier translucent
-        // one of the same batch.
-        let (mut opaque, mut above) = (Vec::new(), Vec::new());
-        let mut boxes: Vec<[f32; 4]> = Vec::new();
+        let mut batch = Batch::default();
+        let areas = &self.gpu.as_ref().expect("init").areas;
         let px = (1.0 / zoom) as f32;
         for &i in visible {
             let s = &self.briefs[i as usize];
             let b = s.bbox;
             let b = [b[0] - px, b[1] - px, b[2] + px, b[3] + px];
-            // Below one pixel of width, a stroke that blends over itself is not visible, and
-            // thousands of pipeline changes would cost more than everything else.
-            let translucent = s.alpha < 255 && f64::from(s.width) * zoom >= 1.0;
-            let hit = |c: &[f32; 4]| b[0] < c[2] && b[2] > c[0] && b[1] < c[3] && b[3] > c[1];
-            if s.image || boxes.len() == 64 || boxes.iter().any(hit) {
-                groups.push(Group {
-                    translucent: false,
-                    pieces: std::mem::take(&mut opaque),
-                    image: None,
-                });
-                groups.push(Group {
-                    translucent: true,
-                    pieces: std::mem::take(&mut above),
-                    image: None,
-                });
-                boxes.clear();
-            }
             if s.image {
-                groups.push(Group {
-                    translucent: false,
+                batch.end();
+                batch.groups.push(Group {
+                    kind: Kind::Image(i),
                     pieces: Vec::new(),
-                    image: Some(i),
                 });
                 continue;
             }
-            if translucent {
-                boxes.push(b);
+            // Below one pixel of width, a stroke that blends over itself is not visible, and
+            // thousands of pipeline changes would cost more than everything else.
+            let wide = f64::from(s.width) * zoom;
+            let translucent = s.alpha < 255 && wide >= 1.0;
+            let halo = s.spread() > 1.0 && wide * f64::from(HALO) >= 2.0;
+            let area = (s.filled || s.part == Shows::Area) && areas.has(i);
+            batch.make_room(b, translucent, halo || area);
+            if area {
+                batch.areas.push(i);
             }
-            let out = if translucent { &mut above } else { &mut opaque };
+            if s.part == Shows::Area || s.part == Shows::Halo && !halo {
+                continue;
+            }
+            let to = if translucent {
+                &mut batch.above
+            } else {
+                &mut batch.opaque
+            };
+            // Light needs the same lines once more.
+            let mut own = Vec::new();
+            let out = if halo { &mut own } else { &mut *to };
             if !self.ranges(level, i, view, out) {
                 fallback += 1;
                 let _drawn = (1..LEVELS as i32)
@@ -1684,20 +1881,51 @@ impl LodRenderer {
                     .filter(|k| (MIN_LEVEL..=MAX_LEVEL).contains(k))
                     .any(|k| self.ranges(k, i, view, out));
             }
+            if halo {
+                if s.part == Shows::Line {
+                    to.extend(&own);
+                }
+                batch.halos.append(&mut own);
+            }
         }
-        groups.push(Group {
-            translucent: false,
-            pieces: opaque,
-            image: None,
-        });
-        groups.push(Group {
-            translucent: true,
-            pieces: above,
-            image: None,
-        });
-        groups.retain(|g| !g.pieces.is_empty() || g.image.is_some());
+        batch.end();
+        let groups = batch.groups;
         self.mark_used(&groups);
         (groups, fallback)
+    }
+
+    /// Of these strokes, those that can look like paper.
+    pub(crate) fn pale(&self, ids: &[u32]) -> Vec<u32> {
+        let pale = |i: &u32| self.briefs[*i as usize].pale;
+        ids.iter().copied().filter(pale).collect()
+    }
+
+    /// Something of these uses the alpha of the target, which has to be 0 before.
+    pub(crate) fn mixes(&self, ids: &[u32]) -> bool {
+        let mut all = ids.iter().map(|&i| &self.briefs[i as usize]);
+        all.any(|b| b.alpha < 255 || b.spread() > 1.0)
+    }
+
+    /// What only notes where strokes are.
+    pub(crate) fn ink(&self, level: i32, zoom: f64, ids: &[u32], view: &[f64; 4]) -> Vec<Group> {
+        if ids.is_empty() {
+            return Vec::new();
+        }
+        Self::as_ink(&self.groups(level, zoom, ids, view).0)
+    }
+
+    /// The same for what is drawn like this.
+    pub(crate) fn as_ink(groups: &[Group]) -> Vec<Group> {
+        let ink = |g: &Group| {
+            let kind = match g.kind {
+                Kind::Opaque | Kind::Translucent => Kind::Ink,
+                Kind::Image(i) => Kind::InkImage(i),
+                _ => return None,
+            };
+            let pieces = g.pieces.clone();
+            Some(Group { kind, pieces })
+        };
+        groups.iter().filter_map(ink).collect()
     }
 
     pub(crate) fn write_camera(&self, slot: u64, c: &LodCamera) {
@@ -1719,7 +1947,7 @@ impl LodRenderer {
             0.0,
             // Bits of whole numbers.
             f32::from_bits(u32::from(c.paper == Paper::Dark)),
-            f32::from_bits(u32::from(c.paper == Paper::Tile)),
+            0.0,
             0.0,
             0.0,
         ];
@@ -1738,9 +1966,15 @@ impl LodRenderer {
         let mut draws = 0;
         pass.set_index_buffer(g.quads.slice(..), wgpu::IndexFormat::Uint16);
         let steps = groups.iter().flat_map(|group| {
-            let steps = if group.translucent { 1..3 } else { 0..1 };
+            let (steps, other) = match group.kind {
+                Kind::Opaque => (0..1, None),
+                Kind::Translucent => (1..3, None),
+                Kind::Halo => (3..5, None),
+                Kind::Ink => (1..2, None),
+                Kind::Image(_) | Kind::Area(_) | Kind::InkImage(_) => (0..0, Some(group.kind)),
+            };
             let pieces = steps.flat_map(move |p| group.pieces.iter().map(move |r| (p, Ok(r))));
-            pieces.chain(group.image.map(|i| (0, Err(i))))
+            pieces.chain(other.map(|k| (0, Err(k))))
         });
         // One draw call per run of pieces with the same pipeline and buffers.
         let mut current = (usize::MAX, 0, 0);
@@ -1774,10 +2008,16 @@ impl LodRenderer {
         for (p, r) in steps {
             let r = match r {
                 Ok(r) => r,
-                Err(image) => {
+                Err(other) => {
                     flush(pass, begin, data.len(), CHUNK);
                     begin = data.len();
-                    g.images.draw(pass, (camera * CAMERA_STRIDE) as u32, image);
+                    let camera = (camera * CAMERA_STRIDE) as u32;
+                    match other {
+                        Kind::Area(i) => g.areas.draw(pass, camera, i),
+                        Kind::Image(i) => g.images.draw(pass, camera, i, false),
+                        Kind::InkImage(i) => g.images.draw(pass, camera, i, true),
+                        _ => {}
+                    }
                     // It has its own of everything.
                     current = (usize::MAX, 0, 0);
                     pass.set_index_buffer(g.quads.slice(..), wgpu::IndexFormat::Uint16);
@@ -1785,7 +2025,11 @@ impl LodRenderer {
                     continue;
                 }
             };
-            let size = g.arenas[r.arena].page_blocks * BLOCK;
+            // What is live lies in one buffer that grows.
+            let size = match r.arena {
+                LIVE => u32::MAX,
+                a => g.arenas[a].page_blocks * BLOCK,
+            };
             let page = (r.start / size) as usize;
             if (r.arena, page, p) != current {
                 flush(pass, begin, data.len(), CHUNK);

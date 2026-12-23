@@ -15,9 +15,10 @@
 //!   strokes, bottom first:  layer u32, place u32, width f32, RGBA 4 x u8, flags u8 (1 curve,
 //!            2 pressure, 4 handles, 8 plain points, 16 more), points (see below), then per
 //!            point if flagged: pressure f32, handles 4 x f32. More: u8 (1 group, 2 locked, 4 image,
-//!            8 text, 16 arrow), then what is flagged there: group u32, image u32 and its part
+//!            8 text, 16 arrow, 32 fill, 64 light around it), then what is flagged there: group u32, image u32 and its part
 //!            4 x f32, text u32 and where it begins and its direction 4 x f32, the groups at both
-//!            ends of an arrow 2 x u32
+//!            ends of an arrow 2 x u32, the fill (1 a face, 2 hatching, 4 more if it has a color of
+//!            its own) u8 and that color 3 x u8
 //!   checksum of everything before it, u64
 //!
 //! Points start with their number as u32. Plain ones are 2 x f32 each. Otherwise an i16 e follows, then
@@ -28,6 +29,9 @@
 //! Version 1 was not compressed, had no length and only plain points. Neither it nor version 2 had
 //! images, texts, places to come back to, more than one layer or "more".
 //!
+//! Version 3 had no fill and no light. A drawing without them is still written as version 3, so that
+//! older apps can read it.
+//!
 //! A file of a newer version is refused, never changed.
 
 use crate::doc::{Doc, Layer, MOST_LAYERS, Mark};
@@ -35,7 +39,7 @@ use crate::photo;
 use anyhow::{Context as _, bail, ensure};
 use backend_capsule::Drawn;
 use backend_capsule::Pattern;
-use bench_core::{Arrow, Extra, Image, ImageData, Stroke, Text, camera::Camera, deep::Place};
+use bench_core::{Arrow, Extra, Fill, Image, ImageData, Stroke, Text, camera::Camera, deep::Place};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use std::collections::HashMap;
 use std::io::{Read as _, Write as _};
@@ -43,7 +47,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 const MAGIC: &[u8; 8] = b"STROKES\0";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// The renderer counts a stroke's points with 16 bits.
 const MAX_POINTS: usize = 65_000;
 /// Steps from the middle of a world that are counted.
@@ -165,6 +169,8 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
             e.image.is_some(),
             e.text.is_some(),
             e.arrow.is_some(),
+            e.fill.is_some(),
+            e.glow,
         ];
         let bits = |all: &[bool]| (0..).zip(all).map(|(i, &on)| u8::from(on) << i).sum::<u8>();
         let more = bits(&kinds);
@@ -213,11 +219,22 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
             out.extend(a.from.to_le_bytes());
             out.extend(a.to.to_le_bytes());
         }
+        if let Some(f) = e.fill {
+            let kind = if f.hatch { 2 } else { 1 };
+            out.push(kind | if f.color.is_some() { 4 } else { 0 });
+            out.extend(f.color.into_iter().flatten());
+        }
     }
     let files: usize = images.all.iter().map(|i| i.file.len() + 8).sum();
     let mut file = Vec::with_capacity(out.len() / 2 + files + 64);
     file.extend(MAGIC);
-    file.extend(VERSION.to_le_bytes());
+    let new = |s: &&(&Place, &Stroke)| s.1.extra().fill.is_some() || s.1.extra().glow;
+    let version = if strokes.iter().any(|s| new(&s)) {
+        VERSION
+    } else {
+        3
+    };
+    file.extend(version.to_le_bytes());
     file.extend((images.all.len() as u32).to_le_bytes());
     for i in images.all {
         file.extend((i.file.len() as u64).to_le_bytes());
@@ -318,7 +335,7 @@ impl<'a> Reader<'a> {
         points: usize,
     ) -> anyhow::Result<()> {
         let [kinds] = self.array()?;
-        ensure!(kinds < 32, "a stroke is damaged");
+        ensure!(kinds < 128, "a stroke is damaged");
         let four = |r: &mut Self| anyhow::Ok([r.f32()?, r.f32()?, r.f32()?, r.f32()?]);
         if kinds & 1 != 0 {
             e.group = self.u32()?;
@@ -350,6 +367,19 @@ impl<'a> Reader<'a> {
                 to: self.u32()?,
             });
         }
+        if kinds & 32 != 0 {
+            let [kind] = self.array()?;
+            ensure!(matches!(kind, 1 | 2 | 5 | 6), "a fill is damaged");
+            e.fill = Some(Fill {
+                hatch: kind & 2 != 0,
+                color: if kind & 4 != 0 {
+                    Some(self.array()?)
+                } else {
+                    None
+                },
+            });
+        }
+        e.glow = kinds & 64 != 0;
         Ok(())
     }
 
@@ -391,6 +421,12 @@ impl<'a> Reader<'a> {
 }
 
 pub fn decode(b: &[u8]) -> anyhow::Result<Document> {
+    decode_with(b, true)
+}
+
+/// `images`: false leaves them grey, which is much faster.
+fn decode_with(b: &[u8], images: bool) -> anyhow::Result<Document> {
+    let see = images;
     ensure!(b.starts_with(MAGIC), "this is not a drawing");
     let mut r = Reader(&b[MAGIC.len()..]);
     let version = r.u32()?;
@@ -406,7 +442,12 @@ pub fn decode(b: &[u8]) -> anyhow::Result<Document> {
     if version > 2 {
         for _ in 0..r.u32()? {
             let n = u64::from_le_bytes(r.array()?);
-            let file = r.bytes(usize::try_from(n)?)?.to_vec();
+            let file = r.bytes(usize::try_from(n)?)?;
+            if !see {
+                images.push(photo::unreadable(Vec::new()));
+                continue;
+            }
+            let file = file.to_vec();
             images.push(photo::read(file.clone()).unwrap_or_else(|_| photo::unreadable(file)));
         }
     }
@@ -567,6 +608,11 @@ pub fn read(path: &Path) -> anyhow::Result<Document> {
     decode(&std::fs::read(path)?)
 }
 
+/// For what is written in a drawing. Its images are missing.
+pub fn read_texts(path: &Path) -> anyhow::Result<Document> {
+    decode_with(&std::fs::read(path)?, false)
+}
+
 #[cfg(test)]
 /// Some bytes of a file changed, with a sum that is right again, as somebody with bad intentions
 /// would make it. `dice`: a number below another one.
@@ -698,6 +744,39 @@ pub mod tests {
         out
     }
 
+    /// Older apps can read what they know.
+    #[test]
+    fn only_what_is_new_needs_the_new_version() {
+        let mut s = Stroke {
+            points: vec![[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 0.0]],
+            width: 1.0,
+            color: [1, 2, 3, 255],
+            pressure: Vec::new(),
+            curve: true,
+            handles: Vec::new(),
+            extra: None,
+        };
+        let cam = Camera {
+            center: [0.0; 2],
+            zoom: 1.0,
+        };
+        let version = |s: &Stroke| {
+            let root = Place::root();
+            let b = encode_all(&[(&root, s)], &root, cam, &Doc::default());
+            assert_eq!(decode(&b).unwrap().strokes[0].1, *s);
+            b[MAGIC.len()]
+        };
+        assert_eq!(version(&s), 3);
+        for color in [None, Some([7, 8, 9])] {
+            for hatch in [false, true] {
+                s.set_extra(|e| e.fill = Some(Fill { hatch, color }));
+                assert_eq!(version(&s), 4);
+            }
+        }
+        s.set_extra(|e| (e.fill, e.glow) = (None, true));
+        assert_eq!(version(&s), 4);
+    }
+
     #[test]
     fn a_file_of_the_first_version_can_be_read() {
         let (mut r, cam) = drawing();
@@ -803,6 +882,7 @@ pub mod tests {
             let sum = checksum(&bad[..end]);
             bad[end..].copy_from_slice(&sum.to_le_bytes());
             let _ = decode(&bad);
+            let _ = decode_with(&bad, false);
         }
     }
 

@@ -1,6 +1,7 @@
 //! Input as the window delivers it, and recordings of it. The real pointer and a recording go
 //! through the same queue and the same code.
 
+use crate::settings::Nib;
 use rune::{PointerButton, WheelDelta, WindowEvent};
 use std::fmt::Write as _;
 use std::path::Path;
@@ -42,6 +43,20 @@ pub enum View {
     Full,
 }
 
+/// What is inside of a shape.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inside {
+    Nothing,
+    Color,
+    Hatching,
+    /// The next one of these.
+    Next,
+}
+
+impl Inside {
+    const ALL: [Self; 4] = [Self::Nothing, Self::Color, Self::Hatching, Self::Next];
+}
+
 /// What a choice does with the one before.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Also {
@@ -73,8 +88,12 @@ pub enum Input {
     Size(u8),
     /// Any color, as RGBA in one number.
     Ink(u32),
-    /// The marker, or the pen.
-    Marker(bool),
+    /// What the brush draws with.
+    Nib(Nib),
+    /// What is inside of the chosen shapes, or of the one at the pointer.
+    Fill(Inside),
+    /// One of the colors for it.
+    FillColor(u8),
     /// The line follows how hard is pressed.
     UsePressure(bool),
     /// How hard is pressed from now on, 0 to 1.
@@ -150,7 +169,9 @@ impl Input {
             Self::Width(up) => format!("width,{},0", u8::from(up)),
             Self::Size(i) => format!("size,{i},0"),
             Self::Ink(c) => format!("ink,{c},0"),
-            Self::Marker(on) => format!("marker,{},0", u8::from(on)),
+            Self::Nib(n) => format!("marker,{},0", n as u8),
+            Self::Fill(f) => format!("fill,{},0", f as u8),
+            Self::FillColor(i) => format!("fill-color,{i},0"),
             Self::UsePressure(on) => format!("use-pressure,{},0", u8::from(on)),
             Self::Pressure(p) => format!("pressure,{p:.3},0"),
             Self::Parts(on) => format!("parts,{},0", u8::from(on)),
@@ -181,7 +202,9 @@ impl Input {
             "redo" => Self::Redo,
             "select" => Self::Use(*Tool::ALL.get(a as usize)?),
             "ink" => Self::Ink(a as u32),
-            "marker" => Self::Marker(a != 0.0),
+            "marker" => Self::Nib(*Nib::ALL.get(a as usize)?),
+            "fill" => Self::Fill(*Inside::ALL.get(a as usize)?),
+            "fill-color" => Self::FillColor(a as u8),
             "use-pressure" => Self::UsePressure(a != 0.0),
             "pressure" => Self::Pressure(a as f32),
             "parts" => Self::Parts(a != 0.0),
@@ -338,6 +361,9 @@ mod tests {
             (ms(6), Input::Use(Tool::Eraser)),
             (ms(6), Input::Use(Tool::Brush)),
             (ms(6), Input::Leave),
+            (ms(6), Input::Nib(Nib::Glow)),
+            (ms(6), Input::Fill(Inside::Hatching)),
+            (ms(6), Input::FillColor(2)),
             (ms(6), Input::Color(3)),
             (ms(6), Input::Width(false)),
             (ms(6), Input::Size(4)),

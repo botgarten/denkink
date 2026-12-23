@@ -1,7 +1,7 @@
 //! Strokes as a picture of their own, larger than a window if need be. It needs no window and can
 //! be made on any thread, while the strokes go on to be changed.
 
-use crate::tiles::{Drawn, TileRenderer};
+use crate::tiles::{Drawn, PaperLook, TileRenderer};
 use anyhow::Context as _;
 use bench_core::{camera::Camera, deep::Place};
 use std::time::{Duration, Instant};
@@ -22,6 +22,7 @@ pub struct Shot {
     cam: Camera,
     /// px.
     pub size: [u32; 2],
+    dark: bool,
 }
 
 impl Shot {
@@ -44,6 +45,7 @@ impl Shot {
         let most = (LARGEST - 2.0 * MARGIN) / sides[0].max(sides[1]).max(f64::MIN_POSITIVE);
         let zoom = seen.map_or(most, |(place, zoom)| (zoom * at.to(place).scale).min(most));
         Some(Self {
+            dark: false,
             at: at.clone(),
             cam: Camera {
                 center: [0, 1].map(|i| (from[i] + to[i]) / 2.0),
@@ -51,6 +53,22 @@ impl Shot {
             },
             size: sides.map(|v| (v * zoom + 2.0 * MARGIN).ceil().min(LARGEST) as u32),
         })
+    }
+
+    /// What a window of this size shows.
+    pub fn at(at: Place, cam: Camera, size: [u32; 2]) -> Self {
+        Self {
+            at,
+            cam,
+            size,
+            dark: false,
+        }
+    }
+
+    /// The same as it looks on dark paper. For the app itself: other apps get white.
+    pub fn on_dark(mut self, dark: bool) -> Self {
+        self.dark = dark;
+        self
     }
 
     /// The same with a longer side of at most so many pixels.
@@ -83,7 +101,7 @@ impl Shot {
         self.cam
     }
 
-    /// RGBA on white, row by row. Blocks until it is done.
+    /// RGBA on white or dark paper, row by row. Blocks until it is done.
     pub fn draw(
         &self,
         strokes: &[Drawn],
@@ -118,6 +136,10 @@ impl Shot {
             width,
             height,
         })?;
+        r.set_paper(PaperLook {
+            dark: self.dark,
+            ..PaperLook::default()
+        });
         let copy = |d: &Drawn| (d.place.clone(), d.stroke().clone());
         r.open(strokes.iter().map(copy).collect(), &self.at)?;
         let mut cam = self.cam;
@@ -250,5 +272,11 @@ mod tests {
         assert_eq!(shot.size, [73, 72]);
         let px = shot.draw(&all, &gpu.device, &gpu.queue).unwrap();
         assert_eq!(px[(36 * 73 + 36) * 4..][..4], [0, 0, 0, 255]);
+        assert_eq!(px[..4], [255; 4]);
+        // The same at night.
+        let shot = shot.on_dark(true);
+        let px = shot.draw(&all, &gpu.device, &gpu.queue).unwrap();
+        assert_eq!(px[(36 * 73 + 36) * 4..][..4], [246, 246, 246, 255]);
+        assert_eq!(px[..4], [17, 19, 28, 255]);
     }
 }

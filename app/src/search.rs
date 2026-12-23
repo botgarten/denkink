@@ -1,7 +1,9 @@
-//! Finds texts, places and layers by a few letters. Exact finds come first, then those with a wrong
+//! Finds texts, places, layers and other drawings by a few letters. Exact finds come first, then those with a wrong
 //! or missing letter, then those that only have the letters in this order.
 
+use crate::library::{Source, Spot};
 use std::ops::Range;
+use std::sync::Arc;
 
 /// What was found, and what to do with it.
 #[derive(Clone, Debug, PartialEq)]
@@ -10,6 +12,8 @@ pub enum Kind {
     Text(Vec<u64>, Option<String>),
     Place(usize),
     Layer(u16),
+    /// In a drawing that is not open.
+    Far(Arc<Source>, Spot),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,8 +39,14 @@ pub struct Hit {
 
 #[derive(Default)]
 pub struct Search {
-    pub entries: Vec<Entry>,
+    /// The name of the drawing that is open, to compare with.
+    here: String,
+    /// First those of the open drawing.
+    pub entries: Vec<Arc<Entry>>,
+    /// How many are in the open drawing.
+    own: usize,
     pub hits: Vec<Hit>,
+    asked: String,
     /// The hit that is chosen.
     pub at: usize,
     /// The view has gone to it.
@@ -45,12 +55,21 @@ pub struct Search {
     pub count: usize,
     /// The drawing has been asked what there is.
     pub ready: bool,
+    /// Other drawings are still being read.
+    pub reading: bool,
 }
 
 /// Nobody looks at more.
 const LISTED: usize = 60;
 /// Letters of a long text that are shown.
 const SHOWN: usize = 54;
+
+/// As the search sees it: without accents, in lower case.
+pub fn plain(text: &str) -> String {
+    let mut out = String::new();
+    text.chars().for_each(|c| simple(c, |c| out.push(c)));
+    out
+}
 
 /// Without accents, in lower case. One letter can become two.
 fn simple(c: char, mut out: impl FnMut(char)) {
@@ -273,6 +292,7 @@ impl Entry {
 
 struct Word {
     letters: Vec<char>,
+    text: String,
     has: u64,
     errors: usize,
 }
@@ -280,12 +300,45 @@ struct Word {
 impl Search {
     /// Everything there is, with nothing to look for yet.
     pub fn begin(&mut self, entries: Vec<Entry>) {
-        (self.entries, self.ready) = (entries, true);
+        let own = entries.len();
+        self.entries
+            .splice(..self.own, entries.into_iter().map(Arc::new));
+        (self.own, self.ready, self.seen) = (own, true, false);
         self.look_for("");
+    }
+
+    /// Takes over what is in the other drawings.
+    pub fn set_far(&mut self, entries: Vec<Arc<Entry>>, reading: bool) {
+        let kept = self.chosen().filter(|_| self.seen).cloned();
+        self.entries.truncate(self.own);
+        self.entries.extend(entries);
+        self.reading = reading;
+        let asked = std::mem::take(&mut self.asked);
+        self.look_for(&asked);
+        // Who is going through the finds stays where they are.
+        let same = |h: &Hit| {
+            let e = &self.entries[h.entry];
+            kept.as_ref()
+                .is_some_and(|k| k.kind == e.kind && k.name == e.name)
+        };
+        if let Some(i) = self.hits.iter().position(same) {
+            (self.at, self.seen) = (i, true);
+        }
+    }
+
+    /// This drawing is open now.
+    pub fn is_open(&mut self, path: &std::path::Path) {
+        self.here = plain(&crate::title_of(path));
+        let far = self.entries.split_off(self.own);
+        let still = |e: &Arc<Entry>| matches!(&e.kind, Kind::Far(s, _) if s.path != path);
+        self.entries.extend(far.into_iter().filter(still));
+        // They are numbers in the list.
+        self.hits.clear();
     }
 
     pub fn look_for(&mut self, text: &str) {
         (self.at, self.seen) = (0, false);
+        self.asked = text.into();
         let mut words: Vec<Word> = Vec::new();
         for w in text.split_whitespace() {
             let mut letters = Vec::new();
@@ -300,27 +353,48 @@ impl Search {
                     4..=7 => 1,
                     _ => 2,
                 },
+                text: letters.iter().collect(),
                 letters,
             });
         }
         let mut found: Vec<(f64, usize, Vec<usize>)> = Vec::new();
         'entries: for (i, e) in self.entries.iter().enumerate() {
+            // What is in another drawing. Without anything to look for, its name is enough.
+            let (inside, drawing) = match &e.kind {
+                Kind::Far(_, Spot::Whole) => (None, ""),
+                Kind::Far(source, _) => (Some(source), source.plain.as_str()),
+                _ => (None, self.here.as_str()),
+            };
+            if inside.is_some() && words.is_empty() {
+                continue;
+            }
             let (mut sum, mut letters) = (0.0, Vec::new());
             for w in &words {
-                let Some((score, at)) = e.rate(w) else {
+                if let Some((score, at)) = e.rate(w) {
+                    sum += score;
+                    letters.extend(at);
+                } else if drawing.contains(&w.text) {
+                    // The drawing is said, too.
+                    sum += 60.0;
+                } else {
                     continue 'entries;
-                };
-                sum += score;
-                letters.extend(at);
+                }
+            }
+            if letters.is_empty() && !words.is_empty() {
+                continue;
             }
             let mut score = sum / words.len().max(1) as f64;
             if !words.is_empty() {
                 // A name that says little else is meant rather than a long text.
                 let used = letters.len() as f64 / e.plain.len().max(1) as f64;
                 score += 10.0 * used.min(1.0);
-                if !matches!(e.kind, Kind::Text(..)) {
+                if !matches!(e.kind, Kind::Text(..) | Kind::Far(_, Spot::Text(..))) {
                     score += 4.0;
                 }
+            }
+            // Of equal ones the one that is here.
+            if inside.is_some() {
+                score -= 5.0;
             }
             if e.hidden {
                 score -= 3.0;
@@ -361,7 +435,7 @@ impl Search {
     }
 
     pub fn chosen(&self) -> Option<&Entry> {
-        self.hits.get(self.at).map(|h| &self.entries[h.entry])
+        self.hits.get(self.at).map(|h| &*self.entries[h.entry])
     }
 }
 
@@ -475,5 +549,58 @@ mod tests {
             assert!(ms < 1000.0, "{look}: {ms} ms");
         }
         assert!(s.hits[0].shown.contains("4711"));
+    }
+
+    #[test]
+    fn other_drawings_are_found_as_well() {
+        let source = |name: &str| {
+            Arc::new(Source {
+                path: format!("/{name}").into(),
+                name: name.into(),
+                plain: plain(name),
+            })
+        };
+        let far = |s: &Arc<Source>, spot: Spot, name: &str| {
+            Arc::new(Entry::new(Kind::Far(s.clone(), spot), name.into(), false))
+        };
+        let (a, b) = (source("Größe 7"), source("Reise"));
+        let all = vec![
+            far(&a, Spot::Whole, "Größe 7"),
+            far(&a, Spot::Place(0), "Garten"),
+            far(&a, Spot::Layer(1), "Tisch"),
+            far(&b, Spot::Whole, "Reise"),
+            far(&b, Spot::Layer(0), "Gartenschau"),
+        ];
+        let mut s = with(&["Garten", "Hof"]);
+        s.set_far(all.clone(), true);
+        // Without anything to look for: what is here, and the names of the others.
+        assert_eq!(found(&mut s, ""), ["Garten", "Hof", "Größe 7", "Reise"]);
+        // Of equal ones the one that is here.
+        assert_eq!(found(&mut s, "garten"), ["Garten", "Garten", "Gartenschau"]);
+        assert_eq!(s.chosen().unwrap().kind, Kind::Place(0));
+        // The name of a drawing says where to look, but it does not find everything in there.
+        assert_eq!(found(&mut s, "grosse"), ["Größe 7"]);
+        assert_eq!(found(&mut s, "grosse garten"), ["Garten"]);
+        assert_eq!(found(&mut s, "reise garten"), ["Gartenschau"]);
+        // Who goes through the finds stays there while more is read.
+        s.look_for("garten");
+        s.step(true);
+        s.seen = true;
+        s.step(true);
+        s.step(true);
+        assert_eq!(s.hits[s.at].shown, "Gartenschau");
+        let mut more = all.clone();
+        more.insert(0, far(&b, Spot::Place(3), "Garten"));
+        s.set_far(more, false);
+        assert_eq!((s.hits.len(), s.at, s.seen), (4, 3, true));
+        assert_eq!(s.hits[s.at].shown, "Gartenschau");
+        // Another drawing is open now, with something else in it.
+        s.is_open(std::path::Path::new("/Reise"));
+        s.begin(vec![Entry::new(Kind::Place(0), "Garten".into(), false)]);
+        assert_eq!(found(&mut s, "garten").len(), 2);
+        // Its name says where to look, too, but is not something to go to.
+        assert_eq!(found(&mut s, "reise garten"), ["Garten"]);
+        assert!(found(&mut s, "reise").is_empty());
+        assert_eq!(found(&mut s, ""), ["Garten", "Größe 7"]);
     }
 }

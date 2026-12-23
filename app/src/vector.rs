@@ -1,7 +1,7 @@
 //! Drawings as SVG and PDF: sharp in any size, for printing and for other programs.
 
 use backend_capsule::{Drawn, Shot};
-use bench_core::{ImageData, Stroke, curve};
+use bench_core::{Fill, HALO, ImageData, Stroke, area as inside, curve};
 use flate2::{Compression, write::ZlibEncoder};
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -67,6 +67,11 @@ enum Path {
     Area(Vec<P>),
 }
 
+/// The curves from point to point.
+fn around<'a>(s: &'a Stroke, way: &'a Way) -> impl Iterator<Item = [P; 4]> + 'a {
+    (0..s.points.len() - 1).map(|i| curve::cubic(s, i).map(|p| way.at(p)))
+}
+
 fn path(s: &Stroke, way: &Way) -> Path {
     if !s.pressure.is_empty() {
         let mut center = Vec::new();
@@ -74,8 +79,48 @@ fn path(s: &Stroke, way: &Way) -> Path {
         return Path::Area(area(&center, f64::from(s.width) * way.scale / 2.0));
     }
     let straight = !s.handles.is_empty() && s.handles.iter().flatten().all(|v| *v == 0.0);
-    let parts = (0..s.points.len() - 1).map(|i| curve::cubic(s, i).map(|p| way.at(p)));
-    Path::Line(parts.collect(), straight)
+    Path::Line(around(s, way).collect(), straight)
+}
+
+/// What a stroke consists of, bottom first.
+enum Part {
+    /// All that it goes around.
+    Face([u8; 4]),
+    /// Lines beside each other, and how wide they are.
+    Hatching(Vec<[P; 2]>, f64, [u8; 4]),
+    /// A line like that of the stroke.
+    Line(Stroke),
+}
+
+fn parts(s: &Stroke) -> Vec<Part> {
+    let mut out = Vec::new();
+    if let Some(fill) = s.extra().fill {
+        let color = fill.shown(s.color);
+        out.push(match fill {
+            Fill { hatch: false, .. } => Part::Face(color),
+            _ => {
+                let a = inside::of(s, fill);
+                Part::Hatching(a.lines, a.radius * 2.0, color)
+            }
+        });
+    }
+    if s.extra().glow {
+        // Ever narrower lines above each other come close to light that gets weaker.
+        const STEPS: i32 = 10;
+        let mut before = 0.0;
+        for k in 1..=STEPS {
+            let t = f64::from(k) / f64::from(STEPS + 1);
+            let strong = 0.55 * t * t;
+            let alpha = 1.0 - (1.0 - strong) / (1.0 - before);
+            before = strong;
+            let mut s = s.clone();
+            s.width *= HALO - (HALO - 1.0) * t as f32;
+            s.color[3] = (f64::from(s.color[3]) * alpha).round() as u8;
+            out.push(Part::Line(s));
+        }
+    }
+    out.push(Part::Line(s.clone()));
+    out
 }
 
 /// Around a line whose width changes: along one side, around the end and back.
@@ -110,6 +155,63 @@ fn area(line: &[(P, f64)], half: f64) -> Vec<P> {
 
 fn is_seen(s: &Stroke, way: &Way) -> bool {
     s.image().is_some() || f64::from(s.width) * way.scale > THINNEST
+}
+
+fn svg_part(out: &mut String, s: &Stroke, part: Part, way: &Way) {
+    let paint = |[r, g, b, _]: [u8; 4]| format!("#{r:02x}{g:02x}{b:02x}");
+    let see_through = |out: &mut String, name: &str, alpha: u8| {
+        if alpha < 255 {
+            let _ = write!(out, " {name}-opacity=\"");
+            number(out, f64::from(alpha) / 255.0);
+            out.push('"');
+        }
+    };
+    out.push_str("<path d=\"M");
+    match part {
+        Part::Face(color) => {
+            let all: Vec<[P; 4]> = around(s, way).collect();
+            numbers(out, &all[0][..1]);
+            for p in &all {
+                out.push('C');
+                numbers(out, &p[1..]);
+            }
+            let _ = write!(out, "Z\" stroke=\"none\" fill=\"{}\"", paint(color));
+            see_through(out, "fill", color[3]);
+        }
+        Part::Hatching(lines, width, color) => {
+            for (i, l) in lines.iter().enumerate() {
+                if i > 0 {
+                    out.push('M');
+                }
+                numbers(out, &[way.at(l[0])]);
+                out.push('L');
+                numbers(out, &[way.at(l[1])]);
+            }
+            let _ = write!(out, "\" stroke=\"{}\" stroke-width=\"", paint(color));
+            number(out, width * way.scale);
+            out.push('"');
+            see_through(out, "stroke", color[3]);
+        }
+        Part::Line(s) => match path(&s, way) {
+            Path::Line(parts, straight) => {
+                numbers(out, &[parts[0][0]]);
+                for p in &parts {
+                    out.push(if straight { 'L' } else { 'C' });
+                    numbers(out, if straight { &p[3..] } else { &p[1..] });
+                }
+                let _ = write!(out, "\" stroke=\"{}\" stroke-width=\"", paint(s.color));
+                number(out, f64::from(s.width) * way.scale);
+                out.push('"');
+                see_through(out, "stroke", s.color[3]);
+            }
+            Path::Area(points) => {
+                numbers(out, &points);
+                let _ = write!(out, "Z\" fill=\"{}\"", paint(s.color));
+                see_through(out, "fill", s.color[3]);
+            }
+        },
+    }
+    out.push_str("/>\n");
 }
 
 pub fn svg(strokes: &[Drawn], shot: &Shot) -> Vec<u8> {
@@ -157,32 +259,9 @@ pub fn svg(strokes: &[Drawn], shot: &Shot) -> Vec<u8> {
             out.push_str(")\"/>\n");
             continue;
         }
-        let [r, g, b, alpha] = s.color;
-        let paint = format!("#{r:02x}{g:02x}{b:02x}");
-        match path(s, &way) {
-            Path::Line(parts, straight) => {
-                out.push_str("<path d=\"M");
-                numbers(&mut out, &[parts[0][0]]);
-                for p in &parts {
-                    out.push(if straight { 'L' } else { 'C' });
-                    numbers(&mut out, if straight { &p[3..] } else { &p[1..] });
-                }
-                let _ = write!(out, "\" stroke=\"{paint}\" stroke-width=\"");
-                number(&mut out, f64::from(s.width) * way.scale);
-                out.push('"');
-                if alpha < 255 {
-                    out.push_str(" stroke-opacity=\"");
-                    number(&mut out, f64::from(alpha) / 255.0);
-                    out.push('"');
-                }
-            }
-            Path::Area(points) => {
-                out.push_str("<path d=\"M");
-                numbers(&mut out, &points);
-                let _ = write!(out, "Z\" fill=\"{paint}\"");
-            }
+        for part in parts(s) {
+            svg_part(&mut out, s, part, &way);
         }
-        out.push_str("/>\n");
     }
     out.push_str("</g>\n</svg>\n");
     out.into_bytes()
@@ -250,41 +329,73 @@ pub fn pdf(strokes: &[Drawn], shot: &Shot) -> Vec<u8> {
             let _ = writeln!(page, "cm /I{id} Do Q");
             continue;
         }
-        let path = path(s, &way);
-        let fill = matches!(path, Path::Area(_));
-        if state != Some((s.color, fill)) {
-            for v in &s.color[..3] {
-                number(&mut page, f64::from(*v) / 255.0);
-                page.push(' ');
+        for part in parts(s) {
+            let (color, fill, path) = match part {
+                Part::Face(color) => (color, true, None),
+                Part::Hatching(_, _, color) => (color, false, None),
+                Part::Line(ref s) => {
+                    let path = path(s, &way);
+                    (s.color, matches!(path, Path::Area(_)), Some(path))
+                }
+            };
+            if state != Some((color, fill)) {
+                for v in &color[..3] {
+                    number(&mut page, f64::from(*v) / 255.0);
+                    page.push(' ');
+                }
+                page.push_str(if fill { "rg " } else { "RG " });
+                let alpha = color[3];
+                if !alphas.contains(&alpha) {
+                    alphas.push(alpha);
+                }
+                let _ = writeln!(page, "/A{alpha} gs");
+                state = Some((color, fill));
             }
-            page.push_str(if fill { "rg " } else { "RG " });
-            let alpha = s.color[3];
-            if !alphas.contains(&alpha) {
-                alphas.push(alpha);
-            }
-            let _ = writeln!(page, "/A{alpha} gs");
-            state = Some((s.color, fill));
-        }
-        match path {
-            Path::Line(parts, straight) => {
-                number(&mut page, f64::from(s.width) * way.scale);
+            let width = |page: &mut String, v: f64| {
+                number(page, v * way.scale);
                 page.push_str(" w ");
-                numbers(&mut page, &[parts[0][0]]);
-                page.push_str("m ");
-                for p in &parts {
-                    numbers(&mut page, if straight { &p[3..] } else { &p[1..] });
-                    page.push_str(if straight { "l " } else { "c " });
+            };
+            match (part, path) {
+                (Part::Face(_), _) => {
+                    let all: Vec<[P; 4]> = around(s, &way).collect();
+                    numbers(&mut page, &all[0][..1]);
+                    page.push_str("m ");
+                    for p in &all {
+                        numbers(&mut page, &p[1..]);
+                        page.push_str("c ");
+                    }
+                    page.push_str("f\n");
                 }
-                page.push_str("S\n");
-            }
-            Path::Area(points) => {
-                numbers(&mut page, &points[..1]);
-                page.push_str("m ");
-                for p in &points[1..] {
-                    numbers(&mut page, std::slice::from_ref(p));
-                    page.push_str("l ");
+                (Part::Hatching(lines, wide, _), _) => {
+                    width(&mut page, wide);
+                    for [a, b] in lines {
+                        numbers(&mut page, &[way.at(a)]);
+                        page.push_str("m ");
+                        numbers(&mut page, &[way.at(b)]);
+                        page.push_str("l ");
+                    }
+                    page.push_str("S\n");
                 }
-                page.push_str("f\n");
+                (Part::Line(s), Some(Path::Line(parts, straight))) => {
+                    width(&mut page, s.width.into());
+                    numbers(&mut page, &[parts[0][0]]);
+                    page.push_str("m ");
+                    for p in &parts {
+                        numbers(&mut page, if straight { &p[3..] } else { &p[1..] });
+                        page.push_str(if straight { "l " } else { "c " });
+                    }
+                    page.push_str("S\n");
+                }
+                (_, Some(Path::Area(points))) => {
+                    numbers(&mut page, &points[..1]);
+                    page.push_str("m ");
+                    for p in &points[1..] {
+                        numbers(&mut page, std::slice::from_ref(p));
+                        page.push_str("l ");
+                    }
+                    page.push_str("f\n");
+                }
+                (Part::Line(_), None) => {}
             }
         }
     }

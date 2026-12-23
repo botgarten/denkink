@@ -5,6 +5,7 @@
 use crate::board::{Act, Look};
 use crate::doc::Doc;
 use crate::input::{Input, Tool};
+use crate::keys;
 use crate::panels::{self, ITEMS, Skin};
 use rune::{El, TextEdit};
 use std::time::{Duration, Instant};
@@ -38,11 +39,36 @@ pub const FIND: [f32; 2] = [420.0, 44.0];
 pub const HIT: f32 = 36.0;
 const HITS: usize = 7;
 const TOP: f32 = 40.0;
+/// How wide a find in another drawing is shown at most.
+const PEEK: f32 = 760.0;
 
 /// How much of a window this wide the search takes on its left side, if enough is left beside it.
 pub fn beside_search(window: f64) -> Option<f64> {
     let taken = f64::from(MARGIN + FIND[0]);
     (window - taken > 380.0).then_some(taken)
+}
+
+/// Where a find in another drawing is shown: beside the search, or below it if the window is narrow.
+/// None: there is no room.
+pub fn peek(window: [f32; 2], hits: usize) -> Option<Rect> {
+    let bottom = bar(window)[1] - APART;
+    let [x, y, w] = match beside_search(window[0].into()) {
+        Some(taken) => {
+            let x = taken as f32 + APART;
+            [x, TOP, (window[0] - x - MARGIN).min(PEEK)]
+        }
+        None => {
+            let [x, y, w, h] = Panel::Search(hits).area(window, &Doc::default());
+            [x, y + h + APART, w]
+        }
+    };
+    let h = (w * 0.64).round().min(bottom - y);
+    (h > 140.0).then_some([x, y, w, h])
+}
+
+/// Of this, the part for the picture.
+pub fn peek_picture([_, _, w, h]: Rect) -> [f32; 2] {
+    [w - 2.0 * PADDING, h - 2.0 * PADDING - HEAD]
 }
 
 /// So long after the pointer has gone back to the canvas, the settings of a tool close.
@@ -54,6 +80,8 @@ pub enum Open {
     /// What the tool in use can be set to.
     Tool,
     Colors,
+    /// What is inside of a chosen shape.
+    Fill,
     Menu,
     Paper,
     Layers,
@@ -61,6 +89,8 @@ pub enum Open {
     Search,
     /// All drawings, over the whole window.
     Gallery,
+    /// All keys, over everything.
+    Keys,
 }
 
 /// Who gets an event of the pointer.
@@ -80,6 +110,15 @@ enum Press {
     Nowhere,
 }
 
+/// How the pointer is on the word that leads to the keys.
+#[derive(Clone, Copy, PartialEq)]
+enum Stay {
+    Away,
+    Since(Instant),
+    /// The keys were shown since it came.
+    Over,
+}
+
 /// What gets another name in a field.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Naming {
@@ -92,16 +131,27 @@ pub enum Naming {
 pub struct Controls {
     pub open: Option<Open>,
     pub naming: Option<Naming>,
+    /// The drawing that goes to the trash if the answer is yes.
+    pub leaving: Option<std::path::PathBuf>,
     /// The place that was visited last.
     pub mark: Option<usize>,
     /// Hits of the search.
     pub found: usize,
+    /// One in another drawing is looked at.
+    pub peek: bool,
     /// Hidden with the keyboard.
     pub hidden: bool,
     /// Out of the way of the stroke that is being drawn there.
     aside: bool,
     press: Press,
     pub over: bool,
+    /// The same for the word in the corner that leads to the keys.
+    hint_aside: bool,
+    /// The pointer is on it.
+    lit: bool,
+    stay: Stay,
+    /// Where the pointer was a moment ago while the keys are shown.
+    trail: Option<(Instant, [f32; 2])>,
     /// Since when the pointer is over the canvas while something is open.
     outside: Option<Instant>,
     /// Points.
@@ -113,12 +163,18 @@ impl Default for Controls {
         Self {
             open: None,
             naming: None,
+            leaving: None,
             mark: None,
             found: 0,
+            peek: false,
             hidden: false,
             aside: false,
             press: Press::None,
             over: false,
+            hint_aside: false,
+            lit: false,
+            stay: Stay::Away,
+            trail: None,
             outside: None,
             at: [-1e6; 2],
         }
@@ -143,6 +199,12 @@ fn bar(window: [f32; 2]) -> Rect {
     [x, window[1] - MARGIN - h, w, h]
 }
 
+/// Where the bar ends on its right side.
+pub fn bar_end(window: [f32; 2]) -> f32 {
+    let [x, _, w, _] = bar(window);
+    x + w
+}
+
 /// Above the bar, and never higher than the window.
 fn above(window: [f32; 2], size: [f32; 2]) -> Rect {
     let x = ((window[0] - size[0]) / 2.0).round();
@@ -158,6 +220,8 @@ pub enum Panel {
     Eraser,
     Letters,
     Chosen,
+    /// What is inside of it, and in which color if there is something.
+    Fill(bool),
     /// Only to unlock it.
     Locked,
     Colors,
@@ -168,6 +232,7 @@ pub enum Panel {
     /// With so many hits.
     Search(usize),
     Gallery,
+    Keys,
 }
 
 impl Panel {
@@ -177,6 +242,7 @@ impl Panel {
             Self::Eraser => "eraser-panel",
             Self::Letters => "letters-panel",
             Self::Chosen => "chosen-panel",
+            Self::Fill(_) => "fill-panel",
             Self::Locked => "locked-panel",
             Self::Colors => "colors-panel",
             Self::Menu => "menu",
@@ -185,6 +251,7 @@ impl Panel {
             Self::Marks => "marks-panel",
             Self::Search(_) => "search-panel",
             Self::Gallery => "gallery",
+            Self::Keys => "keys",
         }
     }
 
@@ -197,6 +264,8 @@ impl Panel {
             Self::Brush | Self::Chosen => [length(6), length(3)],
             Self::Letters => [length(6), length(2)],
             Self::Eraser => [length(5), length(1)],
+            Self::Fill(false) => [length(3), length(1)],
+            Self::Fill(true) => [length(6), length(2)],
             Self::Locked => [length(1), length(1)],
             Self::Colors => {
                 let [w, h] = FIELD;
@@ -218,7 +287,7 @@ impl Panel {
                 let h = FIND[1] + GAP + rows * HIT + FOOT + 2.0 * PADDING;
                 return [MARGIN, TOP, w, h];
             }
-            Self::Gallery => return [0.0, 0.0, window[0], window[1]],
+            Self::Gallery | Self::Keys => return [0.0, 0.0, window[0], window[1]],
         };
         above(window, size)
     }
@@ -237,11 +306,15 @@ impl Controls {
             Some(Open::Layers) => Some(Panel::Layers),
             Some(Open::Marks) => Some(Panel::Marks),
             Some(Open::Search) => Some(Panel::Search(self.found)),
+            Some(Open::Keys) => Some(Panel::Keys),
             _ if pad => None,
             Some(Open::Menu) => Some(Panel::Menu),
             Some(Open::Paper) => Some(Panel::Paper),
             Some(Open::Gallery) => Some(Panel::Gallery),
             Some(Open::Colors) => Some(Panel::Colors),
+            Some(Open::Fill) if look.chosen && look.fill.is_some() => {
+                look.fill.map(|f| Panel::Fill(f.is_some()))
+            }
             _ if of_choice.is_some() => of_choice,
             _ if look.typing => Some(Panel::Letters),
             Some(Open::Tool) => match look.tool {
@@ -250,28 +323,42 @@ impl Controls {
                 Tool::Text => Some(Panel::Letters),
                 Tool::Select | Tool::Pipette | Tool::Hand => None,
             },
-            None => None,
+            // What was chosen is gone.
+            Some(Open::Fill) | None => None,
         }
     }
 
+    fn peek_area(&self, window: [f32; 2]) -> Option<Rect> {
+        let on = self.peek && self.open == Some(Open::Search);
+        on.then(|| peek(window, self.found)).flatten()
+    }
+
     fn areas(&self, window: [f32; 2], look: Look, doc: &Doc) -> Vec<Rect> {
-        if self.open == Some(Open::Gallery) {
+        if matches!(self.open, Some(Open::Gallery | Open::Keys)) {
             return vec![[0.0, 0.0, window[0], window[1]]];
         }
         if self.hidden || self.aside {
             return Vec::new();
         }
         let panel = self.panel(look, false).map(|p| p.area(window, doc));
-        [Some(bar(window)), panel].into_iter().flatten().collect()
+        let peek = self.peek_area(window);
+        let hint = keys::hint_area(window).filter(|_| !self.hint_aside);
+        let all = [hint, Some(bar(window)), panel, peek];
+        all.into_iter().flatten().collect()
     }
 
     /// `e` in points. The second is true if the controls look different now.
     pub fn route(&mut self, e: Input, window: [f32; 2], look: Look, doc: &Doc) -> (Goes, bool) {
-        let before = (self.open, self.aside, self.naming.is_some());
+        let looks = |c: &Self| (c.open, c.aside, c.hint_aside, c.lit, c.naming.is_some());
+        let before = looks(self);
+        let hint = keys::hint_area(window);
+        let on_hint = |c: &Self, more| hint.is_some_and(|r| holds(r, c.at, more));
         if let Input::Move(p) = e {
             self.at = p.map(|v| v as f32);
             let near = holds(bar(window), self.at, NEAR);
             self.aside = near && (self.aside || self.press == Press::Canvas);
+            let near = on_hint(self, NEAR);
+            self.hint_aside = near && (self.hint_aside || self.press == Press::Canvas);
         }
         let inside = |c: &Self| {
             let areas = c.areas(window, look, doc);
@@ -292,12 +379,19 @@ impl Controls {
             (Input::Primary(true) | Input::Pan(true), _) if self.over => {
                 if e == Input::Primary(true) {
                     self.press = Press::Controls;
+                    // Whoever takes a tool is done with the name, and its keys work again.
+                    if self.open != Some(Open::Gallery) && holds(bar(window), self.at, 0.0) {
+                        self.naming = None;
+                    }
                 }
                 Goes::Controls
             }
             (Input::Primary(true), _) => {
                 // With the settings of a tool open, one goes on drawing. Other panels only close.
-                let closes = !matches!(self.open, None | Some(Open::Tool | Open::Colors));
+                let closes = !matches!(
+                    self.open,
+                    None | Some(Open::Tool | Open::Colors | Open::Fill)
+                );
                 (self.open, self.naming) = (None, None);
                 self.press = if closes {
                     Press::Nowhere
@@ -316,18 +410,50 @@ impl Controls {
             }
             _ => Goes::Canvas,
         };
-        let after = (self.open, self.aside, self.naming.is_some());
-        (goes, before != after)
+        let free = !self.hidden && !self.hint_aside && self.press != Press::Canvas;
+        self.lit =
+            free && !matches!(self.open, Some(Open::Gallery | Open::Keys)) && on_hint(self, 0.0);
+        (goes, before != looks(self))
     }
 
     /// Lists stay: they are used with keys, and to go back and forth.
     fn is_short(&self) -> bool {
-        use Open::{Colors, Menu, Paper, Tool};
-        matches!(self.open, Some(Tool | Colors | Menu | Paper))
+        use Open::{Colors, Fill, Menu, Paper, Tool};
+        matches!(self.open, Some(Tool | Colors | Fill | Menu | Paper))
     }
 
-    /// Notes where the pointer is. True if somebody has to call `tidy` after `LINGER`.
-    pub fn watch(&mut self, now: Instant) -> bool {
+    /// The pointer is nowhere anymore.
+    pub fn leave(&mut self) {
+        (self.lit, self.stay) = (false, Stay::Away);
+    }
+
+    /// Notes where the pointer is. Says after how long somebody has to call `tidy`, if at all.
+    pub fn watch(&mut self, now: Instant) -> Option<Duration> {
+        if self.open == Some(Open::Keys) {
+            // Not again before the pointer comes back to the word.
+            self.stay = Stay::Over;
+            let (since, from) = *self.trail.get_or_insert((now, self.at));
+            let far = (self.at[0] - from[0]).hypot(self.at[1] - from[1]);
+            if now.saturating_duration_since(since) > keys::FLICK_TIME {
+                self.trail = Some((now, self.at));
+            } else if far > keys::FLICK {
+                self.close();
+            }
+            return None;
+        }
+        self.trail = None;
+        match self.stay {
+            _ if !self.lit => self.stay = Stay::Away,
+            Stay::Away => {
+                self.stay = Stay::Since(now);
+                return Some(keys::HOLD);
+            }
+            _ => {}
+        }
+        self.outside_since(now).then_some(LINGER)
+    }
+
+    fn outside_since(&mut self, now: Instant) -> bool {
         if self.over || !self.is_short() {
             self.outside = None;
             return false;
@@ -339,6 +465,17 @@ impl Controls {
 
     /// Closes what the pointer has left for long enough. True if that changed something.
     pub fn tidy(&mut self, now: Instant) -> bool {
+        let rested = |t: Instant| now.saturating_duration_since(t) >= keys::HOLD;
+        if matches!(self.stay, Stay::Since(t) if rested(t)) && self.press == Press::None {
+            self.stay = Stay::Over;
+            if self.open != Some(Open::Keys) {
+                self.toggle(Open::Keys);
+                self.lit = false;
+                // Whatever the pointer does until then belongs to the page.
+                self.over = true;
+                return true;
+            }
+        }
         let long = |t: Instant| now.saturating_duration_since(t) >= LINGER;
         let done = self.is_short() && self.outside.is_some_and(long);
         if done {
@@ -357,10 +494,15 @@ impl Controls {
         };
     }
 
+    /// Goes there from wherever one was, done with what was open.
+    pub fn show(&mut self, what: Open) {
+        (self.open, self.naming, self.leaving) = (Some(what), None, None);
+    }
+
     pub fn toggle(&mut self, what: Open) {
         self.outside = None;
         self.open = (self.open != Some(what)).then_some(what);
-        self.naming = None;
+        (self.naming, self.leaving) = (None, None);
         // Asked for with the keyboard, too.
         self.hidden = false;
     }
@@ -369,7 +511,7 @@ impl Controls {
     pub fn follow(&mut self, a: &Act, marks: usize) {
         match *a {
             Act::AddMark => self.mark = Some(marks),
-            Act::GoToMark(i) => self.mark = Some(i),
+            Act::GoToMark(i) => (self.mark, self.naming) = (Some(i), None),
             Act::MoveMark(i, up) if self.mark == Some(i) => {
                 let to = if up { i.wrapping_sub(1) } else { i + 1 };
                 self.mark = Some(if to < marks { to } else { i });
@@ -379,13 +521,25 @@ impl Controls {
                 self.mark = self.mark.map(|m| m.min(marks.saturating_sub(2)));
                 self.naming = None;
             }
-            Act::MoveMark(..) | Act::RemoveLayer(_) => self.naming = None,
+            Act::MoveMark(..) | Act::RemoveLayer(_) | Act::UseLayer(_) => self.naming = None,
             _ => {}
         }
     }
 
+    /// Ends naming what is not there any more: no field could be left then.
+    pub fn check(&mut self, doc: &Doc) {
+        let there = match self.naming {
+            Some(Naming::Layer(id)) => doc.layers.iter().any(|l| l.id == id),
+            Some(Naming::Mark(i)) => i < doc.marks.len(),
+            Some(Naming::Drawing(_)) | None => true,
+        };
+        if !there {
+            self.naming = None;
+        }
+    }
+
     pub fn close(&mut self) {
-        (self.open, self.naming) = (None, None);
+        (self.open, self.naming, self.leaving) = (None, None, None);
     }
 }
 
@@ -402,14 +556,15 @@ pub struct Seen<'a> {
     pub gallery: &'a crate::gallery::Gallery,
     pub name: &'a TextEdit,
     pub search: &'a crate::search::Search,
+    pub peek: Option<&'a crate::Peek>,
     pub find: &'a TextEdit,
 }
 
 impl Controls {
     pub fn view(&self, s: &Seen) -> Vec<El> {
-        let skin = Skin { dark: s.look.dark };
+        let skin = Skin { dark: s.look.dusk };
         if self.open == Some(Open::Gallery) {
-            return vec![crate::gallery::view(s, self.naming.as_ref(), skin)];
+            return vec![crate::gallery::view(s, self, skin)];
         }
         if self.hidden {
             return Vec::new();
@@ -417,10 +572,18 @@ impl Controls {
         let seen = if self.aside { 0.0 } else { 1.0 };
         let surface = |key: &'static str, area: Rect| skin.surface(key, area).opacity(seen);
         let mut all = vec![surface("bar", bar(s.window)).child(panels::tools(s.look, skin))];
-        if let Some(p) = self.panel(s.look, s.pad) {
+        if let Some(area) = keys::hint_area(s.window).filter(|_| !s.pad) {
+            all.push(keys::hint(area, self.lit, self.hint_aside, skin));
+        }
+        if self.open == Some(Open::Keys) {
+            all.push(keys::page(s.window, skin));
+        } else if let Some(p) = self.panel(s.look, s.pad) {
             let inside = panels::panel(p, s, self, skin);
             let panel = surface(p.key(), p.area(s.window, s.doc)).child(inside);
             all.push(panel.transition(rune::Transition::opacity()));
+        }
+        if let Some(area) = self.peek_area(s.window) {
+            all.extend(panels::peek(s, area, skin).map(|e| e.opacity(seen)));
         }
         all
     }
@@ -429,7 +592,8 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::View;
+    use crate::input::{Inside, View};
+    use crate::settings::Nib;
     use crate::{Fields, State};
     use backend_capsule::Pattern;
 
@@ -513,7 +677,7 @@ mod tests {
         let on = middle(bar(WINDOW));
         let to = |c: &mut Controls, p: [f64; 2], t: u64| {
             go(c, look, Input::Move(p));
-            c.watch(ms(t))
+            c.watch(ms(t)).is_some()
         };
         for what in [Open::Tool, Open::Menu] {
             c.toggle(what);
@@ -591,7 +755,8 @@ mod tests {
         assert_eq!(press(&mut rt, "brush"), []);
         assert_eq!(press(&mut rt, "color-3"), [Input::Color(3)]);
         assert_eq!(press(&mut rt, "width-5"), [Input::Size(5)]);
-        assert_eq!(press(&mut rt, "marker"), [Input::Marker(true)]);
+        assert_eq!(press(&mut rt, "marker"), [Input::Nib(Nib::Marker)]);
+        assert_eq!(press(&mut rt, "glow"), [Input::Nib(Nib::Glow)]);
         assert_eq!(press(&mut rt, "pressure"), [Input::UsePressure(true)]);
         assert_eq!(press(&mut rt, "pipette"), [Input::Use(Tool::Pipette)]);
         assert_eq!(press(&mut rt, "brush"), []);
@@ -640,6 +805,9 @@ mod tests {
             ),
             "{all:?}"
         );
+        // Another one was pressed, so the new one keeps its name.
+        assert_eq!(shared.borrow().controls.naming, None);
+        shared.borrow_mut().doc.active = 1;
         press(&mut rt, "layer-down-1");
         press(&mut rt, "layer-remove-1");
         assert!(matches!(
@@ -650,6 +818,17 @@ mod tests {
         press(&mut rt, "Places");
         press(&mut rt, "add-mark");
         assert!(matches!(acts()[..], [Act::AddMark]));
+        assert_eq!(shared.borrow().controls.naming, Some(Naming::Mark(0)));
+        assert_eq!(press(&mut rt, "arrow"), [Input::Use(Tool::Arrow)]);
+        assert_eq!(shared.borrow().controls.naming, None);
+        press(&mut rt, "more");
+        press(&mut rt, "Places");
+        press(&mut rt, "add-mark");
+        assert!(shared.borrow().controls.naming.is_some());
+        press(&mut rt, "add-mark-back");
+        assert_eq!(shared.borrow().controls.naming, None);
+        press(&mut rt, "more");
+        acts();
         // What is chosen.
         press(&mut rt, "more");
         press(&mut rt, "more");
@@ -665,6 +844,19 @@ mod tests {
         ] {
             assert_eq!(press(&mut rt, key), [does]);
         }
+        // What is inside is only asked where there is an inside, and its color only if it has one.
+        assert!(rt.find("fill").is_none());
+        shared.borrow_mut().look.fill = Some(None);
+        assert_eq!(press(&mut rt, "fill"), []);
+        assert!(rt.find("inside-1").is_none());
+        assert_eq!(press(&mut rt, "hatch"), [Input::Fill(Inside::Hatching)]);
+        shared.borrow_mut().look.fill = Some(Some(bench_core::Fill {
+            hatch: true,
+            color: None,
+        }));
+        assert_eq!(press(&mut rt, "inside-1"), [Input::FillColor(1)]);
+        assert_eq!(press(&mut rt, "empty"), [Input::Fill(Inside::Nothing)]);
+        shared.borrow_mut().controls.close();
         shared.borrow_mut().look.locked = true;
         assert_eq!(press(&mut rt, "unlock"), [Input::Lock(false)]);
         assert_eq!(press(&mut rt, "more"), []);
@@ -832,7 +1024,8 @@ mod tests {
             ),
             "{acts:?}"
         );
-        assert_eq!(shared.borrow().controls.naming, Some(Naming::Layer(1)));
+        // The new one.
+        assert_eq!(shared.borrow().controls.naming, Some(Naming::Layer(3)));
         // Tools still have their keys.
         keys(s, &[("Escape", false, false), ("e", false, false)]);
         assert!(!shared.borrow().queue.is_empty());
@@ -893,6 +1086,91 @@ mod tests {
             "{acts:?}"
         );
         assert_eq!(s.controls.open, None);
+    }
+
+    #[test]
+    fn a_find_in_another_drawing_is_looked_at_and_opened() {
+        use crate::library::{Source, Spot};
+        use crate::search::{Entry, Kind};
+        use rune::{Env, Runtime};
+        use std::sync::Arc;
+        for window in [WINDOW, [1200.0, 800.0]] {
+            let shared = crate::Link::default();
+            shared.borrow_mut().pad.window = window.map(f64::from);
+            let state = State(shared.clone(), Fields::default());
+            let size = (window[0], window[1]);
+            let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt.update(crate::open_search);
+            let source = Arc::new(Source {
+                path: "/Garten.strokes".into(),
+                name: "Garten".into(),
+                plain: "garten".into(),
+            });
+            let kind = Kind::Far(source, Spot::Place(0));
+            let far = Entry::new(kind.clone(), "Hof".into(), false);
+            let own = Entry::new(Kind::Place(0), "Hof".into(), false);
+            {
+                let s = &mut shared.borrow_mut().search;
+                s.begin(vec![own]);
+                s.set_far(vec![Arc::new(far)], false);
+                s.look_for("hof");
+            }
+            let mut now = 0.0;
+            let mut frame = |rt: &mut Runtime<State>| {
+                for _ in 0..2 {
+                    now += 1.0;
+                    rt.update(|_, _| {});
+                    rt.frame(now);
+                }
+            };
+            frame(&mut rt);
+            // What is in the field is looked for.
+            for c in ["h", "o", "f"] {
+                rt.key(rune::KeyEvent {
+                    key: rune::Key::Text(c.into()),
+                    mods: Default::default(),
+                });
+            }
+            frame(&mut rt);
+            let step = |rt: &mut Runtime<State>| {
+                rt.update(|s, tx| crate::step_hits(s, true, tx));
+            };
+            step(&mut rt);
+            frame(&mut rt);
+            assert!(!shared.borrow().controls.peek && rt.find("peek-open").is_none());
+            step(&mut rt);
+            frame(&mut rt);
+            assert!(shared.borrow().controls.peek);
+            let area = peek(window, 2).expect("room");
+            let look = Look::default();
+            // It lies beside the other panels, and a press on it is not one on the canvas.
+            let areas = shared
+                .borrow()
+                .controls
+                .areas(window, look, &Doc::default());
+            assert_eq!(areas.len(), 4);
+            for a in &areas {
+                assert!(a[0] >= 0.0 && a[0] + a[2] <= window[0] && a[1] + a[3] <= window[1]);
+                let apart = |i: usize| a[i] + a[i + 2] <= area[i] || area[i] + area[i + 2] <= a[i];
+                assert!(*a == area || apart(0) || apart(1), "{a:?} and {area:?}");
+            }
+            let (x, y) = rt.find("peek-open").expect("the look");
+            assert!(holds(area, [x, y], 0.0));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            frame(&mut rt);
+            let s = shared.borrow();
+            // The drawing that is left goes back to where the search began.
+            assert!(matches!(s.acts.last(), Some(Act::EndSearch(false))));
+            let [crate::Command::Visit(path, name, spot)] = &s.commands[..] else {
+                panic!("not one command")
+            };
+            assert_eq!(path.to_str(), Some("/Garten.strokes"));
+            assert_eq!((name.as_str(), spot), ("Hof", &Spot::Place(0)));
+            assert!(s.controls.open.is_none() && s.peek.is_none() && !s.controls.peek);
+        }
     }
 
     /// However the field is left: what was typed is the name.
@@ -967,6 +1245,249 @@ mod tests {
         outside(&shared);
         frame(&mut rt);
         assert_eq!(names().last().map(String::as_str), Some("Old"));
+    }
+
+    /// The name can be typed at once. Without that, the given one stays.
+    #[test]
+    fn what_is_new_can_be_named_at_once() {
+        use rune::{Env, Key, KeyEvent, Runtime};
+        for (list, plus) in [(Open::Layers, "add-layer"), (Open::Marks, "add-mark")] {
+            for typed in [Some("Idee"), None] {
+                let shared = crate::Link::default();
+                shared.borrow_mut().pad.window = WINDOW.map(f64::from);
+                // More than the list can show.
+                for i in 0..40 {
+                    shared.borrow_mut().doc.add_layer();
+                    shared.borrow_mut().doc.marks.push(place(&i.to_string()));
+                }
+                shared.borrow_mut().controls.open = Some(list);
+                let state = State(shared.clone(), Fields::default());
+                let size = (WINDOW[0], WINDOW[1]);
+                let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+                rt.frame(0.0);
+                let (x, y) = rt.find(plus).expect("the button");
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                for t in 1..40 {
+                    rt.frame(f64::from(t) * 0.1);
+                }
+                let (_, y) = rt.find("name").expect("the field");
+                let [_, top, _, h] = {
+                    let s = shared.borrow();
+                    *s.controls.areas(WINDOW, s.look, &s.doc).last().unwrap()
+                };
+                assert!(
+                    y > top && y < top + h,
+                    "{list:?}: {y} in {top} and {h} more"
+                );
+                let text = typed.map(|t| Key::Text(t.into()));
+                for key in text.into_iter().chain([Key::Enter]) {
+                    rt.key(KeyEvent {
+                        key,
+                        mods: Default::default(),
+                    });
+                    rt.frame(5.0);
+                }
+                let s = shared.borrow();
+                let right = match (&s.acts[..], typed) {
+                    ([Act::AddLayer], None) => list == Open::Layers,
+                    ([Act::AddMark], None) => list == Open::Marks,
+                    ([Act::AddLayer, Act::NameLayer(41, n)], Some(t)) => n == t,
+                    ([Act::AddMark, Act::NameMark(40, n)], Some(t)) => n == t,
+                    _ => false,
+                };
+                assert!(right, "{:?}", s.acts);
+                assert_eq!(s.controls.naming, None);
+            }
+        }
+    }
+
+    #[test]
+    fn no_name_is_asked_for_what_is_not_there() {
+        let mut doc = Doc::default();
+        doc.marks.push(place("A"));
+        let mut c = Controls::default();
+        for (what, stays) in [
+            (Naming::Layer(0), true),
+            (Naming::Layer(7), false),
+            (Naming::Mark(0), true),
+            (Naming::Mark(1), false),
+        ] {
+            c.naming = Some(what);
+            c.check(&doc);
+            assert_eq!(c.naming.is_some(), stays);
+        }
+    }
+
+    /// Day and night change over all drawings, too, and the pictures with them.
+    #[test]
+    fn night_comes_over_all_drawings() {
+        let shared = crate::Link::default();
+        shared.borrow_mut().controls.open = Some(Open::Gallery);
+        let mut state = State(shared.clone(), Fields::default());
+        for dark in [false, true] {
+            shared.borrow_mut().look.dark = dark;
+            let acts = keys(&mut state, &[("n", false, false)]);
+            assert!(matches!(acts[..], [Act::Dark(on)] if on != dark));
+            let commands = std::mem::take(&mut shared.borrow_mut().commands);
+            assert!(matches!(commands[..], [crate::Command::List]));
+            assert_eq!(shared.borrow().controls.open, Some(Open::Gallery));
+        }
+    }
+
+    /// Every drawing can go, the open one too, but never without a yes.
+    #[test]
+    fn a_drawing_is_deleted_after_a_question() {
+        use rune::{Env, Runtime};
+        let shared = crate::Link::default();
+        shared.borrow_mut().pad.window = WINDOW.map(f64::from);
+        let path = |n: &str| std::path::PathBuf::from(format!("/Denkink/{n}.strokes"));
+        let item = |n| crate::gallery::Item {
+            path: path(n),
+            changed: std::time::SystemTime::now(),
+        };
+        let items = vec![item("Open"), item("Other")];
+        shared.borrow_mut().gallery.set(items, path("Open"), false);
+        shared.borrow_mut().controls.open = Some(Open::Gallery);
+        let state = State(shared.clone(), Fields::default());
+        let size = (WINDOW[0], WINDOW[1]);
+        let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+        let mut now = 0.0;
+        rt.frame(now);
+        let mut press = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            now += 1.0;
+            rt.update(|_, _| {});
+            rt.frame(now);
+        };
+        let gone = || -> Vec<_> {
+            let one = |c| match c {
+                crate::Command::Trash(p) => p,
+                _ => panic!("another command"),
+            };
+            let all = std::mem::take(&mut shared.borrow_mut().commands);
+            all.into_iter().map(one).collect()
+        };
+        for (i, name) in ["Open", "Other"].into_iter().enumerate() {
+            let button = format!("trash-{i}");
+            press(&mut rt, &button);
+            assert!(gone().is_empty());
+            // Neither beside the buttons nor with "Cancel" does anything happen.
+            press(&mut rt, "question");
+            press(&mut rt, "keep");
+            assert!(gone().is_empty() && rt.find("question").is_none());
+            press(&mut rt, &button);
+            press(&mut rt, "leave");
+            assert_eq!(gone(), [path(name)]);
+            assert!(rt.find("question").is_none());
+            for (key, all) in [("Escape", vec![]), ("Enter", vec![path(name)])] {
+                press(&mut rt, &button);
+                let mut state = State(shared.clone(), Fields::default());
+                keys(&mut state, &[(key, false, false)]);
+                assert_eq!(gone(), all);
+                assert_eq!(shared.borrow().controls.open, Some(Open::Gallery));
+                rt.update(|_, _| {});
+                rt.frame(1e3);
+            }
+        }
+    }
+
+    /// A second on the word, a click on it, or the key. A quick move, a press or a key ends it.
+    #[test]
+    fn the_keys_come_and_go() {
+        let (look, start) = (Look::default(), Instant::now());
+        let ms = |v: u64| start + Duration::from_millis(v);
+        let word = middle(keys::hint_area(WINDOW).unwrap());
+        let to = |c: &mut Controls, p: [f64; 2], t: u64| {
+            go(c, look, Input::Move(p));
+            c.watch(ms(t))
+        };
+        let mut c = Controls::default();
+        // Passing by is not enough.
+        assert_eq!(to(&mut c, word, 0), Some(keys::HOLD));
+        assert!(c.lit && c.over);
+        assert_eq!(to(&mut c, [word[0], 300.0], 500), None);
+        assert!(!c.lit && !c.tidy(ms(1020)));
+        assert_eq!(to(&mut c, word, 2000), Some(keys::HOLD));
+        assert_eq!(to(&mut c, [word[0] + 2.0, word[1]], 2500), None);
+        assert!(!c.tidy(ms(2900)) && c.tidy(ms(3020)));
+        assert_eq!(c.open, Some(Open::Keys));
+        // Nothing is drawn or moved below.
+        assert_eq!(go(&mut c, look, Input::Wheel(1.0)), Goes::Controls);
+        // One can go through it slowly.
+        for k in 0..40 {
+            to(
+                &mut c,
+                [word[0] - 15.0 * f64::from(k), 400.0],
+                4000 + 40 * k as u64,
+            );
+        }
+        assert_eq!(c.open, Some(Open::Keys));
+        for k in 0..6 {
+            to(
+                &mut c,
+                [100.0 + 60.0 * f64::from(k), 300.0],
+                8000 + 16 * k as u64,
+            );
+        }
+        assert_eq!(c.open, None);
+        // Closed with a press on the word: it does not come back before the pointer does.
+        c.toggle(Open::Keys);
+        to(&mut c, word, 9000);
+        c.close();
+        assert_eq!(to(&mut c, word, 9100), None);
+        assert!(c.lit && !c.tidy(ms(11000)));
+        to(&mut c, [300.0, 300.0], 11100);
+        assert_eq!(to(&mut c, word, 11200), Some(keys::HOLD));
+        // The pointer has left the window.
+        c.leave();
+        assert!(!c.tidy(ms(13000)) && c.open.is_none());
+        // A stroke goes through, and the next one can begin there.
+        go(&mut c, look, Input::Move([300.0, 300.0]));
+        go(&mut c, look, Input::Primary(true));
+        assert_eq!(to(&mut c, word, 14000), None);
+        assert!(c.hint_aside && !c.lit);
+        go(&mut c, look, Input::Primary(false));
+        assert_eq!(go(&mut c, look, Input::Primary(true)), Goes::Canvas);
+    }
+
+    /// In a window, with the pointer.
+    #[test]
+    fn a_click_shows_the_keys_and_another_one_hides_them() {
+        use rune::{Env, Runtime};
+        for size in [WINDOW, [1280.0, 800.0], [560.0, 420.0]] {
+            let shared = crate::Link::default();
+            shared.borrow_mut().pad.window = size.map(f64::from);
+            let state = State(shared.clone(), Fields::default());
+            let mut rt = Runtime::new(state, crate::view, (size[0], size[1]), Env::new(true, 2.0));
+            rt.frame(0.0);
+            let mut now = 0.0;
+            let mut press = |rt: &mut Runtime<State>, x: f32, y: f32| {
+                rt.pointer_move(x, y);
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+                now += 1.0;
+                rt.update(|_, _| {});
+                rt.frame(now);
+            };
+            let open = || shared.borrow().controls.open;
+            let (x, y) = rt.find("hotkeys").expect("the word");
+            press(&mut rt, x, y);
+            assert_eq!(open(), Some(Open::Keys));
+            assert!(rt.find("keys-card").is_some());
+            // In the middle of the page as well.
+            press(&mut rt, size[0] / 2.0, size[1] / 2.0);
+            assert_eq!(open(), None, "{size:?}");
+            let mut state = State(shared.clone(), Fields::default());
+            keys(&mut state, &[("?", false, false)]);
+            assert_eq!(open(), Some(Open::Keys));
+            keys(&mut state, &[("?", false, false)]);
+            assert_eq!(open(), None);
+        }
     }
 
     #[test]

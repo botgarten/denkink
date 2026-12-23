@@ -1,6 +1,7 @@
 //! The pointer over the canvas: a small ring whose middle is where a stroke begins.
 
 use crate::board::Look;
+use crate::brand;
 use crate::input::Tool;
 use rune::{Cursor, CursorImage, El};
 use std::cell::RefCell;
@@ -15,6 +16,15 @@ const EDGE: f64 = 2.0;
 /// The brush's widths in points: the inside of the ring, so the stroke fills it.
 pub const WIDTHS_PT: [f64; 6] = [2.0, 4.0, 7.0, 12.0, 20.0, 34.0];
 pub const COLORS: [[u8; 4]; 6] = [
+    solid(brand::PENS[0]),
+    solid(brand::PENS[1]),
+    solid(brand::PENS[2]),
+    solid(brand::PENS[3]),
+    solid(brand::PENS[4]),
+    solid(brand::PENS[5]),
+];
+/// What they were before the app had colors of its own.
+pub const OLD_COLORS: [[u8; 4]; 6] = [
     [24, 24, 32, 255],
     [214, 48, 49, 255],
     [236, 138, 30, 255],
@@ -22,6 +32,10 @@ pub const COLORS: [[u8; 4]; 6] = [
     [36, 104, 214, 255],
     [128, 72, 190, 255],
 ];
+
+const fn solid([r, g, b]: [u8; 3]) -> [u8; 4] {
+    [r, g, b, 255]
+}
 
 /// The marker's: what is below them can still be read.
 pub const MARKERS_PT: [f64; 6] = [9.0, 13.0, 18.0, 26.0, 38.0, 54.0];
@@ -32,6 +46,15 @@ pub const MARKERS: [[u8; 4]; 6] = [
     [255, 90, 160, 100],
     [255, 140, 40, 110],
     [170, 110, 255, 100],
+];
+/// Of the pen that glows: as bright on dark paper as on white.
+pub const GLOWS: [[u8; 4]; 6] = [
+    [250, 184, 0, 255],
+    [0, 196, 98, 255],
+    [0, 150, 255, 255],
+    [250, 10, 125, 255],
+    [255, 92, 0, 255],
+    [122, 36, 240, 255],
 ];
 /// How high letters are.
 pub const LETTERS_PT: [f64; 6] = [13.0, 17.0, 24.0, 34.0, 50.0, 76.0];

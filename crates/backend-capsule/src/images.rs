@@ -13,6 +13,8 @@ struct Quad {
 
 pub(crate) struct Images {
     pipeline: wgpu::RenderPipeline,
+    /// Only notes where they are, see `Brief::pale`.
+    ink: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     camera: wgpu::BindGroup,
@@ -90,9 +92,7 @@ impl Images {
         let d = &target.device;
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("images"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("theme.wgsl"), include_str!("images.wgsl")).into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(include_str!("images.wgsl").into()),
         });
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -143,37 +143,45 @@ impl Images {
             offset: u64::from(i) * 8,
             shader_location: i,
         });
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("images"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_image"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: 24,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &attributes,
-                })],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_image"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target.texture.format(),
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::COLOR,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
+        let (mask, _) = crate::coverage_blends();
+        let over = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+        let [pipeline, ink] = [
+            (over, wgpu::ColorWrites::COLOR),
+            (mask, wgpu::ColorWrites::ALPHA),
+        ]
+        .map(|(blend, write_mask)| {
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("images"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_image"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: 24,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &attributes,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_image"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target.texture.format(),
+                        blend: Some(blend),
+                        write_mask,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         });
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -185,6 +193,7 @@ impl Images {
         let camera = crate::bind_camera(d, &first, &[camera]);
         Self {
             pipeline,
+            ink,
             layout,
             sampler,
             camera,
@@ -296,7 +305,8 @@ impl Images {
         })
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, camera: u32, id: u32) {
+    /// `ink`: only notes where it is.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, camera: u32, id: u32, ink: bool) {
         let found = if id >= FACES {
             let face = self.faces.get((id - FACES) as usize);
             face.and_then(|(corners, color)| Some((corners, self.colors.get(color)?)))
@@ -305,7 +315,7 @@ impl Images {
             q.and_then(|q| Some((&q.corners, &self.textures.get(&q.of)?.1)))
         };
         let Some((corners, bind)) = found else { return };
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(if ink { &self.ink } else { &self.pipeline });
         pass.set_bind_group(0, &self.camera, &[camera]);
         pass.set_bind_group(1, bind, &[]);
         pass.set_vertex_buffer(0, corners.slice(..));

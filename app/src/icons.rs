@@ -133,7 +133,7 @@ pub static PARTS: Icon = Icon::svg(
 /// Every color there is.
 pub static COLORS: Icon = Icon::svg(
     "denkink-colors",
-    r##"<svg viewBox="0 0 20 20"><path d="M10 3.500A6.500 6.500 0 0 1 15.600 6.750" fill="none" stroke="#f0a020" stroke-width="3"/><path d="M15.600 6.750A6.500 6.500 0 0 1 15.600 13.250" fill="none" stroke="#40b060" stroke-width="3"/><path d="M15.600 13.250A6.500 6.500 0 0 1 10 16.500" fill="none" stroke="#30a0d0" stroke-width="3"/><path d="M10 16.500A6.500 6.500 0 0 1 4.400 13.250" fill="none" stroke="#4060e0" stroke-width="3"/><path d="M4.400 13.250A6.500 6.500 0 0 1 4.400 6.750" fill="none" stroke="#a050d0" stroke-width="3"/><path d="M4.400 6.750A6.500 6.500 0 0 1 10 3.500" fill="none" stroke="#e04050" stroke-width="3"/></svg>"##,
+    r##"<svg viewBox="0 0 20 20"><path d="M10 3.500A6.500 6.500 0 0 1 15.600 6.750" fill="none" stroke="#ff8a1e" stroke-width="3"/><path d="M15.600 6.750A6.500 6.500 0 0 1 15.600 13.250" fill="none" stroke="#ffd021" stroke-width="3"/><path d="M15.600 13.250A6.500 6.500 0 0 1 10 16.500" fill="none" stroke="#18c077" stroke-width="3"/><path d="M10 16.500A6.500 6.500 0 0 1 4.400 13.250" fill="none" stroke="#2676ff" stroke-width="3"/><path d="M4.400 13.250A6.500 6.500 0 0 1 4.400 6.750" fill="none" stroke="#8a4bff" stroke-width="3"/><path d="M4.400 6.750A6.500 6.500 0 0 1 10 3.500" fill="none" stroke="#ff4d94" stroke-width="3"/></svg>"##,
 );
 pub static SEARCH: Icon = Icon::svg(
     "denkink-search",
@@ -146,4 +146,25 @@ pub static PLACE: Icon = Icon::svg(
 pub static LAYERS: Icon = Icon::svg(
     "denkink-layers",
     r#"<svg viewBox="0 0 20 20"><path d="M10 3.500L16.500 7L10 10.500L3.500 7ZM4 10.300L10 13.500L16 10.300M4 13.300L10 16.500L16 13.300" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static DRAWING: Icon = Icon::svg(
+    "denkink-drawing",
+    r#"<svg viewBox="0 0 20 20"><path d="M5.500 3.500H14.500A1.500 1.500 0 0 1 16 5V15A1.500 1.500 0 0 1 14.500 16.500H5.500A1.500 1.500 0 0 1 4 15V5A1.500 1.500 0 0 1 5.500 3.500M7 11.500C8.500 7 9.500 7 10 10S11.500 12.500 13 8.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static GLOW: Icon = Icon::svg(
+    "denkink-glow",
+    r#"<svg viewBox="0 0 20 20"><path d="M10 7A3 3 0 1 1 10 13A3 3 0 1 1 10 7M10 2.800V4M10 16V17.200M2.800 10H4M16 10H17.200M4.900 4.900L5.700 5.700M14.300 14.300L15.100 15.100M4.900 15.100L5.700 14.300M14.300 5.700L15.100 4.900" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+/// What is inside of a shape.
+pub static EMPTY: Icon = Icon::svg(
+    "denkink-empty",
+    r#"<svg viewBox="0 0 20 20"><path d="M6 4H14A2 2 0 0 1 16 6V14A2 2 0 0 1 14 16H6A2 2 0 0 1 4 14V6A2 2 0 0 1 6 4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static FILL: Icon = Icon::svg(
+    "denkink-fill",
+    r#"<svg viewBox="0 0 20 20"><path d="M6 4H14A2 2 0 0 1 16 6V14A2 2 0 0 1 14 16H6A2 2 0 0 1 4 14V6A2 2 0 0 1 6 4Z" fill="currentColor" fill-opacity="0.32" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static HATCH: Icon = Icon::svg(
+    "denkink-hatch",
+    r#"<svg viewBox="0 0 20 20"><path d="M6 4H14A2 2 0 0 1 16 6V14A2 2 0 0 1 14 16H6A2 2 0 0 1 4 14V6A2 2 0 0 1 6 4M4.500 9L9 4.500M4.500 14L14 4.500M7 15.500L15.500 7M12 15.500L15.500 12" fill="none" stroke="currentColor" stroke-width="1.300" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
