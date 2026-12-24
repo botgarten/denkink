@@ -25,28 +25,35 @@ pub struct Shot {
     dark: bool,
 }
 
+/// The box around strokes from any depth, and the world whose coordinates it is in.
+pub fn around(strokes: &[Drawn]) -> Option<(Place, [f64; 4])> {
+    // What was drawn farthest out has the largest coordinates.
+    let at = &strokes.iter().min_by_key(|d| d.place.depth)?.place;
+    let boxes = strokes.iter().map(|d| {
+        let (map, b) = (d.place.to(at), d.bbox().map(f64::from));
+        (map.at([b[0], b[1]]), map.at([b[2], b[3]]))
+    });
+    let (from, to) = boxes.reduce(|(a, b), (c, d)| {
+        (
+            [0, 1].map(|i| a[i].min(c[i])),
+            [0, 1].map(|i| b[i].max(d[i])),
+        )
+    })?;
+    Some((at.clone(), [from[0], from[1], to[0], to[1]]))
+}
+
 impl Shot {
     /// All of these strokes, from any depth. `seen`: as large as they are seen in this world at this
     /// zoom, unless that is too large. Otherwise as large as it goes. None without strokes.
     pub fn new(strokes: &[Drawn], seen: Option<(&Place, f64)>) -> Option<Self> {
-        // What was drawn farthest out has the largest coordinates.
-        let at = &strokes.iter().min_by_key(|d| d.place.depth)?.place;
-        let boxes = strokes.iter().map(|d| {
-            let (map, b) = (d.place.to(at), d.bbox().map(f64::from));
-            (map.at([b[0], b[1]]), map.at([b[2], b[3]]))
-        });
-        let (from, to) = boxes.reduce(|(a, b), (c, d)| {
-            (
-                [0, 1].map(|i| a[i].min(c[i])),
-                [0, 1].map(|i| b[i].max(d[i])),
-            )
-        })?;
+        let (at, [x, y, right, bottom]) = around(strokes)?;
+        let (from, to) = ([x, y], [right, bottom]);
         let sides = [0, 1].map(|i| to[i] - from[i]);
         let most = (LARGEST - 2.0 * MARGIN) / sides[0].max(sides[1]).max(f64::MIN_POSITIVE);
         let zoom = seen.map_or(most, |(place, zoom)| (zoom * at.to(place).scale).min(most));
         Some(Self {
             dark: false,
-            at: at.clone(),
+            at,
             cam: Camera {
                 center: [0, 1].map(|i| (from[i] + to[i]) / 2.0),
                 zoom,

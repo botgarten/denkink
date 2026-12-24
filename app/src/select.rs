@@ -193,10 +193,30 @@ impl Select {
         self.now = now;
     }
 
+    /// The strokes are held and move with the pointer.
+    pub fn holds(&self) -> bool {
+        matches!(self.drag, Some(Drag::Grip { .. }))
+    }
+
+    /// Somebody else has changed strokes. Those that are chosen stay so, with the keys that they have now. None:
+    /// the stroke is gone.
+    pub fn follow(&mut self, changed: &HashMap<u64, Option<u64>>, r: &TileRenderer) {
+        if !self.keys.iter().any(|k| changed.contains_key(k)) {
+            return;
+        }
+        let now = |k: &u64| changed.get(k).copied().unwrap_or(Some(*k));
+        self.keys = self.keys.iter().filter_map(now).collect();
+        self.look(r);
+    }
+
     pub fn set(&mut self, keys: Vec<u64>, r: &TileRenderer) {
         self.since = self.now;
         self.keys = keys;
         self.angle = 0.0;
+        self.look(r);
+    }
+
+    fn look(&mut self, r: &TileRenderer) {
         let extra = |k: &u64| {
             r.drawn(*k)
                 .map(|d| (d.stroke().extra().group, d.stroke().extra().locked))

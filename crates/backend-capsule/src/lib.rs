@@ -13,7 +13,7 @@ mod worlds;
 
 pub use images::Face;
 pub use lod::{Keep, LodRenderer};
-pub use picture::Shot;
+pub use picture::{Shot, around};
 pub use resident::Resident;
 pub use tiles::{Clip, Drawn, FrameInfo, Lines, Motion, PaperLook, Pattern, TileRenderer};
 

@@ -1,6 +1,6 @@
 # Phase 6: several at one board, agents first
 
-Dec 24, 2026 · draft. Steps 1 and 2 are built on the branch `phase-6`, see "Built so far". The points under "To decide" are open
+Dec 24, 2026 · draft. Steps 1 to 3 are built on the branch `phase-6`, see "Built so far". The points under "To decide" are open
 except for the third.
 
 You brainstorm with a team, and part of the team are agents. They write cards on the same canvas,
@@ -305,8 +305,36 @@ drawing after every single one, with the same ids and the same order.
 stroke went away, by an undo, with its layer or to the back. It was only not shown, never lost. A new view did not
 bring it back, opening the drawing again did. Corrected in `worlds.rs`.
 
-Not yet: when a box goes back with an undo, but its arrow was changed by somebody else, the arrow stays where it is.
-A change by others still ends what you have chosen if it is about layers. Both are for step 3.
+### Step 3: others on the board
+
+- **What others change is a `Deed`:** add, remove, shift, color, undo or redo, for strokes that are named by their id. It
+  comes between two frames through `Board::let_others`, for at most 1.2 ms of each. See `board/others.rs`.
+- **What is in the hand is left alone:** what you drag, bend, erase or type, and arrows that follow it. A change of it waits
+  until you let go, and so does what its author does to the same thing after that. Everything else comes at once, also
+  while you press. Changes of layers wait until nothing is held.
+- **What is chosen stays chosen,** also if somebody changes it or moves layers.
+- **The renderer has a way of its own for this,** `TileRenderer::take_in`. It ends no selection and no live stroke. A picture
+  that is only shown once it is complete is waited for, because it would never be complete otherwise.
+- **What is seen of others:** a pointer with the name, which goes away after 6 seconds at rest; a frame in the color of
+  the author around what is new; a row of seats in the upper right corner, round for people and with corners for agents, with
+  a sign where they are; and at the edge of the window how much is new there. A press on a seat or on such a number flies
+  there. `O` hides all of it. The page of keys does not list it before there is anybody real.
+- **An arrow finds its box again** when that goes back with an undo, also if somebody else has changed the arrow since.
+- **Simulated others:** `denkink --others 3 --rate 0.5`. Nothing is saved then, and no file can be opened with it.
+  With `--pictures FOLDER` they bring the images in there, write below what they are, and order them by the folders inside of it.
+  After a rest they scatter them and begin again.
+
+| # | Result |
+|---|---|
+| A2 | Met without a window: with 20,000 strokes in view, 2560x1600 pixels and three others with ten changes per second each, CPU p99 is at most 4.5 ms and GPU p99 at most 3.8 ms, at rest, while drawing and while panning |
+| A3 | Open. It needs the window, and the screen was locked. Without a window, half of the frames in which you draw take 1.7 instead of 1.4 ms, and 99 % at most 7.6 instead of 3.9. Longer than 8.3 ms were 10 of 1,248 instead of 3. In the longest ones that were looked at, the thread was waiting and not working |
+| A4 | `nothing_falls_out_of_the_hand`: two others change what is there while you use all tools, half of the time what you hold. In every frame the hand is compared before and after. In the last run, 46 drawings with 3,372 changes, 1,644 of them during a press or in a text, nothing was lost |
+
+`nothing_flickers_while_others_work` looks at every single frame: your line stays while others change what is below it, and
+what has changed does not go back for a moment. Eight mistakes built in on purpose were all found by these tests.
+
+Not yet: when many tiles take long and others never rest, tiles far from the middle are late, because the nearest ones
+always come first. Strokes that others have not finished yet are not shown, that is for the next phase.
 
 ## The next phase: people
 

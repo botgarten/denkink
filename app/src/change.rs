@@ -199,6 +199,8 @@ pub struct History {
     /// Only of strokes that were changed since the drawing was opened.
     stamps: HashMap<Id, Stamps>,
     time: u32,
+    /// Who has done something since the drawing was opened.
+    authors: HashSet<u16>,
 }
 
 impl History {
@@ -235,6 +237,7 @@ impl History {
     /// `who` has done something new. True if they had taken back something, which cannot come back now.
     pub fn note(&mut self, who: u16, mut step: Step) -> bool {
         self.stamp(who, &mut step.pieces);
+        self.authors.insert(who);
         let [done, undone] = self.lists(who);
         done.push(step);
         let some = !undone.is_empty();
@@ -362,10 +365,15 @@ impl History {
         some.then_some(turn)
     }
 
-    /// `who` has brought back a stroke, but not to where it was.
-    pub fn moved(&mut self, who: u16, id: Id) {
+    /// `who` has changed a part of a stroke along with an undo, without that being a step.
+    pub fn touched(&mut self, who: u16, id: Id, part: usize) {
         self.time += 1;
         let time = self.time;
-        self.stamps.entry(id).or_default()[ORDER] = Stamp { time, who };
+        self.stamps.entry(id).or_default()[part] = Stamp { time, who };
+    }
+
+    /// More than one has changed something.
+    pub fn is_shared(&self) -> bool {
+        self.authors.len() > 1
     }
 }

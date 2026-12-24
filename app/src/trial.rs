@@ -1,6 +1,7 @@
 //! Uses the app like a person does, and compares what is on the screen with what should be there.
 
-use crate::board::{Act, Board};
+use crate::board::{Act, Board, Deed, Way};
+use crate::crowd::{Crowd, Dice};
 use crate::input::{Input, Inside, Tool, View};
 use crate::library::Spot;
 use crate::search::Kind;
@@ -30,6 +31,8 @@ pub struct Trial {
     given: Vec<u32>,
     /// See `four_at_one_drawing`.
     books: Option<Books>,
+    /// See `nothing_falls_out_of_the_hand`.
+    guests: Option<Guests>,
 }
 
 impl Trial {
@@ -62,6 +65,7 @@ impl Trial {
             said: Vec::new(),
             given: Vec::new(),
             books: None,
+            guests: None,
         };
         let me = crate::settings::Settings {
             me: 1,
@@ -84,8 +88,15 @@ impl Trial {
     pub fn frame(&mut self) -> bool {
         self.now += Duration::from_millis(8);
         self.b.tick(self.now, &mut self.r);
+        if let Some(mut g) = self.guests.take() {
+            g.disturb(self);
+            self.guests = Some(g);
+        } else {
+            self.b.let_others(&mut self.r);
+        }
         self.b.travel(&mut self.r);
         self.b.show_live(&mut self.r).unwrap();
+        self.b.scene(&self.r);
         let sharp = self.r.frame(self.b.cam).unwrap().sharp;
         self.r.finish();
         sharp && !self.b.moving()
@@ -156,6 +167,23 @@ impl Trial {
         self.drag(&[p, p]);
     }
 
+    /// Lets come what others have asked for, unless it has to wait, and nothing new.
+    fn calm(&mut self) {
+        let Some(mut g) = self.guests.take() else {
+            return;
+        };
+        g.calm = true;
+        self.guests = Some(g);
+        (0..200).for_each(|_| {
+            if self.b.is_waiting() {
+                self.frame();
+            }
+        });
+        if let Some(g) = &mut self.guests {
+            g.calm = false;
+        }
+    }
+
     fn picture(&mut self) -> Vec<u8> {
         for _ in 0..2000 {
             if self.frame() {
@@ -190,6 +218,14 @@ impl Trial {
             self.said
         );
         self.given = given;
+        let shown = self.r.document();
+        let lost = |d: &&Drawn| self.b.find_shown(d.id(), &self.r).is_none();
+        let lost = shown.iter().find(lost).map(Drawn::id);
+        assert!(
+            lost.is_none() || self.b.drawing(),
+            "{lost:?} {:#?}",
+            self.said
+        );
         let homeless = |d: &&Drawn| {
             let layer = d.stroke().extra().layer;
             p.doc.layers.iter().all(|l| l.id != layer)
@@ -1011,17 +1047,7 @@ fn a_careless_lasso_is_enough() {
     }
 }
 
-/// Numbers that look random and are the same every time.
-struct Dice(u64);
-
 impl Dice {
-    fn next(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % n
-    }
-
     fn place(&mut self) -> P {
         [40 + self.next(1200), 40 + self.next(720)].map(|v| v as f64)
     }
@@ -1404,6 +1430,11 @@ impl Books {
     /// `who` has done something. `undo`: they only took back what they did.
     fn enter(&mut self, t: &mut Trial, who: u16, undo: bool) {
         let now = Self::read(t);
+        let arrows: HashSet<Id> = {
+            let all = t.b.rest().picture(&mut t.r).strokes;
+            let arrows = all.iter().filter(|d| d.stroke().extra().arrow.is_some());
+            arrows.map(Drawn::id).collect()
+        };
         let lowest: HashSet<Id> = {
             let p = t.b.rest().picture(&mut t.r);
             let low = p.doc.layers[0].id;
@@ -1427,8 +1458,9 @@ impl Books {
             let of = list.clone();
             while let Some(last) = list.last().filter(|l| l.1 != new) {
                 let own = last.0 == who;
-                if !own && part == 0 && lowest.contains(&id) {
-                    // Its layer is gone, so it came back to the lowest one.
+                // Its layer is gone, so it came back to the lowest one. Or an arrow follows what went back.
+                let follows = part == 2 && now.get(&id).is_some_and(|_| arrows.contains(&id));
+                if !own && (part == 0 && lowest.contains(&id) || follows) {
                     list.push((who, new));
                     break;
                 }
@@ -1519,6 +1551,520 @@ fn four_at_one_drawing() {
             t.check_file();
         }
     }
+}
+
+/// As many frames as fit into so many seconds.
+fn wait(t: &mut Trial, seconds: f64) {
+    (0..(seconds * 125.0) as usize).for_each(|_| {
+        t.frame();
+    });
+}
+
+/// Somebody else writes something, and everything has come to rest since.
+fn writes(t: &mut Trial, who: u16, at: P, em: f64) -> Vec<Id> {
+    let place = t.r.place().clone();
+    let new = t.b.written(who, &place, at, em, "Nein!", [200, 0, 0, 255]);
+    let ids = new.iter().map(Drawn::id).collect();
+    t.b.ask(who, Deed::Add(new));
+    wait(t, 0.1);
+    ids
+}
+
+#[test]
+fn others_are_seen_where_they_are() {
+    let mut t = Trial::new();
+    let mia = t.b.sit("Mia", false, 2);
+    let scout = t.b.sit("scout", true, 3);
+    let place = t.r.place().clone();
+    let [x, y] = t.b.cam.center;
+    t.b.point(mia, &place, [x + 100.0, y], 500.0);
+    t.b.point(scout, &place, [x + 9000.0, y], 500.0);
+    t.frame();
+    let s = t.b.scene(&t.r);
+    let ways: Vec<_> = s.seats.iter().map(|s| s.way.unwrap()).collect();
+    assert_eq!(ways, [Way::Here, Way::Right]);
+    assert_ne!(s.seats[0].color, s.seats[1].color);
+    // The window is 640 points wide.
+    assert_eq!((s.tags.len(), s.tags[0].at), (1, [370.0, 200.0]));
+    // A pointer that rests goes away, its seat stays, and then the window can rest.
+    wait(&mut t, 7.0);
+    let s = t.b.scene(&t.r);
+    assert_eq!((s.tags.len(), s.seats.len()), (0, 2));
+    assert!(!t.b.others.moving() && t.b.others.rests_for().is_none());
+    // Far away, tiny, and right here.
+    let far = writes(&mut t, scout, [x + 9000.0, y], 30.0);
+    writes(&mut t, mia, [x - 200.0, y], 0.001);
+    let before = t.b.cam;
+    writes(&mut t, mia, [x, y - 100.0], 30.0);
+    let s = t.b.scene(&t.r);
+    let signs = |s: &crate::board::Scene| {
+        let all = s.signs.iter().map(|s| (s.way, s.count));
+        all.collect::<Vec<_>>()
+    };
+    assert_eq!(signs(&s), [(Way::Right, 1), (Way::In, 1)]);
+    assert_eq!((s.shines.len(), t.b.cam), (1, before));
+    wait(&mut t, 3.0);
+    let s = t.b.scene(&t.r);
+    assert_eq!((s.shines.len(), s.signs.len()), (0, 2));
+    // A press leads there, and then it is not new any more.
+    t.act(Act::GoToNew(Way::Right));
+    wait(&mut t, 1.0);
+    let s = t.b.scene(&t.r);
+    assert_eq!(s.shines.len(), 1);
+    assert!(signs(&s).iter().all(|s| s.0 != Way::Right), "{:?}", s.signs);
+    let left = signs(&s)[0].0;
+    t.act(Act::GoToNew(left));
+    wait(&mut t, 1.0);
+    assert_eq!(t.b.scene(&t.r).signs, []);
+    t.check();
+    // To somebody from anywhere.
+    t.act(Act::GoTo(mia));
+    wait(&mut t, 1.0);
+    let place = t.r.place().clone();
+    let at = place.to(&Place::root()).at(t.b.cam.center);
+    assert!(
+        (at[0] - x - 100.0).abs() < 1.0 && (at[1] - y).abs() < 1.0,
+        "{at:?}"
+    );
+    // Something new that is gone before anybody has seen it is not counted.
+    writes(&mut t, scout, [x + 9000.0, y + 100.0], 30.0);
+    assert_eq!(t.b.scene(&t.r).signs.len(), 1);
+    t.b.ask(scout, Deed::Undo);
+    wait(&mut t, 0.1);
+    assert_eq!(t.b.scene(&t.r).signs, []);
+    assert!(t.b.find_shown(far[0], &t.r).is_some());
+    t.act(Act::HideOthers(true));
+    let s = t.b.scene(&t.r);
+    assert_eq!((s.count, s.seats.len()), (2, 0));
+    t.b.leave(mia);
+    assert_eq!(t.b.scene(&t.r).count, 1);
+}
+
+#[test]
+fn what_others_change_waits_for_the_hand() {
+    let mut t = Trial::new();
+    t.drag(&[[300.0, 400.0], [500.0, 400.0]]);
+    t.drag(&[[300.0, 600.0], [500.0, 600.0]]);
+    let mia = t.b.sit("Mia", false, 2);
+    let all = |t: &mut Trial| {
+        let one = |d: &Drawn| (d.id(), d.stroke().points[0], d.stroke().color);
+        t.r.document().iter().map(one).collect::<Vec<_>>()
+    };
+    let old = all(&mut t);
+    let place = t.r.place().clone();
+    let red = [250, 0, 0, 255];
+    t.input(Input::Use(Tool::Select));
+    t.drag(&[
+        [280.0, 380.0],
+        [520.0, 380.0],
+        [520.0, 420.0],
+        [280.0, 420.0],
+        [280.0, 380.0],
+    ]);
+    assert_eq!(t.b.chosen(&t.r), [old[0].0]);
+    t.input(Input::Move([400.0, 400.0]));
+    t.input(Input::Primary(true));
+    t.input(Input::Move([400.0, 440.0]));
+    for i in 0..2 {
+        t.b.ask(mia, Deed::Color(vec![old[i].0], red));
+    }
+    // The second one waits for the first, because it is about the same.
+    t.b.ask(mia, Deed::Shift(vec![old[0].0], [0.0, 10.0], place.clone()));
+    wait(&mut t, 3.0);
+    let now = all(&mut t);
+    assert_eq!((now[0], now[1].2), (old[0], red));
+    assert!(t.b.is_waiting() && !t.b.others.moving());
+    t.input(Input::Primary(false));
+    wait(&mut t, 0.1);
+    let now = all(&mut t);
+    assert_eq!(now[0].2, red);
+    assert!((now[0].1[1] - old[0].1[1] - 50.0).abs() < 0.1, "{now:?}");
+    // It is still chosen, and everybody takes back their own.
+    assert_eq!(t.b.chosen(&t.r), [old[0].0]);
+    t.input(Input::Undo);
+    assert_eq!(all(&mut t), now);
+    (0..3).for_each(|_| t.b.ask(mia, Deed::Undo));
+    wait(&mut t, 0.1);
+    t.input(Input::Redo);
+    t.input(Input::Undo);
+    assert_eq!(all(&mut t), old);
+    // A text that is being typed keeps every letter, and layers do not move below it.
+    t.b.settings.me = 2;
+    t.b.doc.sit_down(2);
+    t.act(Act::AddLayer);
+    t.b.settings.me = 1;
+    t.b.doc.sit_down(1);
+    t.act(Act::UseLayer(Id::NONE));
+    t.input(Input::Use(Tool::Text));
+    t.input(Input::Move([600.0, 200.0]));
+    t.input(Input::Primary(true));
+    t.input(Input::Primary(false));
+    t.act(Act::Type("Hal".into(), 3, 3));
+    let letters = t.b.held_ids(&t.r);
+    t.b.ask(mia, Deed::Remove(letters.clone()));
+    t.b.ask(mia, Deed::Undo);
+    wait(&mut t, 0.1);
+    t.act(Act::Type("Hallo".into(), 5, 5));
+    wait(&mut t, 0.1);
+    let now = t.b.held_ids(&t.r);
+    assert_eq!(
+        (t.b.doc.layers.len(), &now[..letters.len()]),
+        (2, &letters[..])
+    );
+    t.settle();
+    wait(&mut t, 0.1);
+    assert!(!t.b.is_waiting());
+    // The undo took back that she removed the letters.
+    assert_eq!(t.b.doc.layers.len(), 2);
+    t.input(Input::Use(Tool::Select));
+    t.input(Input::All);
+    let chosen = t.b.chosen(&t.r);
+    t.b.ask(mia, Deed::Undo);
+    wait(&mut t, 0.1);
+    assert_eq!((t.b.doc.layers.len(), chosen.len()), (1, 2 + now.len()));
+    assert_eq!(t.b.chosen(&t.r), chosen);
+    t.check();
+}
+
+/// In every single frame, and with tiles that take long: the line that one draws or has just drawn is there while others
+/// change what is below it, and what has changed never goes back to how it was.
+#[test]
+fn nothing_flickers_while_others_work() {
+    let mut t = Trial::slow();
+    let mia = t.b.sit("Mia", false, 2);
+    t.b.others.hidden = true;
+    let place = t.r.place().clone();
+    t.input(Input::Size(3));
+    for i in 0..60 {
+        let y = 30.0 + f64::from(i) * 12.0;
+        t.drag(&[[40.0, y], [1240.0, y + 6.0]]);
+    }
+    while !t.frame() {}
+    let below = t.r.document()[30].id();
+    // Nothing covers this one.
+    let last = t.r.document()[59].id();
+    let paint = |t: &mut Trial, i: u32| {
+        let color = [[240, 200, 0, 255], [0, 200, 240, 255]][i as usize % 2];
+        t.b.ask(mia, Deed::Color(vec![below], color));
+        let at = [t.b.cam.center[0] - 500.0, t.b.cam.center[1]];
+        let text = t.b.written(mia, &place, at, 20.0, "Nein!", color);
+        t.b.ask(mia, Deed::Add(text));
+    };
+    let is_green = |t: &mut Trial, p: P, when: &str| {
+        let [r, g, b] = at(&t.r.read_pixels().unwrap(), p);
+        assert!(g > r + 60 && g > b + 40, "{when}: {:?}", [r, g, b]);
+    };
+    t.input(Input::Color(3));
+    t.input(Input::Size(5));
+    t.input(Input::Move([200.0, 100.0]));
+    t.input(Input::Primary(true));
+    for i in 1..=20 {
+        t.input(Input::Move([
+            200.0 + f64::from(i) * 40.0,
+            100.0 + f64::from(i) * 25.0,
+        ]));
+    }
+    for i in 0..30 {
+        if i % 6 == 0 {
+            paint(&mut t, i / 6);
+        }
+        t.frame();
+        is_green(&mut t, [600.0, 350.0], "while the pointer rests");
+    }
+    // Its tile is outdated in the frame in which it is let go, too.
+    paint(&mut t, 1);
+    t.input(Input::Primary(false));
+    for i in 0..90 {
+        is_green(&mut t, [600.0, 350.0], "after the line");
+        if i % 5 == 0 {
+            paint(&mut t, i / 5);
+        }
+        t.frame();
+    }
+    // What one changes oneself appears, although others never rest.
+    t.input(Input::Use(Tool::Select));
+    t.input(Input::All);
+    t.input(Input::Color(3));
+    let shown = (0..200).any(|i| {
+        paint(&mut t, i);
+        t.frame();
+        let [r, g, _] = at(&t.r.read_pixels().unwrap(), [600.0, 740.0]);
+        g > r + 60
+    });
+    assert!(shown);
+    // Behind a picture that waits for all tiles, and that the view has left before.
+    t.input(Input::Nudge([0.0, 1.0]));
+    t.input(Input::Scroll([1.0, 0.0]));
+    t.b.ask(mia, Deed::Color(vec![last], [240, 20, 0, 255]));
+    let spot = [1000.0, 740.0];
+    let mut seen = false;
+    for i in 0..200 {
+        // Always some tiles are outdated, and that one waits for those in the middle.
+        for (by, often) in [([-100.0, 0.0], i % 4 < 2), ([420.0, 330.0], i % 4 == 0)] {
+            let at = [0, 1].map(|k| t.b.cam.center[k] + by[k]);
+            let text = t.b.written(mia, &place, at, 20.0, "Nein!", [9, 9, 9, 255]);
+            if often {
+                let ids = text.iter().map(Drawn::id).collect();
+                t.b.ask(mia, Deed::Add(text));
+                t.b.ask(mia, Deed::Remove(ids));
+            }
+        }
+        t.frame();
+        let [r, g, _] = at(&t.r.read_pixels().unwrap(), spot);
+        let red = r > g + 100;
+        assert!(red || !seen, "{i}: it was seen in its new color before");
+        seen |= red;
+    }
+    assert!(seen);
+}
+
+/// They bring pictures and order them, although somebody moves one of them and holds another.
+#[test]
+fn others_bring_pictures_and_order_them() {
+    let mut t = Trial::new();
+    let (tell, pictures) = std::sync::mpsc::channel();
+    for i in 0..7u32 {
+        tell.send(crate::crowd::Picture {
+            name: format!("Bild {i}"),
+            group: ["Berge", "Wasser"][i as usize % 2].into(),
+            data: screenshot(300 + i * 40, 260),
+        })
+        .unwrap();
+    }
+    drop(tell);
+    let mut crowd = Crowd::new(3, 5.0, &mut t.b, &t.r, 3).bring(pictures);
+    let mut held = None;
+    for i in 0..1500 {
+        // Once everything is in order, they begin again after a rest.
+        crowd.step((f64::from(i) * 0.008).min(5.5), &mut t.b, &t.r);
+        t.frame();
+        let images = |t: &mut Trial| -> Vec<Drawn> {
+            let mut all = t.r.document();
+            all.retain(|d| d.stroke().image().is_some());
+            all
+        };
+        let all = images(&mut t);
+        if held.is_none() && all.len() == 5 {
+            t.b.select.set(vec![all[0].key], &t.r);
+            t.input(Input::Use(Tool::Hand));
+            let [x, y, right, bottom] = t.r.bounds(&[all[4].key]).unwrap();
+            let c = t.b.cam;
+            let at = [(x + right) / 2.0, (y + bottom) / 2.0];
+            let at = [0, 1].map(|k| (at[k] - c.center[k]) * c.zoom + t.b.size[k] / 2.0);
+            t.input(Input::Move(at));
+            t.input(Input::Primary(true));
+            t.input(Input::Move([at[0] + 50.0, at[1] + 20.0]));
+            assert!(!t.b.held_ids(&t.r).is_empty());
+            held = Some((i, all[4].id()));
+        }
+        if held.is_some_and(|h| h.0 == i - 900) {
+            t.input(Input::Primary(false));
+        }
+    }
+    let all = t.r.document();
+    // What was moved by hand stays that much beside its place.
+    let moved = held.unwrap().1;
+    let boxes: Vec<[f64; 4]> = all
+        .iter()
+        .filter(|d| d.stroke().image().is_some() && d.id() != moved)
+        .map(|d| t.r.bounds(&[d.key]).unwrap())
+        .collect();
+    assert_eq!(boxes.len(), 6);
+    for (i, a) in boxes.iter().enumerate() {
+        for b in &boxes[..i] {
+            let apart = a[0] >= b[2] || b[0] >= a[2] || a[1] >= b[3] || b[1] >= a[3];
+            assert!(apart, "{a:?} {b:?}");
+        }
+    }
+    let rows: HashSet<i64> = boxes.iter().map(|b| b[1].round() as i64).collect();
+    assert_eq!(rows.len(), 2, "{boxes:?}");
+    wait(&mut t, 3.0);
+    save(&mut t, "pictures");
+    t.check();
+    let before = t.all();
+    for i in 0..1200 {
+        crowd.step(8.0 + f64::from(i) * 0.008, &mut t.b, &t.r);
+        t.frame();
+    }
+    assert_ne!(t.all(), before);
+}
+
+/// She moves a box, he bends the arrow that points at it, and she takes her move back.
+#[test]
+fn an_arrow_finds_its_box_again_after_an_undo() {
+    let mut t = Trial::new();
+    let mia = t.b.sit("Mia", false, 2);
+    outline(&mut t, &boxed([700.0, 300.0], [200.0, 120.0]));
+    t.input(Input::Use(Tool::Arrow));
+    t.drag(&[[300.0, 360.0], [800.0, 360.0]]);
+    wait(&mut t, 0.5);
+    let find = |t: &mut Trial, arrow: bool| {
+        let all = t.r.document();
+        let is = |d: &&Drawn| d.stroke().extra().arrow.is_some() == arrow;
+        all.iter().find(is).unwrap().clone()
+    };
+    let tip = |t: &mut Trial| find(t, true).stroke().points[1];
+    let (old, id) = (tip(&mut t), find(&mut t, false).id());
+    let place = t.r.place().clone();
+    t.b.ask(mia, Deed::Shift(vec![id], [0.0, 200.0], place));
+    wait(&mut t, 0.1);
+    let moved = tip(&mut t);
+    assert!(moved[1] > old[1] + 50.0, "{old:?} {moved:?}");
+    // The other end goes somewhere else.
+    t.input(Input::Use(Tool::Hand));
+    t.drag(&[[300.0, 360.0], [300.0, 500.0]]);
+    wait(&mut t, 0.6);
+    t.b.ask(mia, Deed::Undo);
+    wait(&mut t, 0.1);
+    let end = tip(&mut t);
+    let key = find(&mut t, false).key;
+    let b = t.r.bounds(&[key]).unwrap();
+    assert!(f64::from(end[1]) < b[3] + 20.0, "{end:?} {b:?}");
+    t.check();
+}
+
+/// Others that change what is there while somebody works, best what they have in their hand.
+struct Guests {
+    who: Vec<u16>,
+    dice: Dice,
+    /// Whose change is on its way, and whether it is an undo.
+    asked: Option<(u16, bool)>,
+    /// How many changes came, how many of them during a press or while typing, and how many had to wait.
+    came: [usize; 3],
+    waited: bool,
+    /// Nothing new for the moment.
+    calm: bool,
+}
+
+impl Guests {
+    fn new(t: &mut Trial, seed: u64) -> Self {
+        let mut sit = |n: u64| t.b.sit(&format!("guest {n}"), n == 3, n);
+        Self {
+            who: vec![sit(2), sit(3)],
+            dice: Dice((seed * 0x9e37_79b9_7f4a_7c15) | 1),
+            asked: None,
+            came: [0; 3],
+            waited: false,
+            calm: false,
+        }
+    }
+
+    fn disturb(&mut self, t: &mut Trial) {
+        // What has landed with this frame.
+        t.enter(t.b.doc.me, false);
+        if self.asked.is_none() && !self.calm && self.dice.next(4) == 0 {
+            self.ask(t);
+        }
+        let Some((who, undo)) = self.asked else {
+            return;
+        };
+        let (hand, chosen) = (t.b.hand(&t.r), t.b.chosen(&t.r));
+        let busy = t.b.drawing();
+        t.b.let_others(&mut t.r);
+        assert_eq!(t.b.hand(&t.r), hand, "{:#?}", t.said);
+        let there: HashSet<Id> = t.r.document().iter().map(Drawn::id).collect();
+        let left: Vec<Id> = chosen.into_iter().filter(|i| there.contains(i)).collect();
+        assert_eq!(t.b.chosen(&t.r), left, "{:#?}", t.said);
+        if t.b.is_waiting() {
+            self.waited = true;
+            return;
+        }
+        t.enter(who, undo);
+        self.asked = None;
+        self.came[0] += 1;
+        self.came[1] += usize::from(busy);
+        self.came[2] += usize::from(std::mem::take(&mut self.waited));
+    }
+
+    fn ask(&mut self, t: &mut Trial) {
+        let d = &mut self.dice;
+        let who = self.who[d.next(2) as usize];
+        let held = t.b.held_ids(&t.r);
+        let all = t.r.document();
+        let mut ids: Vec<Id> = Vec::new();
+        if !held.is_empty() && d.next(2) == 0 {
+            ids.push(held[d.next(held.len() as u64) as usize]);
+        } else if !all.is_empty() {
+            let one = &all[all.len() - 1 - d.next(all.len().min(6) as u64) as usize];
+            let keys = crate::select::with_group(one.key, &mut t.r);
+            ids.extend(keys.iter().filter_map(|&k| t.r.drawn(k)).map(|d| d.id()));
+        }
+        let place = t.r.place().clone();
+        let pt = t.b.scale / t.b.cam.zoom;
+        let at = d.place().map(|v| (v - 600.0) / t.b.cam.zoom);
+        let at = [0, 1].map(|i| t.b.cam.center[i] + at[i]);
+        let color = [d.next(200) as u8, 90, 160, 255];
+        let deed = match d.next(9) {
+            0..=2 => Deed::Shift(ids, at.map(|v| (v % 40.0) * pt * 0.5), place),
+            3 => Deed::Color(ids, color),
+            4 => Deed::Remove(ids),
+            5 | 6 => Deed::Undo,
+            7 => Deed::Redo,
+            _ => Deed::Add(t.b.written(who, &place, at, 20.0 * pt, "Nein!", color)),
+        };
+        let what = match &deed {
+            Deed::Shift(i, by, _) => format!("moves {i:?} by {by:?}"),
+            Deed::Color(i, _) => format!("colors {i:?}"),
+            Deed::Remove(i) => format!("removes {i:?}"),
+            Deed::Add(_) => "writes".into(),
+            Deed::Undo => "takes back".into(),
+            Deed::Redo => "does again".into(),
+        };
+        t.said.push(format!("   {who} {what}"));
+        self.asked = Some((who, matches!(deed, Deed::Undo)));
+        t.b.ask(who, deed);
+    }
+}
+
+/// While one draws, drags, types, bends or erases, others change the same place. Nothing that is in the hand changes
+/// by that, the picture is always right, and everybody takes back only what they did.
+#[test]
+fn nothing_falls_out_of_the_hand() {
+    let first = number("TRIAL_SEED", 1);
+    let mut came = [0; 3];
+    for seed in first..first + number("TRIALS", 3) {
+        let mut t = Trial::new();
+        if let Ok(f) = std::env::var("TRIAL_FILE") {
+            t.open(std::path::Path::new(&f));
+        }
+        t.said.push(format!("seed {seed}"));
+        let mut d = Dice(seed * 0x9e37_79b9_7f4a_7c15);
+        t.books = Some(Books::new(&mut t));
+        t.guests = Some(Guests::new(&mut t, seed + 7));
+        // What shines takes its time, and with it every check.
+        t.b.others.hidden = seed % 4 != 0;
+        for _ in 0..number("TRIAL_STEPS", 25) {
+            if d.next(4) == 0 {
+                something_there(&mut t, &mut d);
+            } else {
+                anything(&mut t, &mut d);
+            }
+            if d.next(3) == 0 || number("TRIAL_ALWAYS", 0) > 0 {
+                // At rest, and nobody comes in between, except for what waits already.
+                t.calm();
+                if !t.b.is_waiting() {
+                    let guests = t.guests.take();
+                    t.all();
+                    t.check();
+                    t.guests = guests;
+                }
+            }
+        }
+        // What had to wait comes now.
+        t.settle();
+        t.calm();
+        assert!(!t.b.is_waiting());
+        let guests = t.guests.take().unwrap();
+        t.all();
+        t.check();
+        t.check_file();
+        came = [0, 1, 2].map(|i| came[i] + guests.came[i]);
+    }
+    println!(
+        "{} changes, {} in a press or a text, {} waited",
+        came[0], came[1], came[2]
+    );
+    assert!(came.iter().all(|n| *n > 0), "{came:?}");
 }
 
 fn differ(t: &Trial, a: &[String], b: &[String], what: &str) {
@@ -1762,6 +2308,96 @@ fn how_long_frames_take() {
         draw.push(one(&mut t, Input::Primary(false)));
     }
     say("draw", draw);
+}
+
+/// Three others who each make ten changes per second in a view of 20,000 strokes, and nobody but you. From the input
+/// to the end of the work of the GPU, without a window, but as large as one.
+#[test]
+#[ignore = "prints times"]
+fn how_long_with_others() {
+    use bench_core::{WORLD_H, WORLD_W, workload};
+    let rounds = number("TRIALS", 3);
+    let mut all: HashMap<(&str, bool), [Vec<f64>; 3]> = HashMap::new();
+    for round in 0..rounds * 2 {
+        let others = round % 2 == 1;
+        let mut t = Trial::new();
+        t.r.resize(2560, 1600);
+        t.b.size = [2560.0, 1600.0];
+        let mut strokes = workload::generate(number("STROKES", 20_000) as usize, 42, false);
+        for (n, s) in (1..).zip(&mut strokes) {
+            s.id = Id { who: 0, n };
+        }
+        t.r.load(&strokes);
+        let mut doc = crate::doc::Doc::default();
+        doc.people[0].count = strokes.len() as u32;
+        let home = Camera {
+            center: [WORLD_W / 2.0, WORLD_H / 2.0],
+            zoom: 1.0,
+        };
+        t.b.reset(home, doc, &mut t.r);
+        while !t.frame() {}
+        let count = if others { 3 } else { 0 };
+        let mut crowd = Crowd::new(count, 10.0, &mut t.b, &t.r, round + 1);
+        let from = Instant::now();
+        let mut one = |t: &mut Trial, what: &'static str, e: Option<Input>| {
+            let start = Instant::now();
+            t.now = start;
+            t.b.clock(start);
+            if let Some(e) = e {
+                t.b.handle(start, e, &mut t.r).unwrap();
+            }
+            crowd.step(from.elapsed().as_secs_f64(), &mut t.b, &t.r);
+            t.b.tick(start, &mut t.r);
+            t.b.let_others(&mut t.r);
+            t.b.travel(&mut t.r);
+            t.b.show_live(&mut t.r).unwrap();
+            t.b.scene(&t.r);
+            t.r.frame(t.b.cam).unwrap();
+            let cpu = start.elapsed();
+            t.r.finish();
+            let whole = start.elapsed();
+            let times = all.entry((what, others)).or_default();
+            for (v, d) in times.iter_mut().zip([cpu, whole - cpu, whole]) {
+                v.push(d.as_secs_f64() * 1e3);
+            }
+            std::thread::sleep(Duration::from_micros(8333).saturating_sub(whole));
+        };
+        (0..240).for_each(|_| one(&mut t, "rest", None));
+        for k in 0..16 {
+            let y = 300.0 + f64::from(k) * 60.0;
+            one(&mut t, "draw", Some(Input::Move([500.0, y])));
+            one(&mut t, "draw", Some(Input::Primary(true)));
+            for i in 0..36 {
+                let x = 500.0 + f64::from(i) * 40.0;
+                let at = [x, y + (f64::from(i) * 0.7).sin() * 60.0];
+                one(&mut t, "draw", Some(Input::Move(at)));
+            }
+            one(&mut t, "draw", Some(Input::Primary(false)));
+        }
+        let pan = |k: i32| Input::Scroll([if k / 120 % 2 == 0 { 6.0 } else { -6.0 }, 1.0]);
+        (0..360).for_each(|k| one(&mut t, "pan", Some(pan(k))));
+        println!(
+            "others: {others}, {} strokes at the end",
+            t.r.document().len()
+        );
+    }
+    for what in ["rest", "draw", "pan"] {
+        for others in [false, true] {
+            let Some(times) = all.get_mut(&(what, others)) else {
+                continue;
+            };
+            let mut line = format!("{what:5} others {others:5}");
+            for (name, v) in ["CPU", "GPU", "both"].iter().zip(times.iter_mut()) {
+                v.sort_by(f64::total_cmp);
+                let at = |q: f64| v[(q * (v.len() - 1) as f64) as usize];
+                let (a, b, c) = (at(0.5), at(0.99), at(1.0));
+                line += &format!("  {name} p50 {a:5.2} p99 {b:5.2} most {c:5.2}");
+            }
+            let late = times[2].iter().filter(|v| **v > 8.33).count();
+            line += &format!("  too long {late} of {}", times[2].len());
+            println!("{line}");
+        }
+    }
 }
 
 /// Everything looks the same wherever it is drawn.

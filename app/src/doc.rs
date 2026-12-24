@@ -65,12 +65,24 @@ impl Default for Doc {
 impl Doc {
     /// The next thing that is made at this computer.
     pub fn new_id(&mut self) -> Id {
-        let own = &mut self.people[usize::from(self.me)];
+        self.id_of(self.me)
+    }
+
+    /// The next thing that `who` makes, wherever they are.
+    pub fn id_of(&mut self, who: u16) -> Id {
+        let own = &mut self.people[usize::from(who)];
         own.count += 1;
-        Id {
-            who: self.me,
-            n: own.count,
-        }
+        Id { who, n: own.count }
+    }
+
+    /// The place of somebody else in the list of all who worked on the drawing.
+    pub fn seat(&mut self, number: u64) -> u16 {
+        let at = self.people.iter().position(|p| p.number == number);
+        let at = at.unwrap_or_else(|| {
+            self.people.push(Participant { number, count: 0 });
+            self.people.len() - 1
+        });
+        at as u16
     }
 
     /// `number` works on the drawing from here on. What nobody is known for was theirs.

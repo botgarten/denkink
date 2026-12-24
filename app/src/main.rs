@@ -36,12 +36,16 @@
 //!   --run SCENARIO    pan, zoom, append or idle at the display's own pace, then ends
 //!   --frames N        length of `--run`
 //!   --queue N         pictures that may wait for the display, 1 or 2
+//!   --others N        so many simulated others work at the same board. Nothing is saved then
+//!   --pictures FOLDER they bring the images in there and order them by the folders inside of it
+//!   --rate R          how many changes each of them makes in a second, 0.5 by default
 //!   --check           compares the last picture with the same strokes drawn directly
 
 mod board;
 mod brand;
 mod change;
 mod controls;
+mod crowd;
 mod cursor;
 mod cut;
 mod doc;
@@ -59,6 +63,7 @@ mod photo;
 mod picture;
 mod pull;
 mod search;
+mod seats;
 mod select;
 mod settings;
 mod shapes;
@@ -74,8 +79,9 @@ use anyhow::Context as _;
 use backend_capsule::{Drawn, Shot, TileRenderer};
 use bench_core::camera::{Camera, Cameras, Scenario};
 use bench_core::{Id, Stroke, WORLD_H, WORLD_W, workload};
-use board::{Act, Board, Look, Rest};
+use board::{Act, Board, Look, Rest, Scene};
 use controls::{Controls, Goes, Naming, Open, Seen};
+use crowd::Crowd;
 use doc::Doc;
 use input::{Also, Input, Inside, Recorder, Tool, Trace, View};
 use library::{Glance, Library, News, Spot};
@@ -146,6 +152,9 @@ struct Args {
     log: Option<PathBuf>,
     pad: bool,
     pad_size: Option<f64>,
+    others: usize,
+    rate: Option<f64>,
+    pictures: Option<PathBuf>,
     record: Option<PathBuf>,
     replay: Option<PathBuf>,
     run: Option<Scenario>,
@@ -183,17 +192,31 @@ impl Args {
                 }
                 "--taper" => a.taper = true,
                 "--check" => a.check = true,
+                "--others" => a.others = value()?.parse()?,
+                "--pictures" => a.pictures = Some(value()?.into()),
+                "--rate" => {
+                    let v: f64 = value()?.parse()?;
+                    anyhow::ensure!((0.01..=100.0).contains(&v), "--rate goes from 0.01 to 100");
+                    a.rate = Some(v);
+                }
                 _ if !name.starts_with('-') && a.file.is_none() => a.file = Some(name.into()),
                 _ => anyhow::bail!("unknown option {name}"),
             }
         }
+        anyhow::ensure!(
+            a.pictures.is_none() || a.others > 0,
+            "--pictures is for --others"
+        );
+        // They must not scribble into anybody's drawing.
+        let own = a.others == 0 || a.file.is_none();
+        anyhow::ensure!(own, "--others work on paper of their own, without a file");
         Ok(a)
     }
 
     /// Benchmarks and recordings do not touch anybody's drawings.
     fn keeps_drawings(&self) -> bool {
         let tests = self.record.is_some() || self.replay.is_some() || self.run.is_some();
-        self.file.is_some() || !(tests || self.strokes > 0)
+        self.file.is_some() || !(tests || self.strokes > 0 || self.others > 0)
     }
 }
 
@@ -262,9 +285,13 @@ struct Shared {
     /// Where the pictures for it are made.
     gpu: Option<Gpu>,
     settings: Settings,
+    /// Somebody uses the app, so it also takes what other apps have copied. Not in measurements.
+    by_hand: bool,
     controls: Controls,
     /// Something is being drawn, moved or erased.
     pressed: bool,
+    /// What is seen of others at the board.
+    others: Scene,
     /// The app says hello on paper with nothing on it: since when, until somebody begins.
     hello: Option<Instant>,
 }
@@ -517,6 +544,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         doc: &shared.doc,
         gallery: &shared.gallery,
         name: &state.1.name,
+        others: &shared.others,
         search: &shared.search,
         peek: shared.peek.as_ref(),
         find: &state.1.find,
@@ -543,10 +571,14 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         );
     }
     let seen = !pad.on && !shared.controls.hidden;
+    let skin = panels::Skin { dark: look.dusk };
     if let Some(since) = shared.hello.filter(|_| seen) {
-        let skin = panels::Skin { dark: look.dusk };
         let t = since.elapsed().as_secs_f64();
         page = page.child(brand::hello(cx.window_size().into(), skin, t));
+    }
+    let over = matches!(shared.controls.open, Some(Open::Gallery | Open::Keys));
+    if !over {
+        page = page.children(seats::on_paper(&shared.others, skin));
     }
     page = page.children(controls);
     if !pad.on {
@@ -868,7 +900,7 @@ fn paste(state: &mut State, at_pointer: bool) {
             let own = s.painter.as_ref().and_then(|p| p.own);
             s.look.can_paste && (Some(now) == own || Some(now) == s.copied_at)
         };
-        if !ours && state.0.borrow().store.is_some() {
+        if !ours && state.0.borrow().by_hand {
             match look() {
                 Found::Image(b) => {
                     read_images(&state.0, vec![Source::Bytes(b)], at_pointer);
@@ -1312,6 +1344,14 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
             act(state, Act::Dark(!look.dark));
             return true;
         }
+        // Alone at the board, there is nobody to hide.
+        let others = state.0.borrow().controls.others;
+        if c == "o" && others > 0 {
+            state.0.borrow_mut().controls.others_hidden ^= true;
+            let hidden = state.0.borrow().controls.others_hidden;
+            act(state, Act::HideOthers(hidden));
+            return true;
+        }
     }
     let open = state.0.borrow().controls.open.is_some();
     let leaving = state.0.borrow().controls.leaving.is_some();
@@ -1569,6 +1609,9 @@ struct Canvas {
     busy: bool,
     /// A thread will wake the window to see if something has to be saved.
     ticking: Flag,
+    /// The same for others whose pointers go away.
+    resting: Flag,
+    crowd: Option<Crowd>,
 }
 
 #[derive(Clone, Default)]
@@ -1612,7 +1655,7 @@ impl Canvas {
         let steps = args.steps;
         let mut board = Board::new(HOME);
         let by_hand = args.keeps_drawings();
-        board.filter = args.smooth.unwrap_or(match by_hand {
+        board.filter = args.smooth.unwrap_or(match by_hand || args.others > 0 {
             true => Filter::Line,
             false => Filter::None,
         });
@@ -1638,6 +1681,8 @@ impl Canvas {
             sharp: false,
             busy: true,
             ticking: Flag::default(),
+            resting: Flag::default(),
+            crowd: None,
         })
     }
 
@@ -1887,6 +1932,30 @@ impl Canvas {
         }
     }
 
+    /// Tells the window what is to be seen of others.
+    fn show_others(&mut self, shared: &mut Shared, r: &TileRenderer) {
+        let scene = self.board.scene(r);
+        if scene != shared.others {
+            shared.controls.see_others(&scene, shared.pad.window);
+            shared.others = scene;
+            show_again(shared);
+        }
+        // Pointers that rest go away, also if nothing else happens until then.
+        let Some(left) = self.board.others.rests_for() else {
+            return;
+        };
+        if let (false, Some(w)) = (self.resting.get(), &shared.waker) {
+            let (w, due, resting) = (w.clone(), shared.due.clone(), self.resting.clone());
+            resting.set(true);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs_f64(left + 0.02));
+                resting.set(false);
+                due.store(true, Ordering::Relaxed);
+                w();
+            });
+        }
+    }
+
     /// Plays the script's next step. Returns the events that are due.
     fn step(
         &mut self,
@@ -2077,7 +2146,23 @@ impl Canvas {
         for a in acts {
             self.board.act(a, &mut r)?;
         }
+        // Once there is a picture that they can work in.
+        if self.args.others > 0 && self.sharp {
+            let (n, rate) = (self.args.others, self.args.rate.unwrap_or(0.5));
+            if self.crowd.is_none() {
+                let mut crowd = Crowd::new(n, rate, &mut self.board, &r, 7);
+                if let Some(folder) = &self.args.pictures {
+                    crowd = crowd.bring(crowd::pictures_in(folder)?);
+                }
+                self.crowd = Some(crowd);
+            }
+        }
+        if let Some(c) = &mut self.crowd {
+            let since = self.board.time();
+            c.step(since, &mut self.board, &r);
+        }
         self.board.tick(row.start, &mut r);
+        self.board.let_others(&mut r);
         shared.pressed = self.board.pressed();
         self.keep(&mut shared, &mut r, f);
         let caret = self.board.caret_pt();
@@ -2117,6 +2202,7 @@ impl Canvas {
         }
         self.board.travel(&mut r);
         self.board.show_live(&mut r)?;
+        self.show_others(&mut shared, &r);
         *self.rest.borrow_mut() = Some(self.board.rest());
 
         let mut encoder = f.device.create_command_encoder(&Default::default());
@@ -2151,6 +2237,7 @@ impl Canvas {
         self.busy = !info.sharp
             || self.board.moving()
             || writes
+            || self.crowd.is_some()
             || self.recorder.is_some()
             || match self.script {
                 Script::None => false,
@@ -2343,6 +2430,8 @@ fn main() -> anyhow::Result<()> {
     {
         let mut s = shared.borrow_mut();
         s.pad.wanted = args.pad;
+        s.by_hand =
+            args.keeps_drawings() || args.others > 0 && args.run.is_none() && args.replay.is_none();
         s.title = title.clone();
         s.shown_title = title.clone();
         s.store = Store::default_folder()

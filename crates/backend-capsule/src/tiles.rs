@@ -127,6 +127,8 @@ struct Tile {
     /// Shows strokes that have changed since. Still better than nothing.
     dirty: bool,
     used: u64,
+    /// The frame in which it was rendered.
+    made: u64,
 }
 
 /// A tile being rendered, possibly over several frames.
@@ -264,6 +266,8 @@ struct Frozen {
     page: Page,
     center: [f64; 2],
     zoom: f64,
+    /// The frame before which it was taken.
+    since: u64,
 }
 
 /// The picture as it was, in the colors of the screen. It goes away over the new one.
@@ -475,6 +479,9 @@ pub struct TileRenderer {
     frame: u64,
     /// Finished live strokes that still have to be drawn onto existing tiles.
     bake: Vec<u32>,
+    /// Those of them that were live until now. They are also drawn onto outdated tiles: otherwise they would
+    /// be gone until these are rendered again.
+    landed: Vec<u32>,
     /// What is being drawn: its area, its light and its line.
     live: Vec<Group>,
     /// What `above` shows.
@@ -564,6 +571,7 @@ impl TileRenderer {
             rest: 0,
             frame: 0,
             bake: Vec::new(),
+            landed: Vec::new(),
             live: Vec::new(),
             above: Vec::new(),
             own_above: 0,
@@ -909,6 +917,18 @@ impl TileRenderer {
         self.finish_drop();
         self.unpick();
         self.release();
+        self.take_in(keys, new)
+    }
+
+    /// Whether a new picture is on its way that is only shown once it is complete. What comes now with `take_in`
+    /// makes it wait longer.
+    pub fn gathers(&self) -> bool {
+        self.held.is_some() || self.dropping.is_some()
+    }
+
+    /// Changes of somebody else. What is live or picked stays as it is, so it must not be among them. Every tile
+    /// changes as soon as it is ready.
+    pub fn take_in(&mut self, keys: &[u64], new: &[Drawn]) -> anyhow::Result<()> {
         let ids: Vec<u32> = keys.iter().filter_map(|&k| self.worlds.id(k)).collect();
         let news = self.worlds.replace(&ids, new, &mut self.lod)?;
         let boxes = news.changed;
@@ -1033,6 +1053,7 @@ impl TileRenderer {
             }
             self.asked.clear();
             self.bake.push(id);
+            self.landed.push(id);
         } else {
             self.invalidate(&[b]);
         }
@@ -1306,6 +1327,23 @@ impl TileRenderer {
         })
     }
 
+    /// Strokes after a shift, given in the coordinates of `at`, each still at its own depth.
+    pub fn shifted(strokes: &[Drawn], by: [f64; 2], at: &Place) -> Vec<Drawn> {
+        let still = Motion {
+            pivot: [0.0; 2],
+            rotation: 0.0,
+            scale: 1.0,
+            shift: [0.0; 2],
+        };
+        let deepest = strokes.iter().map(|d| d.place.depth).max();
+        let one = |d: &Drawn| {
+            let scale = at.to(&d.place).scale;
+            let tidy = Some(d.place.depth) == deepest;
+            d.moved(d.place.clone(), &still, by.map(|v| v * scale), tidy)
+        };
+        strokes.iter().map(one).collect()
+    }
+
     /// Remembers strokes, to put them somewhere else with `paste`. `zoom`: how large they are seen.
     pub fn copy(&self, keys: &[u64], zoom: f64) -> Option<Clip> {
         let [middle, _] = self.box_around(keys, 0.0)?;
@@ -1469,6 +1507,11 @@ impl TileRenderer {
             shown: self.held.is_none(),
             cost: None,
         });
+    }
+
+    /// Something is picked, whether it is shown on its own yet or not.
+    pub fn is_picked(&self) -> bool {
+        self.selection.is_some()
     }
 
     pub fn selection_shown(&self) -> bool {
@@ -1648,7 +1691,12 @@ impl TileRenderer {
         }
         above.append(&mut self.above);
         self.above = above;
-        self.frozen = Some(Frozen { page, center, zoom });
+        self.frozen = Some(Frozen {
+            page,
+            center,
+            zoom,
+            since: self.frame,
+        });
         self.held = Some(HashMap::new());
     }
 
@@ -2328,6 +2376,7 @@ impl TileRenderer {
         camera: &mut u64,
         level: i32,
     ) -> anyhow::Result<()> {
+        let landed = std::mem::take(&mut self.landed);
         if self.bake.is_empty() {
             return Ok(());
         }
@@ -2373,8 +2422,14 @@ impl TileRenderer {
         }
         let raster = self.raster.to_bits();
         let mut stale = Vec::new();
-        for (k, ids) in per_tile {
-            let old = self.tiles.get(&k).filter(|t| !t.dirty);
+        for (k, mut ids) in per_tile {
+            let mut old = self.tiles.get(&k);
+            if old.is_some_and(|t| t.dirty) && self.held.is_some() {
+                old = None;
+            } else if old.is_some_and(|t| t.dirty) {
+                ids.retain(|i| landed.contains(i));
+                old = old.filter(|_| !ids.is_empty());
+            }
             let new = self.held.as_ref().and_then(|h| h.get(&k));
             let slots: Vec<u32> = old.into_iter().chain(new).map(|t| t.slot).collect();
             if slots.is_empty() {
@@ -2582,6 +2637,7 @@ impl TileRenderer {
                 slot: w.slot,
                 dirty: w.outdated,
                 used: self.frame,
+                made: self.frame,
             };
             let into = self.held.as_mut().unwrap_or(&mut self.tiles);
             if let Some(old) = into.insert(w.key, tile) {
@@ -2697,11 +2753,14 @@ impl TileRenderer {
             };
             layers.sort_by(|a, b| far(b).total_cmp(&far(a)));
         }
-        // Outdated tiles, the frozen picture on top, and the new tiles above all.
+        // Outdated tiles, the frozen picture on top, and the new tiles above all. Those that are newer than the
+        // frozen picture stay above it if they are outdated again.
+        let since = self.frozen.as_ref().map_or(0, |f| f.since);
+        let old = |t: &Tile| frozen.is_some() && t.dirty && t.made <= since;
         let (old, new): (Vec<Key>, Vec<Key>) = visible
             .iter()
             .filter(|k| self.tiles.contains_key(k))
-            .partition(|k| frozen.is_some() && self.tiles[k].dirty);
+            .partition(|k| old(&self.tiles[k]));
         layers.push(old);
         layers.push(new);
         let last = layers.len() - 1;

@@ -2,11 +2,12 @@
 //! here, so that it is clear at once whether the pointer draws or presses a button. What is in them
 //! is in `panels`.
 
-use crate::board::{Act, Look};
+use crate::board::{Act, Look, Scene};
 use crate::doc::Doc;
 use crate::input::{Input, Tool};
 use crate::keys;
 use crate::panels::{self, ITEMS, Skin};
+use crate::seats;
 use bench_core::Id;
 use rune::{El, TextEdit};
 use std::time::{Duration, Instant};
@@ -142,6 +143,10 @@ pub struct Controls {
     pub peek: bool,
     /// Hidden with the keyboard.
     pub hidden: bool,
+    /// How many others are at the board, whether they are hidden, and where they take a press.
+    pub others: usize,
+    pub others_hidden: bool,
+    seats: Vec<Rect>,
     /// Out of the way of the stroke that is being drawn there.
     aside: bool,
     press: Press,
@@ -169,6 +174,9 @@ impl Default for Controls {
             found: 0,
             peek: false,
             hidden: false,
+            others: 0,
+            others_hidden: false,
+            seats: Vec::new(),
             aside: false,
             press: Press::None,
             over: false,
@@ -338,14 +346,18 @@ impl Controls {
         if matches!(self.open, Some(Open::Gallery | Open::Keys)) {
             return vec![[0.0, 0.0, window[0], window[1]]];
         }
-        if self.hidden || self.aside {
+        if self.hidden {
             return Vec::new();
+        }
+        if self.aside {
+            return self.seats.clone();
         }
         let panel = self.panel(look, false).map(|p| p.area(window, doc));
         let peek = self.peek_area(window);
         let hint = keys::hint_area(window).filter(|_| !self.hint_aside);
         let all = [hint, Some(bar(window)), panel, peek];
-        all.into_iter().flatten().collect()
+        let seats = self.seats.iter().copied();
+        all.into_iter().flatten().chain(seats).collect()
     }
 
     /// `e` in points. The second is true if the controls look different now.
@@ -415,6 +427,12 @@ impl Controls {
         self.lit =
             free && !matches!(self.open, Some(Open::Gallery | Open::Keys)) && on_hint(self, 0.0);
         (goes, before != looks(self))
+    }
+
+    /// What is there of others now.
+    pub fn see_others(&mut self, scene: &Scene, window: [f64; 2]) {
+        self.others = scene.count;
+        self.seats = seats::areas(scene, window.map(|v| v as f32));
     }
 
     /// Lists stay: they are used with keys, and to go back and forth.
@@ -490,6 +508,9 @@ impl Controls {
     pub fn start_over(&mut self) {
         *self = Self {
             hidden: self.hidden,
+            others: self.others,
+            others_hidden: self.others_hidden,
+            seats: std::mem::take(&mut self.seats),
             mark: self.mark,
             ..Self::default()
         };
@@ -556,6 +577,7 @@ pub struct Seen<'a> {
     pub doc: &'a Doc,
     pub gallery: &'a crate::gallery::Gallery,
     pub name: &'a TextEdit,
+    pub others: &'a Scene,
     pub search: &'a crate::search::Search,
     pub peek: Option<&'a crate::Peek>,
     pub find: &'a TextEdit,
@@ -572,7 +594,8 @@ impl Controls {
         }
         let seen = if self.aside { 0.0 } else { 1.0 };
         let surface = |key: &'static str, area: Rect| skin.surface(key, area).opacity(seen);
-        let mut all = vec![surface("bar", bar(s.window)).child(panels::tools(s.look, skin))];
+        let mut all = seats::at_the_edge(s.others, s.window, skin);
+        all.push(surface("bar", bar(s.window)).child(panels::tools(s.look, skin)));
         if let Some(area) = keys::hint_area(s.window).filter(|_| !s.pad) {
             all.push(keys::hint(area, self.lit, self.hint_aside, skin));
         }
@@ -874,6 +897,67 @@ mod tests {
         assert_eq!(press(&mut rt, "Hide controls"), []);
         rt.frame(1000.0);
         assert!(rt.find("bar").is_none());
+    }
+
+    #[test]
+    fn the_seats_of_others_take_a_press_and_one_key_hides_them() {
+        use crate::board::{Seat, Sign, Way};
+        use rune::{Env, Runtime};
+        let shared = crate::Link::default();
+        let scene = Scene {
+            count: 1,
+            seats: vec![Seat {
+                who: 7,
+                name: "scout".into(),
+                color: 3,
+                agent: true,
+                way: Some(Way::Left),
+            }],
+            signs: vec![Sign {
+                way: Way::Down,
+                count: 4,
+                color: 3,
+                at: [300.0, 2000.0],
+            }],
+            ..Scene::default()
+        };
+        {
+            let mut s = shared.borrow_mut();
+            s.pad.window = WINDOW.map(f64::from);
+            s.controls.see_others(&scene, WINDOW.map(f64::from));
+            s.others = scene;
+        }
+        let state = State(shared.clone(), Fields::default());
+        let size = (WINDOW[0], WINDOW[1]);
+        let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+        rt.frame(0.0);
+        for (key, time) in [("seat-7", 1.0), ("new-Down", 2.0)] {
+            let (x, y) = rt.find(key).unwrap();
+            let s = shared.borrow();
+            let areas = s.controls.areas(WINDOW, s.look, &s.doc);
+            assert!(areas.iter().any(|&r| holds(r, [x, y], 0.0)), "{key}");
+            drop(s);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(time);
+        }
+        let acts = std::mem::take(&mut shared.borrow_mut().acts);
+        assert!(
+            matches!(acts[..], [Act::GoTo(7), Act::GoToNew(Way::Down)]),
+            "{acts:?}"
+        );
+        let mut state = State(shared.clone(), Fields::default());
+        let acts = keys(&mut state, &[("o", false, false), ("o", false, false)]);
+        assert!(matches!(
+            acts[..],
+            [Act::HideOthers(true), Act::HideOthers(false)]
+        ));
+        // Alone, the key does nothing.
+        shared.borrow_mut().controls.others = 0;
+        let tx = &mut rune::Tx::default();
+        let key = rune::LogicalKey::Character("o".into());
+        assert!(!crate::on_key(&mut state, &key, false, tx));
     }
 
     /// What is typed goes into a field that nobody sees, and from there to the canvas.

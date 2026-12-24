@@ -1,6 +1,6 @@
 //! What the pointer does to the canvas. Knows nothing about windows or the GPU's frame.
 
-use crate::change::{History, PLACE_BITS, Piece, Step};
+use crate::change::{History, ORDER, PLACE_BITS, Piece, Step};
 use crate::controls;
 use crate::cursor::{
     COLORS, ERASER, ERASERS_PT, GLOWS, LETTERS_PT, MARKERS, MARKERS_PT, WIDTHS_PT,
@@ -26,6 +26,9 @@ use bench_core::{
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+mod others;
+pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way};
 
 type P = [f64; 2];
 
@@ -138,8 +141,12 @@ pub struct Board {
     pub opened: Option<(String, usize)>,
     arrow: Option<Pull>,
     flight: Option<Flight>,
-    /// There may be arrows that hold on to something.
-    arrows: bool,
+    /// All arrows that there were since the drawing was opened. Some may be gone.
+    arrows: HashSet<Id>,
+    /// The key that every stroke has, or had before it was gone. See `know`.
+    keys: HashMap<Id, u64>,
+    /// Who else is at the board.
+    pub others: Others,
     last_tap: Option<(Instant, P)>,
     /// The tool before the pipette.
     before: Tool,
@@ -420,6 +427,11 @@ pub enum Act {
     LookAt(Kind, bool),
     /// False: back to where the search began.
     EndSearch(bool),
+    /// Flies to where somebody works, or to what is new in a direction.
+    GoTo(u16),
+    GoToNew(Way),
+    /// Hides the others, or shows them again.
+    HideOthers(bool),
 }
 
 /// Shows where a find is.
@@ -432,6 +444,35 @@ struct Glow {
 
 fn keys_of(all: &[Drawn]) -> Vec<u64> {
     all.iter().map(|d| d.key).collect()
+}
+
+/// An image around `middle`, which reaches `half` to each side.
+fn picture(data: Arc<ImageData>, middle: P, half: P) -> Stroke {
+    let corner =
+        |x: f64, y: f64| [middle[0] + x * half[0], middle[1] + y * half[1]].map(|v| v as f32);
+    let mut s = Stroke {
+        points: vec![
+            corner(-1.0, -1.0),
+            corner(1.0, -1.0),
+            corner(1.0, 1.0),
+            corner(-1.0, 1.0),
+        ],
+        width: 0.0,
+        color: [0, 0, 0, 255],
+        pressure: Vec::new(),
+        curve: false,
+        handles: Vec::new(),
+        id: Id::NONE,
+        extra: None,
+    };
+    let uv = [0.0, 0.0, 1.0, 1.0];
+    s.set_extra(|e| e.image = Some(Image { data, uv }));
+    s
+}
+
+fn groups_of<'a>(all: impl Iterator<Item = &'a Drawn>) -> HashSet<Id> {
+    let groups = all.map(|d| d.stroke().extra().group);
+    groups.filter(|g| g.is_some()).collect()
 }
 
 /// Of a stroke with other data.
@@ -490,7 +531,9 @@ impl Board {
             opened: None,
             arrow: None,
             flight: None,
-            arrows: false,
+            arrows: HashSet::new(),
+            keys: HashMap::new(),
+            others: Others::default(),
             last_tap: None,
             before: Tool::Brush,
             blank: None,
@@ -523,10 +566,7 @@ impl Board {
         self.doc.sit_down(self.settings.me);
         let all = r.document();
         self.blank = all.is_empty().then_some(self.cam);
-        for d in all {
-            let e = d.stroke().extra();
-            self.arrows |= e.arrow.is_some();
-        }
+        self.know(&all);
         self.sync(r);
         self.refresh();
     }
@@ -627,10 +667,17 @@ impl Board {
 
     /// Something new that can be undone. What was undone before cannot come back after it.
     fn note(&mut self, step: Step, r: &mut TileRenderer) {
-        if self.history.note(self.doc.me, step) {
+        self.note_of(self.doc.me, step, r);
+        self.select.update(r);
+    }
+
+    fn note_of(&mut self, who: u16, step: Step, r: &mut TileRenderer) {
+        self.know(step.strokes(1));
+        self.others.forget(step.strokes(0), step.strokes(1));
+        if self.history.note(who, step) {
             r.drop_images();
         }
-        self.changed(r);
+        self.changes += 1;
     }
 
     /// Changes layers, places or the paper, after strokes that went with `step`. Names and the paper are no step.
@@ -652,27 +699,35 @@ impl Board {
         }
     }
 
-    /// Undo for `who`: takes back the last thing they did, as far as nobody else has changed it since.
-    pub fn undo(&mut self, who: u16, r: &mut TileRenderer) -> anyhow::Result<()> {
+    /// Undo for `who`: takes back the last thing they did, as far as nobody else has changed it since. False if that
+    /// would touch what is in the hand here, so it has to wait.
+    pub fn undo(&mut self, who: u16, r: &mut TileRenderer) -> anyhow::Result<bool> {
         self.take_back(who, 0, r)
     }
 
-    pub fn redo(&mut self, who: u16, r: &mut TileRenderer) -> anyhow::Result<()> {
+    pub fn redo(&mut self, who: u16, r: &mut TileRenderer) -> anyhow::Result<bool> {
         self.take_back(who, 1, r)
     }
 
     /// Leads to what was before the last step of `who` (0), or after the one that they took back last (1).
-    fn take_back(&mut self, who: u16, to: usize, r: &mut TileRenderer) -> anyhow::Result<()> {
+    fn take_back(&mut self, who: u16, to: usize, r: &mut TileRenderer) -> anyhow::Result<bool> {
         // If others have changed everything about a step, it is the turn of the next one.
         while let Some(step) = self.history.pop(who, to) {
+            if who != self.doc.me && self.is_held(&step, 1 - to, r) {
+                self.history.push(who, to, step);
+                return Ok(false);
+            }
             let some = self.turn(who, &step, to, r);
             self.history.push(who, 1 - to, step);
             if some? {
-                self.changed(r);
+                self.changes += 1;
+                if who == self.doc.me {
+                    self.select.update(r);
+                }
                 break;
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// False if there was nothing left to do.
@@ -689,7 +744,7 @@ impl Board {
         if let Some((from, then)) = docs {
             self.doc.back_to(from, then);
             if self.doc.layers != old.layers {
-                self.sync(r);
+                self.sync_for(own, r);
             }
         }
         let now = self.current(step, 1 - to, r);
@@ -712,7 +767,7 @@ impl Board {
             for mut d in t.new {
                 if !layers.contains(&d.stroke().extra().layer) {
                     d = with(&d, |e| e.layer = lowest);
-                    self.history.moved(who, d.id());
+                    self.history.touched(who, d.id(), ORDER);
                 }
                 new.push(self.placed(d));
             }
@@ -726,10 +781,18 @@ impl Board {
             }
             let seen = |d: &Drawn| self.doc.is_visible(d.stroke().extra().layer);
             let (new, hidden): (Vec<_>, Vec<_>) = new.into_iter().partition(seen);
-            r.replace(&keys, &new)?;
-            self.hidden.extend(hidden);
+            self.know(&new);
+            self.others.forget(t.old.iter(), new.iter().chain(&hidden));
             if own {
+                r.replace(&keys, &new)?;
                 self.turn_frame(&new, step.angles[to]);
+            } else {
+                self.take_in(&t.old, &new, r)?;
+                self.others.tell(who, &new);
+            }
+            self.hidden.extend(hidden);
+            if self.history.is_shared() {
+                self.point_again(who, &t.old, &new, r)?;
             }
         }
         if let Some((from, then)) = docs {
@@ -741,7 +804,7 @@ impl Board {
                 self.doc.active = then.active;
             }
             if step.about_layers() {
-                self.sync(r);
+                self.sync_for(own, r);
             }
         }
         Ok(some || self.doc != old)
@@ -777,7 +840,7 @@ impl Board {
             let [a, b] = [&p.was[0], &p.was[1]].map(group);
             a.is_some() && b.is_some_and(|b| b.is_some()) && a != b
         };
-        if to == 1 || !self.arrows || !step.pieces.iter().any(loses) {
+        if to == 1 || self.arrows.is_empty() || !step.pieces.iter().any(loses) {
             return HashSet::new();
         }
         let own: HashSet<Id> = step.pieces.iter().map(Piece::id).collect();
@@ -814,7 +877,13 @@ impl Board {
 
     /// Brings the strokes in line with the layers: which are shown, and what is above what.
     fn sync(&mut self, r: &mut TileRenderer) {
-        let doc = &self.doc;
+        self.sync_for(true, r);
+    }
+
+    /// `own`: it was done here, so nothing is chosen afterwards.
+    fn sync_for(&mut self, own: bool, r: &mut TileRenderer) {
+        let doc = self.doc.clone();
+        let mut keys: HashMap<u64, Option<u64>> = HashMap::new();
         let (mut old, mut new, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
         for d in r.document() {
             let seen = doc.is_visible(d.stroke().extra().layer);
@@ -824,6 +893,7 @@ impl Board {
                 continue;
             }
             old.push(was);
+            keys.insert(was, seen.then_some(d.key));
             let to = if seen { &mut new } else { &mut hidden };
             to.push(d);
         }
@@ -832,6 +902,7 @@ impl Board {
             let to = if seen { &mut new } else { &mut hidden };
             to.push(self.placed(d));
         }
+        self.know(new.iter().chain(&hidden));
         if !old.is_empty() || !new.is_empty() {
             new.sort_by_key(|d| d.key);
             if let Err(e) = r.replace(&old, &new) {
@@ -840,7 +911,11 @@ impl Board {
         }
         self.hidden = hidden;
         r.use_layer(doc.rank(doc.active));
-        self.select.set(Vec::new(), r);
+        if own {
+            self.select.set(Vec::new(), r);
+        } else {
+            self.select.follow(&keys, r);
+        }
         self.show_paper(r);
     }
 
@@ -852,11 +927,6 @@ impl Board {
         if a == b {
             self.select.angle = angle;
         }
-    }
-
-    fn changed(&mut self, r: &TileRenderer) {
-        self.changes += 1;
-        self.select.update(r);
     }
 
     /// Changes the chosen strokes, or deletes them. `turn`: by how much that turns them, None if they
@@ -880,7 +950,7 @@ impl Board {
         let mut step = Step::default();
         self.put(&mut step, before, after, r)?;
         if turn.is_some() {
-            self.pull_along(&mut step, r)?;
+            self.pull_along(self.doc.me, &mut step, r)?;
         }
         let (angle, turn) = (self.select.angle, turn.unwrap_or(0.0));
         self.select.angle += turn;
@@ -903,7 +973,7 @@ impl Board {
     /// The next frame will look different without anybody doing something.
     pub fn moving(&self) -> bool {
         let soft = self.fade.is_some() || self.flight.is_some();
-        self.pressed() || soft || self.select.appears() || self.glows()
+        self.pressed() || soft || self.select.appears() || self.glows() || self.others.moving()
     }
 
     /// Canvas units per point.
@@ -1043,6 +1113,7 @@ impl Board {
         }
         if !keep {
             r.replace(&keys_of(&e.left), &e.gone)?;
+            self.know(&e.gone);
         } else if !e.gone.is_empty() {
             let mut step = Step::default();
             step.add(e.gone, e.left);
@@ -1115,7 +1186,7 @@ impl Board {
             }
         }
         let own = |g: Id| groups.get(&g).copied().unwrap_or_default();
-        let mut arrows = false;
+        let mut arrows = Vec::new();
         let after = r.paste(clip, to, self.cam.zoom, |all| {
             for d in all {
                 let id = self.doc.new_id();
@@ -1127,12 +1198,12 @@ impl Board {
                     (e.layer, e.locked, e.group) = (layer, false, own(e.group));
                     if let Some(a) = &mut e.arrow {
                         (a.from, a.to) = (own(a.from), own(a.to));
-                        arrows = true;
+                        arrows.push(id);
                     }
                 });
             }
         })?;
-        self.arrows |= arrows;
+        self.arrows.extend(arrows);
         let keys = keys_of(&after);
         let mut step = Step::default();
         step.add(Vec::new(), after);
@@ -1274,6 +1345,11 @@ impl Board {
             r.travel(&mut self.cam);
             self.select.update(r);
         }
+    }
+
+    /// The same in seconds, for others.
+    pub fn time(&self) -> f64 {
+        self.now
     }
 
     /// What time it is, for whatever comes before the next `tick`: a resting window has no frames.
@@ -1621,7 +1697,7 @@ impl Board {
     fn find_along(&mut self, r: &mut TileRenderer) {
         self.along.clear();
         self.select.along.clear();
-        if !self.arrows || self.select.keys.is_empty() {
+        if self.arrows.is_empty() || self.select.keys.is_empty() {
             return;
         }
         let own: HashSet<u64> = self.select.keys.iter().copied().collect();
@@ -1875,7 +1951,7 @@ impl Board {
         let mut s = self.arrow_stroke(ends);
         self.finish_extra(&mut s, landed);
         s.set_extra(|e| e.arrow = Some(link));
-        self.arrows = true;
+        self.arrows.insert(s.id);
         let key = r.finish_live(s)?;
         step.add(Vec::new(), r.drawn(key).into_iter().collect());
         self.note(step, r);
@@ -1883,20 +1959,20 @@ impl Board {
     }
 
     /// Lets the arrows follow what they hold on to after a step has moved it.
-    fn pull_along(&self, step: &mut Step, r: &mut TileRenderer) -> anyhow::Result<()> {
-        let after: Vec<Drawn> = step.strokes(1).cloned().collect();
-        if !self.arrows || after.is_empty() {
+    fn pull_along(
+        &mut self,
+        who: u16,
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        let own: HashSet<u64> = step.strokes(1).map(|d| d.key).collect();
+        if self.arrows.is_empty() || own.is_empty() {
             return Ok(());
         }
-        let own: HashSet<u64> = after.iter().map(|d| d.key).collect();
-        let groups = after.iter().map(|d| d.stroke().extra().group);
-        let groups: HashSet<Id> = groups.filter(|g| g.is_some()).collect();
+        let groups = groups_of(step.strokes(1));
         let (mut old, mut new) = (Vec::new(), Vec::new());
         let (mut bound, mut free) = (Vec::new(), Vec::new());
-        for d in r.document() {
-            let Some(a) = d.stroke().extra().arrow else {
-                continue;
-            };
+        for (d, a) in self.arrows_there(r) {
             let (moved, held) = (
                 own.contains(&d.key),
                 [a.from, a.to].map(|g| groups.contains(&g)),
@@ -1915,12 +1991,22 @@ impl Board {
             }
         }
         if !free.is_empty() {
-            self.put(step, bound, free, r)?;
+            self.put_for(who, step, bound, free, r)?;
         }
         if old.len() == new.len() && !old.is_empty() {
-            self.put(step, old, new, r)?;
+            self.put_for(who, step, old, new, r)?;
         }
         Ok(())
+    }
+
+    /// All arrows that are shown, bottom first.
+    fn arrows_there(&mut self, r: &mut TileRenderer) -> Vec<(Drawn, Arrow)> {
+        let ids: Vec<Id> = self.arrows.iter().copied().collect();
+        let all = ids.into_iter().filter_map(|id| self.find_shown(id, r));
+        let arrow = |d: Drawn| d.stroke().extra().arrow.map(|a| (d, a));
+        let mut all: Vec<(Drawn, Arrow)> = all.filter_map(arrow).collect();
+        all.sort_by_key(|a| a.0.key);
+        all
     }
 
     /// The points of an arrow between places, or the boxes around what it holds on to.
@@ -2127,7 +2213,7 @@ impl Board {
         if !t.old.is_empty() || !after.is_empty() {
             let mut step = Step::default();
             step.add(t.old, after);
-            self.pull_along(&mut step, r)?;
+            self.pull_along(self.doc.me, &mut step, r)?;
             self.note(step, r);
         }
         Ok(())
@@ -2278,6 +2364,9 @@ impl Board {
                 self.change_doc(Step::default(), r, |d| drop(d.marks.remove(i)));
             }
             Act::RemoveMark(_) => {}
+            Act::GoTo(who) => self.go_to(who, r)?,
+            Act::GoToNew(way) => self.go_to_new(way, r)?,
+            Act::HideOthers(on) => self.others.hidden = on,
             Act::MoveMark(i, up) => {
                 self.change_doc(Step::default(), r, |d| d.move_mark(i, up));
             }
@@ -2351,31 +2440,8 @@ impl Board {
         let most = self.size.map(|v| v * 0.7);
         let by = (most[0] / px[0]).min(most[1] / px[1]).min(1.0) / self.cam.zoom;
         let middle = self.world(self.place_for(at_pointer));
-        let half = px.map(|v| v * by / 2.0);
-        let corner =
-            |x: f64, y: f64| [middle[0] + x * half[0], middle[1] + y * half[1]].map(|v| v as f32);
-        let mut s = Stroke {
-            points: vec![
-                corner(-1.0, -1.0),
-                corner(1.0, -1.0),
-                corner(1.0, 1.0),
-                corner(-1.0, 1.0),
-            ],
-            width: 0.0,
-            color: [0, 0, 0, 255],
-            pressure: Vec::new(),
-            curve: false,
-            handles: Vec::new(),
-            id: Id::NONE,
-            extra: None,
-        };
+        let mut s = picture(data, middle, px.map(|v| v * by / 2.0));
         self.finish_extra(&mut s, None);
-        s.set_extra(|e| {
-            e.image = Some(Image {
-                data,
-                uv: [0.0, 0.0, 1.0, 1.0],
-            });
-        });
         let key = r.finish_live(s)?;
         let mut step = Step::default();
         step.add(Vec::new(), r.drawn(key).into_iter().collect());
@@ -2912,6 +2978,7 @@ impl Board {
             r.finish_live(s)?
         };
         let new: Vec<Drawn> = r.drawn(key).into_iter().collect();
+        self.know(&new);
         if !(std::mem::take(&mut self.goes_on) && self.history.go_on(self.doc.me, new.clone())) {
             let mut step = Step::default();
             step.add(Vec::new(), new);
@@ -3339,6 +3406,7 @@ impl Board {
         };
         if !keep {
             r.cancel_live();
+            self.know([&h.old]);
             return r.replace(&[], &[h.old]);
         }
         let (mut before, mut after) = (Vec::new(), Vec::new());
@@ -3367,7 +3435,7 @@ impl Board {
         r.finish_live_as(&new)?;
         step.add(vec![h.old], vec![new]);
         if link.is_none() {
-            self.pull_along(&mut step, r)?;
+            self.pull_along(self.doc.me, &mut step, r)?;
         }
         self.note(step, r);
         Ok(())
