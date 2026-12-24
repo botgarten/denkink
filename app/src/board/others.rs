@@ -7,7 +7,7 @@
 use super::{Board, P, ROOM_PT, Typing, groups_of, keys_of, picture, with};
 use crate::change::{SHAPE, Step};
 use crate::font::Layout;
-use backend_capsule::{Drawn, Shot, TileRenderer, around};
+use backend_capsule::{Drawn, Motion, Shot, TileRenderer, around};
 use bench_core::{
     Arrow, Id, ImageData,
     camera::Camera,
@@ -41,6 +41,8 @@ pub enum Deed {
     /// In the coordinates of this world.
     Shift(Vec<Id>, P, Place),
     Color(Vec<Id>, [u8; 4]),
+    /// Some strokes become others. Those that are still the same ones, by their ids, keep their place in the order.
+    Change(Vec<Id>, Vec<Drawn>),
     Undo,
     Redo,
 }
@@ -48,7 +50,8 @@ pub enum Deed {
 impl Deed {
     fn ids(&self) -> &[Id] {
         match self {
-            Self::Remove(ids) | Self::Shift(ids, ..) | Self::Color(ids, _) => ids,
+            Self::Remove(ids) | Self::Shift(ids, ..) => ids,
+            Self::Color(ids, _) | Self::Change(ids, _) => ids,
             Self::Add(_) | Self::Undo | Self::Redo => &[],
         }
     }
@@ -88,6 +91,8 @@ struct New {
 #[derive(Default)]
 pub struct Others {
     all: Vec<Somebody>,
+    /// When somebody has changed something last, by `Board::changes`.
+    pub acted: HashMap<u16, u64>,
     waiting: Vec<(u16, Deed)>,
     /// Some of them could not come only because there was no time.
     late: bool,
@@ -156,6 +161,14 @@ pub struct Sign {
     pub at: [f32; 2],
 }
 
+/// Whether somebody has heard what was said to them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Word {
+    pub at: [f32; 2],
+    pub text: String,
+    pub heard: bool,
+}
+
 /// All that the window shows of others.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Scene {
@@ -164,12 +177,17 @@ pub struct Scene {
     pub seats: Vec<Seat>,
     pub tags: Vec<Tag>,
     pub signs: Vec<Sign>,
+    /// Below what was said to agents: whether they have heard it.
+    pub words: Vec<Word>,
+    /// Where the table is, and who wants to sit down there.
+    pub table: Option<[f32; 4]>,
+    pub knocking: Vec<String>,
     /// Boxes around what is new, with the color of who made it and how strong they are.
     pub shines: Vec<([f32; 4], usize, f32)>,
 }
 
 impl Others {
-    fn color(&self, who: u16) -> usize {
+    pub(super) fn color(&self, who: u16) -> usize {
         self.all
             .iter()
             .find(|s| s.who == who)
@@ -225,6 +243,28 @@ impl Others {
         });
         if !gone.is_empty() {
             self.new.retain(|n| !n.ids.iter().all(|i| gone.contains(i)));
+        }
+    }
+
+    /// What lies in `area` at `at` moves like this, and with it what is known about it.
+    pub(super) fn go_along(&mut self, m: &Motion, area: [f64; 4], at: &Place) {
+        let inside = |p: P| (0..2).all(|i| p[i] >= area[i] && p[i] <= area[i + 2]);
+        for n in &mut self.new {
+            let map = n.place.to(at);
+            let [x, y, right, bottom] = n.around;
+            let (a, b) = (map.at([x, y]), map.at([right, bottom]));
+            if inside([0, 1].map(|i| (a[i] + b[i]) / 2.0)) {
+                let (a, b) = (m.at(a), m.at(b));
+                (n.place, n.around) = (at.clone(), [a[0], a[1], b[0], b[1]]);
+            }
+        }
+        for p in self.all.iter_mut().filter_map(|s| s.pointer.as_mut()) {
+            let map = p.place.to(at);
+            if inside(map.at(p.to)) {
+                (p.at, p.to) = (m.at(map.at(p.at)), m.at(map.at(p.to)));
+                p.reach *= map.scale * m.scale;
+                p.place = at.clone();
+            }
         }
     }
 }
@@ -316,12 +356,25 @@ impl Board {
         text: &str,
         color: [u8; 4],
     ) -> Vec<Drawn> {
-        let wrap = 40.0;
+        let group = self.id_for(who);
+        self.letters((who, group), place, (at, em, 40.0), text, color)
+    }
+
+    /// The same in a group that is there already, and with lines that are broken at `wrap` times the height of the
+    /// letters.
+    pub(super) fn letters(
+        &mut self,
+        (who, group): (u16, Id),
+        place: &Place,
+        (at, em, wrap): (P, f64, f64),
+        text: &str,
+        color: [u8; 4],
+    ) -> Vec<Drawn> {
         let t = Typing {
             at,
             em: [em, 0.0],
             wrap,
-            group: self.id_for(who),
+            group,
             color,
             text: text.into(),
             layout: Layout::new(text, wrap),
@@ -415,7 +468,7 @@ impl Board {
         (d.id() == id).then_some(d)
     }
 
-    fn find(&self, id: Id, r: &TileRenderer) -> Option<Drawn> {
+    pub(super) fn find(&self, id: Id, r: &TileRenderer) -> Option<Drawn> {
         let hidden = self.hidden.iter().find(|d| d.id() == id).cloned();
         hidden.or_else(|| self.find_shown(id, r))
     }
@@ -423,7 +476,7 @@ impl Board {
     // --- What is in the hand ---
 
     /// Somebody holds this here, or works on it.
-    fn in_hand(&self, d: &Drawn) -> bool {
+    pub(super) fn in_hand(&self, d: &Drawn) -> bool {
         let id = d.id();
         let group = d.stroke().extra().group;
         // An arrow that follows what is moved is shown between that and its other end.
@@ -531,7 +584,12 @@ impl Board {
     }
 
     /// False if it touches what is in the hand.
-    fn do_deed(&mut self, who: u16, deed: &Deed, r: &mut TileRenderer) -> anyhow::Result<bool> {
+    pub(super) fn do_deed(
+        &mut self,
+        who: u16,
+        deed: &Deed,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<bool> {
         let ids: HashSet<Id> = deed.ids().iter().copied().collect();
         let mut before: Vec<Drawn> = ids.into_iter().filter_map(|i| self.find(i, r)).collect();
         // What the hand has or the eraser takes away is not found, but it can come back.
@@ -545,11 +603,13 @@ impl Board {
         let after: Vec<Drawn> = match deed {
             Deed::Undo => return self.undo(who, r),
             Deed::Redo => return self.redo(who, r),
-            Deed::Add(new) => {
+            Deed::Add(new) | Deed::Change(_, new) => {
                 let keys = r.keys_at_end(new.len(), 0, true);
+                let old: HashMap<Id, u64> = before.iter().map(|d| (d.id(), d.key)).collect();
                 let there = |id: Id| self.doc.layers.iter().any(|l| l.id == id);
                 let lowest = self.doc.layers[0].id;
                 let one = |(d, key): (&Drawn, u64)| {
+                    let key = old.get(&d.id()).copied().unwrap_or(key);
                     let d = d.clone().with_key(key);
                     if there(d.stroke().extra().layer) {
                         self.placed(d)
@@ -579,7 +639,7 @@ impl Board {
         }
         let mut step = Step::default();
         self.put_for(who, &mut step, before, after, r)?;
-        if let Deed::Shift(..) = deed {
+        if let Deed::Shift(..) | Deed::Change(..) = deed {
             self.pull_along(who, &mut step, r)?;
         }
         let new: Vec<Drawn> = step.strokes(1).cloned().collect();
@@ -696,6 +756,9 @@ impl Board {
 
     /// What the window shows of others in this frame.
     pub fn scene(&mut self, r: &TileRenderer) -> Scene {
+        let table = self.table_on_screen(r);
+        let words = self.words(r);
+        let knocking = self.table.as_ref().map(|t| t.knocking.clone());
         let eye = self.eye(r.place());
         let o = &mut self.others;
         let step = (self.now - o.now).clamp(0.0, 0.1);
@@ -703,6 +766,9 @@ impl Board {
         o.moves = false;
         let mut scene = Scene {
             count: o.all.len(),
+            words,
+            table,
+            knocking: knocking.unwrap_or_default(),
             ..Scene::default()
         };
         if o.hidden {

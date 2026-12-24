@@ -21,6 +21,7 @@
 //! T turns the trackpad into a drawing pad and back, Escape also ends it: one finger draws where it
 //! lies within the frame, two fingers move and zoom.
 //!
+//! denkink mcp --agent NAME    lets a program that speaks MCP sit down at the table, see `mcp`
 //! denkink [FILE] [--strokes N] [--taper] [--log out.csv]
 //!   --record FILE     records 20 s of input from the first press on, then ends
 //!   --replay FILE     plays a recording with its original timing, then ends
@@ -36,11 +37,13 @@
 //!   --run SCENARIO    pan, zoom, append or idle at the display's own pace, then ends
 //!   --frames N        length of `--run`
 //!   --queue N         pictures that may wait for the display, 1 or 2
-//!   --others N        so many simulated others work at the same board. Nothing is saved then
+//!   --try             paper of its own in a temporary folder, and no drawing is touched
+//!   --others N        so many simulated others work at the same board, on paper as with --try
 //!   --pictures FOLDER they bring the images in there and order them by the folders inside of it
 //!   --rate R          how many changes each of them makes in a second, 0.5 by default
 //!   --check           compares the last picture with the same strokes drawn directly
 
+mod agents;
 mod board;
 mod brand;
 mod change;
@@ -57,6 +60,7 @@ mod input;
 mod keys;
 mod library;
 mod log;
+mod mcp;
 mod pad;
 mod panels;
 mod photo;
@@ -152,6 +156,7 @@ struct Args {
     log: Option<PathBuf>,
     pad: bool,
     pad_size: Option<f64>,
+    trying: bool,
     others: usize,
     rate: Option<f64>,
     pictures: Option<PathBuf>,
@@ -192,6 +197,7 @@ impl Args {
                 }
                 "--taper" => a.taper = true,
                 "--check" => a.check = true,
+                "--try" => a.trying = true,
                 "--others" => a.others = value()?.parse()?,
                 "--pictures" => a.pictures = Some(value()?.into()),
                 "--rate" => {
@@ -208,15 +214,19 @@ impl Args {
             "--pictures is for --others"
         );
         // They must not scribble into anybody's drawing.
-        let own = a.others == 0 || a.file.is_none();
-        anyhow::ensure!(own, "--others work on paper of their own, without a file");
+        a.trying |= a.others > 0;
+        let own = !a.trying || a.file.is_none();
+        anyhow::ensure!(
+            own,
+            "--try and --others use paper of their own, without a file"
+        );
         Ok(a)
     }
 
     /// Benchmarks and recordings do not touch anybody's drawings.
     fn keeps_drawings(&self) -> bool {
         let tests = self.record.is_some() || self.replay.is_some() || self.run.is_some();
-        self.file.is_some() || !(tests || self.strokes > 0 || self.others > 0)
+        self.file.is_some() || !(tests || self.strokes > 0 || self.trying)
     }
 }
 
@@ -292,6 +302,11 @@ struct Shared {
     pressed: bool,
     /// What is seen of others at the board.
     others: Scene,
+    /// Names that fit to what is being typed after an @, the best one first.
+    names: Vec<String>,
+    /// What agents ask for, and the way in for them while a table is open.
+    questions: agents::Questions,
+    door: Option<agents::Door>,
     /// The app says hello on paper with nothing on it: since when, until somebody begins.
     hello: Option<Instant>,
 }
@@ -386,6 +401,8 @@ thread_local! {
     /// The renderer, and what it does not know about the drawing in the last frame, for saving when
     /// the app ends.
     static DRAWING: (Renderer, Rc<RefCell<Option<Rest>>>) = Default::default();
+    /// For what has to go on without frames.
+    static CANVAS: RefCell<Option<Rc<RefCell<Canvas>>>> = const { RefCell::new(None) };
 }
 
 fn state() -> State {
@@ -394,6 +411,11 @@ fn state() -> State {
 
 /// Called when a thread has woken the window. True asks for a frame.
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
+    // Not with a frame: an agent mostly works while its own window covers this one.
+    let canvas = CANVAS.with(|c| c.borrow().clone());
+    if let Some(mut canvas) = canvas.as_ref().and_then(|c| c.try_borrow_mut().ok()) {
+        canvas.serve();
+    }
     let mut s = state.0.borrow_mut();
     // Not with a frame: there are none while another app covers the window, which is where a copied
     // picture is wanted.
@@ -581,6 +603,10 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         page = page.children(seats::on_paper(&shared.others, skin));
     }
     page = page.children(controls);
+    if let (false, Some(caret)) = (shared.names.is_empty(), shared.caret) {
+        let window = cx.window_size().into();
+        page = page.children(seats::names(&shared.names, caret, window, skin));
+    }
     if !pad.on {
         return page;
     }
@@ -602,6 +628,22 @@ fn tell_text(state: &State) {
         act(state, Act::Type(now.0.clone(), now.1, now.2));
         *state.1.told.borrow_mut() = now;
     }
+    let s = &mut *state.0.borrow_mut();
+    s.names = if typing {
+        seats::fitting(edit, &s.others)
+    } else {
+        Vec::new()
+    };
+    let window = s.pad.window.map(|v| v as f32);
+    let caret = s.caret.unwrap_or_default();
+    s.controls.names = seats::name_areas(s.names.len(), caret, window);
+}
+
+/// Puts a whole name where one has begun to write it.
+fn write_name(state: &mut State, name: &str, tx: &mut Tx) {
+    seats::complete(&mut state.1.text, name);
+    state.0.borrow_mut().names.clear();
+    tx.focus_when_shown("typing", false);
 }
 
 /// Keeps every change of a name at once, however the field is left. Only a file gets its name at the
@@ -816,6 +858,19 @@ fn act(state: &State, a: Act) {
     if let Some(wake) = &s.waker {
         wake();
     }
+}
+
+/// Opens a table where one looks now, or closes the one that is open.
+fn turn_table(state: &mut State) {
+    let open = state.0.borrow().look.table;
+    act(
+        state,
+        if open {
+            Act::CloseTable
+        } else {
+            Act::OpenTable
+        },
+    );
 }
 
 fn begin_naming(state: &mut State, what: Naming, old: &str, tx: &mut Tx) {
@@ -1344,6 +1399,10 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
             act(state, Act::Dark(!look.dark));
             return true;
         }
+        if c == "j" {
+            turn_table(state);
+            return true;
+        }
         // Alone at the board, there is nobody to hide.
         let others = state.0.borrow().controls.others;
         if c == "o" && others > 0 {
@@ -1446,6 +1505,12 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
             }
             if k.pressed && escape {
                 push(state, Input::Leave);
+                return true;
+            }
+            let tab = matches!(key, LogicalKey::Named(n) if n == "Tab");
+            let first = state.0.borrow().names.first().cloned();
+            if let (true, Some(name)) = (k.pressed && tab, first) {
+                write_name(state, &name, tx);
                 return true;
             }
             let own = matches!(key, LogicalKey::Character(c)
@@ -1611,6 +1676,7 @@ struct Canvas {
     ticking: Flag,
     /// The same for others whose pointers go away.
     resting: Flag,
+    last_frame: Instant,
     crowd: Option<Crowd>,
 }
 
@@ -1655,7 +1721,7 @@ impl Canvas {
         let steps = args.steps;
         let mut board = Board::new(HOME);
         let by_hand = args.keeps_drawings();
-        board.filter = args.smooth.unwrap_or(match by_hand || args.others > 0 {
+        board.filter = args.smooth.unwrap_or(match by_hand || args.trying {
             true => Filter::Line,
             false => Filter::None,
         });
@@ -1682,6 +1748,7 @@ impl Canvas {
             busy: true,
             ticking: Flag::default(),
             resting: Flag::default(),
+            last_frame: Instant::now(),
             crowd: None,
         })
     }
@@ -1932,6 +1999,62 @@ impl Canvas {
         }
     }
 
+    /// Opens and closes the way in for agents, and does what they ask for.
+    fn answer(&mut self, shared: &mut Shared, r: &mut TileRenderer) -> bool {
+        if self.board.table.is_none() {
+            shared.door = None;
+        } else if shared.door.is_none() {
+            let (due, waker) = (shared.due.clone(), shared.waker.clone());
+            let wake = move || {
+                due.store(true, Ordering::Relaxed);
+                waker.iter().for_each(|w| w());
+            };
+            let path = agents::path().context("no home folder");
+            match path.and_then(|p| agents::Door::open(p, shared.questions.clone(), wake)) {
+                Ok(d) => shared.door = Some(d),
+                Err(e) => {
+                    shared.title = format!("No table: {e:#}");
+                    self.board.table = None;
+                }
+            }
+        }
+        agents::answer(&shared.questions, &mut self.board, r)
+    }
+
+    /// The same between frames, or if there are none because the window is covered.
+    fn serve(&mut self) {
+        let shared = self.shared.clone();
+        let Ok(mut shared) = shared.try_borrow_mut() else {
+            return;
+        };
+        let any = !shared.questions.lock().expect("questions").is_empty();
+        let slot = self.r.clone();
+        let (true, Ok(mut slot)) = (any && self.board.table.is_some(), slot.try_borrow_mut())
+        else {
+            return;
+        };
+        let Some(r) = slot.as_mut() else { return };
+        self.board.clock(Instant::now());
+        let covered = self.last_frame.elapsed() > Duration::from_millis(500);
+        if covered {
+            r.show_now();
+        }
+        self.board.let_others(r);
+        if !self.answer(&mut shared, r) {
+            return;
+        }
+        *self.rest.borrow_mut() = Some(self.board.rest());
+        // With frames, `keep` does this a little later.
+        if covered && self.board.changes != self.told && !self.board.pressed() {
+            self.told = self.board.changes;
+            if let Some(store) = &mut shared.store {
+                store.note_change();
+                store.save(self.board.picture(r));
+            }
+        }
+        shared.due.store(true, Ordering::Relaxed);
+    }
+
     /// Tells the window what is to be seen of others.
     fn show_others(&mut self, shared: &mut Shared, r: &TileRenderer) {
         let scene = self.board.scene(r);
@@ -1941,7 +2064,7 @@ impl Canvas {
             show_again(shared);
         }
         // Pointers that rest go away, also if nothing else happens until then.
-        let Some(left) = self.board.others.rests_for() else {
+        let Some(left) = self.board.rests_for(r) else {
             return;
         };
         if let (false, Some(w)) = (self.resting.get(), &shared.waker) {
@@ -2163,6 +2286,8 @@ impl Canvas {
         }
         self.board.tick(row.start, &mut r);
         self.board.let_others(&mut r);
+        self.answer(&mut shared, &mut r);
+        self.last_frame = Instant::now();
         shared.pressed = self.board.pressed();
         self.keep(&mut shared, &mut r, f);
         let caret = self.board.caret_pt();
@@ -2354,16 +2479,18 @@ fn texture(d: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) -> w
     })
 }
 
-impl Compositor<State> for Canvas {
+struct Shown(Rc<RefCell<Canvas>>);
+
+impl Compositor<State> for Shown {
     fn render(&mut self, f: &mut Frame<'_, State>) {
-        if let Err(e) = self.draw(f) {
+        if let Err(e) = self.0.borrow_mut().draw(f) {
             eprintln!("{e:#}");
             std::process::exit(1);
         }
     }
 
     fn animating(&self) -> bool {
-        self.busy
+        self.0.borrow().busy
     }
 }
 
@@ -2405,6 +2532,10 @@ fn keep_messages() -> anyhow::Result<()> {
 }
 
 fn main() -> anyhow::Result<()> {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.first().is_some_and(|w| w == "mcp") {
+        return mcp::run(&words[1..]);
+    }
     let args = Args::parse()?;
     // Tests and recordings are read where they were started.
     if args.keeps_drawings()
@@ -2431,12 +2562,17 @@ fn main() -> anyhow::Result<()> {
         let mut s = shared.borrow_mut();
         s.pad.wanted = args.pad;
         s.by_hand =
-            args.keeps_drawings() || args.others > 0 && args.run.is_none() && args.replay.is_none();
+            args.keeps_drawings() || args.trying && args.run.is_none() && args.replay.is_none();
         s.title = title.clone();
         s.shown_title = title.clone();
-        s.store = Store::default_folder()
-            .filter(|_| args.keeps_drawings())
-            .map(Store::new);
+        s.store = if args.trying && s.by_hand {
+            // Everything works as always, but in a folder that the system clears one day.
+            let folder = format!("denkink-try-{}", std::process::id());
+            Some(Store::new(std::env::temp_dir().join(folder)))
+        } else {
+            let folder = Store::default_folder().filter(|_| args.keeps_drawings());
+            folder.map(Store::new)
+        };
         s.pad.share = args.pad_size.unwrap_or(PAD_SHARE);
     }
     #[cfg(target_os = "macos")]
@@ -2447,7 +2583,8 @@ fn main() -> anyhow::Result<()> {
     }
     let (encoded, presented) = (shared.clone(), shared.clone());
     let queue = args.queue.unwrap_or(2);
-    let canvas = Canvas::new(args, shared)?;
+    let canvas = Rc::new(RefCell::new(Canvas::new(args, shared)?));
+    CANVAS.with(|c| *c.borrow_mut() = Some(canvas.clone()));
     let mut spec = AppSpec::new(title, WINDOW, state, view);
     spec.setup = Some(setup);
     spec.poll = Some(poll);
@@ -2459,7 +2596,7 @@ fn main() -> anyhow::Result<()> {
         .on_quit(save_at_the_end)
         .on_frame_encoded(move |f| encoded.borrow_mut().log.encoded(f))
         .on_frame_presented(move |p| presented.borrow_mut().log.presented(p))
-        .compositor(canvas)
+        .compositor(Shown(canvas))
         .run();
     Ok(())
 }

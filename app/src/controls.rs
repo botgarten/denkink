@@ -147,6 +147,8 @@ pub struct Controls {
     pub others: usize,
     pub others_hidden: bool,
     seats: Vec<Rect>,
+    /// Names to choose from while a text is typed.
+    pub names: Vec<Rect>,
     /// Out of the way of the stroke that is being drawn there.
     aside: bool,
     press: Press,
@@ -177,6 +179,7 @@ impl Default for Controls {
             others: 0,
             others_hidden: false,
             seats: Vec::new(),
+            names: Vec::new(),
             aside: false,
             press: Press::None,
             over: false,
@@ -347,16 +350,16 @@ impl Controls {
             return vec![[0.0, 0.0, window[0], window[1]]];
         }
         if self.hidden {
-            return Vec::new();
+            return self.names.clone();
         }
         if self.aside {
-            return self.seats.clone();
+            return [&self.seats[..], &self.names[..]].concat();
         }
         let panel = self.panel(look, false).map(|p| p.area(window, doc));
         let peek = self.peek_area(window);
         let hint = keys::hint_area(window).filter(|_| !self.hint_aside);
         let all = [hint, Some(bar(window)), panel, peek];
-        let seats = self.seats.iter().copied();
+        let seats = self.seats.iter().chain(&self.names).copied();
         all.into_iter().flatten().chain(seats).collect()
     }
 

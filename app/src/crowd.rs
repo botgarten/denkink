@@ -343,7 +343,11 @@ impl Crowd {
                     x + wide * (0.17 + 0.64 * d.part()),
                     y + high * (0.05 + 0.6 * d.part()),
                 ];
-                let to = if job.round % 2 == 0 { row } else { anywhere };
+                let to = if job.round.is_multiple_of(2) {
+                    row
+                } else {
+                    anywhere
+                };
                 one.at = to;
                 Deed::Shift(
                     p.ids.clone(),

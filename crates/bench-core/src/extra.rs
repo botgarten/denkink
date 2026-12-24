@@ -18,8 +18,23 @@ pub struct Extra {
     pub fill: Option<Fill>,
     /// Light around the line, `HALO` times as wide.
     pub glow: bool,
+    /// It is the frame of a card. What is written on it is in the texts of its group.
+    pub card: Option<Arc<Card>>,
     /// Only in copies for other depths, see `deep`: what this one shows instead of a line.
     pub part: Option<Part>,
+}
+
+/// What a card has besides what one sees.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Card {
+    /// The name of whoever wrote it.
+    pub author: String,
+    /// Not a person.
+    pub agent: bool,
+    /// Where it was found: an address, or empty.
+    pub source: String,
+    /// The card it comments on, if it is a comment.
+    pub on: Id,
 }
 
 /// How wide the light around a glowing line is, in widths of the line.
@@ -111,6 +126,7 @@ static NOTHING: Extra = Extra {
     arrow: None,
     fill: None,
     glow: false,
+    card: None,
     part: None,
 };
 

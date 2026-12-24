@@ -75,7 +75,7 @@ fn differs(a: &Drawn, b: &Drawn) -> u8 {
         && (e.layer, e.group, e.locked) == (f.layer, f.group, f.locked);
     let look = (s.color, e.fill, e.glow) == (t.color, f.fill, f.glow);
     let line = || s.points == t.points && s.pressure == t.pressure && s.handles == t.handles;
-    let kind = || e.text == f.text && e.image == f.image && e.arrow == f.arrow;
+    let kind = || (&e.text, &e.image, e.arrow, &e.card) == (&f.text, &f.image, f.arrow, &f.card);
     let shape = a.place == b.place
         && (same || (s.width, s.curve) == (t.width, t.curve) && kind() && line());
     u8::from(!order) << ORDER | u8::from(!look) << LOOK | u8::from(!shape) << SHAPE
@@ -107,6 +107,7 @@ fn mixed(now: &Drawn, to: &Drawn, parts: u8) -> Drawn {
                 e.text.clone_from(&f.text);
                 e.image.clone_from(&f.image);
                 e.arrow = f.arrow;
+                e.card.clone_from(&f.card);
             }
         });
     });
@@ -370,6 +371,17 @@ impl History {
         self.time += 1;
         let time = self.time;
         self.stamps.entry(id).or_default()[part] = Stamp { time, who };
+    }
+
+    /// Something has become smaller together with all around it. That is no change of anybody, so what is remembered
+    /// becomes smaller as well. `f` gives None for what stays.
+    pub fn follow(&mut self, f: impl Fn(&Drawn) -> Option<Drawn>) {
+        let steps = self.lists.iter_mut().flatten().flatten();
+        for d in steps.flat_map(|s| &mut s.pieces).flat_map(|p| &mut p.was) {
+            if let Some(new) = d.as_ref().and_then(&f) {
+                *d = Some(new);
+            }
+        }
     }
 
     /// More than one has changed something.

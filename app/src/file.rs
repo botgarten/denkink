@@ -16,10 +16,11 @@
 //!   strokes, bottom first:  id, layer u32, place u32, width f32, RGBA 4 x u8, flags u8 (1 curve,
 //!            2 pressure, 4 handles, 8 plain points, 16 more), points (see below), then per
 //!            point if flagged: pressure f32, handles 4 x f32. More: u8 (1 group, 2 locked, 4 image,
-//!            8 text, 16 arrow, 32 fill, 64 light around it), then what is flagged there: id of the group, image u32
+//!            8 text, 16 arrow, 32 fill, 64 light around it, 128 card), then what is flagged there: id of the group, image u32
 //!            and its part 4 x f32, text u32 and where it begins and its direction 4 x f32, the groups at
 //!            both ends of an arrow, the fill (1 a face, 2 hatching, 4 more if it has a color of
-//!            its own) u8 and that color 3 x u8
+//!            its own) u8 and that color 3 x u8, of a card its author and its source (lists of UTF-8 bytes),
+//!            1 if an agent wrote it u8 and the id of the card it is about
 //!   checksum of everything before it, u64
 //!
 //! An id is the place of a participant in their list and a number, both like the differences below. Of a
@@ -45,7 +46,7 @@ use anyhow::{Context as _, bail, ensure};
 use backend_capsule::Drawn;
 use backend_capsule::Pattern;
 use bench_core::{
-    Arrow, Extra, Fill, Id, Image, ImageData, Stroke, Text, camera::Camera, deep::Place,
+    Arrow, Card, Extra, Fill, Id, Image, ImageData, Stroke, Text, camera::Camera, deep::Place,
 };
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use std::collections::{HashMap, HashSet};
@@ -188,6 +189,7 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
             e.arrow.is_some(),
             e.fill.is_some(),
             e.glow,
+            e.card.is_some(),
         ];
         let bits = |all: &[bool]| (0..).zip(all).map(|(i, &on)| u8::from(on) << i).sum::<u8>();
         let more = bits(&kinds);
@@ -240,6 +242,12 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
             let kind = if f.hatch { 2 } else { 1 };
             out.push(kind | if f.color.is_some() { 4 } else { 0 });
             out.extend(f.color.into_iter().flatten());
+        }
+        if let Some(c) = &e.card {
+            list(&mut out, c.author.as_bytes());
+            list(&mut out, c.source.as_bytes());
+            out.push(c.agent.into());
+            write_id(&mut out, c.on, 0);
         }
     }
     let files: usize = images.all.iter().map(|i| i.file.len() + 8).sum();
@@ -408,7 +416,6 @@ impl<'a> Reader<'a> {
         points: usize,
     ) -> anyhow::Result<()> {
         let [kinds] = self.array()?;
-        ensure!(kinds < 128, "a stroke is damaged");
         let four = |r: &mut Self| anyhow::Ok([r.f32()?, r.f32()?, r.f32()?, r.f32()?]);
         if kinds & 1 != 0 {
             e.group = ids.group(self, doc)?;
@@ -453,6 +460,18 @@ impl<'a> Reader<'a> {
             });
         }
         e.glow = kinds & 64 != 0;
+        if kinds & 128 != 0 {
+            let mut text = || anyhow::Ok(String::from_utf8_lossy(self.list()?).into_owned());
+            let (author, source) = (text()?, text()?);
+            let [agent] = self.array()?;
+            let on = ids.group(self, doc)?;
+            e.card = Some(Arc::new(Card {
+                author,
+                agent: agent != 0,
+                source,
+                on,
+            }));
+        }
         Ok(())
     }
 
@@ -886,7 +905,15 @@ pub mod tests {
                 assert!(same(&s));
             }
         }
-        s.set_extra(|e| (e.fill, e.glow) = (None, true));
+        s.set_extra(|e| {
+            (e.fill, e.glow) = (None, true);
+            e.card = Some(Arc::new(Card {
+                author: "scout".into(),
+                agent: true,
+                source: "https://example.com/ä".into(),
+                on: Id { who: 0, n: 1 },
+            }));
+        });
         assert!(same(&s));
     }
 

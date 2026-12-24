@@ -70,6 +70,7 @@ pub const GROUPS: [(&str, &[Key]); 6] = [
             ("Places, layers", &["K", "L"]),
             ("New place, new layer", &["⇧K", "⇧L"]),
             ("Fly from place to place", &["←", "→"]),
+            ("Table for agents", &["J"]),
         ],
     ),
     (

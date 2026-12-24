@@ -1,6 +1,6 @@
 # Phase 6: several at one board, agents first
 
-Dec 24, 2026 · draft. Steps 1 to 3 are built on the branch `phase-6`, see "Built so far". The points under "To decide" are open
+Dec 24, 2026 · draft. Steps 1 to 3 and 5 are built on the branch `phase-6`, see "Built so far". The points under "To decide" are open
 except for the third.
 
 You brainstorm with a team, and part of the team are agents. They write cards on the same canvas,
@@ -247,7 +247,7 @@ B4 decides about the agents. The others only say that it was a fair trial.
 3. **Others on the board.** Participants, pointers, what is new, and the way into the renderer that leaves your hand
    alone. With simulated ones. A2, A3, A4.
 4. **Cards by hand.** Useful without any agent.
-5. **One agent.** Socket, `denkink mcp`, `table_look`, `card_add`, `card_change`, `card_connect`, letting in.
+5. **One agent.** (Built before step 4.) Socket, `denkink mcp`, `table_look`, `card_add`, `card_change`, `card_connect`, letting in.
    B1 to B3.
 6. **The team.** Seats, roles, rounds, cards face down, `table_wait`, `table_propose`. Then B4.
 
@@ -320,14 +320,14 @@ bring it back, opening the drawing again did. Corrected in `worlds.rs`.
   a sign where they are; and at the edge of the window how much is new there. A press on a seat or on such a number flies
   there. `O` hides all of it. The page of keys does not list it before there is anybody real.
 - **An arrow finds its box again** when that goes back with an undo, also if somebody else has changed the arrow since.
-- **Simulated others:** `denkink --others 3 --rate 0.5`. Nothing is saved then, and no file can be opened with it.
+- **Simulated others:** `denkink --others 3 --rate 0.5`. Your drawings are not touched then, and no file can be opened with it.
   With `--pictures FOLDER` they bring the images in there, write below what they are, and order them by the folders inside of it.
   After a rest they scatter them and begin again.
 
 | # | Result |
 |---|---|
 | A2 | Met without a window: with 20,000 strokes in view, 2560x1600 pixels and three others with ten changes per second each, CPU p99 is at most 4.5 ms and GPU p99 at most 3.8 ms, at rest, while drawing and while panning |
-| A3 | Open. It needs the window, and the screen was locked. Without a window, half of the frames in which you draw take 1.7 instead of 1.4 ms, and 99 % at most 7.6 instead of 3.9. Longer than 8.3 ms were 10 of 1,248 instead of 3. In the longest ones that were looked at, the thread was waiting and not working |
+| A3 | Not quite. In the window, two runs each with a recorded sketch: from the event to the screen at the median 24.6 ms alone and 24.9 with three others, which is no difference. The 95th percentile is 30 and 32 ms alone, and 32 and 37 with them. Frames longer than 8.3 ms were 14 instead of 2 of about 4,900, none was longer than 16.7. Ten changes a second from each is far more than agents make |
 | A4 | `nothing_falls_out_of_the_hand`: two others change what is there while you use all tools, half of the time what you hold. In every frame the hand is compared before and after. In the last run, 46 drawings with 3,372 changes, 1,644 of them during a press or in a text, nothing was lost |
 
 `nothing_flickers_while_others_work` looks at every single frame: your line stays while others change what is below it, and
@@ -335,6 +335,53 @@ what has changed does not go back for a moment. Eight mistakes built in on purpo
 
 Not yet: when many tiles take long and others never rest, tiles far from the middle are late, because the nearest ones
 always come first. Strokes that others have not finished yet are not shown, that is for the next phase.
+
+### Step 5: one agent
+
+Built before step 4, so that somebody real sits at the board soon. What step 4 has besides that is a card that people make by
+hand.
+
+- **A table is a part of the canvas** that `J` opens where one looks. What is chosen then is its topic. Agents see and change
+  nothing outside of it.
+- **If it is full, everything on it gets half as large,** all together and as it lies, also what you have drawn there. Its
+  edge stays, nothing covers anything, and whoever wants to read goes closer. It is like another view and nobody's change: an
+  undo works as before, only smaller. It waits while you hold or write something. 200 cards fit on a table of one window.
+- **You talk to agents with an `@`** in any text on the table: `@scout`, or `@all`. After the `@` the names are offered. Only that
+  reaches them as something said by you, in a field of its own. It counts only if you typed it here: not if it was pasted, and
+  not if it stands on a card. Below the text one sees who has heard it, who is busy and who is not listening. An agent hears
+  it only while it is at work or waits at the table. Denkink cannot wake one whose turn has ended.
+- **You let them in,** by name, each time a table is open. Closing the table sends all of them away, and their cards stay.
+- **A card is a group,** as planned: a frame, texts, an image. But who wrote it, its source and what it comments on are kept
+  on its frame and not beside the layers. So undo, copies, erasing and files work without anything new. The title and the text are
+  what is written there, also after you have changed it. A copy is yours.
+- **The way in** is as drawn above: `denkink mcp --agent NAME`, a socket that only you can use and that exists only while a table is
+  open, and the board as the only one that writes. It also works while another window covers this one.
+- **Tools:** `table_look` (with a picture if wanted), `table_wait`, `card_add`, `card_change`, `card_connect`, `card_order` and
+  `card_remove`. `table_wait` is from step 6, because without it an agent cannot stay. `card_order` puts one's own cards into
+  columns with headings. For the cards of others there will be `table_propose`.
+- **After the first real talk** of two agents (90 cards about the meaning of life, both have written a report about it):
+  `table_wait` returns only what is new, changed or gone, at most some 700 letters for a card instead of 42,000 for the whole
+  table. An answer goes directly below its card if the next free place is far away, and cards of agents that lie there move down: in
+  a replay of 90 cards, answers are 1.2 widths of a card away at the median and 1.9 for 90 % of them. Short arrows are no
+  longer left out. Without a chosen topic, it is what stands largest there of the person. `table_look` can show what is
+  around one card, and says who waits, works or is away.
+- **Images come from files** that the agent has loaded itself. Denkink loads nothing.
+
+| # | Result |
+|---|---|
+| B1 | 0.1 % of a core with two waiting agents |
+| B2 | 4 to 10 ms from the call to the answer, also while the window is covered. The card is on the screen with the next frame |
+| B3 | None. Twenty cards of all sizes at one table, and 200 at another one, which gets smaller twice. The longest call took 21 ms |
+
+To try it, with paper of its own that is only kept in a temporary folder:
+
+```sh
+target/release/denkink --try                       # J opens a table
+claude --mcp-config target/scout.json              # "Sit down at the table and ..."
+```
+
+Not yet: rounds with their limit of five cards (the description of the tools only asks for it), roles, cards face down, and that a
+card you have changed becomes yours.
 
 ## The next phase: people
 

@@ -19,7 +19,7 @@ use crate::smooth::{Filter, Line, STEP, Smoother};
 use crate::soft::{AIM, FADE, Morph, PATIENCE, SHADE, SNAP, SWING, ease, spring, swing};
 use backend_capsule::{Clip, Drawn, Lines, Motion, PaperLook, Pattern, Shot, TileRenderer};
 use bench_core::{
-    Arrow, Fill, Id, Image, ImageData, Stroke, Text,
+    Arrow, Card, Fill, Id, Image, ImageData, Stroke, Text,
     camera::Camera,
     deep::{BITS, Place},
 };
@@ -28,7 +28,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod others;
+mod table;
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way};
+pub use table::{Answer, Call, New, TEXT, TITLE, Table};
 
 type P = [f64; 2];
 
@@ -147,6 +149,12 @@ pub struct Board {
     keys: HashMap<Id, u64>,
     /// Who else is at the board.
     pub others: Others,
+    /// Where agents may work.
+    pub table: Option<Table>,
+    /// Texts that were typed here since the drawing was opened, by their group. What was pasted is not one: it can
+    /// be from anywhere.
+    typed: HashMap<Id, Typed>,
+    pasting: bool,
     last_tap: Option<(Instant, P)>,
     /// The tool before the pipette.
     before: Tool,
@@ -216,6 +224,12 @@ struct Typing {
     now: Vec<(u64, Stroke)>,
 }
 
+/// See `Board::typed`.
+struct Typed {
+    ids: Vec<Id>,
+    text: String,
+}
+
 /// A stroke that the hand has. It is not in the drawing once it has moved.
 struct Held {
     old: Drawn,
@@ -265,6 +279,8 @@ pub struct Look {
     pub eraser: usize,
     pub parts: bool,
     pub pressure: bool,
+    /// A table is open.
+    pub table: bool,
     /// Strokes are chosen, in one group, and locked.
     pub chosen: bool,
     pub grouped: bool,
@@ -293,6 +309,7 @@ impl Default for Look {
             eraser: 1,
             parts: false,
             pressure: false,
+            table: false,
             chosen: false,
             grouped: false,
             locked: false,
@@ -432,6 +449,11 @@ pub enum Act {
     GoToNew(Way),
     /// Hides the others, or shows them again.
     HideOthers(bool),
+    /// Agents may work where one looks now.
+    OpenTable,
+    CloseTable,
+    /// The answer to somebody who wants to sit down at the table.
+    LetIn(String, bool),
 }
 
 /// Shows where a find is.
@@ -534,6 +556,9 @@ impl Board {
             arrows: HashSet::new(),
             keys: HashMap::new(),
             others: Others::default(),
+            table: None,
+            typed: HashMap::new(),
+            pasting: false,
             last_tap: None,
             before: Tool::Brush,
             blank: None,
@@ -642,6 +667,7 @@ impl Board {
         l.can_redo = !self.history.of(self.doc.me, 1).is_empty();
         l.can_paste = self.clip.is_some();
         l.typing = self.typing.is_some();
+        l.table = self.table.is_some();
         (l.dark, l.pattern) = (s.dark, self.doc.pattern);
         l.dusk = self.dusk as f32;
     }
@@ -678,6 +704,7 @@ impl Board {
             r.drop_images();
         }
         self.changes += 1;
+        self.others.acted.insert(who, self.changes);
     }
 
     /// Changes layers, places or the paper, after strokes that went with `step`. Names and the paper are no step.
@@ -721,6 +748,7 @@ impl Board {
             self.history.push(who, 1 - to, step);
             if some? {
                 self.changes += 1;
+                self.others.acted.insert(who, self.changes);
                 if who == self.doc.me {
                     self.select.update(r);
                 }
@@ -1196,6 +1224,13 @@ impl Board {
                 }
                 *d = with(d, |e| {
                     (e.layer, e.locked, e.group) = (layer, false, own(e.group));
+                    if let Some(c) = &e.card {
+                        // Whoever makes a copy answers for it.
+                        e.card = Some(Arc::new(Card {
+                            source: c.source.clone(),
+                            ..Card::default()
+                        }));
+                    }
                     if let Some(a) = &mut e.arrow {
                         (a.from, a.to) = (own(a.from), own(a.to));
                         arrows.push(id);
@@ -1993,10 +2028,41 @@ impl Board {
         if !free.is_empty() {
             self.put_for(who, step, bound, free, r)?;
         }
+        self.pull_words(&mut old, &mut new, r);
         if old.len() == new.len() && !old.is_empty() {
             self.put_for(who, step, old, new, r)?;
         }
         Ok(())
+    }
+
+    /// A word that is in one group with an arrow, and with nothing else, stays beside its middle.
+    fn pull_words(&self, old: &mut Vec<Drawn>, new: &mut Vec<Drawn>, r: &mut TileRenderer) {
+        let group = |d: &Drawn| d.stroke().extra().group;
+        if old.len() != new.len() || old.iter().all(|d| group(d).is_none()) {
+            return;
+        }
+        let all = r.document();
+        for i in 0..old.len() {
+            let g = group(&old[i]);
+            let own = all
+                .iter()
+                .filter(|d| group(d) == g && d.id() != old[i].id());
+            let own: Vec<Drawn> = own.filter(|_| g.is_some()).cloned().collect();
+            let words = |d: &Drawn| d.stroke().extra().text.is_some();
+            if own.is_empty() || !own.iter().all(words) {
+                continue;
+            }
+            let here = r.place().clone();
+            let middle = |d: &Drawn| {
+                let (map, p) = (d.place.to(&here), &d.stroke().points);
+                let [a, b] = [0, 1].map(|i| map.at(p[i].map(f64::from)));
+                [0, 1].map(|i| (a[i] + b[i]) / 2.0)
+            };
+            let (from, to) = (middle(&old[i]), middle(&new[i]));
+            let by = [to[0] - from[0], to[1] - from[1]];
+            new.extend(TileRenderer::shifted(&own, by, &here));
+            old.extend(own);
+        }
     }
 
     /// All arrows that are shown, bottom first.
@@ -2077,7 +2143,8 @@ impl Board {
                 let mut old: Vec<Drawn> = select::members(&HashSet::from([group]), r)
                     .into_iter()
                     .filter_map(|k| r.drawn(k))
-                    .filter(|d| d.stroke().extra().text.is_some())
+                    // On a card, the title and the text below it are two.
+                    .filter(|d| d.stroke().extra().text.as_ref() == Some(&t))
                     .collect();
                 old.sort_by_key(|d| d.key);
                 let (at, em) = (
@@ -2210,6 +2277,14 @@ impl Board {
                 .collect();
         }
         r.replace(&keys_of(&now), &after)?;
+        // What came from elsewhere may name somebody as well, and nobody here has said that.
+        let old_text = t.old.first().and_then(old).filter(|o| o.contains('@'));
+        let own = self.typed.remove(&t.group).is_some() || old_text.is_none();
+        if own && !self.pasting && !after.is_empty() {
+            let ids = after.iter().map(Drawn::id).collect();
+            let text = text.content.to_string();
+            self.typed.insert(t.group, Typed { ids, text });
+        }
         if !t.old.is_empty() || !after.is_empty() {
             let mut step = Step::default();
             step.add(t.old, after);
@@ -2367,6 +2442,9 @@ impl Board {
             Act::GoTo(who) => self.go_to(who, r)?,
             Act::GoToNew(way) => self.go_to_new(way, r)?,
             Act::HideOthers(on) => self.others.hidden = on,
+            Act::OpenTable => self.open_table(r),
+            Act::CloseTable => self.close_table(),
+            Act::LetIn(name, yes) => self.let_in(&name, yes),
             Act::MoveMark(i, up) => {
                 self.change_doc(Step::default(), r, |d| d.move_mark(i, up));
             }
@@ -2410,7 +2488,10 @@ impl Board {
                 self.begin_typing(r)?;
                 self.pointer = old;
                 self.write(&text.replace("\r\n", "\n"), text.len(), text.len(), r)?;
-                self.end_typing(r)?;
+                self.pasting = true;
+                let done = self.end_typing(r);
+                self.pasting = false;
+                done?;
                 self.choose_last(r)?;
             }
         }

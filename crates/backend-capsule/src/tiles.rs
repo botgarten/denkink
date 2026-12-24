@@ -1329,17 +1329,25 @@ impl TileRenderer {
 
     /// Strokes after a shift, given in the coordinates of `at`, each still at its own depth.
     pub fn shifted(strokes: &[Drawn], by: [f64; 2], at: &Place) -> Vec<Drawn> {
-        let still = Motion {
+        let m = Motion {
             pivot: [0.0; 2],
             rotation: 0.0,
             scale: 1.0,
-            shift: [0.0; 2],
+            shift: by,
         };
+        Self::after(strokes, &m, at)
+    }
+
+    /// The same after any motion.
+    pub fn after(strokes: &[Drawn], m: &Motion, at: &Place) -> Vec<Drawn> {
         let deepest = strokes.iter().map(|d| d.place.depth).max();
         let one = |d: &Drawn| {
-            let scale = at.to(&d.place).scale;
+            // Its world goes along with it, and it stays in a world of the same depth.
+            let map = d.place.to(at);
+            let to = m.at(map.offset);
+            let shift = [0, 1].map(|i| (to[i] - map.offset[i]) / map.scale);
             let tidy = Some(d.place.depth) == deepest;
-            d.moved(d.place.clone(), &still, by.map(|v| v * scale), tidy)
+            d.moved(d.place.clone(), m, shift, tidy)
         };
         strokes.iter().map(one).collect()
     }
@@ -1859,6 +1867,12 @@ impl TileRenderer {
         if let Some(s) = &mut self.selection {
             s.shown = true;
         }
+    }
+
+    /// Shows what is ready, for a window that has no frames in which the rest could come.
+    pub fn show_now(&mut self) {
+        self.finish_drop();
+        self.release();
     }
 
     /// Shows what is ready.

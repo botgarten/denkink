@@ -97,7 +97,9 @@ dependencies = [
  "objc2-metal",
  "png",
  "rune",
+ "rune-base64",
  "rune-gpu",
+ "rune-json",
  "rune-objc",
  "unicode-segmentation",
  "wgpu-target",
@@ -431,6 +433,11 @@ dependencies = [
 
 [[package]]
 name = "rune-alloc"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune?rev=d7902064d4efea95da84bd456c89e1bc6eda64a2#d7902064d4efea95da84bd456c89e1bc6eda64a2"
+
+[[package]]
+name = "rune-base64"
 version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=d7902064d4efea95da84bd456c89e1bc6eda64a2#d7902064d4efea95da84bd456c89e1bc6eda64a2"
 

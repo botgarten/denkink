@@ -573,7 +573,7 @@ fn open(s: &mut State, what: Open) {
 }
 
 /// Name, keys, whether it needs a file, and what it does. None: a line between groups.
-pub const ITEMS: [Option<(&str, &str, bool, Action)>; 18] = [
+pub const ITEMS: [Option<(&str, &str, bool, Action)>; 19] = [
     Some(("Search…", "⌘F", false, crate::open_search)),
     Some(("Show everything", "F", false, |s, _| {
         push(s, Input::Go(View::All))
@@ -584,6 +584,7 @@ pub const ITEMS: [Option<(&str, &str, bool, Action)>; 18] = [
     Some(("Places", "K", false, |s, _| open(s, Open::Marks))),
     Some(("Layers", "L", false, |s, _| open(s, Open::Layers))),
     Some(("Paper", "P", false, |s, _| open(s, Open::Paper))),
+    Some((TABLE, "J", false, |s, _| crate::turn_table(s))),
     None,
     Some(("All drawings", "G", true, |s, _| crate::gallery::open(s))),
     Some(("New drawing", "⌘N", true, |s, _| {
@@ -604,6 +605,8 @@ pub const ITEMS: [Option<(&str, &str, bool, Action)>; 18] = [
     })),
 ];
 const EXPORT: &str = "Export…";
+/// Agents may work where one looks now.
+const TABLE: &str = "Open a table for agents";
 
 fn menu(s: &Seen, skin: Skin) -> El {
     let look = s.look;
@@ -620,6 +623,7 @@ fn menu(s: &Seen, skin: Skin) -> El {
         };
         let shown = match name {
             EXPORT if look.chosen => "Export what is chosen…",
+            TABLE if look.table => "Close the table",
             _ => name,
         };
         // These open another panel.
