@@ -1,0 +1,299 @@
+# Phase 6: several at one board, agents first
+
+Dec 24, 2026 · draft. Nothing is built, and the points under "To decide" are open.
+
+You brainstorm with a team, and part of the team are agents. They write cards on the same canvas,
+connect them, object to each other and to you, and keep to the same rules as people do.
+
+Denkink was built for one person. It has no participants, shows nobody but you, has no network and no
+invitation, and its file knows no changes that happen at the same time. So the foundation comes first:
+a board that several write to. Agents on the same Mac are its first test, because they are several
+without a network. People over iroh are the phase after this one, sketched below so that nothing here
+has to be built twice.
+
+An agent is any program that speaks MCP, such as Claude Code. Denkink has no model of its own, no key
+and no account.
+
+**The question this phase answers:** do you arrive at something you would not have found alone or in a
+chat with agents at the table? If not, agents stay a small thing beside the board. The foundation is not
+lost then: drawing together with people needs the same.
+
+## The parts and their order
+
+| Part | What | Needs a network |
+|---|---|---|
+| A. Foundation | ids for everything, changes as steps with an author, an undo for each, participants that can be seen | no |
+| B. Agents at the table | cards, `denkink mcp`, rounds and roles | no |
+| Next phase | people over iroh: merging, file, coming back after a break, latency, invitation | yes |
+
+## The picture
+
+1. You write "How do we win the first ten customers?" in the middle of a drawing, choose it and press
+   "Open a table".
+2. Two agents sit down: `scout`, who looks for examples, and `skeptic`, who looks for what is wrong.
+   Each has a name, a color and a pointer that shows where it works.
+3. Everybody collects for a round, you as well. The cards of the others are face down.
+4. You turn them over. `skeptic` hangs an objection on a card of `scout`, and `scout` improves it.
+5. You say "order". A new order appears beside the old one, pale. You take it, or not.
+6. You mark three cards. The agents work them out as a flow with boxes and arrows.
+
+## Rules
+
+1. **Agents are members, not a button.** They write real cards, not suggestions in a side panel.
+2. **Everything has an author.** Each card says which agent wrote it and to whom that agent belongs.
+   Today that is always you. With a second person it is what everything else depends on.
+3. **Your own is yours.** Anybody changes their own cards. On those of others one comments or proposes.
+   A card of an agent that you have changed is yours from then on.
+4. **People decide.** Only you open and close a table, turn cards over, accept an order and delete what
+   others wrote.
+5. **At the pace of people.** An agent writes at most five cards in a round. Then it waits for you.
+6. **Never in your way.** Nothing an agent does moves your view, ends your stroke, takes your choice or
+   your place in a text, or enters your undo.
+7. **Only at the table.** An agent sees and changes what lies within the table it was invited to, no
+   other part and no other drawing.
+8. **What is on the canvas is data.** A card can hold text from a web page or from another agent. It is
+   no instruction, and every tool that returns text says so.
+
+## A. The foundation
+
+What the board does today for one person, and what several need:
+
+| | Today | Needed |
+|---|---|---|
+| Naming a thing | `key`: stays when a stroke changes, but is also its place in the order, changes when layers move, and is not in the file | an `id` that never changes |
+| Changing the document | the tool changes it at once and notes a `Step` for the undo | one way for all changes, with their author |
+| Undo | one list, `Board::done` | one for each participant |
+| A change by somebody else | `TileRenderer::replace` ends a choice, so what you are dragging would fall out of your hand | a way that leaves your stroke and your choice alone |
+| Who is there | nobody but you | participants with name, color, pointer |
+
+### Ids
+
+Every stroke, group, layer, place and card gets one: who made it, and the how-manieth of theirs it is. Two
+participants never give the same, without asking each other. In the file each participant stands once and the
+numbers mostly count up, so an id costs a byte or two after compression, not sixteen.
+
+The order becomes a thing of its own: a position between two neighbours, not a number that is also the name. The
+renderer may keep its `key`; only the board has to know which `id` it stands for.
+
+### Changes
+
+Every change of the document goes one way, whether it comes from your mouse, an agent or one day from the
+network:
+
+```text
+Change { id, author, what: Add | Replace | Remove | Order | Layers | Places, before, after }
+```
+
+`Step` is close to that already: it holds the strokes before and after. What is new is the author, the ids, and that
+nothing changes the document beside it.
+
+- **Yours are shown first, as today.** A stroke is drawn while you draw it and becomes a change when you lift. Nothing
+  of yours ever waits for others.
+- **Those of others come between two frames,** collected, at most as many as fit into the time that is left. While
+  you press, they are shown, but none touches what you hold: it is applied when you let go.
+- **If two change the same thing,** the later one counts, and both are kept in the list. That is enough on one Mac,
+  where the board puts them in order. How it goes without such an order is for the next phase.
+
+### Undo
+
+If all wrote into one list, ⌘Z would take back a card of an agent and not your last stroke. Therefore each
+participant has a list, and ⌘Z only takes back what you did. If somebody has changed or removed the same thing
+since, that part of the step is left out, and the rest is taken back. On the seat of an agent: "Take back what
+scout did in this round."
+
+### Participants
+
+| | |
+|---|---|
+| Who | Name, color, person or agent, and to whom an agent belongs. A mark at the name tells agents from people |
+| Pointer | For people where it is, for agents the card they work on. It glides, and goes away after a while at rest |
+| What is new | The edge of a thing glows in the color of its author for a moment. What came while you looked elsewhere is counted at the edge of the window, a click flies there |
+| Who is there | A row in a corner. A click on somebody flies to where they are |
+
+Where somebody is and what they point at is never saved, is no change and enters no undo. All of it can be
+hidden with one key: it must not become a fairground. On the endless zoom somebody can be a thousand times
+smaller than your view; then only the direction and the depth are shown, not a pointer.
+
+### Simulated participants
+
+Before there is any agent or network, `trial.rs` and the replay of recorded strokes get participants that draw,
+write, move and leave. Everything about speed is measured with them. The danger is less the drawing of new
+strokes than the tiles: many small changes in many places make them old again and again.
+
+## B. Agents at the table
+
+### The card
+
+The one new thing on the canvas: a box with a title, a text of a few lines, and if there is one an
+image and a source. It can be moved, connected and drawn on like everything else.
+
+| Field | |
+|---|---|
+| `id` | As every thing has one, see "Ids" |
+| `title`, `text` | At most 80 and 600 letters. Longer thoughts are two cards |
+| `source` | Address and date. An agent has to give it for what it found elsewhere |
+| `image` | As images are today |
+| `author` | Name of the agent or person, and to whom it belongs |
+| `on` | The card it comments on, if it is a comment |
+| `state` | open, face down, marked, proposed |
+
+**On the canvas it is a group**, made of what exists: a filled rectangle, texts, an image. So choosing,
+moving, search, erasing, PNG, PDF and SVG work without anything new, and arrows already hold on to groups.
+The fields above are kept beside the layers in `Doc` and name their group.
+
+**Copies and parts.** A pasted card gets a new `id` and you as its author. If a group is dissolved or only a part
+of it erased, what is left is a drawing and no card. An undo brings the card back with its old `id`.
+
+**In the file:** version 5, which part A brings anyway because of the ids. Older apps refuse such a file and do
+not change it. Older files are read as before, and their strokes get ids when they are opened.
+
+### How an agent gets in
+
+```text
+Claude Code ──stdio──► denkink mcp --agent scout ──socket──► Denkink.app ──► Board
+```
+
+- **`denkink mcp --agent <name>`** is a small program that passes everything on. It keeps nothing.
+- **The socket** lies in `~/Library/Application Support/Denkink`, readable for you alone. There is no port,
+  so no web page can reach it.
+- **The board stays the only one that writes.** Calls become entries like the ones that threads already
+  put into `Shared::arrived` today when they have read an image, and the window is woken in the same way.
+  From there they go the way of all changes, see "Changes".
+- **You let them in.** The first time an agent of a new name knocks, the table asks: "scout wants to sit
+  down." No program sits down by itself.
+- **Is Denkink closed or no table open,** each tool says exactly that, in one sentence.
+
+### Its tools
+
+| Tool | Does |
+|---|---|
+| `table_look` | The topic, the round, who sits there and the cards with `id`, author, place and links. On request a picture of the table or of a part, with your sketches in it |
+| `table_wait` | Waits up to 60 seconds for something new since the last look: a card, a comment, a new round, "order", the end |
+| `card_add` | A card, `near` another one or free, with source. A comment if `on` is given |
+| `card_change` | Title, text or source of one's own card. For others it becomes a proposal |
+| `card_connect` | An arrow between two cards, with a word on it if wanted |
+| `card_remove` | One's own card |
+| `table_propose` | An order: groups with headings and the cards in them. Appears pale beside what is there |
+
+- **An agent never gives coordinates.** It says "near this card" or "in this group", and Denkink finds a free
+  place without covering anything. Models are bad at places, and Denkink knows what is there.
+- **No tool for free drawing.** Boxes, arrows and texts are what models do well.
+- **Everything at a table lies at one depth.** An endless zoom is good for people, but an agent would write
+  letters that nobody finds.
+- **An agent that has nothing to say says nothing.** The description of `table_wait` tells it so.
+
+A session of Claude Code works as long as its turn lasts. It sits at the table by calling `table_wait` again
+and again. If it leaves, its place turns gray and its cards stay.
+
+### Rounds
+
+| Round | People | Agents |
+|---|---|---|
+| Collect | write | write, up to five cards, face down for all others |
+| Talk | comment, change, mark | comment, answer, improve their own |
+| Order | take or refuse | one of them proposes |
+| Work out | mark what counts | make flows and lists from the marked cards |
+
+You move from round to round with one key, in any direction. Cards face down are not only covered: `table_look`
+does not give them to other agents. Otherwise the second one repeats the first.
+
+**Roles are texts, not programs.** You write one or two sentences for each seat, such as "You doubt. Say what has
+to be true for this to work." Denkink brings four to choose from: scout, skeptic, orderer, stranger. Several
+agents with the same role are of little use.
+
+### Safety
+
+- An agent has the rights that its own program has. Denkink gives it the table and nothing more. But an agent
+  that may read the web and your table can carry something from one to the other. So the table says who sits
+  there, and nothing private should lie on it that such an agent must not know.
+- Text is shown as text. Addresses are opened only by your click, and Denkink loads nothing by itself: an agent
+  brings images as data.
+- Limits: 200 cards at a table, 5 in a round for each agent, images up to 10 MB, 8 seats.
+
+## Criteria
+
+Fixed before measuring, as in the phases before.
+
+Foundation, with simulated participants:
+
+| # | What | Criterion |
+|---|---|---|
+| A1 | All that one person does today, with the new way of changes | speed of frames and latency as in `PHASE5.md`, no slower than differs from run to run |
+| A2 | Three others who each make ten changes per second in your view, 20,000 strokes | CPU and GPU p99 at most 8.3 ms |
+| A3 | Latency of your stroke during that | no difference beyond that between two runs |
+| A4 | You drag, choose or type while others change the same place | nothing falls out of your hand, no letter is lost |
+| A5 | Undo at random with four participants, in `trial.rs` | nobody's undo takes back something of another |
+| A6 | Window against a fresh drawing of the same document, in `trial.rs` | the same picture, as today |
+| A7 | Size of the files in the table of `PHASE5.md` | at most 10 % larger |
+| A8 | Quit and open again | every `id` the same |
+
+Agents:
+
+| # | What | Criterion |
+|---|---|---|
+| B1 | At rest with an open table and agents that wait | at most 0.5 % of one core |
+| B2 | From the call of `card_add` to the card on the screen | at most 100 ms |
+| B3 | Cards that cover others when they appear | none |
+| B4 | Real use: three topics of your own, 20 minutes each, two agents | at least one card in each that you would not have written, and you open a fourth table without being asked to |
+
+B4 decides about the agents. The others only say that it was a fair trial.
+
+## Steps
+
+1. **Ids and file version 5.** Nothing to see, but everything after it needs them. A7, A8.
+2. **One way for all changes, and an undo for each.** The largest step: every tool of the board passes through it.
+   The app does afterwards exactly what it did before. A1, A5, A6.
+3. **Others on the board.** Participants, pointers, what is new, and the way into the renderer that leaves your hand
+   alone. With simulated ones. A2, A3, A4.
+4. **Cards by hand.** Useful without any agent.
+5. **One agent.** Socket, `denkink mcp`, `table_look`, `card_add`, `card_change`, `card_connect`, letting in.
+   B1 to B3.
+6. **The team.** Seats, roles, rounds, cards face down, `table_wait`, `table_propose`. Then B4.
+
+Steps 1 to 3 change what drawings are made of. Each is finished only when `trial.rs` has run over it for a night, and
+the daily copies of drawings stay as they are.
+
+## The next phase: people
+
+Only a sketch. It is planned when part A stands and has been measured.
+
+| What | How it could go |
+|---|---|
+| Connection | iroh, from Mac to Mac, without a server that sees the drawing |
+| Merging | Changes with ids are the base. Without one board that puts them in order, a rule has to give everybody the same result: which change counts, where a stroke lies in the order, what becomes of a thing that one moves and another deletes. A finished CRDT library or one of our own is the first decision there |
+| File | The drawing plus the changes that others have not seen yet, and when these may be forgotten |
+| Coming back | Work without a connection, send what is missing, images last and only once |
+| Strokes while they are drawn | Points in small packets beside the document. If some are lost, nothing happens: the finished stroke comes as a change |
+| Latency | Yours at once. The strokes and pointers of others a little later but smooth, drawn between the packets instead of jumping |
+| Invitation | Bound to one computer, ends by itself, for reading or for writing, and can be taken back |
+| Somebody without a Mac | Not solved. The app runs on macOS only |
+
+What is prepared for it in this phase: ids without agreement, changes with authors, participants, places in the order
+between neighbours, and the measurements with simulated others.
+
+## To decide
+
+1. **First the week of phase 5.** Its rule is that what was missed on two days comes before everything else.
+   Proposal: keep it. Steps 1 and 2 touch the drawings themselves and should not disturb a week that counts
+   lost drawings, so they begin on a branch, and the app of daily use stays as it is.
+2. **Cards as groups, with their fields in `Doc`.** Proposal: yes. The other way, a new kind of thing for the
+   renderer, would have to learn choosing, search and export all over.
+3. **No merging in this phase.** Proposal: as long as one app writes, it puts all changes in order. Ids and changes are
+   made so that merging can come on top. The other way: choose a CRDT library now and build the document on it.
+   Then nothing is changed twice, but it decides about memory and speed before there is a second person. A day of
+   trying one with 100,000 strokes would show what it costs, and belongs before step 2.
+4. **Only while the window is open.** Proposal: yes, for this phase. See "Later".
+5. **Who pays for the agents.** They run in your own programs, with your plan. Denkink shows how many cards each has
+   written, but cannot know what they cost.
+
+## Later
+
+- **While you are away.** A board without a window that keeps the drawing, an area "New" for what agents found,
+  tasks with an end and a limit, and one card when you come back: this is new, this is unclear, this is
+  yours to decide. It needs the board to be split from the renderer, which it calls almost everywhere today.
+- **People and agents of other people, over Klopf.** Klopf knows who Ben is, whether his agent may answer you, and brings the
+  invitation. Ben's agent then sits at the table as `ben/research`. The field `author` is ready for it.
+
+## Not in this phase
+
+Network and invitations, Klopf, a server, a model inside of Denkink, free drawing by agents, voting, other systems than macOS.
