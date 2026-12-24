@@ -123,8 +123,9 @@ impl Place {
 
     /// None for a place that no zoom leads to within reason.
     pub fn from_bytes(depth: i32, cell: [&[u8]; 2]) -> Option<Self> {
-        const DEEPEST: i32 = 10_000;
-        if depth.abs() > DEEPEST {
+        const DEEPEST: u32 = 10_000;
+        // `abs` of the least number there is would be negative.
+        if depth.unsigned_abs() > DEEPEST {
             return None;
         }
         // The number has about ten bits per level, on top of how far out the root was used.
@@ -760,6 +761,14 @@ fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_place_is_out_of_reach() {
+        for depth in [i32::MIN, i32::MIN + 1, -10_001, 10_001, i32::MAX] {
+            assert!(Place::from_bytes(depth, [&[0], &[0]]).is_none(), "{depth}");
+        }
+        assert!(Place::from_bytes(-10_000, [&[0], &[0]]).is_some());
+    }
 
     fn stroke(points: Vec<[f32; 2]>, width: f32, curve: bool) -> Stroke {
         Stroke {

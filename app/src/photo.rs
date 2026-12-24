@@ -227,11 +227,12 @@ pub mod mac {
     unsafe fn bytes(d: &AnyObject) -> Vec<u8> {
         // SAFETY: `d` is an NSData, whose bytes stay where they are while it lives.
         unsafe {
-            let (at, n): (*const u8, usize) = (msg_send![d, bytes], msg_send![d, length]);
+            let at: *const std::ffi::c_void = msg_send![d, bytes];
+            let n: usize = msg_send![d, length];
             if n == 0 {
                 Vec::new()
             } else {
-                std::slice::from_raw_parts(at, n).to_vec()
+                std::slice::from_raw_parts(at.cast::<u8>(), n).to_vec()
             }
         }
     }

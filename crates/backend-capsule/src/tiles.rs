@@ -838,8 +838,7 @@ impl TileRenderer {
             let cell = |v: f32, d: f64| ((f64::from(v) * s + d) / t).floor() as i32;
             let xs = cell(b[0], -1.0)..=cell(b[2], 1.0);
             let ys = cell(b[1], -1.0)..=cell(b[3], 1.0);
-            let len = |r: &RangeInclusive<i32>| i64::from(*r.end()) - i64::from(*r.start()) + 1;
-            if len(&xs) * len(&ys) <= count as i64 {
+            if places([&xs, &ys]) <= count as u64 {
                 for y in ys {
                     for x in xs.clone() {
                         f(Key { world, scale, x, y });
@@ -2941,5 +2940,32 @@ impl TileRenderer {
 
     pub fn stroke_count(&self) -> usize {
         self.lod.items.len()
+    }
+}
+
+/// How many places there are in these columns and rows: none for the box around nothing, whose ends are
+/// the wrong way round, and never fewer than there are because the number is too large.
+fn places(all: [&RangeInclusive<i32>; 2]) -> u64 {
+    let len = |r: &RangeInclusive<i32>| match r.is_empty() {
+        true => 0,
+        false => u64::from(r.end().abs_diff(*r.start())) + 1,
+    };
+    let [a, b] = all.map(len);
+    a.saturating_mul(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_are_counted() {
+        let every = i32::MIN..=i32::MAX;
+        assert_eq!(places([&every, &every]), u64::MAX);
+        assert_eq!(places([&every, &(0..=0)]), 1 << 32);
+        assert_eq!(places([&(-1..=1), &(4..=5)]), 6);
+        #[allow(clippy::reversed_empty_ranges)]
+        let none = 1..=0;
+        assert_eq!(places([&none, &every]), 0);
     }
 }

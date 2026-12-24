@@ -1585,10 +1585,11 @@ impl LodRenderer {
             let l = &mut self.levels[k];
             let mut a = begin;
             for i in first..first + n {
-                let offset = room.start - begin;
+                // It can be less than nothing. Then both of these go around once, and that is right again.
+                let offset = room.start.wrapping_sub(begin);
                 l.slots[b.keys[i] as usize] = Slot {
-                    start: a + offset,
-                    end: b.ends[i] + offset,
+                    start: a.wrapping_add(offset),
+                    end: b.ends[i].wrapping_add(offset),
                     requested: true,
                 };
                 a = b.ends[i];
