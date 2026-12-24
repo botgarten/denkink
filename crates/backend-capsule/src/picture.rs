@@ -160,7 +160,7 @@ impl Shot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bench_core::{Stroke, workload};
+    use bench_core::{Id, Stroke, workload};
 
     /// Strokes around the middle of the view.
     fn add(r: &mut TileRenderer, cam: Camera, n: usize, seed: u64) {
@@ -264,6 +264,7 @@ mod tests {
             pressure: Vec::new(),
             curve: true,
             handles: Vec::new(),
+            id: Id::NONE,
             extra: None,
         })
         .unwrap();

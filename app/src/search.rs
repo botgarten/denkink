@@ -2,6 +2,7 @@
 //! or missing letter, then those that only have the letters in this order.
 
 use crate::library::{Source, Spot};
+use bench_core::Id;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -11,7 +12,7 @@ pub enum Kind {
     /// The keys of its strokes, and the name of its layer if that says anything.
     Text(Vec<u64>, Option<String>),
     Place(usize),
-    Layer(u16),
+    Layer(Id),
     /// In a drawing that is not open.
     Far(Arc<Source>, Spot),
 }
@@ -567,9 +568,9 @@ mod tests {
         let all = vec![
             far(&a, Spot::Whole, "Größe 7"),
             far(&a, Spot::Place(0), "Garten"),
-            far(&a, Spot::Layer(1), "Tisch"),
+            far(&a, Spot::Layer(Id { who: 0, n: 1 }), "Tisch"),
             far(&b, Spot::Whole, "Reise"),
-            far(&b, Spot::Layer(0), "Gartenschau"),
+            far(&b, Spot::Layer(Id::NONE), "Gartenschau"),
         ];
         let mut s = with(&["Garten", "Hof"]);
         s.set_far(all.clone(), true);

@@ -3,7 +3,7 @@
 use crate::{SelectArgs, SparseArgs, TilesArgs};
 use backend_capsule::{FrameInfo, TileRenderer};
 use bench_core::{
-    Stroke, WORLD_H, WORLD_W,
+    Id, Stroke, WORLD_H, WORLD_W,
     camera::{Camera, Cameras, Scenario},
     cull,
     lasso::Lasso,
@@ -449,6 +449,7 @@ fn append(r: &mut TileRenderer, pace: &mut Pace, seed: u64) -> anyhow::Result<(V
                 points: s.points[..points].to_vec(),
                 pressure: Vec::new(),
                 handles: Vec::new(),
+                id: Id::NONE,
                 extra: None,
                 ..*s
             };
@@ -576,6 +577,7 @@ pub fn check(
                     points: s.points[..n].to_vec(),
                     pressure: s.pressure.get(..n).map_or(Vec::new(), <[f32]>::to_vec),
                     handles: Vec::new(),
+                    id: Id::NONE,
                     extra: None,
                     ..*s
                 },
@@ -598,6 +600,7 @@ pub fn check(
         pressure: Vec::new(),
         curve: true,
         handles: Vec::new(),
+        id: Id::NONE,
         extra: None,
     })?;
     step(&mut r, &mut free, far)?;

@@ -7,7 +7,7 @@ use crate::search::{Entry, Kind};
 use crate::store;
 use anyhow::Context as _;
 use backend_capsule::{Drawn, Shot};
-use bench_core::{Stroke, Text, deep::Place};
+use bench_core::{Id, Stroke, Text, deep::Place};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -29,7 +29,7 @@ pub enum Spot {
     /// The drawing itself.
     Whole,
     Place(usize),
-    Layer(u16),
+    Layer(Id),
     /// Where the text begins, as in `Text`.
     Text(Place, [f32; 2]),
 }
@@ -43,7 +43,7 @@ const NEWS: Duration = Duration::from_millis(100);
 
 /// The texts of a drawing, each with its strokes: they share its content.
 pub fn texts<'a>(strokes: impl Iterator<Item = &'a Stroke>) -> Vec<(Vec<usize>, &'a Text)> {
-    let mut known: HashMap<(u32, usize), usize> = HashMap::new();
+    let mut known: HashMap<(Id, usize), usize> = HashMap::new();
     let mut found: Vec<(Vec<usize>, &Text)> = Vec::new();
     for (i, s) in strokes.enumerate() {
         let e = s.extra();
@@ -389,8 +389,9 @@ mod tests {
         b.act(Act::AddMark, &mut r).unwrap();
         b.act(Act::NameMark(1, "Beete".into()), &mut r).unwrap();
         b.act(Act::AddLayer, &mut r).unwrap();
-        b.act(Act::NameLayer(0, "Skizze".into()), &mut r).unwrap();
-        b.act(Act::ShowLayer(0, false), &mut r).unwrap();
+        b.act(Act::NameLayer(Id::NONE, "Skizze".into()), &mut r)
+            .unwrap();
+        b.act(Act::ShowLayer(Id::NONE, false), &mut r).unwrap();
         let garden = dir.join("Garten.strokes");
         save(&b, &mut r, &garden);
         let open = dir.join("Offen.strokes");
@@ -448,7 +449,7 @@ mod tests {
         }
         write(&mut b, &mut r, [300.0, 300.0], "Hochbeet");
         b.act(Act::AddLayer, &mut r).unwrap();
-        b.act(Act::ShowLayer(0, false), &mut r).unwrap();
+        b.act(Act::ShowLayer(Id::NONE, false), &mut r).unwrap();
         save(&b, &mut r, &path);
         let l = Library::new(|| {});
         l.list(&dir, Path::new(""));
@@ -505,7 +506,7 @@ mod tests {
             b.reset(d.cam, doc, &mut r);
             b.visit(&e.name, &spot, &mut r).unwrap();
             b.travel(&mut r);
-            assert!(b.doc.is_visible(0));
+            assert!(b.doc.is_visible(Id::NONE));
             let Spot::Text(place, at) = &spot else {
                 panic!()
             };

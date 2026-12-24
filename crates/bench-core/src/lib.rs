@@ -7,12 +7,14 @@ pub mod cull;
 pub mod curve;
 pub mod deep;
 mod extra;
+mod id;
 pub mod lasso;
 pub mod outline;
 pub mod stats;
 pub mod workload;
 
 pub use extra::{Arrow, Extra, Fill, HALO, Image, ImageData, Part, Text};
+pub use id::Id;
 
 use std::time::Duration;
 
@@ -22,6 +24,8 @@ pub const WORLD_H: f64 = 1600.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stroke {
+    /// Stays when the stroke is changed. None while it is not a part of a drawing.
+    pub id: Id,
     /// World space.
     pub points: Vec<[f32; 2]>,
     /// World units.
@@ -139,6 +143,7 @@ mod tests {
                 pressure: Vec::new(),
                 curve: true,
                 handles: Vec::new(),
+                id: Id::NONE,
                 extra: None,
             };
             let before = s.clone();

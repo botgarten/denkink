@@ -8,7 +8,7 @@ use crate::input::Also;
 use crate::smooth::Line;
 use backend_capsule::{Face, Lines, Motion, TileRenderer};
 use bench_core::{
-    Fill, Stroke, area,
+    Fill, Id, Stroke, area,
     curve::{self, Tolerance},
     lasso::Lasso as Area,
 };
@@ -202,9 +202,9 @@ impl Select {
                 .map(|d| (d.stroke().extra().group, d.stroke().extra().locked))
         };
         let mut all = self.keys.iter().filter_map(extra);
-        let first = all.next().unwrap_or((0, false));
+        let first = all.next().unwrap_or((Id::NONE, false));
         self.locked = first.1;
-        self.grouped = first.0 != 0 && all.all(|a| a.0 == first.0);
+        self.grouped = first.0.is_some() && all.all(|a| a.0 == first.0);
         self.update(r);
     }
 
@@ -530,13 +530,13 @@ pub fn shape_at(at: P, pt: f64, r: &mut TileRenderer) -> Option<u64> {
 /// This stroke and those of its group.
 pub fn with_group(key: u64, r: &mut TileRenderer) -> Vec<u64> {
     match r.drawn(key).map(|d| d.stroke().extra().group) {
-        Some(g) if g != 0 => members(&HashSet::from([g]), r),
+        Some(g) if g.is_some() => members(&HashSet::from([g]), r),
         _ => vec![key],
     }
 }
 
 /// All strokes of these groups, bottom first.
-pub fn members(groups: &HashSet<u32>, r: &mut TileRenderer) -> Vec<u64> {
+pub fn members(groups: &HashSet<Id>, r: &mut TileRenderer) -> Vec<u64> {
     let all = r.document().into_iter();
     let own = all.filter(|d| groups.contains(&d.stroke().extra().group));
     own.map(|d| d.key).collect()
@@ -545,19 +545,19 @@ pub fn members(groups: &HashSet<u32>, r: &mut TileRenderer) -> Vec<u64> {
 /// Without what is locked. A group comes along as a whole if most of it is there: nobody draws
 /// around every letter of a text exactly.
 fn whole_groups(mut keys: Vec<u64>, r: &mut TileRenderer) -> Vec<u64> {
-    let mut held: HashMap<u32, usize> = HashMap::new();
+    let mut held: HashMap<Id, usize> = HashMap::new();
     keys.retain(|&k| {
         let Some(d) = r.drawn(k) else { return false };
         let e = d.stroke().extra();
-        if e.group != 0 && !e.locked {
+        if e.group.is_some() && !e.locked {
             *held.entry(e.group).or_default() += 1;
         }
-        !e.locked && e.group == 0
+        !e.locked && e.group.is_none()
     });
     if held.is_empty() {
         return keys;
     }
-    let mut all: HashMap<u32, Vec<u64>> = HashMap::new();
+    let mut all: HashMap<Id, Vec<u64>> = HashMap::new();
     for d in r.document() {
         let g = d.stroke().extra().group;
         if held.contains_key(&g) {

@@ -10,7 +10,7 @@
 //! its edge and wide ones inside, so that no pixel is judged by its distance to something far away.
 
 use crate::{
-    Extra, HALO, Image, Part, Stroke,
+    Extra, HALO, Id, Image, Part, Stroke,
     area::{self, Area},
     cull,
     curve::{cubic, flatten},
@@ -235,6 +235,7 @@ pub fn derive(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
             curve: true,
             handles: vec![[0.0; 4]; points.len()],
             points,
+            id: Id::NONE,
             extra: looks(s),
         };
         return (vec![small], false);
@@ -269,6 +270,7 @@ fn area_stroke(a: Area, color: [u8; 4]) -> Option<Stroke> {
         pressure: Vec::new(),
         curve: false,
         handles: Vec::new(),
+        id: Id::NONE,
         extra: None,
     };
     s.set_extra(|e| e.part = Some(Part::Area(a.into())));
@@ -358,6 +360,7 @@ fn derive_image(s: &Stroke, image: &Image, map: &Map, reach: f64) -> Option<Stro
         pressure: Vec::new(),
         curve: false,
         handles: Vec::new(),
+        id: Id::NONE,
         extra: None,
     };
     let (data, l, t, r, b) = (&image.data, uv[0], uv[1], uv[2], uv[3]);
@@ -562,6 +565,7 @@ impl<'a> Cutter<'a> {
                 .iter()
                 .map(|[a, b]| [a[0], a[1], b[0], b[1]].map(single))
                 .collect(),
+            id: Id::NONE,
             extra: None,
         });
     }
@@ -713,6 +717,7 @@ fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
             pressure: Vec::new(),
             curve: false,
             handles: Vec::new(),
+            id: Id::NONE,
             extra: None,
         };
         (vec![all], s.color[3] == 255)
@@ -764,6 +769,7 @@ mod tests {
             pressure: Vec::new(),
             curve,
             handles: Vec::new(),
+            id: Id::NONE,
             extra: None,
         }
     }

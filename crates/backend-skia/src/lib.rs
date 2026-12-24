@@ -2,7 +2,7 @@
 
 use anyhow::{Context as _, anyhow};
 use bench_core::{
-    Frame, FrameStats, Mode, Renderer, Stroke,
+    Frame, FrameStats, Id, Mode, Renderer, Stroke,
     curve::{Tolerance, cubic, flatten_part},
     outline::outline,
 };
@@ -56,6 +56,7 @@ impl SkiaRenderer {
                     points: Vec::new(),
                     pressure: Vec::new(),
                     handles: Vec::new(),
+                    id: Id::NONE,
                     extra: None,
                     curve: false,
                     ..*s

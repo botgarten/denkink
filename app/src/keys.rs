@@ -330,6 +330,7 @@ mod tests {
                 let mut s = shared.borrow_mut();
                 s.store = Some(crate::store::Store::new(dir.clone()));
                 s.doc.marks.push(crate::doc::Mark {
+                    id: bench_core::Id::NONE,
                     name: "A".into(),
                     at: bench_core::deep::Place::root(),
                     cam: crate::HOME,

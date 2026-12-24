@@ -136,6 +136,7 @@ impl Morph {
 mod tests {
     use super::*;
     use crate::shapes::{self, Shape};
+    use bench_core::Id;
     use std::f64::consts::TAU;
 
     fn line(points: Vec<[f32; 2]>) -> Stroke {
@@ -146,6 +147,7 @@ mod tests {
             pressure: Vec::new(),
             curve: true,
             handles: Vec::new(),
+            id: Id::NONE,
             extra: None,
         }
     }

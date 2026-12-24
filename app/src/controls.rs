@@ -7,6 +7,7 @@ use crate::doc::Doc;
 use crate::input::{Input, Tool};
 use crate::keys;
 use crate::panels::{self, ITEMS, Skin};
+use bench_core::Id;
 use rune::{El, TextEdit};
 use std::time::{Duration, Instant};
 
@@ -122,7 +123,7 @@ enum Stay {
 /// What gets another name in a field.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Naming {
-    Layer(u16),
+    Layer(Id),
     Mark(usize),
     Drawing(std::path::PathBuf),
 }
@@ -592,6 +593,10 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The layer that a drawing begins with, and the one that comes next.
+    const FIRST: Id = Id::NONE;
+    const SECOND: Id = Id { who: 0, n: 1 };
     use crate::input::{Inside, View};
     use crate::settings::Nib;
     use crate::{Fields, State};
@@ -795,24 +800,28 @@ mod tests {
         press(&mut rt, "Layers");
         shared.borrow_mut().doc.add_layer();
         press(&mut rt, "add-layer");
-        press(&mut rt, "eye-0");
-        press(&mut rt, "layer-0");
+        press(&mut rt, "eye-0.0");
+        press(&mut rt, "layer-0.0");
         let all = acts();
         assert!(
             matches!(
                 all[..],
-                [Act::AddLayer, Act::ShowLayer(0, false), Act::UseLayer(0)]
+                [
+                    Act::AddLayer,
+                    Act::ShowLayer(FIRST, false),
+                    Act::UseLayer(FIRST)
+                ]
             ),
             "{all:?}"
         );
         // Another one was pressed, so the new one keeps its name.
         assert_eq!(shared.borrow().controls.naming, None);
-        shared.borrow_mut().doc.active = 1;
-        press(&mut rt, "layer-down-1");
-        press(&mut rt, "layer-remove-1");
+        shared.borrow_mut().doc.active = SECOND;
+        press(&mut rt, "layer-down-0.1");
+        press(&mut rt, "layer-remove-0.1");
         assert!(matches!(
             acts()[..],
-            [Act::MoveLayer(1, false), Act::RemoveLayer(1)]
+            [Act::MoveLayer(SECOND, false), Act::RemoveLayer(SECOND)]
         ));
         press(&mut rt, "more");
         press(&mut rt, "Places");
@@ -902,6 +911,7 @@ mod tests {
 
     fn place(name: &str) -> crate::doc::Mark {
         crate::doc::Mark {
+            id: Id::NONE,
             name: name.into(),
             at: bench_core::deep::Place::root(),
             cam: bench_core::camera::Camera {
@@ -996,7 +1006,11 @@ mod tests {
         assert!(
             matches!(
                 acts[..],
-                [Act::UseLayer(1), Act::UseLayer(0), Act::UseLayer(1)]
+                [
+                    Act::UseLayer(SECOND),
+                    Act::UseLayer(FIRST),
+                    Act::UseLayer(SECOND)
+                ]
             ),
             "{acts:?}"
         );
@@ -1015,17 +1029,20 @@ mod tests {
             matches!(
                 acts[..],
                 [
-                    Act::MoveLayer(1, true),
-                    Act::ShowLayer(1, false),
-                    Act::IntoLayer(1),
-                    Act::RemoveLayer(1),
+                    Act::MoveLayer(SECOND, true),
+                    Act::ShowLayer(SECOND, false),
+                    Act::IntoLayer(SECOND),
+                    Act::RemoveLayer(SECOND),
                     Act::AddLayer
                 ]
             ),
             "{acts:?}"
         );
         // The new one.
-        assert_eq!(shared.borrow().controls.naming, Some(Naming::Layer(3)));
+        assert_eq!(
+            shared.borrow().controls.naming,
+            Some(Naming::Layer(Id { who: 0, n: 3 }))
+        );
         // Tools still have their keys.
         keys(s, &[("Escape", false, false), ("e", false, false)]);
         assert!(!shared.borrow().queue.is_empty());
@@ -1293,7 +1310,7 @@ mod tests {
                 let right = match (&s.acts[..], typed) {
                     ([Act::AddLayer], None) => list == Open::Layers,
                     ([Act::AddMark], None) => list == Open::Marks,
-                    ([Act::AddLayer, Act::NameLayer(41, n)], Some(t)) => n == t,
+                    ([Act::AddLayer, Act::NameLayer(Id { who: 0, n: 41 }, n)], Some(t)) => n == t,
                     ([Act::AddMark, Act::NameMark(40, n)], Some(t)) => n == t,
                     _ => false,
                 };
@@ -1309,8 +1326,8 @@ mod tests {
         doc.marks.push(place("A"));
         let mut c = Controls::default();
         for (what, stays) in [
-            (Naming::Layer(0), true),
-            (Naming::Layer(7), false),
+            (Naming::Layer(FIRST), true),
+            (Naming::Layer(Id { who: 0, n: 7 }), false),
             (Naming::Mark(0), true),
             (Naming::Mark(1), false),
         ] {
@@ -1500,7 +1517,7 @@ mod tests {
         let size = (WINDOW[0], WINDOW[1]);
         let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
         rt.frame(0.0);
-        let (x, y) = rt.find("layer-name-0").expect("the pen");
+        let (x, y) = rt.find("layer-name-0.0").expect("the pen");
         rt.pointer_move(x, y);
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
@@ -1516,7 +1533,7 @@ mod tests {
         }
         let s = shared.borrow();
         assert!(
-            matches!(&s.acts[..], [Act::NameLayer(0, n)] if n == "Idee"),
+            matches!(&s.acts[..], [Act::NameLayer(FIRST, n)] if n == "Idee"),
             "{:?}",
             s.acts
         );

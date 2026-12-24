@@ -1,18 +1,28 @@
-//! What a drawing has besides its strokes: layers, places to come back to, and the paper.
+//! What a drawing has besides its strokes: who worked on it, layers, places to come back to, and the paper.
 
 use backend_capsule::Pattern;
-use bench_core::{camera::Camera, deep::Place};
+use bench_core::{Id, camera::Camera, deep::Place};
+
+/// Somebody who has put something into the drawing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Participant {
+    /// Another one for everybody, see `Settings::me`. 0: not known, as in older files.
+    pub number: u64,
+    /// How many ids they have given. It never goes back, also not with an undo.
+    pub count: u32,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layer {
-    /// Strokes know their layer by this number.
-    pub id: u16,
+    /// Strokes know their layer by it.
+    pub id: Id,
     pub name: String,
     pub visible: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
+    pub id: Id,
     pub name: String,
     pub at: Place,
     pub cam: Camera,
@@ -22,10 +32,14 @@ pub struct Mark {
 pub struct Doc {
     /// Bottom first. Never empty.
     pub layers: Vec<Layer>,
-    /// The number of the layer that is drawn on.
-    pub active: u16,
+    /// The layer that is drawn on.
+    pub active: Id,
     pub marks: Vec<Mark>,
     pub pattern: Pattern,
+    /// Ids point into this list, so it only grows. Never empty.
+    pub people: Vec<Participant>,
+    /// Which of them is the one at this computer.
+    pub me: u16,
 }
 
 /// The rank of a layer has to fit a byte.
@@ -35,25 +49,48 @@ impl Default for Doc {
     fn default() -> Self {
         Self {
             layers: vec![Layer {
-                id: 0,
+                id: Id::NONE,
                 name: "Layer 1".into(),
                 visible: true,
             }],
-            active: 0,
+            active: Id::NONE,
             marks: Vec::new(),
             pattern: Pattern::None,
+            people: vec![Participant::default()],
+            me: 0,
         }
     }
 }
 
 impl Doc {
+    /// The next thing that is made at this computer.
+    pub fn new_id(&mut self) -> Id {
+        let own = &mut self.people[usize::from(self.me)];
+        own.count += 1;
+        Id {
+            who: self.me,
+            n: own.count,
+        }
+    }
+
+    /// `number` works on the drawing from here on. What nobody is known for was theirs.
+    pub fn sit_down(&mut self, number: u64) {
+        let at = |n: u64| self.people.iter().position(|p| p.number == n);
+        let at = at(number).or_else(|| at(0)).unwrap_or_else(|| {
+            self.people.push(Participant::default());
+            self.people.len() - 1
+        });
+        self.people[at].number = number;
+        self.me = at as u16;
+    }
+
     /// Where a layer is among the others.
-    pub fn rank(&self, id: u16) -> u8 {
+    pub fn rank(&self, id: Id) -> u8 {
         let at = self.layers.iter().position(|l| l.id == id);
         at.unwrap_or(0) as u8
     }
 
-    pub fn is_visible(&self, id: u16) -> bool {
+    pub fn is_visible(&self, id: Id) -> bool {
         self.layers
             .iter()
             .find(|l| l.id == id)
@@ -61,14 +98,14 @@ impl Doc {
     }
 
     /// The visible layer that is closest to the active one, rather above it than below.
-    pub fn nearest_visible(&self) -> Option<u16> {
+    pub fn nearest_visible(&self) -> Option<Id> {
         let active = usize::from(self.rank(self.active));
         let shown = self.layers.iter().enumerate().filter(|(_, l)| l.visible);
         let nearest = shown.min_by_key(|(i, _)| (i.abs_diff(active), *i < active));
         nearest.map(|(_, l)| l.id)
     }
 
-    pub fn layer(&mut self, id: u16) -> Option<&mut Layer> {
+    pub fn layer(&mut self, id: Id) -> Option<&mut Layer> {
         self.layers.iter_mut().find(|l| l.id == id)
     }
 
@@ -77,7 +114,7 @@ impl Doc {
         if self.layers.len() >= MOST_LAYERS {
             return;
         }
-        let id = self.layers.iter().map(|l| l.id + 1).max().unwrap_or(0);
+        let id = self.new_id();
         let number = (1..).find(|n| {
             let name = format!("Layer {n}");
             self.layers.iter().all(|l| l.name != name)
@@ -93,7 +130,7 @@ impl Doc {
     }
 
     /// Up or down by one.
-    pub fn move_layer(&mut self, id: u16, up: bool) {
+    pub fn move_layer(&mut self, id: Id, up: bool) {
         let at = usize::from(self.rank(id));
         let to = if up { at + 1 } else { at.wrapping_sub(1) };
         if to < self.layers.len() {
@@ -101,7 +138,7 @@ impl Doc {
         }
     }
 
-    pub fn remove_layer(&mut self, id: u16) {
+    pub fn remove_layer(&mut self, id: Id) {
         if self.layers.len() > 1 {
             let at = usize::from(self.rank(id));
             self.layers.remove(at);
@@ -126,7 +163,7 @@ impl Doc {
         if marks {
             let now = std::mem::replace(&mut self.marks, then.marks);
             for m in &mut self.marks {
-                if let Some(n) = now.iter().find(|n| n.at == m.at && n.cam == m.cam) {
+                if let Some(n) = now.iter().find(|n| n.id == m.id) {
                     m.name.clone_from(&n.name);
                 }
             }

@@ -18,7 +18,7 @@ use crate::smooth::{Filter, Line, STEP, Smoother};
 use crate::soft::{AIM, FADE, Morph, PATIENCE, SHADE, SNAP, SWING, ease, spring, swing};
 use backend_capsule::{Clip, Drawn, Lines, Motion, PaperLook, Pattern, Shot, TileRenderer};
 use bench_core::{
-    Arrow, Fill, Image, ImageData, Stroke, Text,
+    Arrow, Fill, Id, Image, ImageData, Stroke, Text,
     camera::Camera,
     deep::{BITS, Place},
 };
@@ -139,7 +139,6 @@ pub struct Board {
     pub opened: Option<(String, usize)>,
     arrow: Option<Pull>,
     flight: Option<Flight>,
-    next_group: u32,
     /// There may be arrows that hold on to something.
     arrows: bool,
     last_tap: Option<(Instant, P)>,
@@ -198,7 +197,7 @@ struct Typing {
     at: P,
     em: P,
     wrap: f64,
-    group: u32,
+    group: Id,
     color: [u8; 4],
     text: String,
     layout: Layout,
@@ -395,13 +394,13 @@ impl Look {
 #[derive(Clone, Debug)]
 pub enum Act {
     AddLayer,
-    UseLayer(u16),
-    ShowLayer(u16, bool),
-    MoveLayer(u16, bool),
-    RemoveLayer(u16),
+    UseLayer(Id),
+    ShowLayer(Id, bool),
+    MoveLayer(Id, bool),
+    RemoveLayer(Id),
     /// Puts what is chosen into it.
-    IntoLayer(u16),
-    NameLayer(u16, String),
+    IntoLayer(Id),
+    NameLayer(Id, String),
     AddMark,
     GoToMark(usize),
     RemoveMark(usize),
@@ -512,7 +511,6 @@ impl Board {
             opened: None,
             arrow: None,
             flight: None,
-            next_group: 1,
             arrows: false,
             last_tap: None,
             before: Tool::Brush,
@@ -543,11 +541,11 @@ impl Board {
             doc,
             ..new
         };
+        self.doc.sit_down(self.settings.me);
         let all = r.document();
         self.blank = all.is_empty().then_some(self.cam);
         for d in all {
             let e = d.stroke().extra();
-            self.next_group = self.next_group.max(e.group.saturating_add(1));
             self.arrows |= e.arrow.is_some();
         }
         self.sync(r);
@@ -556,6 +554,7 @@ impl Board {
 
     pub fn use_settings(&mut self, s: Settings, r: &mut TileRenderer) {
         self.settings = s;
+        self.doc.sit_down(s.me);
         self.dusk = f64::from(u8::from(s.dark));
         self.refresh();
         self.show_paper(r);
@@ -680,7 +679,7 @@ impl Board {
     /// renderer has its strokes.
     fn reveal(&mut self, step: &Step, r: &mut TileRenderer) -> anyhow::Result<()> {
         let all = step.before.iter().chain(&step.after);
-        let ids: HashSet<u16> = all.map(|d| d.stroke().extra().layer).collect();
+        let ids: HashSet<Id> = all.map(|d| d.stroke().extra().layer).collect();
         let mut some = false;
         for l in &mut self.doc.layers {
             some |= !l.visible && ids.contains(&l.id);
@@ -906,11 +905,12 @@ impl Board {
                     return false;
                 };
                 let keys = r.keys_of_pieces(d.key, pieces.len());
-                left.extend(
-                    keys.into_iter()
-                        .zip(pieces)
-                        .map(|(key, s)| d.changed(|old| *old = s).with_key(key)),
-                );
+                // The first piece is still the same stroke, only shorter. The others are new ones.
+                let mut id = Some(d.id());
+                left.extend(keys.into_iter().zip(pieces).map(|(key, s)| {
+                    let id = id.take().unwrap_or_else(|| self.doc.new_id());
+                    d.changed(|old| *old = s).with_key(key).named(id)
+                }));
                 true
             });
         }
@@ -1018,21 +1018,22 @@ impl Board {
         let Some(clip) = &self.clip else {
             return Ok(());
         };
-        let (layer, mut next) = (self.doc.active, self.next_group);
+        let layer = self.doc.active;
         // Groups of their own, and arrows only hold on to what came with them.
-        let mut groups: HashMap<u32, u32> = HashMap::new();
+        let mut groups: HashMap<Id, Id> = HashMap::new();
         for d in clip.strokes() {
             let g = d.stroke().extra().group;
-            if g != 0 && !groups.contains_key(&g) {
-                groups.insert(g, next);
-                next += 1;
+            if g.is_some() {
+                groups.entry(g).or_insert_with(|| self.doc.new_id());
             }
         }
-        let own = |g: u32| groups.get(&g).copied().unwrap_or(0);
+        let own = |g: Id| groups.get(&g).copied().unwrap_or_default();
         let mut arrows = false;
         let after = r.paste(clip, to, self.cam.zoom, |all| {
             for d in all {
-                if d.stroke().extra.is_none() && layer == 0 {
+                let id = self.doc.new_id();
+                *d = d.clone().named(id);
+                if d.stroke().extra.is_none() && layer.is_none() {
                     continue;
                 }
                 *d = with(d, |e| {
@@ -1044,7 +1045,6 @@ impl Board {
                 });
             }
         })?;
-        self.next_group = next;
         self.arrows |= arrows;
         let keys = keys_of(&after);
         let step = Step {
@@ -1411,9 +1411,11 @@ impl Board {
         }
     }
 
-    /// Everything that a stroke has besides its line.
-    fn finish_extra(&self, s: &mut Stroke) {
-        if self.doc.active != 0 {
+    /// Everything that a new stroke has besides its line.
+    /// `landed`: what it was called while it was on its way. It may be in the file already.
+    fn finish_extra(&mut self, s: &mut Stroke, landed: Option<Drawn>) {
+        s.id = landed.map_or_else(|| self.doc.new_id(), |d| d.id());
+        if self.doc.active.is_some() {
             s.set_extra(|e| e.layer = self.doc.active);
         }
     }
@@ -1430,8 +1432,8 @@ impl Board {
     }
 
     /// A stroke as it will be on top of the active layer.
-    fn as_newest(&self, mut s: Stroke, r: &mut TileRenderer) -> Drawn {
-        self.finish_extra(&mut s);
+    fn as_newest(&mut self, mut s: Stroke, r: &mut TileRenderer) -> Drawn {
+        self.finish_extra(&mut s, None);
         let key = r.keys_at_end(1, self.doc.rank(self.doc.active), true)[0];
         Drawn::new(r.place().clone(), s).with_key(key)
     }
@@ -1540,11 +1542,11 @@ impl Board {
         let own: HashSet<u64> = self.select.keys.iter().copied().collect();
         let all = r.document();
         let group = |d: &Drawn| d.stroke().extra().group;
-        let moving: HashSet<u32> = all
+        let moving: HashSet<Id> = all
             .iter()
             .filter(|d| own.contains(&d.key))
             .map(group)
-            .filter(|g| *g != 0)
+            .filter(|g| g.is_some())
             .collect();
         let arrows: Vec<(&Drawn, Arrow)> = all
             .iter()
@@ -1552,21 +1554,21 @@ impl Board {
             .filter_map(|d| Some((d, d.stroke().extra().arrow?)))
             .filter(|(_, a)| moving.contains(&a.from) || moving.contains(&a.to))
             .collect();
-        let mut members: HashMap<u32, Vec<u64>> = HashMap::new();
+        let mut members: HashMap<Id, Vec<u64>> = HashMap::new();
         for (_, a) in &arrows {
             members.extend([a.from, a.to].map(|g| (g, Vec::new())));
         }
-        members.remove(&0);
+        members.remove(&Id::NONE);
         for d in &all {
             if let Some(m) = members.get_mut(&group(d)) {
                 m.push(d.key);
             }
         }
-        let boxes: HashMap<u32, Option<[f64; 4]>> = members
+        let boxes: HashMap<Id, Option<[f64; 4]>> = members
             .iter()
             .map(|(g, keys)| (*g, r.bounds(keys)))
             .collect();
-        let end = |g: u32| (boxes.get(&g).copied().flatten(), moving.contains(&g));
+        let end = |g: Id| (boxes.get(&g).copied().flatten(), moving.contains(&g));
         self.along = arrows
             .into_iter()
             .map(|(d, a)| Along {
@@ -1722,7 +1724,7 @@ impl Board {
     /// The box around a stroke and its group.
     fn box_of(&self, key: u64, r: &mut TileRenderer) -> Option<[f64; 4]> {
         let group = r.drawn(key)?.stroke().extra().group;
-        if group == 0 {
+        if group.is_none() {
             return r.bounds(&[key]);
         }
         let keys = select::members(&HashSet::from([group]), r);
@@ -1740,6 +1742,7 @@ impl Board {
             pressure: Vec::new(),
             curve: false,
             handles: Vec::new(),
+            id: Id::NONE,
             extra: None,
         };
         shapes::straighten(&mut s);
@@ -1769,7 +1772,8 @@ impl Board {
         let Some((ends, aim)) = self.pulled(r) else {
             return Ok(());
         };
-        (self.landing, self.landed) = (false, None);
+        self.landing = false;
+        let landed = self.landed.take();
         let of = self.arrow.take().and_then(|p| p.of);
         r.overlay(None);
         if !self.is_long(ends) {
@@ -1785,7 +1789,7 @@ impl Board {
             r.replace(&keys_of(&before), &after)?;
         }
         let mut s = self.arrow_stroke(ends);
-        self.finish_extra(&mut s);
+        self.finish_extra(&mut s, landed);
         s.set_extra(|e| e.arrow = Some(link));
         self.arrows = true;
         let key = r.finish_live(s)?;
@@ -1797,11 +1801,6 @@ impl Board {
         };
         self.note(step, r);
         Ok(())
-    }
-
-    fn new_group(&mut self) -> u32 {
-        self.next_group += 1;
-        self.next_group - 1
     }
 
     /// Lets the arrows follow what they hold on to after `after` came in the place of `before`.
@@ -1816,7 +1815,7 @@ impl Board {
         }
         let own: HashSet<u64> = after.iter().map(|d| d.key).collect();
         let groups = after.iter().map(|d| d.stroke().extra().group);
-        let groups: HashSet<u32> = groups.filter(|g| *g != 0).collect();
+        let groups: HashSet<Id> = groups.filter(|g| g.is_some()).collect();
         let (mut old, mut new) = (Vec::new(), Vec::new());
         for d in r.document() {
             let Some(a) = d.stroke().extra().arrow else {
@@ -1827,10 +1826,10 @@ impl Board {
                 [a.from, a.to].map(|g| groups.contains(&g)),
             );
             // Moved alone, it lets go of what stays.
-            if moved && held != [a.from != 0, a.to != 0] {
+            if moved && held != [a.from.is_some(), a.to.is_some()] {
                 let free = Arrow {
-                    from: if held[0] { a.from } else { 0 },
-                    to: if held[1] { a.to } else { 0 },
+                    from: if held[0] { a.from } else { Id::NONE },
+                    to: if held[1] { a.to } else { Id::NONE },
                 };
                 let free = with(&d, |e| e.arrow = Some(free));
                 if let Some(at) = after.iter_mut().find(|x| x.key == d.key) {
@@ -1863,8 +1862,8 @@ impl Board {
         let map = d.place.to(r.place());
         let end = |i: usize| s.points.get(i).map(|p| map.at(p.map(f64::from)));
         let (from, to) = (end(0)?, end(1)?);
-        let mut held = |g: u32| {
-            (g != 0).then(|| {
+        let mut held = |g: Id| {
+            g.is_some().then(|| {
                 let keys = select::members(&HashSet::from([g]), r);
                 r.bounds(&keys)
             })?
@@ -1950,7 +1949,7 @@ impl Board {
                     at: [at[0], at[1] + em * 0.3],
                     em: [em, 0.0],
                     wrap: ((left + right - at[0]) / em).clamp(8.0, 40.0),
-                    group: self.new_group(),
+                    group: self.doc.new_id(),
                     color: self.settings.pens[2].color,
                     text: String::new(),
                     layout: Layout::new("", 0.0),
@@ -1994,7 +1993,7 @@ impl Board {
         t.text = text.into();
         t.layout = Layout::new(text, t.wrap);
         let layer = t.old.first().map_or(layer, |d| d.stroke().extra().layer);
-        let new: Vec<Stroke> = t.layout.lines.iter().map(|l| t.letter(l, layer)).collect();
+        let mut new: Vec<Stroke> = t.layout.lines.iter().map(|l| t.letter(l, layer)).collect();
         let same = |a: &Stroke, b: &Stroke| {
             let shape = a.points == b.points && a.handles == b.handles;
             shape && a.color == b.color && a.image() == b.image()
@@ -2005,14 +2004,20 @@ impl Board {
             .zip(&new)
             .take_while(|(a, b)| same(&a.1, b))
             .count();
-        let gone: Vec<u64> = t.now[equal..].iter().map(|s| s.0).collect();
+        let (gone, mut ids): (Vec<u64>, Vec<Id>) =
+            t.now[equal..].iter().map(|s| (s.0, s.1.id)).unzip();
         t.now.truncate(equal);
-        let rest = &new[equal..];
+        // A line in the place of another one is that one, changed.
+        let rest = &mut new[equal..];
+        ids.reverse();
+        for s in rest.iter_mut() {
+            s.id = ids.pop().unwrap_or_else(|| self.doc.new_id());
+        }
         let keys = r.keys_at_end(rest.len(), self.doc.rank(layer), true);
         let here = r.place().clone();
         let add: Vec<Drawn> = keys
             .iter()
-            .zip(rest)
+            .zip(rest.iter())
             .map(|(&key, s)| Drawn::new(here.clone(), s.clone()).with_key(key))
             .collect();
         t.now.extend(keys.into_iter().zip(rest.iter().cloned()));
@@ -2093,6 +2098,7 @@ impl Board {
             pressure: Vec::new(),
             curve: false,
             handles: Vec::new(),
+            id: Id::NONE,
             extra: None,
         };
         shapes::straighten(&mut s);
@@ -2194,6 +2200,7 @@ impl Board {
             Act::AddMark => {
                 self.land(r);
                 let mark = Mark {
+                    id: self.doc.new_id(),
                     name: self.doc.new_mark_name(),
                     at: r.place().clone(),
                     cam: self.cam,
@@ -2309,9 +2316,10 @@ impl Board {
             pressure: Vec::new(),
             curve: false,
             handles: Vec::new(),
+            id: Id::NONE,
             extra: None,
         };
-        self.finish_extra(&mut s);
+        self.finish_extra(&mut s, None);
         s.set_extra(|e| {
             e.image = Some(Image {
                 data,
@@ -2538,6 +2546,7 @@ impl Board {
                     },
                     curve: true,
                     handles: Vec::new(),
+                    id: Id::NONE,
                     extra: None,
                 };
                 s.set_extra(|e| e.glow = nib == Nib::Glow);
@@ -2746,7 +2755,7 @@ impl Board {
                 self.settings.pens[pen].width = usize::from(i).min(WIDTHS_PT.len() - 1);
             }
             Input::Group(on) => {
-                let group = if on { self.new_group() } else { 0 };
+                let group = if on { self.doc.new_id() } else { Id::NONE };
                 self.edit(r, None, |_, old| {
                     // A text stays one, and arrows keep what they hold on to only if it stays a group.
                     let new = |d: &Drawn| match &d.stroke().extra().text {
@@ -2830,7 +2839,8 @@ impl Board {
     }
 
     fn finish(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
-        (self.landing, self.landed, self.morph) = (false, None, None);
+        (self.landing, self.morph) = (false, None);
+        let landed = self.landed.take();
         let Some(mut s) = self.live.take() else {
             return Ok(());
         };
@@ -2844,7 +2854,7 @@ impl Board {
         // Now, and not when it is saved: what is drawn later beside it, however deep, sees it like
         // this.
         s.tidy();
-        self.finish_extra(&mut s);
+        self.finish_extra(&mut s, landed);
         let key = if s.color[3] < 255 {
             let key = self.below_ink(&s, r);
             r.finish_live_at(s, key)?;
@@ -2901,6 +2911,7 @@ impl Board {
             pressure: Vec::new(),
             curve: true,
             handles: Vec::new(),
+            id: Id::NONE,
             extra: None,
         }
     }
@@ -2927,7 +2938,7 @@ impl Board {
         let shown = r.document();
         let all: Vec<&Drawn> = self.hidden.iter().chain(&shown).collect();
         let found = library::texts(all.iter().map(|d| d.stroke()));
-        let mut found: Vec<(Vec<u64>, u16, Arc<str>)> = found
+        let mut found: Vec<(Vec<u64>, Id, Arc<str>)> = found
             .into_iter()
             .map(|(strokes, text)| {
                 let layer = all[strokes[0]].stroke().extra().layer;
@@ -3073,7 +3084,7 @@ impl Board {
         (place, cam)
     }
 
-    fn show_layer(&mut self, id: u16, r: &mut TileRenderer) {
+    fn show_layer(&mut self, id: Id, r: &mut TileRenderer) {
         if let Some(l) = self.doc.layer(id).filter(|l| !l.visible) {
             l.visible = true;
             self.sync(r);
@@ -3236,7 +3247,9 @@ impl Board {
         let map = h.old.place.to(r.place());
         let ends = [0, 1].map(|i| map.at(s.points[i].map(f64::from)));
         let other = if h.end == 0 { link.to } else { link.from };
-        let there = (other != 0).then(|| select::members(&HashSet::from([other]), r));
+        let there = other
+            .is_some()
+            .then(|| select::members(&HashSet::from([other]), r));
         let aim = self.target(self.world(self.pointer), r);
         let aim = aim.filter(|k| there.as_ref().is_none_or(|t| !t.contains(k)));
         let mut held = [
@@ -3329,15 +3342,15 @@ impl Board {
         before: &mut Vec<Drawn>,
         after: &mut Vec<Drawn>,
         r: &TileRenderer,
-    ) -> u32 {
+    ) -> Id {
         let Some(d) = key.and_then(|k| r.drawn(k)) else {
-            return 0;
+            return Id::NONE;
         };
         let own = d.stroke().extra().group;
-        if own != 0 {
+        if own.is_some() {
             return own;
         }
-        let new = self.new_group();
+        let new = self.doc.new_id();
         after.push(with(&d, |e| e.group = new));
         before.push(d);
         new
@@ -3470,7 +3483,7 @@ impl Typing {
         x > -0.5 && x < size[0].max(1.0) + 1.0 && y > -1.2 && y < size[1] + 0.6
     }
 
-    fn letter(&self, l: &font::Line, layer: u16) -> Stroke {
+    fn letter(&self, l: &font::Line, layer: Id) -> Stroke {
         let down = self.down();
         let turn = |x: f64, y: f64| [0, 1].map(|i| (self.em[i] * x + down[i] * y) as f32);
         let picture = l.emoji.as_ref().map(|e| crate::photo::emoji(e));
@@ -3492,6 +3505,7 @@ impl Typing {
                     [a[0], a[1], b[0], b[1]]
                 })
                 .collect(),
+            id: Id::NONE,
             extra: None,
         };
         match picture {
@@ -4102,7 +4116,7 @@ mod tests {
         play(&mut b, &mut r, &[Input::Redo]);
         tap(&mut b, &mut r, [200.0, 100.0]);
         play(&mut b, &mut r, &[Input::Copy, Input::Paste(false)]);
-        let groups: HashSet<u32> = r
+        let groups: HashSet<Id> = r
             .document()
             .iter()
             .map(|d| d.stroke().extra().group)
@@ -4176,14 +4190,15 @@ mod tests {
         let new = b.doc.active;
         assert_eq!(b.doc.layers.len(), 2);
         stroke(&mut b, &mut r, &[[100.0, 400.0], [300.0, 400.0]]);
-        let layer = |b: &Board, r: &mut TileRenderer| -> Vec<u16> {
+        let layer = |b: &Board, r: &mut TileRenderer| -> Vec<Id> {
             let all = b.picture(r).strokes;
             all.iter().map(|d| d.stroke().extra().layer).collect()
         };
-        assert_eq!(layer(&b, &mut r), [0, 0, 0, new]);
+        let first = Id::NONE;
+        assert_eq!(layer(&b, &mut r), [first, first, first, new]);
         // Below the others now, and nothing is lost while it is not shown.
         act(&mut b, &mut r, Act::MoveLayer(new, false));
-        assert_eq!(layer(&b, &mut r), [new, 0, 0, 0]);
+        assert_eq!(layer(&b, &mut r), [new, first, first, first]);
         act(&mut b, &mut r, Act::ShowLayer(new, false));
         assert_eq!(
             (r.document().len(), b.picture(&mut r).strokes.len()),
@@ -4196,27 +4211,27 @@ mod tests {
         assert!(b.doc.is_visible(new));
         assert_eq!(r.document().len(), 3);
         play(&mut b, &mut r, &[Input::Redo, Input::Redo]);
-        assert_eq!(layer(&b, &mut r), [new, 0, 0, 0]);
+        assert_eq!(layer(&b, &mut r), [new, first, first, first]);
         // Deleted with what is in it, and brought back.
-        act(&mut b, &mut r, Act::RemoveLayer(0));
+        act(&mut b, &mut r, Act::RemoveLayer(first));
         assert_eq!((layer(&b, &mut r).len(), b.doc.layers.len()), (1, 1));
         play(&mut b, &mut r, &[Input::Undo]);
-        assert_eq!(layer(&b, &mut r), [new, 0, 0, 0]);
+        assert_eq!(layer(&b, &mut r), [new, first, first, first]);
         // What is hidden stays hidden: the drawing goes to the layer that is shown.
-        act(&mut b, &mut r, Act::UseLayer(0));
-        act(&mut b, &mut r, Act::ShowLayer(0, false));
-        assert_eq!((r.document().len(), b.doc.active), (1, 0));
+        act(&mut b, &mut r, Act::UseLayer(first));
+        act(&mut b, &mut r, Act::ShowLayer(first, false));
+        assert_eq!((r.document().len(), b.doc.active), (1, first));
         stroke(&mut b, &mut r, &[[100.0, 420.0], [300.0, 420.0]]);
         assert_eq!((r.document().len(), b.doc.active), (2, new));
-        assert!(!b.doc.is_visible(0));
-        assert_eq!(layer(&b, &mut r), [new, new, 0, 0, 0]);
+        assert!(!b.doc.is_visible(first));
+        assert_eq!(layer(&b, &mut r), [new, new, first, first, first]);
         play(&mut b, &mut r, &[Input::Undo]);
-        assert!(!b.doc.is_visible(0) && r.document().len() == 1);
+        assert!(!b.doc.is_visible(first) && r.document().len() == 1);
         // Only without any other the hidden one comes back.
-        act(&mut b, &mut r, Act::UseLayer(0));
+        act(&mut b, &mut r, Act::UseLayer(first));
         act(&mut b, &mut r, Act::ShowLayer(new, false));
         stroke(&mut b, &mut r, &[[100.0, 450.0], [300.0, 450.0]]);
-        assert_eq!((r.document().len(), b.doc.active), (4, 0));
+        assert_eq!((r.document().len(), b.doc.active), (4, first));
         assert!(!b.doc.is_visible(new));
         act(&mut b, &mut r, Act::ShowLayer(new, true));
         // To another layer.
@@ -4340,7 +4355,7 @@ mod tests {
             (180..220).contains(&from[0]) && (460..500).contains(&to[0]),
             "{from:?} {to:?}"
         );
-        assert!(link.from != 0 && link.to != 0);
+        assert!(link.from.is_some() && link.to.is_some());
         // Down with the second box.
         play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
         tap(&mut b, &mut r, [500.0, 120.0]);
@@ -4667,7 +4682,7 @@ mod tests {
         act(&mut b, &mut r, Act::NameMark(1, "Baum".into()));
         assert_eq!(names(&b), ["Hof", "Baum"]);
         // Names stay when something else is taken back, and so do the layers that are shown.
-        act(&mut b, &mut r, Act::ShowLayer(0, false));
+        act(&mut b, &mut r, Act::ShowLayer(Id::NONE, false));
         play(&mut b, &mut r, &[Input::Undo]);
         assert_eq!(names(&b), ["Place 1", "Hof", "Baum"]);
         assert!(!b.doc.layers[0].visible);
@@ -4746,10 +4761,11 @@ mod tests {
             pressure: Vec::new(),
             curve: true,
             handles: Vec::new(),
+            id: Id::NONE,
             extra: None,
         };
         shapes::put(&s, &mut new);
-        b.finish_extra(&mut new);
+        b.finish_extra(&mut new, None);
         let key = r.finish_live(new).unwrap();
         let after = r.drawn(key).into_iter().collect();
         let step = Step {
@@ -4884,7 +4900,7 @@ mod tests {
         let new = arrow(&mut r);
         let link = new.stroke().extra().arrow.unwrap();
         assert_eq!(link.from, group(&r, keys[0]));
-        assert!(link.to != 0 && link.to == group(&r, keys[2]));
+        assert!(link.to.is_some() && link.to == group(&r, keys[2]));
         // It ends before the third square, and follows that one now.
         let tip = b.pixel(new.stroke().points[1].map(f64::from));
         assert!(
@@ -4896,7 +4912,7 @@ mod tests {
         assert!(moved[0] > tip[0] + 60.0, "{moved:?} {tip:?}");
         play(&mut b, &mut r, &[Input::Undo, Input::Undo]);
         assert_eq!(arrow(&mut r).stroke().points, old.stroke().points);
-        assert_eq!(group(&r, keys[2]), 0);
+        assert!(group(&r, keys[2]).is_none());
     }
 
     #[test]
@@ -4928,7 +4944,7 @@ mod tests {
             &mut r,
             &[Input::Wheel(-6.0), Input::Scroll([2000.0, 0.0])],
         );
-        act(&mut b, &mut r, Act::UseLayer(0));
+        act(&mut b, &mut r, Act::UseLayer(Id::NONE));
         act(&mut b, &mut r, Act::ShowLayer(upper, false));
         play(&mut b, &mut r, &[Input::Leave, Input::Leave]);
         let (place, cam) = (r.place().clone(), b.cam);

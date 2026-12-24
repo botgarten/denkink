@@ -151,6 +151,7 @@ pub fn cut(s: &Stroke, way: &[P], radius: f64) -> Option<Vec<Stroke>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_core::Id;
 
     fn line(points: Vec<[f32; 2]>, curve: bool) -> Stroke {
         Stroke {
@@ -160,6 +161,7 @@ mod tests {
             pressure: vec![],
             curve,
             handles: vec![],
+            id: Id::NONE,
             extra: None,
         }
     }

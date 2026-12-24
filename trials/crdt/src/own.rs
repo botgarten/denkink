@@ -411,7 +411,14 @@ impl Own {
                 gone: i >= there,
                 stamps,
                 order,
-                thing: Arc::new(Thing { place, stroke }),
+                // The ids that the file has by now are not those of this trial.
+                thing: Arc::new(Thing {
+                    place,
+                    stroke: bench_core::Stroke {
+                        id: bench_core::Id::NONE,
+                        ..stroke
+                    },
+                }),
             });
         }
         Ok(own)
@@ -603,7 +610,7 @@ impl Replica for Own {
         };
         // Layers are not a part of this trial, but the file wants to know them.
         let mut doc = crate::doc::Doc::default();
-        let most = self.all.iter().map(|e| e.thing.stroke.extra().layer).max();
+        let most = self.all.iter().map(|e| e.thing.stroke.extra().layer.n).max();
         (0..most.unwrap_or(0)).for_each(|_| doc.add_layer());
         for part in [&there, &gone] {
             let strokes: Vec<_> = part

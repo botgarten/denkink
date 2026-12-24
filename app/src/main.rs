@@ -72,7 +72,7 @@ mod warm;
 use anyhow::Context as _;
 use backend_capsule::{Drawn, Shot, TileRenderer};
 use bench_core::camera::{Camera, Cameras, Scenario};
-use bench_core::{Stroke, WORLD_H, WORLD_W, workload};
+use bench_core::{Id, Stroke, WORLD_H, WORLD_W, workload};
 use board::{Act, Board, Look, Rest};
 use controls::{Controls, Goes, Naming, Open, Seen};
 use doc::Doc;
@@ -1104,6 +1104,7 @@ fn add_to(state: &mut State, list: Open, tx: &mut Tx) {
         let (n, name) = (doc.marks.len(), doc.new_mark_name());
         // Only until the next picture, when the canvas tells where it is. The field needs its row.
         doc.marks.push(doc::Mark {
+            id: Id::NONE,
             name: name.clone(),
             at: bench_core::deep::Place::root(),
             cam: HOME,
@@ -1639,7 +1640,7 @@ impl Canvas {
         })
     }
 
-    fn renderer(&self, f: &Frame<'_, State>) -> anyhow::Result<TileRenderer> {
+    fn renderer(&mut self, f: &Frame<'_, State>) -> anyhow::Result<TileRenderer> {
         rune::gpu::register_wgsl_compiler();
         let ms = Duration::from_millis;
         let mut r = TileRenderer::new(512, [ms(4), ms(7)], 512 << 20);
@@ -1657,7 +1658,11 @@ impl Canvas {
         if self.args.taper {
             workload::taper(&mut strokes);
         }
+        for (n, s) in (1..).zip(&mut strokes) {
+            s.id = Id { who: 0, n };
+        }
         r.load(&strokes);
+        self.board.doc.people[0].count = strokes.len() as u32;
         Ok(r)
     }
 
@@ -1937,6 +1942,7 @@ impl Canvas {
                             points: s.points[..points].to_vec(),
                             pressure: Vec::new(),
                             handles: Vec::new(),
+                            id: Id::NONE,
                             extra: None,
                             ..*s
                         };
@@ -2012,6 +2018,10 @@ impl Canvas {
             let old = self.args.file.clone().or_else(|| store.last());
             state.title = title_of(&store.path);
             state.settings = Settings::load(store.folder());
+            if state.settings.me == 0 {
+                state.settings.introduce();
+                state.settings.save_soon(store.folder().to_path_buf());
+            }
             self.board.use_settings(state.settings, &mut r);
             if old.is_none() {
                 self.board.blank = Some(self.board.cam);
@@ -2077,6 +2087,11 @@ impl Canvas {
         }
         let opened = self.board.opened.take();
         let writes = self.greet(&mut shared);
+        // Every stroke counts an id. That alone is no reason to make the window's panels anew.
+        if self.board.doc.people != shared.doc.people {
+            shared.doc.people.clone_from(&self.board.doc.people);
+        }
+        shared.doc.me = self.board.doc.me;
         let new = self.board.look != shared.look
             || self.board.doc != shared.doc
             || caret != shared.caret

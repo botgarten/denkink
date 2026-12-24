@@ -1,6 +1,7 @@
 # Phase 6: several at one board, agents first
 
-Dec 24, 2026 · draft. Nothing is built, and the points under "To decide" are open.
+Dec 24, 2026 · draft. Step 1 is built on the branch `phase-6`, see "Built so far". The points under "To decide" are open
+except for the third.
 
 You brainstorm with a team, and part of the team are agents. They write cards on the same canvas,
 connect them, object to each other and to you, and keep to the same rules as people do.
@@ -250,8 +251,32 @@ B4 decides about the agents. The others only say that it was a fair trial.
    B1 to B3.
 6. **The team.** Seats, roles, rounds, cards face down, `table_wait`, `table_propose`. Then B4.
 
-Steps 1 to 3 change what drawings are made of. Each is finished only when `trial.rs` has run over it for a night, and
-the daily copies of drawings stay as they are.
+Steps 1 to 3 change what drawings are made of. Each is finished only when `trial.rs` has run over it with
+fresh numbers, about a minute in four processes at once, and the daily copies of drawings stay as they are.
+
+## Built so far
+
+### Step 1: ids and file version 5
+
+- **Strokes, groups, layers and places have an id:** a participant of the drawing and a number that counts up. It never
+  changes, and it is not given again after an undo or a deletion either. `key` is only the place in the order now, and what
+  the renderer calls a stroke.
+- **A drawing knows its participants** by a random number, which the app chooses at its first start and keeps in `settings`.
+- **What stays the same stroke:** one with another color, shape, layer or place, the first piece of one that was cut, and the
+  letters of a text that is typed anew. Copies and all other pieces are new.
+- **Older files** get their ids when they are read, each time the same ones. They become version 5 when something is changed
+  and saved. Versions before this one cannot read them after that.
+- `trial.rs` looks after every step whether all ids are there, single and never given twice, whether undo and redo bring back
+  the same ones, and whether they are the same after saving and reading.
+
+| # | Result |
+|---|---|
+| A7 | At most 0.33 % larger: 1,650,904 to 1,656,399 bytes with 9,634 strokes, 7,784,700 to 7,783,140 with 20,000 generated ones. Writing takes as long as before, reading 1 to 2 % longer |
+| A8 | The same in all random runs, and for a file of version 4 that is read again and again |
+
+The stamps from [the trial](trials/crdt/README.md) come with step 2: they say
+when a part was changed, and only there does every change go one way. Two copies of one file that are both drawn on give the
+same ids to different strokes. That does no harm as long as nothing is merged, and is for the next phase.
 
 ## The next phase: people
 
@@ -282,6 +307,7 @@ between neighbours, and the measurements with simulated others.
    made so that merging can come on top. The other way: choose a CRDT library now and build the document on it.
    Then nothing is changed twice, but it decides about memory and speed before there is a second person. A day of
    trying one with 100,000 strokes would show what it costs, and belongs before step 2.
+   Tried since then: [no library, ids and stamps of our own](trials/crdt/README.md).
 4. **Only while the window is open.** Proposal: yes, for this phase. See "Later".
 5. **Who pays for the agents.** They run in your own programs, with your plan. Denkink shows how many cards each has
    written, but cannot know what they cost.

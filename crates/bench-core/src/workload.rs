@@ -1,4 +1,4 @@
-use crate::{Stroke, WORLD_H, WORLD_W};
+use crate::{Id, Stroke, WORLD_H, WORLD_W};
 use rand::{RngCore, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
@@ -62,6 +62,7 @@ fn stroke(rng: &mut Rng, points: Option<usize>, alpha: bool) -> Stroke {
         pressure: Vec::new(),
         curve: false,
         handles: Vec::new(),
+        id: Id::NONE,
         extra: None,
     }
 }

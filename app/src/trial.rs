@@ -7,7 +7,8 @@ use crate::search::Kind;
 use crate::settings::Nib;
 use crate::smooth::Filter;
 use backend_capsule::{Drawn, TileRenderer};
-use bench_core::{ImageData, camera::Camera};
+use bench_core::{Id, ImageData, Stroke, camera::Camera, deep::Place};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,8 @@ pub struct Trial {
     pub r: TileRenderer,
     pub now: Instant,
     pub said: Vec<String>,
+    /// How many ids were given.
+    given: u32,
 }
 
 impl Trial {
@@ -54,7 +57,13 @@ impl Trial {
             r,
             now: Instant::now(),
             said: Vec::new(),
+            given: 0,
         };
+        let me = crate::settings::Settings {
+            me: 1,
+            ..t.b.settings
+        };
+        t.b.use_settings(me, &mut t.r);
         t.frame();
         t
     }
@@ -125,6 +134,36 @@ impl Trial {
         panic!("never at rest after {:#?}", self.said);
     }
 
+    /// Everything has an id of its own, and none is given a second time.
+    fn check_ids(&mut self, p: &crate::store::Picture) {
+        let own = p.strokes.iter().map(Drawn::id);
+        let own = own.chain(p.doc.marks.iter().map(|m| m.id));
+        let own = own.chain(p.doc.layers.iter().map(|l| l.id).filter(|i| i.is_some()));
+        let groups = p.strokes.iter().map(|d| d.stroke().extra().group);
+        let groups: HashSet<Id> = groups.filter(|g| g.is_some()).collect();
+        let mut seen = HashSet::new();
+        for id in own.chain(groups) {
+            let given = p.doc.people.get(usize::from(id.who)).map(|p| p.count);
+            let good = id.is_some() && given.is_some_and(|n| id.n <= n) && seen.insert(id);
+            assert!(good, "{id} after {:#?}", self.said);
+        }
+        let given = p.doc.people[usize::from(p.doc.me)].count;
+        assert!(given >= self.given, "{:#?}", self.said);
+        self.given = given;
+    }
+
+    /// Saved and read again, all is as it was.
+    fn check_file(&mut self) {
+        let p = self.b.rest().picture(&mut self.r);
+        let d = crate::file::decode(&crate::file::encode(&p.strokes, &p.at, p.cam, &p.doc));
+        let mut d = d.unwrap();
+        d.doc.sit_down(self.b.settings.me);
+        assert!(d.doc == p.doc, "{:?} {:?} {:#?}", d.doc, p.doc, self.said);
+        let same = |(a, b): (&(Place, Stroke), &Drawn)| a.0 == b.place && a.1 == *b.stroke();
+        let all = d.strokes.len() == p.strokes.len() && d.strokes.iter().zip(&p.strokes).all(same);
+        assert!(all, "{:#?}", self.said);
+    }
+
     /// What there is, without the order.
     pub fn all(&mut self) -> Vec<String> {
         let one = |d: &backend_capsule::Drawn| {
@@ -133,12 +172,21 @@ impl Trial {
             let (n, first) = (s.points.len(), &s.points[0]);
             let last = s.points[n - 1];
             format!(
-                "{} {:?} {n} {first:?} {last:?} {} {:?} {i:?} {} {} {:?} {}",
-                d.key, d.place, s.width, s.color, e.group, e.layer, e.fill, e.glow
+                "{} {} {:?} {n} {first:?} {last:?} {} {:?} {i:?} {} {} {:?} {}",
+                d.id(),
+                d.key,
+                d.place,
+                s.width,
+                s.color,
+                e.group,
+                e.layer,
+                e.fill,
+                e.glow
             )
         };
-        let all = self.b.rest().picture(&mut self.r).strokes;
-        all.iter().map(one).collect()
+        let picture = self.b.rest().picture(&mut self.r);
+        self.check_ids(&picture);
+        picture.strokes.iter().map(one).collect()
     }
 
     /// The tiles must show what the strokes show when they are all drawn directly, and that is what
@@ -630,6 +678,7 @@ fn how_long_looks_take() {
             pressure: Vec::new(),
             curve: true,
             handles: Vec::new(),
+            id: Id::NONE,
             extra: None,
         };
         let shape = if i.is_multiple_of(2) {
@@ -1077,6 +1126,100 @@ fn anything(t: &mut Trial, d: &mut Dice) {
     }
 }
 
+/// Whatever becomes of a stroke, it is still the same one.
+#[test]
+fn a_stroke_keeps_its_id() {
+    let mut t = Trial::new();
+    let ids = |t: &mut Trial| -> Vec<Id> {
+        let p = t.b.rest().picture(&mut t.r);
+        t.check_ids(&p);
+        p.strokes.iter().map(Drawn::id).collect()
+    };
+    let rest = |t: &mut Trial| {
+        (0..200).for_each(|_| {
+            t.frame();
+        })
+    };
+    // Saved while it is still on its way into its shape, and while an arrow and a pulled line are.
+    outline(
+        &mut t,
+        &[
+            [100.0, 100.0],
+            [400.0, 100.0],
+            [400.0, 300.0],
+            [100.0, 300.0],
+            [100.0, 100.0],
+        ],
+    );
+    let landing = ids(&mut t);
+    assert!(t.b.rest().landed());
+    rest(&mut t);
+    assert!(!t.b.rest().landed());
+    assert_eq!((landing.len(), &landing), (1, &ids(&mut t)));
+    t.input(Input::Use(Tool::Arrow));
+    t.drag(&[[700.0, 200.0], [500.0, 200.0]]);
+    t.drag(&[[900.0, 500.0], [410.0, 200.0]]);
+    let landing = ids(&mut t);
+    rest(&mut t);
+    assert_eq!((landing.len(), &landing), (3, &ids(&mut t)));
+    t.input(Input::Use(Tool::Hand));
+    t.drag(&[[250.0, 300.0], [250.0, 400.0]]);
+    assert_eq!(ids(&mut t), landing);
+    rest(&mut t);
+    assert_eq!(ids(&mut t), landing);
+    // In another color, order and layer.
+    t.input(Input::Use(Tool::Select));
+    t.tap([100.0, 200.0]);
+    t.input(Input::Color(3));
+    t.input(Input::Front(true));
+    t.act(Act::AddLayer);
+    t.act(Act::IntoLayer(t.b.doc.active));
+    let mut now = ids(&mut t);
+    now.sort_unstable();
+    assert_eq!(now, landing);
+    // Of three pieces, one is the old stroke. All of it is one again after an undo.
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[100.0, 600.0], [700.0, 600.0]]);
+    let old = ids(&mut t);
+    t.input(Input::Use(Tool::Eraser));
+    t.input(Input::Parts(true));
+    t.drag(&[[300.0, 560.0], [300.0, 640.0]]);
+    t.drag(&[[500.0, 560.0], [500.0, 640.0]]);
+    let pieces = ids(&mut t);
+    assert_eq!(pieces.len(), old.len() + 2);
+    assert!(old.iter().all(|i| pieces.contains(i)));
+    t.input(Input::Undo);
+    t.input(Input::Undo);
+    assert_eq!(ids(&mut t), old);
+    // A copy is another one.
+    t.input(Input::Use(Tool::Select));
+    t.tap([200.0, 600.0]);
+    t.input(Input::Copy);
+    t.input(Input::Paste(false));
+    let copied = ids(&mut t);
+    assert_eq!(copied.len(), old.len() + 1);
+    // Letters that are typed anew stay what they were as far as there were any.
+    text(&mut t, [800.0, 600.0], "Hallo");
+    let letters = |t: &mut Trial| -> Vec<Id> {
+        let mut all = t.r.document();
+        all.retain(|d| d.stroke().extra().text.is_some());
+        all.iter().map(Drawn::id).collect()
+    };
+    let before = letters(&mut t);
+    t.input(Input::Use(Tool::Text));
+    t.tap([815.0, 598.0]);
+    assert_eq!(t.b.opened.take().unwrap().0, "Hallo");
+    t.act(Act::Type("Holla die Waldfee".into(), 17, 17));
+    t.input(Input::Use(Tool::Select));
+    let after = letters(&mut t);
+    assert!(after.len() > before.len());
+    assert_eq!(after[..before.len()], before);
+    t.input(Input::Undo);
+    assert_eq!(letters(&mut t), before);
+    ids(&mut t);
+    t.check_file();
+}
+
 /// `TRIALS` is how many, and `TRIAL_FILE` a drawing to begin with.
 #[test]
 fn whatever_somebody_does_the_picture_is_right() {
@@ -1129,6 +1272,7 @@ fn whatever_somebody_does_the_picture_is_right() {
         let now = t.all();
         differ(&t, &end, &now, "done again");
         t.check();
+        t.check_file();
     }
 }
 
@@ -1152,7 +1296,7 @@ fn what_is_in_it() {
     );
     for (place, s) in &d.strokes {
         let e = s.extra();
-        if e.image.is_some() || e.text.is_some() || e.layer != 0 || e.locked {
+        if e.image.is_some() || e.text.is_some() || e.layer.is_some() || e.locked {
             let i = s.image().map(|i| (i.data.width, i.data.height, i.uv));
             println!(
                 "{place:?} {:?} w {} img {i:?} text {:?} layer {} group {} locked {}",

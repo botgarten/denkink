@@ -15,7 +15,7 @@ use crate::{
 };
 use anyhow::Context as _;
 use bench_core::{
-    Mode, Part, Renderer, Stroke, area,
+    Id, Mode, Part, Renderer, Stroke, area,
     camera::Camera,
     cull, curve, deep,
     deep::{Map, Place, derive},
@@ -303,7 +303,8 @@ struct Shown {
 #[derive(Clone)]
 pub struct Drawn {
     pub place: Place,
-    /// Stays the same when the stroke is changed, and says what is above what.
+    /// What the renderer calls it, and what is above what. Stays the same when the stroke is changed, but
+    /// not when it gets another place in the order. What stays always is its `id`.
     pub key: u64,
     pub(crate) item: std::sync::Arc<Item>,
 }
@@ -325,6 +326,25 @@ impl Drawn {
 
     pub fn stroke(&self) -> &Stroke {
         &self.item.stroke
+    }
+
+    pub fn id(&self) -> Id {
+        self.stroke().id
+    }
+
+    /// Another stroke that looks like this one. Quick if nobody else has this one.
+    pub fn named(mut self, id: Id) -> Self {
+        match std::sync::Arc::get_mut(&mut self.item) {
+            Some(item) => item.stroke.id = id,
+            None => {
+                let stroke = Stroke {
+                    id,
+                    ..self.stroke().clone()
+                };
+                self.item = std::sync::Arc::new(Item::new(stroke));
+            }
+        }
+        self
     }
 
     pub(crate) fn bbox(&self) -> [f32; 4] {
@@ -373,6 +393,7 @@ impl Drawn {
     pub fn changed(&self, f: impl FnOnce(&mut Stroke)) -> Self {
         let mut s = self.stroke().clone();
         f(&mut s);
+        s.id = self.id();
         Self {
             item: std::sync::Arc::new(Item::new(s)),
             ..self.clone()

@@ -1,17 +1,16 @@
 //! What a stroke can be besides a line: an image, a part of a text, an arrow that holds on to
 //! something, a member of a group. Nearly all strokes have none of it.
 
-use crate::{Stroke, area::Area};
+use crate::{Id, Stroke, area::Area};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Extra {
-    /// Strokes with the same number are chosen and moved together. 0: none.
-    pub group: u32,
+    /// Strokes of the same one are chosen and moved together.
+    pub group: Id,
     /// Cannot be chosen, moved or erased.
     pub locked: bool,
-    /// The number of its layer, which stays the same when layers change places.
-    pub layer: u16,
+    pub layer: Id,
     pub image: Option<Image>,
     pub text: Option<Text>,
     pub arrow: Option<Arrow>,
@@ -95,18 +94,18 @@ pub struct Text {
     pub wrap: f32,
 }
 
-/// The groups that the ends of an arrow hold on to, 0 = none. Its points are the start, the tip, one
+/// The groups that the ends of an arrow hold on to, if any. Its points are the start, the tip, one
 /// barb, the tip and the other barb.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Arrow {
-    pub from: u32,
-    pub to: u32,
+    pub from: Id,
+    pub to: Id,
 }
 
 static NOTHING: Extra = Extra {
-    group: 0,
+    group: Id::NONE,
     locked: false,
-    layer: 0,
+    layer: Id::NONE,
     image: None,
     text: None,
     arrow: None,

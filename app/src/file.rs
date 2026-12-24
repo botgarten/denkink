@@ -6,20 +6,24 @@
 //!   images:  files (PNG or the like), each with its length as u64
 //!   length of the rest without the checksum before it was compressed u64
 //!   compressed with zlib from here on:
-//!   layers:  name (list of UTF-8 bytes), visible u8, opacity f32
+//!   participants:  number u64, how many ids they have given u32
+//!   layers:  id, name (list of UTF-8 bytes), visible u8, opacity f32
 //!   layer that is drawn on u32, pattern of the paper u8 (none, dots, lines, squares)
 //!   places:  depth i32, x and y as lists of the bytes of whole numbers (see `bench_core::deep`)
 //!   view:    place u32, center 2 x f64, zoom f64
-//!   places to come back to:  name, place u32, center 2 x f64, zoom f64
+//!   places to come back to:  id, name, place u32, center 2 x f64, zoom f64
 //!   texts:   content, width of the lines f32 (in heights of the letters, 0 = any)
-//!   strokes, bottom first:  layer u32, place u32, width f32, RGBA 4 x u8, flags u8 (1 curve,
+//!   strokes, bottom first:  id, layer u32, place u32, width f32, RGBA 4 x u8, flags u8 (1 curve,
 //!            2 pressure, 4 handles, 8 plain points, 16 more), points (see below), then per
 //!            point if flagged: pressure f32, handles 4 x f32. More: u8 (1 group, 2 locked, 4 image,
-//!            8 text, 16 arrow, 32 fill, 64 light around it), then what is flagged there: group u32, image u32 and its part
-//!            4 x f32, text u32 and where it begins and its direction 4 x f32, the groups at both
-//!            ends of an arrow 2 x u32, the fill (1 a face, 2 hatching, 4 more if it has a color of
+//!            8 text, 16 arrow, 32 fill, 64 light around it), then what is flagged there: id of the group, image u32
+//!            and its part 4 x f32, text u32 and where it begins and its direction 4 x f32, the groups at
+//!            both ends of an arrow, the fill (1 a face, 2 hatching, 4 more if it has a color of
 //!            its own) u8 and that color 3 x u8
 //!   checksum of everything before it, u64
+//!
+//! An id is the place of a participant in their list and a number, both like the differences below. Of a
+//! stroke, it is by how much its number is higher than that of the one before.
 //!
 //! Points start with their number as u32. Plain ones are 2 x f32 each. Otherwise an i16 e follows, then
 //! all x, then all y as whole numbers times two to the power of e, which is exact. Neighbours lie at
@@ -29,25 +33,28 @@
 //! Version 1 was not compressed, had no length and only plain points. Neither it nor version 2 had
 //! images, texts, places to come back to, more than one layer or "more".
 //!
-//! Version 3 had no fill and no light. A drawing without them is still written as version 3, so that
-//! older apps can read it.
+//! Version 3 had no fill and no light. Up to version 4 there were no participants and no ids: groups had numbers
+//! of their own, and strokes knew their layer by its place. When such a file is read everything gets an id,
+//! each time the same one.
 //!
 //! A file of a newer version is refused, never changed.
 
-use crate::doc::{Doc, Layer, MOST_LAYERS, Mark};
+use crate::doc::{Doc, Layer, MOST_LAYERS, Mark, Participant};
 use crate::photo;
 use anyhow::{Context as _, bail, ensure};
 use backend_capsule::Drawn;
 use backend_capsule::Pattern;
-use bench_core::{Arrow, Extra, Fill, Image, ImageData, Stroke, Text, camera::Camera, deep::Place};
+use bench_core::{
+    Arrow, Extra, Fill, Id, Image, ImageData, Stroke, Text, camera::Camera, deep::Place,
+};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read as _, Write as _};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 const MAGIC: &[u8; 8] = b"STROKES\0";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// The renderer counts a stroke's points with 16 bits.
 const MAX_POINTS: usize = 65_000;
 /// Steps from the middle of a world that are counted.
@@ -128,8 +135,14 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
         out.extend(b);
     };
     let floats = |out: &mut Vec<u8>, v: &[f64]| v.iter().for_each(|v| out.extend(v.to_le_bytes()));
+    out.extend((doc.people.len() as u32).to_le_bytes());
+    for p in &doc.people {
+        out.extend(p.number.to_le_bytes());
+        out.extend(p.count.to_le_bytes());
+    }
     out.extend((doc.layers.len() as u32).to_le_bytes());
     for l in &doc.layers {
+        write_id(&mut out, l.id, 0);
         list(&mut out, l.name.as_bytes());
         out.push(l.visible.into());
         out.extend(1f32.to_le_bytes());
@@ -145,6 +158,7 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
     floats(&mut out, &[cam.center[0], cam.center[1], cam.zoom]);
     out.extend((doc.marks.len() as u32).to_le_bytes());
     for m in &doc.marks {
+        write_id(&mut out, m.id, 0);
         list(&mut out, m.name.as_bytes());
         out.extend(index[&m.at].to_le_bytes());
         floats(&mut out, &[m.cam.center[0], m.cam.center[1], m.cam.zoom]);
@@ -155,8 +169,11 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
         out.extend(t.wrap.to_le_bytes());
     }
     out.extend((strokes.len() as u64).to_le_bytes());
+    let mut last = 0;
     for &(place, s) in strokes {
         let e = s.extra();
+        write_id(&mut out, s.id, last);
+        last = s.id.n;
         out.extend(u32::from(doc.rank(e.layer)).to_le_bytes());
         out.extend(index[place].to_le_bytes());
         out.extend(s.width.to_le_bytes());
@@ -164,7 +181,7 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
         let (pressure, handles) = (!s.pressure.is_empty(), !s.handles.is_empty());
         let grid = grid(&s.points);
         let kinds = [
-            e.group != 0,
+            e.group.is_some(),
             e.locked,
             e.image.is_some(),
             e.text.is_some(),
@@ -201,8 +218,8 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
             continue;
         }
         out.push(more);
-        if e.group != 0 {
-            out.extend(e.group.to_le_bytes());
+        if e.group.is_some() {
+            write_id(&mut out, e.group, 0);
         }
         if let Some(i) = &e.image {
             let n = images.by[&(Arc::as_ptr(&i.data) as usize)];
@@ -216,8 +233,8 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
             both.for_each(|v| out.extend(v.to_le_bytes()));
         }
         if let Some(a) = e.arrow {
-            out.extend(a.from.to_le_bytes());
-            out.extend(a.to.to_le_bytes());
+            write_id(&mut out, a.from, 0);
+            write_id(&mut out, a.to, 0);
         }
         if let Some(f) = e.fill {
             let kind = if f.hatch { 2 } else { 1 };
@@ -228,13 +245,7 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
     let files: usize = images.all.iter().map(|i| i.file.len() + 8).sum();
     let mut file = Vec::with_capacity(out.len() / 2 + files + 64);
     file.extend(MAGIC);
-    let new = |s: &&(&Place, &Stroke)| s.1.extra().fill.is_some() || s.1.extra().glow;
-    let version = if strokes.iter().any(|s| new(&s)) {
-        VERSION
-    } else {
-        3
-    };
-    file.extend(version.to_le_bytes());
+    file.extend(VERSION.to_le_bytes());
     file.extend((images.all.len() as u32).to_le_bytes());
     for i in images.all {
         file.extend((i.file.len() as u64).to_le_bytes());
@@ -274,6 +285,67 @@ fn write_whole(out: &mut Vec<u8>, v: i64) {
         v >>= 7;
     }
     out.push(v as u8);
+}
+
+fn write_id(out: &mut Vec<u8>, id: Id, last: u32) {
+    write_whole(out, id.who.into());
+    write_whole(out, i64::from(id.n) - i64::from(last));
+}
+
+/// The ids in a file that is being read.
+struct Ids {
+    version: u32,
+    /// Groups of older files by their numbers.
+    groups: HashMap<u32, Id>,
+    /// Those that strokes, layers and places have.
+    given: HashSet<Id>,
+}
+
+/// So many ids nobody gives.
+const MOST_IDS: u32 = 1 << 31;
+
+impl Ids {
+    /// None in older files.
+    fn read(&self, r: &mut Reader, doc: &mut Doc, last: u32) -> anyhow::Result<Id> {
+        if self.version < 5 {
+            return Ok(Id::NONE);
+        }
+        let who = usize::try_from(r.whole()?)?;
+        let n = u32::try_from(r.whole()?.saturating_add(last.into()))?;
+        let p = doc
+            .people
+            .get_mut(who)
+            .context("a participant is missing")?;
+        ensure!(n < MOST_IDS, "an id is damaged");
+        p.count = p.count.max(n);
+        let who = who as u16;
+        Ok(if n == 0 { Id::NONE } else { Id { who, n } })
+    }
+
+    /// Of a stroke, a layer or a place. If it has none, or one that another thing has already, it gets a
+    /// new one: a drawing is worth more than an id. `none`: here that is one, too.
+    fn own(&mut self, id: Id, doc: &mut Doc, none: bool) -> Id {
+        if (id.is_some() || none) && self.given.insert(id) {
+            return id;
+        }
+        doc.sit_down(0);
+        loop {
+            let id = doc.new_id();
+            if self.given.insert(id) {
+                return id;
+            }
+        }
+    }
+
+    fn group(&mut self, r: &mut Reader, doc: &mut Doc) -> anyhow::Result<Id> {
+        if self.version >= 5 {
+            return self.read(r, doc, 0);
+        }
+        Ok(match r.u32()? {
+            0 => Id::NONE,
+            n => *self.groups.entry(n).or_insert_with(|| doc.new_id()),
+        })
+    }
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -330,6 +402,7 @@ impl<'a> Reader<'a> {
     fn more(
         &mut self,
         e: &mut Extra,
+        (ids, doc): (&mut Ids, &mut Doc),
         images: &[Arc<ImageData>],
         texts: &[(Arc<str>, f32)],
         points: usize,
@@ -338,7 +411,7 @@ impl<'a> Reader<'a> {
         ensure!(kinds < 128, "a stroke is damaged");
         let four = |r: &mut Self| anyhow::Ok([r.f32()?, r.f32()?, r.f32()?, r.f32()?]);
         if kinds & 1 != 0 {
-            e.group = self.u32()?;
+            e.group = ids.group(self, doc)?;
         }
         e.locked = kinds & 2 != 0;
         if kinds & 4 != 0 {
@@ -363,8 +436,8 @@ impl<'a> Reader<'a> {
         if kinds & 16 != 0 {
             ensure!(points == 5, "an arrow has no tip");
             e.arrow = Some(Arrow {
-                from: self.u32()?,
-                to: self.u32()?,
+                from: ids.group(self, doc)?,
+                to: ids.group(self, doc)?,
             });
         }
         if kinds & 32 != 0 {
@@ -383,6 +456,8 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// Nearly all of a file are these.
+    #[inline(always)]
     fn whole(&mut self) -> anyhow::Result<i64> {
         let mut v = 0u64;
         for i in 0..10 {
@@ -460,6 +535,23 @@ fn decode_with(b: &[u8], images: bool) -> anyhow::Result<Document> {
         r = Reader(&inside);
     }
     let mut doc = Doc::default();
+    let mut ids = Ids {
+        version,
+        groups: HashMap::new(),
+        given: HashSet::new(),
+    };
+    if version > 4 {
+        let people = r.u32()?;
+        let few = (1..=u32::from(u16::MAX)).contains(&people);
+        ensure!(few, "the file has too many participants");
+        doc.people.clear();
+        for _ in 0..people {
+            let number = u64::from_le_bytes(r.array()?);
+            let count = r.u32()?;
+            ensure!(count < MOST_IDS, "a participant is damaged");
+            doc.people.push(Participant { number, count });
+        }
+    }
     let layers = r.u32()?;
     ensure!(
         (1..=MOST_LAYERS as u32).contains(&layers),
@@ -467,13 +559,15 @@ fn decode_with(b: &[u8], images: bool) -> anyhow::Result<Document> {
     );
     let names = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
     doc.layers.clear();
-    for id in 0..layers as u16 {
+    for i in 0..layers {
+        let id = ids.read(&mut r, &mut doc, 0)?;
+        let id = ids.own(id, &mut doc, i == 0 || version > 4);
         let name = names(r.list()?);
         let [visible, ..] = r.array::<5>()?;
         doc.layers.push(Layer {
             id,
             name: if name.is_empty() {
-                format!("Layer {}", id + 1)
+                format!("Layer {}", i + 1)
             } else {
                 name
             },
@@ -483,7 +577,7 @@ fn decode_with(b: &[u8], images: bool) -> anyhow::Result<Document> {
     if version > 2 {
         let active = r.u32()?;
         ensure!(active < layers, "a layer is missing");
-        doc.active = active as u16;
+        doc.active = doc.layers[active as usize].id;
         doc.pattern = match r.array()? {
             [0] => Pattern::None,
             [1] => Pattern::Dots,
@@ -509,8 +603,11 @@ fn decode_with(b: &[u8], images: bool) -> anyhow::Result<Document> {
     let mut texts: Vec<(Arc<str>, f32)> = Vec::new();
     if version > 2 {
         for _ in 0..r.u32()? {
+            let id = ids.read(&mut r, &mut doc, 0)?;
+            let id = ids.own(id, &mut doc, false);
             let name = names(r.list()?);
             doc.marks.push(Mark {
+                id,
                 name,
                 at: place(r.u32()?)?,
                 cam: r.camera()?,
@@ -522,9 +619,13 @@ fn decode_with(b: &[u8], images: bool) -> anyhow::Result<Document> {
     }
     let count = u64::from_le_bytes(r.array()?);
     let mut strokes = Vec::new();
+    let mut last = 0;
     for _ in 0..count {
-        let layer = r.u32()?;
-        ensure!(layer < layers, "a layer is missing");
+        let id = ids.read(&mut r, &mut doc, last)?;
+        last = id.n;
+        let id = ids.own(id, &mut doc, false);
+        let layer = doc.layers.get(r.u32()? as usize);
+        let layer = layer.context("a layer is missing")?.id;
         let place = place(r.u32()?)?;
         let width = r.f32()?;
         let color = r.array()?;
@@ -550,13 +651,20 @@ fn decode_with(b: &[u8], images: bool) -> anyhow::Result<Document> {
         };
         let curve = flags & 1 != 0;
         let mut extra = Extra {
-            layer: layer as u16,
+            layer,
             ..Extra::default()
         };
         if flags & 16 != 0 {
-            r.more(&mut extra, &images, &texts, points.len())?;
+            r.more(
+                &mut extra,
+                (&mut ids, &mut doc),
+                &images,
+                &texts,
+                points.len(),
+            )?;
         }
         let mut s = Stroke {
+            id,
             points,
             width,
             color,
@@ -576,6 +684,7 @@ fn decode_with(b: &[u8], images: bool) -> anyhow::Result<Document> {
         let last = strokes.iter_mut().filter(|(p, _)| Some(p.depth) == deepest);
         last.for_each(|(_, s)| s.tidy());
     }
+    doc.me = 0;
     Ok(Document {
         strokes,
         at,
@@ -686,6 +795,10 @@ pub mod tests {
                 },
                 curve: i != 2,
                 handles: if i == 3 { vec![[0.5; 4]; 3] } else { vec![] },
+                id: Id {
+                    who: 0,
+                    n: u32::from(i) + 1,
+                },
                 extra: None,
             })
             .unwrap();
@@ -707,6 +820,7 @@ pub mod tests {
         assert_eq!(d.strokes.len(), 6);
         for (a, b) in all.iter().zip(&d.strokes) {
             assert_eq!((&a.place, a.stroke()), (&b.0, &b.1));
+            assert!(a.id().is_some());
         }
     }
 
@@ -744,9 +858,8 @@ pub mod tests {
         out
     }
 
-    /// Older apps can read what they know.
     #[test]
-    fn only_what_is_new_needs_the_new_version() {
+    fn insides_and_light_survive_the_file() {
         let mut s = Stroke {
             points: vec![[0.0, 0.0], [9.0, 0.0], [9.0, 9.0], [0.0, 0.0]],
             width: 1.0,
@@ -754,27 +867,107 @@ pub mod tests {
             pressure: Vec::new(),
             curve: true,
             handles: Vec::new(),
+            id: Id { who: 0, n: 1 },
             extra: None,
         };
         let cam = Camera {
             center: [0.0; 2],
             zoom: 1.0,
         };
-        let version = |s: &Stroke| {
+        let same = |s: &Stroke| {
             let root = Place::root();
             let b = encode_all(&[(&root, s)], &root, cam, &Doc::default());
-            assert_eq!(decode(&b).unwrap().strokes[0].1, *s);
-            b[MAGIC.len()]
+            decode(&b).unwrap().strokes[0].1 == *s
         };
-        assert_eq!(version(&s), 3);
+        assert!(same(&s));
         for color in [None, Some([7, 8, 9])] {
             for hatch in [false, true] {
                 s.set_extra(|e| e.fill = Some(Fill { hatch, color }));
-                assert_eq!(version(&s), 4);
+                assert!(same(&s));
             }
         }
         s.set_extra(|e| (e.fill, e.glow) = (None, true));
-        assert_eq!(version(&s), 4);
+        assert!(same(&s));
+    }
+
+    /// It has everything that there was up to then, see `tests`.
+    #[test]
+    fn a_file_without_ids_gets_the_same_ones_each_time() {
+        let file = include_bytes!("../tests/version-4.strokes");
+        assert_eq!(file[MAGIC.len()], 4);
+        let mut d = decode(file).unwrap();
+        assert_eq!(decode(file).unwrap(), d);
+        assert_eq!(
+            (d.strokes.len(), d.doc.layers.len(), d.doc.marks.len()),
+            (9, 3, 2)
+        );
+        // Nothing has the id of something else.
+        let own = d.strokes.iter().map(|s| s.1.id);
+        let own = own.chain(d.doc.layers.iter().map(|l| l.id));
+        let mut all: Vec<Id> = own.chain(d.doc.marks.iter().map(|m| m.id)).collect();
+        let e = |i: usize| d.strokes[i].1.extra();
+        let link = e(3).arrow.unwrap();
+        assert_eq!(e(1).group, e(2).group);
+        assert_eq!(e(1).group, e(8).group);
+        assert_eq!(link.from, e(4).group);
+        assert!(e(0).group.is_none() && link.to.is_some());
+        all.extend([e(1).group, e(4).group, link.to]);
+        let count = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), count);
+        // The lowest layer is the one that a drawing begins with.
+        assert_eq!(d.doc.layers[0].name, "Unten");
+        assert!(d.doc.layers[0].id.is_none());
+        assert_eq!(e(0).layer, d.doc.layers[0].id);
+        assert_eq!(e(8).layer, d.doc.layers[2].id);
+        assert_eq!(all.iter().map(|i| i.n).max(), Some(d.doc.people[0].count));
+        // Whoever opens it has made everything.
+        d.doc.sit_down(5);
+        assert_eq!(
+            (d.doc.people.len(), d.doc.me, d.doc.people[0].number),
+            (1, 0, 5)
+        );
+        // Saved in the new way, it stays like that.
+        let all: Vec<_> = d.strokes.iter().map(|(p, s)| (p, s)).collect();
+        assert_eq!(decode(&encode_all(&all, &d.at, d.cam, &d.doc)).unwrap(), d);
+    }
+
+    /// A drawing is worth more than an id.
+    #[test]
+    fn what_has_no_id_of_its_own_gets_one() {
+        let root = Place::root();
+        let cam = Camera {
+            center: [0.0; 2],
+            zoom: 1.0,
+        };
+        let mut doc = Doc::default();
+        doc.sit_down(9);
+        let one = Stroke {
+            points: vec![[0.0, 0.0], [9.0, 0.0]],
+            width: 1.0,
+            color: [1, 2, 3, 255],
+            pressure: Vec::new(),
+            curve: true,
+            handles: Vec::new(),
+            id: doc.new_id(),
+            extra: None,
+        };
+        let none = Stroke {
+            id: Id::NONE,
+            ..one.clone()
+        };
+        let last = Stroke {
+            id: Id { who: 0, n: 40 },
+            ..one.clone()
+        };
+        let all = [&one, &none, &one, &last].map(|s| (&root, s));
+        let d = decode(&encode_all(&all, &root, cam, &doc)).unwrap();
+        let ids: Vec<Id> = d.strokes.iter().map(|s| s.1.id).collect();
+        assert_eq!((ids[0], ids[3]), (one.id, last.id));
+        // Not in the name of somebody who did not give them.
+        assert_eq!(ids[1..3], [1, 2].map(|n| Id { who: 1, n }));
+        assert_eq!(d.doc.people[0].count, 40);
     }
 
     #[test]
@@ -809,11 +1002,17 @@ pub mod tests {
         };
         doc.add_layer();
         doc.add_layer();
-        doc.move_layer(0, true);
+        doc.move_layer(Id::NONE, true);
         doc.layers[2].visible = false;
         doc.layers[1].name = "Entwürfe".into();
         let place = Place::root().deeper([3.0, 9.0]);
+        // Two worked on it.
+        doc.people[0].number = 0xdead_beef_0000_0001;
+        doc.sit_down(77);
+        assert_eq!(doc.me, 1);
+        let id = doc.new_id();
         doc.marks.push(Mark {
+            id,
             name: "Anfang".into(),
             at: place.clone(),
             cam: Camera {
@@ -823,6 +1022,7 @@ pub mod tests {
         });
         let image = photo::read(photo::encode(&[9; 6 * 4], 3, 2).unwrap()).unwrap();
         let text: Arc<str> = "Hallo\nWelt".into();
+        let groups = [doc.new_id(), doc.new_id()];
         let mut strokes = Vec::new();
         for i in 0..6u16 {
             let mut s = Stroke {
@@ -832,11 +1032,13 @@ pub mod tests {
                 pressure: vec![],
                 curve: false,
                 handles: vec![],
+                id: doc.new_id(),
                 extra: None,
             };
             s.set_extra(|e| {
                 e.layer = doc.layers[usize::from(i) / 2].id;
-                e.group = [0, 7, 7, 0, 9, 0][usize::from(i)];
+                let [a, b, none] = [groups[0], groups[1], Id::NONE];
+                e.group = [none, a, a, none, b, none][usize::from(i)];
                 e.locked = i == 4;
                 e.image = matches!(i, 1 | 5).then(|| Image {
                     data: image.clone(),
@@ -848,7 +1050,10 @@ pub mod tests {
                     em: [0.0, 14.0],
                     wrap: 30.0,
                 });
-                e.arrow = (i == 3).then_some(Arrow { from: 7, to: 0 });
+                e.arrow = (i == 3).then_some(Arrow {
+                    from: groups[0],
+                    to: Id::NONE,
+                });
             });
             strokes.push((place.clone(), s));
         }
@@ -856,21 +1061,12 @@ pub mod tests {
         let cam = doc.marks[0].cam;
         let file = encode_all(&all, &place, cam, &doc);
         let d = decode(&file).unwrap();
-        assert_eq!(d.doc.active, u16::from(doc.rank(doc.active)));
-        assert_eq!((&d.doc.marks, d.doc.pattern), (&doc.marks, doc.pattern));
-        let names = |d: &Doc| -> Vec<(String, bool)> {
-            d.layers
-                .iter()
-                .map(|l| (l.name.clone(), l.visible))
-                .collect()
+        let there = Doc {
+            me: 0,
+            ..doc.clone()
         };
-        assert_eq!(names(&d.doc), names(&doc));
-        for (i, (a, b)) in strokes.iter().zip(&d.strokes).enumerate() {
-            // Layers are numbered as they lie.
-            let mut a = a.1.clone();
-            a.set_extra(|e| e.layer = i as u16 / 2);
-            assert_eq!(a, b.1);
-        }
+        assert_eq!(d.doc, there);
+        assert_eq!(d.strokes, strokes);
         // The image is there once.
         let count = file.windows(4).filter(|w| *w == b"IHDR").count();
         assert_eq!(count, 1);
@@ -895,6 +1091,7 @@ pub mod tests {
             pressure: vec![],
             curve: true,
             handles: vec![],
+            id: Id::NONE,
             extra: None,
         };
         let mut seed = 7u32;
@@ -932,8 +1129,9 @@ pub mod tests {
         };
         let d = decode(&encode_all(&all, &root, cam, &Doc::default())).unwrap();
         assert_eq!(d.strokes.len(), strokes.len());
-        for (a, b) in strokes.iter().zip(&d.strokes) {
-            assert_eq!(a, &b.1);
+        for (a, b) in strokes.iter().zip(d.strokes) {
+            let id = a.id;
+            assert_eq!(*a, Stroke { id, ..b.1 });
         }
     }
 
@@ -967,6 +1165,32 @@ pub mod tests {
                 let _ = decode(&bad);
                 inside[i] ^= flip;
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "sizes and times of the files in FILES, separated by :"]
+    fn how_large_files_are() {
+        let ms = |t: std::time::Instant| t.elapsed().as_secs_f64() * 1e3;
+        for f in std::env::var("FILES").unwrap().split(':') {
+            let before = std::fs::read(f).unwrap();
+            let d = decode(&before).unwrap();
+            let all: Vec<_> = d.strokes.iter().map(|(p, s)| (p, s)).collect();
+            let (mut write, mut read, mut size) = (Vec::new(), Vec::new(), 0);
+            for _ in 0..9 {
+                let t = std::time::Instant::now();
+                let b = encode_all(&all, &d.at, d.cam, &d.doc);
+                write.push(ms(t));
+                let t = std::time::Instant::now();
+                let again = decode(&b).unwrap();
+                read.push(ms(t));
+                assert!(again == d);
+                size = b.len();
+            }
+            write.sort_by(f64::total_cmp);
+            read.sort_by(f64::total_cmp);
+            let (n, w, r, name) = (all.len(), write[4], read[4], f.rsplit('/').next().unwrap());
+            println!("{n} strokes, {size} bytes, write {w:.2} ms, read {r:.2} ms, {name}");
         }
     }
 

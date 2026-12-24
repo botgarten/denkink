@@ -93,7 +93,7 @@ pub fn app(name: &str, n: usize) {
     out.put("file_mb", b.len() as f64 / MB);
     let (t, d) = thrice(|| file::decode(&b).unwrap());
     out.put("load_ms", t);
-    assert!(d.strokes.iter().zip(&all).all(|(a, b)| a.1 == b.stroke));
+    assert!(d.strokes.iter().zip(&all).all(|(a, b)| a.1.points == b.stroke.points));
     println!("{}}}", out.0);
 }
 

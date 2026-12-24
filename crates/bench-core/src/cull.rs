@@ -198,6 +198,7 @@ impl Grid {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Id;
 
     #[test]
     fn a_stroke_far_out_costs_no_memory() {
@@ -227,6 +228,7 @@ mod tests {
             pressure: Vec::new(),
             curve: true,
             handles: Vec::new(),
+            id: Id::NONE,
             extra: None,
         };
         let hull = bbox(&Stroke {

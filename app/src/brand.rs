@@ -4,7 +4,7 @@
 
 use crate::font::Layout;
 use crate::panels::Skin;
-use bench_core::{Stroke, curve};
+use bench_core::{Id, Stroke, curve};
 use rune::{Color, El, VectorScene, VectorShape, VectorStroke, canvas_vector, el};
 use std::fmt::Write as _;
 
@@ -172,6 +172,7 @@ impl Words<'_> {
                     pressure: Vec::new(),
                     curve: true,
                     handles: l.handles.iter().map(|h| h.map(|v| v as f32)).collect(),
+                    id: Id::NONE,
                     extra: None,
                 };
                 let line: Vec<_> = (0..s.points.len() - 1)

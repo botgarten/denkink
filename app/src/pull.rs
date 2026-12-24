@@ -280,6 +280,7 @@ pub fn dots(s: &Stroke, hold: &Hold, near: f64) -> Vec<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bench_core::Id;
 
     fn line(points: Vec<[f32; 2]>, straight: bool) -> Stroke {
         Stroke {
@@ -293,6 +294,7 @@ mod tests {
             color: [0, 0, 0, 255],
             pressure: Vec::new(),
             curve: true,
+            id: Id::NONE,
             extra: None,
         }
     }

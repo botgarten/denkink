@@ -2,7 +2,7 @@
 //! whether they were loaded or drawn, and whether they come from tiles or not.
 
 use backend_capsule::TileRenderer;
-use bench_core::{Stroke, camera::Camera, workload};
+use bench_core::{Id, Stroke, camera::Camera, workload};
 use std::time::Duration;
 
 const SIZE: [u32; 2] = [1280, 800];
@@ -15,6 +15,7 @@ fn stroke(points: Vec<[f32; 2]>, width: f32) -> Stroke {
         pressure: Vec::new(),
         curve: true,
         handles: Vec::new(),
+        id: Id::NONE,
         extra: None,
     }
 }

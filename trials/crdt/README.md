@@ -22,6 +22,8 @@ target/release/crdt-trial check 1 500 own     # does everybody end up with the s
 | Our own | `src/own.rs`: every stroke has an id and four parts (order, look, shape, gone), each with a stamp of when and by whom. The latest counts. What somebody has not seen is found by the stamps, the list of changes is only for the undo |
 | Versions | loro 1.21.2, yrs 0.28.2, automerge 0.10.0 (see below), M1 Max |
 
+The files of the app were version 4 then. Since version 5 they hold ids themselves.
+
 Every number is from a process of its own. Strokes by hand: middle of three rounds, automerge one round.
 Generated strokes: one round. Memory is what was allocated, counted.
 

@@ -20,7 +20,7 @@ impl Thing {
         let mut t = self.clone();
         t.stroke.width = look.width;
         t.stroke.color = look.color;
-        t.stroke.set_extra(|e| e.layer = look.layer);
+        t.stroke.set_extra(|e| e.layer = layer_id(look.layer));
         t
     }
 
@@ -28,7 +28,7 @@ impl Thing {
         Look {
             width: self.stroke.width,
             color: self.stroke.color,
-            layer: self.stroke.extra().layer,
+            layer: self.stroke.extra().layer.n as u16,
         }
     }
 
@@ -44,6 +44,14 @@ impl Thing {
     /// Bytes that it takes in memory.
     pub fn size(&self) -> usize {
         size_of::<Self>() + self.stroke.points.capacity() * 8 + self.stroke.pressure.capacity() * 4
+    }
+}
+
+/// The app has ids for layers by now. Here they are numbers, as they were when this was measured.
+pub fn layer_id(layer: u16) -> bench_core::Id {
+    bench_core::Id {
+        who: 0,
+        n: layer.into(),
     }
 }
 
@@ -201,6 +209,7 @@ pub fn by_hand(n: usize) -> Vec<Thing> {
                 pressure: Vec::new(),
                 curve: true,
                 handles: Vec::new(),
+                id: bench_core::Id::NONE,
                 extra: None,
             };
             stroke.tidy();
@@ -337,9 +346,10 @@ pub fn shape(r: &mut Reader, look: Look) -> anyhow::Result<Thing> {
         pressure,
         curve: flags & 1 != 0,
         handles: Vec::new(),
+        id: bench_core::Id::NONE,
         extra: None,
     };
-    stroke.set_extra(|e| e.layer = look.layer);
+    stroke.set_extra(|e| e.layer = layer_id(look.layer));
     Ok(Thing { place, stroke })
 }
 

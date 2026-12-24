@@ -1,7 +1,7 @@
 //! Strokes at different depths of the zoom: drawn, seen and changed from one another.
 
 use backend_capsule::{Motion, PaperLook, Pattern, TileRenderer};
-use bench_core::{Image, ImageData, Stroke, camera::Camera, workload};
+use bench_core::{Id, Image, ImageData, Stroke, camera::Camera, workload};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -177,6 +177,7 @@ fn a_moved_stroke_is_moved_at_other_depths() {
         pressure: Vec::new(),
         curve: true,
         handles: Vec::new(),
+        id: Id::NONE,
         extra: None,
     };
     r.finish_live(line).unwrap();
@@ -638,6 +639,7 @@ fn photo(cam: Camera, px: [f64; 2]) -> Stroke {
         pressure: vec![],
         curve: false,
         handles: vec![],
+        id: Id::NONE,
         extra: None,
     };
     s.set_extra(|e| {
@@ -674,6 +676,7 @@ fn an_image_lies_between_strokes_at_every_depth() {
             pressure: vec![],
             curve: false,
             handles: vec![],
+            id: Id::NONE,
             extra: None,
         };
         r.finish_live(line(-100.0, [0, 0, 0, 255])).unwrap();
@@ -815,6 +818,7 @@ fn dark_paper_changes_ink_but_not_images() {
         pressure: vec![],
         curve: false,
         handles: vec![],
+        id: Id::NONE,
         extra: None,
     };
     r.finish_live(photo(HOME, [800.0, 400.0])).unwrap();

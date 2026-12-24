@@ -420,6 +420,7 @@ impl Area {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Id;
 
     fn stroke(points: Vec<[f32; 2]>, width: f32) -> Stroke {
         Stroke {
@@ -429,6 +430,7 @@ mod tests {
             color: [0, 0, 0, 255],
             pressure: Vec::new(),
             curve: true,
+            id: Id::NONE,
             extra: None,
         }
     }

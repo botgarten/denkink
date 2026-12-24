@@ -5,7 +5,7 @@ use crate::gpu::{H, Look, Moment, One, W};
 use crate::pull::{Grab, Hold};
 use crate::score::{self, BAR, BEAT, *};
 use crate::shapes::{self, Shape};
-use bench_core::Stroke;
+use bench_core::{Id, Stroke};
 use std::f64::consts::TAU;
 use std::sync::OnceLock;
 
@@ -45,6 +45,7 @@ fn stroke(p: &[P], straight: bool) -> Stroke {
         } else {
             Vec::new()
         },
+        id: Id::NONE,
         extra: None,
     }
 }

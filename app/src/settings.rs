@@ -50,6 +50,8 @@ pub struct Settings {
     pub eraser: usize,
     /// The eraser takes only what it touches, not whole strokes.
     pub parts: bool,
+    /// Who draws here: a number that nobody else has. Things that are made here know it. 0: not chosen yet.
+    pub me: u64,
 }
 
 impl Default for Settings {
@@ -67,6 +69,7 @@ impl Default for Settings {
             pressure: false,
             eraser: 1,
             parts: false,
+            me: 0,
         }
     }
 }
@@ -78,7 +81,7 @@ impl Settings {
             format!("{} {} {} {} {}", p.width, c[0], c[1], c[2], c[3])
         });
         format!(
-            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\n",
+            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\nme {}\n",
             u8::from(self.dark),
             pens[0],
             pens[1],
@@ -87,7 +90,8 @@ impl Settings {
             self.nib as u8,
             u8::from(self.pressure),
             self.eraser,
-            u8::from(self.parts)
+            u8::from(self.parts),
+            self.me
         )
     }
 
@@ -118,6 +122,7 @@ impl Settings {
                 "pressure" => s.pressure = on,
                 "eraser" => s.eraser = v.first().copied().unwrap_or(1).min(2),
                 "parts" => s.parts = on,
+                "me" => s.me = v.first().map_or(0, |v| *v as u64),
                 _ => {}
             }
         }
@@ -138,6 +143,14 @@ impl Settings {
     pub fn load(folder: &Path) -> Self {
         let text = std::fs::read_to_string(Self::path(folder));
         text.map_or_else(|_| Self::default(), |t| Self::parse(&t))
+    }
+
+    /// Chooses who this is, if that was not done yet. It is random, so nobody has to be asked.
+    pub fn introduce(&mut self) {
+        use std::hash::{BuildHasher, RandomState};
+        while self.me == 0 {
+            self.me = RandomState::new().hash_one(std::time::SystemTime::now());
+        }
     }
 
     pub fn save(&self, folder: &Path) -> anyhow::Result<()> {
@@ -199,6 +212,8 @@ mod tests {
             assert_eq!(Settings::parse(&s.text()), s);
         }
         (s.dark, s.eraser, s.parts) = (true, 2, true);
+        s.introduce();
+        assert_ne!(s.me, 0);
         // One of the old colors, taken from an old drawing.
         s.pens[0].color = OLD_COLORS[1];
         s.pens[3].color = [9, 8, 7, 255];
