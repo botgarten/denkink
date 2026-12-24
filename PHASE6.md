@@ -1,6 +1,6 @@
 # Phase 6: several at one board, agents first
 
-Dec 24, 2026 · draft. Step 1 is built on the branch `phase-6`, see "Built so far". The points under "To decide" are open
+Dec 24, 2026 · draft. Steps 1 and 2 are built on the branch `phase-6`, see "Built so far". The points under "To decide" are open
 except for the third.
 
 You brainstorm with a team, and part of the team are agents. They write cards on the same canvas,
@@ -274,9 +274,39 @@ fresh numbers, about a minute in four processes at once, and the daily copies of
 | A7 | At most 0.33 % larger: 1,650,904 to 1,656,399 bytes with 9,634 strokes, 7,784,700 to 7,783,140 with 20,000 generated ones. Writing takes as long as before, reading 1 to 2 % longer |
 | A8 | The same in all random runs, and for a file of version 4 that is read again and again |
 
-The stamps from [the trial](trials/crdt/README.md) come with step 2: they say
-when a part was changed, and only there does every change go one way. Two copies of one file that are both drawn on give the
-same ids to different strokes. That does no harm as long as nothing is merged, and is for the next phase.
+Two copies of one file that are both drawn on give the same ids to different strokes. That does no harm as long as
+nothing is merged, and is for the next phase.
+
+### Step 2: one way for all changes, and an undo for each
+
+- **Every change is a step of one participant.** A tool shows what it does as it likes, puts the result into the drawing
+  with `Board::put` and ends with `Board::note`. Layers, places and the paper go through `Board::change_doc`. What is only
+  seen differently, such as a hidden layer, is no change. See `change.rs`.
+- **A stroke has four parts:** whether it is there, where it belongs (order, layer, group, lock), its look and its
+  shape. Each has a stamp that says who set it and when. So one can color what another moves, and each takes back only
+  their own part.
+- **Undo leaves out what somebody else has changed since.** If nothing of a step is left, it is the turn of the one
+  before. A stroke that somebody else has changed does not go with the undo of its author. The letters of a text, and the
+  pieces of a stroke that was cut, are only taken back together. A layer stays if there is something on it, and a group
+  if an arrow of somebody else holds on to it.
+- **The stamps are in memory only.** The file is the one of step 1. They get into it with the phase that merges, because
+  before that nobody reads them.
+
+| # | Result |
+|---|---|
+| A1 | Frames as before. 20,000 strokes, middle of three rounds, from the input to the end of the work of the GPU, before and after: zoom p50 1.08 and 1.09 ms, p99 3.0 and 3.3; pan 1.09 and 1.10, 4.0 and 4.3; drawing 1.31 and 1.31, 3.4 and 3.4. Measured without a window, because the screen was locked. A step that changes all 20,000 at once takes 1 to 8 ms longer than its 4 to 52 |
+| A5 | `four_at_one_drawing`: four with all tools, who mostly change the same few strokes, and the test keeps books of its own on who made what. No undo took back something of another. Five mistakes built in on purpose were all found |
+| A6 | The same picture in all runs |
+
+The app does what it did: 1,920 random actions of one person, with the version before and this one, led to the same
+drawing after every single one, with the same ids and the same order.
+
+**Found on the way, and older than this phase:** from deep inside of a stroke, what lies below it was missing once that
+stroke went away, by an undo, with its layer or to the back. It was only not shown, never lost. A new view did not
+bring it back, opening the drawing again did. Corrected in `worlds.rs`.
+
+Not yet: when a box goes back with an undo, but its arrow was changed by somebody else, the arrow stays where it is.
+A change by others still ends what you have chosen if it is about layers. Both are for step 3.
 
 ## The next phase: people
 

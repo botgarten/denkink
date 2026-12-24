@@ -6,9 +6,10 @@ use crate::library::Spot;
 use crate::search::Kind;
 use crate::settings::Nib;
 use crate::smooth::Filter;
-use backend_capsule::{Drawn, TileRenderer};
+use backend_capsule::{Drawn, PaperLook, Pattern, TileRenderer};
 use bench_core::{Id, ImageData, Stroke, camera::Camera, deep::Place};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -25,8 +26,10 @@ pub struct Trial {
     pub r: TileRenderer,
     pub now: Instant,
     pub said: Vec<String>,
-    /// How many ids were given.
-    given: u32,
+    /// How many ids each participant has given.
+    given: Vec<u32>,
+    /// See `four_at_one_drawing`.
+    books: Option<Books>,
 }
 
 impl Trial {
@@ -57,7 +60,8 @@ impl Trial {
             r,
             now: Instant::now(),
             said: Vec::new(),
-            given: 0,
+            given: Vec::new(),
+            books: None,
         };
         let me = crate::settings::Settings {
             me: 1,
@@ -90,7 +94,9 @@ impl Trial {
     pub fn input(&mut self, e: Input) {
         self.said.push(format!("{e:?}"));
         self.b.clock(self.now);
+        let undo = matches!(e, Input::Undo);
         self.b.handle(self.now, e, &mut self.r).unwrap();
+        self.enter(self.b.doc.me, undo);
         self.frame();
     }
 
@@ -99,6 +105,35 @@ impl Trial {
         self.said.push(text.chars().take(80).collect());
         self.b.clock(self.now);
         self.b.act(a, &mut self.r).unwrap();
+        self.enter(self.b.doc.me, false);
+        self.frame();
+    }
+
+    /// `who` has done something. `undo`: they only took back what they did.
+    fn enter(&mut self, who: u16, undo: bool) {
+        if let Some(mut books) = self.books.take() {
+            books.enter(self, who, undo);
+            self.books = Some(books);
+        }
+    }
+
+    /// What is on its way is there now, and the text is done.
+    fn settle(&mut self) {
+        self.b.land_change(&mut self.r).unwrap();
+        self.b.end_typing(&mut self.r).unwrap();
+        self.enter(self.b.doc.me, false);
+    }
+
+    /// Undo or redo for somebody, who may be at another computer.
+    fn take_back(&mut self, who: u16, undo: bool) {
+        let what = if undo { "takes back" } else { "does again" };
+        self.said.push(format!("{who} {what}"));
+        if undo {
+            self.b.undo(who, &mut self.r).unwrap();
+        } else {
+            self.b.redo(who, &mut self.r).unwrap();
+        }
+        self.enter(who, undo);
         self.frame();
     }
 
@@ -147,9 +182,23 @@ impl Trial {
             let good = id.is_some() && given.is_some_and(|n| id.n <= n) && seen.insert(id);
             assert!(good, "{id} after {:#?}", self.said);
         }
-        let given = p.doc.people[usize::from(p.doc.me)].count;
-        assert!(given >= self.given, "{:#?}", self.said);
+        let given: Vec<u32> = p.doc.people.iter().map(|p| p.count).collect();
+        let fewer = self.given.iter().zip(&given).any(|(old, new)| old > new);
+        assert!(
+            !fewer && self.given.len() <= given.len(),
+            "{:#?}",
+            self.said
+        );
         self.given = given;
+        let homeless = |d: &&Drawn| {
+            let layer = d.stroke().extra().layer;
+            p.doc.layers.iter().all(|l| l.id != layer)
+        };
+        assert!(
+            p.strokes.iter().find(homeless).is_none(),
+            "{:#?}",
+            self.said
+        );
     }
 
     /// Saved and read again, all is as it was.
@@ -192,13 +241,20 @@ impl Trial {
     /// The tiles must show what the strokes show when they are all drawn directly, and that is what
     /// a renderer shows that knows nothing of what happened before.
     pub fn check(&mut self) {
+        // Drawn directly, dots would be seen through a marker. They have a test of their own.
+        let paper = PaperLook {
+            pattern: Pattern::None,
+            ..self.b.paper()
+        };
+        self.r.set_paper(paper);
         let seen = self.picture();
+        self.b.show_paper(&mut self.r);
         let doc = self.r.document();
         let ms = Duration::from_millis;
         let mut fresh = TileRenderer::new(512, [ms(4); 2], 1 << 20);
         fresh.cached = false;
         fresh.init(SIZE[0], SIZE[1]).unwrap();
-        fresh.set_paper(self.b.paper());
+        fresh.set_paper(paper);
         let strokes = doc.iter().map(|d| (d.place.clone(), d.stroke().clone()));
         let place = self.r.place().clone();
         fresh.open(strokes.collect(), &place).unwrap();
@@ -227,7 +283,7 @@ impl Trial {
                     std::fs::write(format!("{dir}/{name}.png"), png).unwrap();
                 }
             }
-            let n = self.said.len().saturating_sub(40);
+            let n = (self.said.len()).saturating_sub(number("TRIAL_LAST", 40) as usize);
             panic!("{off} pixels are wrong after {:#?}", &self.said[n..]);
         }
     }
@@ -973,7 +1029,7 @@ impl Dice {
 
 fn anything(t: &mut Trial, d: &mut Dice) {
     let (a, b, c) = (d.place(), d.place(), d.place());
-    match d.next(52) {
+    match d.next(58) {
         0..=3 => {
             t.input(Input::Nib(Nib::ALL[d.next(6).saturating_sub(3) as usize]));
             t.drag(&[a, b, c]);
@@ -1122,7 +1178,27 @@ fn anything(t: &mut Trial, d: &mut Dice) {
                 _ => Input::Fill(Inside::Next),
             });
         }
-        _ => t.act(Act::Dark(d.next(2) == 0)),
+        51 => t.act(Act::Dark(d.next(2) == 0)),
+        52 => {
+            let i = d.next(t.b.doc.layers.len() as u64) as usize;
+            let id = t.b.doc.layers[i].id;
+            t.act(match d.next(3) {
+                0 => Act::NameLayer(id, "Skizzen".into()),
+                _ => Act::IntoLayer(id),
+            });
+        }
+        53 => t.input(Input::Lock(d.next(3) == 0)),
+        54 => t.input([Input::Group(false), Input::Cut][d.next(2) as usize]),
+        55 => {
+            // Quickly one after the other, and then not.
+            (0..d.next(4)).for_each(|_| t.input(Input::Nudge([1.0, 0.0])));
+            t.now += Duration::from_secs(2);
+            t.input(Input::Nudge([0.0, 10.0]));
+        }
+        56 => t.act(Act::NameMark(d.next(4) as usize, "Garten".into())),
+        _ => t.act(Act::Pattern(
+            [Pattern::None, Pattern::Dots, Pattern::Squares][d.next(3) as usize],
+        )),
     }
 }
 
@@ -1239,15 +1315,20 @@ fn whatever_somebody_does_the_picture_is_right() {
             let from = t.said.len();
             let old = t.all().len();
             anything(&mut t, &mut d);
+            let new = t.all();
             if std::env::var("SAY").is_ok() {
+                // With the last number, two versions of the app can be compared.
+                let mut sum = std::hash::DefaultHasher::new();
+                (&new, format!("{:?}", t.b.doc)).hash(&mut sum);
                 println!(
-                    "{} zoom {} {:?}",
+                    "{} zoom {} {:?} {:x}",
                     t.r.depth(),
                     t.b.cam.zoom,
-                    &t.said[from..].last()
+                    &t.said[from..].last(),
+                    sum.finish()
                 );
             }
-            let new = t.all().len();
+            let new = new.len();
             let chosen = t.b.look.tool == Tool::Select;
             let same = !matches!(t.said.last().map(|s| s.as_str()), Some("Primary(false)"));
             assert!(
@@ -1273,6 +1354,170 @@ fn whatever_somebody_does_the_picture_is_right() {
         differ(&t, &end, &now, "done again");
         t.check();
         t.check_file();
+    }
+}
+
+/// Keeps books on who made what as it is, without knowing how the board does that.
+struct Books {
+    /// For each part of each stroke, what it was and by whom. None: it was not there.
+    parts: HashMap<(Id, usize), Vec<(u16, Option<u64>)>>,
+    now: HashMap<Id, [u64; 3]>,
+}
+
+impl Books {
+    fn new(t: &mut Trial) -> Self {
+        let mut books = Self {
+            parts: HashMap::new(),
+            now: HashMap::new(),
+        };
+        books.enter(t, u16::MAX, false);
+        books
+    }
+
+    /// Its place, its look and its shape.
+    fn read(t: &mut Trial) -> HashMap<Id, [u64; 3]> {
+        let all = t.b.rest().picture(&mut t.r).strokes;
+        let one = |d: &Drawn| {
+            let (s, e) = (d.stroke(), d.stroke().extra());
+            let sum = |text: String| {
+                let mut sum = std::hash::DefaultHasher::new();
+                text.hash(&mut sum);
+                sum.finish()
+            };
+            let order = (
+                d.key & crate::change::PLACE_BITS,
+                e.layer,
+                e.group,
+                e.locked,
+            );
+            let line = (&s.points, s.width, &s.pressure, s.curve, &s.handles);
+            let kind = (&d.place, &e.image, &e.text, e.arrow);
+            [
+                sum(format!("{order:?}")),
+                sum(format!("{:?}", (s.color, e.fill, e.glow))),
+                sum(format!("{line:?} {kind:?}")),
+            ]
+        };
+        all.iter().map(|d| (d.id(), one(d))).collect()
+    }
+
+    /// `who` has done something. `undo`: they only took back what they did.
+    fn enter(&mut self, t: &mut Trial, who: u16, undo: bool) {
+        let now = Self::read(t);
+        let lowest: HashSet<Id> = {
+            let p = t.b.rest().picture(&mut t.r);
+            let low = p.doc.layers[0].id;
+            let low = p.strokes.iter().filter(|d| d.stroke().extra().layer == low);
+            low.map(Drawn::id).collect()
+        };
+        let ids: HashSet<Id> = self.now.keys().chain(now.keys()).copied().collect();
+        for (id, part) in ids.iter().flat_map(|&i| [0, 1, 2].map(|p| (i, p))) {
+            let [old, new] = [&self.now, &now].map(|all| all.get(&id).map(|v| v[part]));
+            if old == new {
+                continue;
+            }
+            let list = self
+                .parts
+                .entry((id, part))
+                .or_insert_with(|| vec![(u16::MAX, None)]);
+            if !undo {
+                list.push((who, new));
+                continue;
+            }
+            let of = list.clone();
+            while let Some(last) = list.last().filter(|l| l.1 != new) {
+                let own = last.0 == who;
+                if !own && part == 0 && lowest.contains(&id) {
+                    // Its layer is gone, so it came back to the lowest one.
+                    list.push((who, new));
+                    break;
+                }
+                assert!(
+                    own,
+                    "{who} took back part {part} of {id}: {of:?} is {new:?} {:#?}",
+                    t.said
+                );
+                list.pop();
+            }
+        }
+        self.now = now;
+    }
+}
+
+/// Changes what is there already, so that several often change the same.
+fn something_there(t: &mut Trial, d: &mut Dice) {
+    let mut all = t.r.document();
+    all.retain(|d| !d.stroke().extra().locked);
+    if all.is_empty() {
+        return;
+    }
+    // Mostly one of the few last ones.
+    let i = d.next(all.len().min(4) as u64) as usize;
+    let keys = crate::select::with_group(all[all.len() - 1 - i].key, &mut t.r);
+    t.input(Input::Use(Tool::Select));
+    t.b.select.set(keys, &t.r);
+    t.said.push(format!("chosen {i}"));
+    let layer = t.b.doc.layers[d.next(t.b.doc.layers.len() as u64) as usize].id;
+    match d.next(12) {
+        0..=2 => t.input(Input::Color(d.next(6) as u8)),
+        3..=5 => t.input(Input::Nudge([d.next(9) as f64 - 4.0, 5.0])),
+        6 => t.input(Input::Width(d.next(2) == 0)),
+        7 => t.input(Input::Front(d.next(2) == 0)),
+        8 => t.act(Act::IntoLayer(layer)),
+        9 => t.input(Input::Group(d.next(2) == 0)),
+        10 => t.input(Input::Fill(Inside::Next)),
+        _ => t.input(Input::Delete),
+    }
+}
+
+/// Four at one drawing, with all tools and in any order. Nobody's undo takes back what another one did, and what
+/// is seen is always the drawing.
+#[test]
+fn four_at_one_drawing() {
+    let first = number("TRIAL_SEED", 1);
+    for seed in first..first + number("TRIALS", 3) {
+        let mut t = Trial::new();
+        if let Ok(f) = std::env::var("TRIAL_FILE") {
+            t.open(std::path::Path::new(&f));
+        }
+        t.said.push(format!("seed {seed}"));
+        let mut d = Dice(seed * 0x9e37_79b9_7f4a_7c15);
+        t.books = Some(Books::new(&mut t));
+        let mut seats = vec![t.b.doc.me];
+        for _ in 0..number("TRIAL_STEPS", 25) {
+            // What is on its way still belongs to the one before.
+            t.settle();
+            let who = 1 + d.next(4);
+            t.b.settings.me = who;
+            t.b.doc.sit_down(who);
+            let me = t.b.doc.me;
+            if !seats.contains(&me) {
+                seats.push(me);
+            }
+            t.said.push(format!("-- {me}"));
+            match d.next(10) {
+                0 | 1 => {
+                    let who = seats[d.next(seats.len() as u64) as usize];
+                    t.take_back(who, d.next(3) > 0);
+                }
+                2..=5 => something_there(&mut t, &mut d),
+                _ => anything(&mut t, &mut d),
+            }
+            t.all();
+            if d.next(3) == 0 || number("TRIAL_ALWAYS", 0) > 0 {
+                t.check();
+            }
+        }
+        t.settle();
+        for undo in [true, false, true] {
+            for _ in 0..60 {
+                let who = seats[d.next(seats.len() as u64) as usize];
+                t.take_back(who, undo);
+            }
+            t.all();
+            t.check();
+            t.check_file();
+        }
     }
 }
 
@@ -1378,6 +1623,145 @@ fn how_long() {
     );
     act(&mut t, "hide the second", Act::ShowLayer(second, false));
     act(&mut t, "show the second", Act::ShowLayer(second, true));
+}
+
+/// Only what the board does, without the frames.
+#[test]
+#[ignore = "TRIAL_FILE, prints times"]
+fn how_long_changes_take() {
+    let mut t = Trial::new();
+    t.open(std::path::Path::new(&std::env::var("TRIAL_FILE").unwrap()));
+    t.b.handle(t.now, Input::Go(View::All), &mut t.r).unwrap();
+    while !t.frame() {}
+    let mut times: Vec<(&str, Vec<f64>)> = Vec::new();
+    for round in 0..9 {
+        let mut one = |t: &mut Trial, what: &'static str, e: Input| {
+            let from = Instant::now();
+            t.b.handle(t.now, e, &mut t.r).unwrap();
+            let time = from.elapsed().as_secs_f64() * 1e3;
+            t.frame();
+            match times.iter_mut().find(|v| v.0 == what) {
+                Some(v) => v.1.push(time),
+                None => times.push((what, vec![time])),
+            }
+        };
+        one(&mut t, "choose all", Input::All);
+        for (what, back, again, e) in [
+            (
+                "color",
+                "color, undo",
+                "color, redo",
+                Input::Color(round % 5),
+            ),
+            ("move", "move, undo", "move, redo", Input::Nudge([9.0, 5.0])),
+            ("group", "group, undo", "group, redo", Input::Group(true)),
+            ("delete", "delete, undo", "delete, redo", Input::Delete),
+        ] {
+            one(&mut t, what, e);
+            one(&mut t, back, Input::Undo);
+            one(&mut t, again, Input::Redo);
+            t.input(Input::Undo);
+        }
+        t.input(Input::Use(Tool::Brush));
+        t.input(Input::Move([300.0, 300.0]));
+        t.input(Input::Primary(true));
+        (0..60).for_each(|k| t.input(Input::Move([300.0 + f64::from(k) * 9.0, 400.0])));
+        one(&mut t, "a stroke", Input::Primary(false));
+        one(&mut t, "a stroke, undo", Input::Undo);
+    }
+    for (what, mut v) in times {
+        v.sort_by(f64::total_cmp);
+        println!(
+            "{what:16} {:9.3} ms, at most {:9.3}",
+            v[v.len() / 2],
+            v[v.len() - 1]
+        );
+    }
+}
+
+/// From deep inside of a stroke, nothing below it can be seen. When it goes, that is there again.
+#[test]
+fn what_was_covered_is_there_when_its_cover_goes() {
+    for step in 0..5 {
+        let mut t = Trial::new();
+        let line = [[300.0, 400.0], [900.0, 400.0]];
+        t.input(Input::Color(1));
+        t.drag(&line);
+        t.act(Act::AddLayer);
+        t.input(Input::Color(3));
+        t.drag(&line);
+        t.input(Input::Move([600.0, 400.0]));
+        // Over two depths.
+        (0..160).for_each(|_| t.input(Input::Wheel(1.0)));
+        t.check();
+        assert!(t.r.depth() >= 2);
+        let above = t.picture();
+        let layer = t.b.doc.active;
+        match step {
+            0 => t.act(Act::ShowLayer(layer, false)),
+            1 => t.input(Input::Undo),
+            2 => t.act(Act::MoveLayer(layer, false)),
+            3 => t.act(Act::RemoveLayer(layer)),
+            _ => {
+                t.input(Input::Use(Tool::Select));
+                t.input(Input::All);
+                t.input(Input::Delete);
+            }
+        }
+        t.check();
+        assert_ne!(t.picture(), above, "{step}");
+        // Above it, too, and when it comes back.
+        t.input(Input::Go(View::All));
+        t.check();
+        (0..4).for_each(|_| t.input(Input::Undo));
+        (0..4).for_each(|_| t.input(Input::Redo));
+        t.act(Act::ShowLayer(layer, true));
+        t.input(Input::Move([600.0, 400.0]));
+        (0..160).for_each(|_| t.input(Input::Wheel(1.0)));
+        t.check();
+    }
+}
+
+/// From the input to the end of the work of the GPU, without a window.
+#[test]
+#[ignore = "TRIAL_FILE, prints times"]
+fn how_long_frames_take() {
+    let mut t = Trial::new();
+    t.open(std::path::Path::new(&std::env::var("TRIAL_FILE").unwrap()));
+    t.b.handle(t.now, Input::Go(View::Full), &mut t.r).unwrap();
+    while !t.frame() {}
+    let one = |t: &mut Trial, e: Input| {
+        let from = Instant::now();
+        t.b.handle(t.now, e, &mut t.r).unwrap();
+        t.frame();
+        let time = from.elapsed();
+        std::thread::sleep(Duration::from_micros(8333).saturating_sub(time));
+        time.as_secs_f64() * 1e3
+    };
+    let say = |what: &str, mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        let at = |q: f64| v[(q * (v.len() - 1) as f64) as usize];
+        println!("{what:8} p50 {:6.2} ms, p99 {:6.2} ms", at(0.5), at(0.99));
+    };
+    let zoom = |k: i32| Input::Wheel(if k / 60 % 2 == 0 { 0.25 } else { -0.25 });
+    say("zoom", (0..480).map(|k| one(&mut t, zoom(k))).collect());
+    let pan = |k: i32| Input::Scroll([if k / 120 % 2 == 0 { 6.0 } else { -6.0 }, 1.0]);
+    say("pan", (0..480).map(|k| one(&mut t, pan(k))).collect());
+    let mut draw = Vec::new();
+    for k in 0..12 {
+        let y = 100.0 + f64::from(k) * 40.0;
+        t.input(Input::Move([200.0, y]));
+        draw.push(one(&mut t, Input::Primary(true)));
+        for i in 0..38 {
+            let at = f64::from(i);
+            draw.push(one(
+                &mut t,
+                Input::Move([200.0 + at * 20.0, y + (at * 0.7).sin() * 30.0]),
+            ));
+        }
+        draw.push(one(&mut t, Input::Primary(false)));
+    }
+    say("draw", draw);
 }
 
 /// Everything looks the same wherever it is drawn.
@@ -1849,47 +2233,4 @@ fn the_controls_know_when_something_has_landed() {
     t.input(Input::Primary(false));
     t.picture();
     assert!(!t.b.look.holding);
-}
-
-/// From deep inside of a stroke, nothing below it can be seen. When it goes, that is there again.
-#[test]
-fn what_was_covered_is_there_when_its_cover_goes() {
-    for step in 0..5 {
-        let mut t = Trial::new();
-        let line = [[300.0, 400.0], [900.0, 400.0]];
-        t.input(Input::Color(1));
-        t.drag(&line);
-        t.act(Act::AddLayer);
-        t.input(Input::Color(3));
-        t.drag(&line);
-        t.input(Input::Move([600.0, 400.0]));
-        // Over two depths.
-        (0..160).for_each(|_| t.input(Input::Wheel(1.0)));
-        t.check();
-        assert!(t.r.depth() >= 2);
-        let above = t.picture();
-        let layer = t.b.doc.active;
-        match step {
-            0 => t.act(Act::ShowLayer(layer, false)),
-            1 => t.input(Input::Undo),
-            2 => t.act(Act::MoveLayer(layer, false)),
-            3 => t.act(Act::RemoveLayer(layer)),
-            _ => {
-                t.input(Input::Use(Tool::Select));
-                t.input(Input::All);
-                t.input(Input::Delete);
-            }
-        }
-        t.check();
-        assert_ne!(t.picture(), above, "{step}");
-        // Above it, too, and when it comes back.
-        t.input(Input::Go(View::All));
-        t.check();
-        (0..4).for_each(|_| t.input(Input::Undo));
-        (0..4).for_each(|_| t.input(Input::Redo));
-        t.act(Act::ShowLayer(layer, true));
-        t.input(Input::Move([600.0, 400.0]));
-        (0..160).for_each(|_| t.input(Input::Wheel(1.0)));
-        t.check();
-    }
 }

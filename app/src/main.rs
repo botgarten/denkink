@@ -40,6 +40,7 @@
 
 mod board;
 mod brand;
+mod change;
 mod controls;
 mod cursor;
 mod cut;

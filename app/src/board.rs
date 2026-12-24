@@ -1,5 +1,6 @@
 //! What the pointer does to the canvas. Knows nothing about windows or the GPU's frame.
 
+use crate::change::{History, PLACE_BITS, Piece, Step};
 use crate::controls;
 use crate::cursor::{
     COLORS, ERASER, ERASERS_PT, GLOWS, LETTERS_PT, MARKERS, MARKERS_PT, WIDTHS_PT,
@@ -58,8 +59,6 @@ const BEND_PT: f64 = 46.0;
 /// How long a find is shown after the search, and how long that takes to come and go, in seconds.
 const GLOW: f64 = 1.0;
 const GLOW_FADE: f64 = 0.25;
-/// Of a key: the place in the order, without the layer.
-const PLACE_BITS: u64 = (1 << 56) - 1;
 const LIGHTEST: f64 = 0.22;
 /// How fast a line begins, in points per second.
 const CALM: f64 = 250.0;
@@ -82,8 +81,8 @@ pub struct Board {
     drawn: usize,
     /// The live stroke goes on from one that became too long.
     goes_on: bool,
-    done: Vec<Step>,
-    undone: Vec<Step>,
+    /// What everybody did, to take it back.
+    history: History,
     /// Counts what changed the drawing.
     pub changes: u64,
     /// The view of paper on which nothing was done yet.
@@ -154,6 +153,8 @@ struct Erasing {
     gone: Vec<Drawn>,
     /// Pieces of them that are left.
     left: Vec<Drawn>,
+    /// Of which stroke the new ones among them are.
+    of: HashMap<Id, Id>,
     /// The first image on the way. It only goes if nothing else did: mostly the drawing on an image
     /// is meant.
     image: Option<u64>,
@@ -429,27 +430,6 @@ struct Glow {
     until: Option<f64>,
 }
 
-/// What one undo takes back: strokes as they were, and what became of them.
-#[derive(Default)]
-struct Step {
-    before: Vec<Drawn>,
-    after: Vec<Drawn>,
-    /// Of the frame around them, before and after.
-    angles: [f64; 2],
-    /// The layers and so on before and after, if they changed.
-    docs: Option<Box<[Doc; 2]>>,
-    /// When an arrow key did it, in seconds. Several soon after each other are one step.
-    nudged: Option<f64>,
-}
-
-impl Step {
-    /// The layers and places before (0) or after (1), and whether it was about places.
-    fn doc(&self, i: usize) -> Option<(Doc, bool)> {
-        let docs = self.docs.as_ref()?;
-        Some((docs[i].clone(), docs[0].marks != docs[1].marks))
-    }
-}
-
 fn keys_of(all: &[Drawn]) -> Vec<u64> {
     all.iter().map(|d| d.key).collect()
 }
@@ -478,8 +458,7 @@ impl Board {
             start: Instant::now(),
             drawn: 0,
             goes_on: false,
-            done: Vec::new(),
-            undone: Vec::new(),
+            history: History::default(),
             changes: 0,
             look: Look::default(),
             settings: Settings::default(),
@@ -562,7 +541,7 @@ impl Board {
 
     /// Nothing was ever drawn on this paper, and nobody has begun to do something with it.
     pub fn untouched(&mut self) -> bool {
-        let same = self.blank == Some(self.cam) && self.done.is_empty() && self.flight.is_none();
+        let same = self.blank == Some(self.cam) && self.history.is_empty() && self.flight.is_none();
         if !same || self.drawing() || self.look.typing {
             self.blank = None;
         }
@@ -619,66 +598,209 @@ impl Board {
         l.grouped = self.select.grouped;
         l.locked = self.select.locked;
         l.fill = self.select.seen.filter(|_| l.chosen && !l.locked);
-        l.can_undo = !self.done.is_empty();
-        l.can_redo = !self.undone.is_empty();
+        l.can_undo = !self.history.of(self.doc.me, 0).is_empty();
+        l.can_redo = !self.history.of(self.doc.me, 1).is_empty();
         l.can_paste = self.clip.is_some();
         l.typing = self.typing.is_some();
         (l.dark, l.pattern) = (s.dark, self.doc.pattern);
         l.dusk = self.dusk as f32;
     }
 
-    /// Changes the places in a way that can be undone.
-    fn change_marks(&mut self, r: &mut TileRenderer, f: impl FnOnce(&mut Doc)) {
-        let old = self.doc.clone();
-        f(&mut self.doc);
-        if old.marks != self.doc.marks {
-            let step = Step {
-                docs: Some(Box::new([old, self.doc.clone()])),
-                ..Step::default()
-            };
-            self.note(step, r);
-        }
-    }
+    // --- The way of all changes ---
+    //
+    // A tool shows what it does as it likes. Once it is done, it puts the result into the drawing with `put`, or
+    // says with `Step::add` what is there already, and ends with `note`. Layers, places and the paper go through
+    // `change_doc`. Nothing else changes the drawing, except for `take_back`.
 
-    fn undo(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
-        if let Some(step) = self.done.pop() {
-            self.reveal(&step, r)?;
-            r.replace(&keys_of(&step.after), &step.before)?;
-            self.turn_frame(&step.before, step.angles[0]);
-            let doc = step.doc(0);
-            self.undone.push(step);
-            self.back_to(doc, r);
-        }
+    /// Replaces strokes as a part of a step.
+    fn put(
+        &self,
+        step: &mut Step,
+        before: Vec<Drawn>,
+        after: Vec<Drawn>,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        r.replace(&keys_of(&before), &after)?;
+        step.add(before, after);
         Ok(())
     }
 
-    fn redo(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
-        if let Some(step) = self.undone.pop() {
-            self.reveal(&step, r)?;
-            r.replace(&keys_of(&step.before), &step.after)?;
-            self.turn_frame(&step.after, step.angles[1]);
-            let doc = step.doc(1);
-            self.done.push(step);
-            self.back_to(doc, r);
-        }
-        Ok(())
-    }
-
-    /// The layers or places as they were.
-    fn back_to(&mut self, doc: Option<(Doc, bool)>, r: &mut TileRenderer) {
-        if let Some((doc, marks)) = doc {
-            self.doc.back_to(doc, marks);
-            if !marks {
-                self.sync(r);
-            }
+    /// Something new that can be undone. What was undone before cannot come back after it.
+    fn note(&mut self, step: Step, r: &mut TileRenderer) {
+        if self.history.note(self.doc.me, step) {
+            r.drop_images();
         }
         self.changed(r);
     }
 
-    /// Shows the layers that a step changes, so that what it does can be seen, and so that the
-    /// renderer has its strokes.
-    fn reveal(&mut self, step: &Step, r: &mut TileRenderer) -> anyhow::Result<()> {
-        let all = step.before.iter().chain(&step.after);
+    /// Changes layers, places or the paper, after strokes that went with `step`. Names and the paper are no step.
+    fn change_doc(&mut self, mut step: Step, r: &mut TileRenderer, f: impl FnOnce(&mut Doc)) {
+        let old = self.doc.clone();
+        f(&mut self.doc);
+        let layers = |d: &Doc| d.layers.iter().map(|l| l.id).collect::<Vec<Id>>();
+        let marks = |d: &Doc| d.marks.iter().map(|m| m.id).collect::<Vec<Id>>();
+        let layers = layers(&old) != layers(&self.doc);
+        let marks = marks(&old) != marks(&self.doc);
+        if layers || marks {
+            step.docs = Some(Box::new([old, self.doc.clone()]));
+            self.note(step, r);
+        } else if old != self.doc {
+            self.changes += 1;
+        }
+        if layers {
+            self.sync(r);
+        }
+    }
+
+    /// Undo for `who`: takes back the last thing they did, as far as nobody else has changed it since.
+    pub fn undo(&mut self, who: u16, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.take_back(who, 0, r)
+    }
+
+    pub fn redo(&mut self, who: u16, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.take_back(who, 1, r)
+    }
+
+    /// Leads to what was before the last step of `who` (0), or after the one that they took back last (1).
+    fn take_back(&mut self, who: u16, to: usize, r: &mut TileRenderer) -> anyhow::Result<()> {
+        // If others have changed everything about a step, it is the turn of the next one.
+        while let Some(step) = self.history.pop(who, to) {
+            let some = self.turn(who, &step, to, r);
+            self.history.push(who, 1 - to, step);
+            if some? {
+                self.changed(r);
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// False if there was nothing left to do.
+    fn turn(
+        &mut self,
+        who: u16,
+        step: &Step,
+        to: usize,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<bool> {
+        let own = who == self.doc.me;
+        let old = self.doc.clone();
+        let docs = step.docs.as_deref().map(|d| (&d[1 - to], &d[to]));
+        if let Some((from, then)) = docs {
+            self.doc.back_to(from, then);
+            if self.doc.layers != old.layers {
+                self.sync(r);
+            }
+        }
+        let now = self.current(step, 1 - to, r);
+        let held = self.held_by_others(step, to, r);
+        let layers: Vec<Id> = self.doc.layers.iter().map(|l| l.id).collect();
+        let may = |p: &Piece| {
+            let [is, then] = [1 - to, to].map(|i| p.was[i].as_ref().map(|d| d.stroke().extra()));
+            let (Some(is), Some(then)) = (is, then) else {
+                return true;
+            };
+            let there = is.layer == then.layer || layers.contains(&then.layer);
+            there && (is.group == then.group || !held.contains(&is.group))
+        };
+        let turn = self.history.turn(step, to, now, may);
+        let some = turn.is_some();
+        if let Some(t) = turn {
+            // The layer of a stroke may be gone.
+            let lowest = self.doc.layers[0].id;
+            let mut new = Vec::with_capacity(t.new.len());
+            for mut d in t.new {
+                if !layers.contains(&d.stroke().extra().layer) {
+                    d = with(&d, |e| e.layer = lowest);
+                    self.history.moved(who, d.id());
+                }
+                new.push(self.placed(d));
+            }
+            if own {
+                self.reveal(t.old.iter().chain(&new), r);
+            }
+            let keys = keys_of(&t.old);
+            if !self.hidden.is_empty() {
+                let gone: HashSet<u64> = keys.iter().copied().collect();
+                self.hidden.retain(|d| !gone.contains(&d.key));
+            }
+            let seen = |d: &Drawn| self.doc.is_visible(d.stroke().extra().layer);
+            let (new, hidden): (Vec<_>, Vec<_>) = new.into_iter().partition(seen);
+            r.replace(&keys, &new)?;
+            self.hidden.extend(hidden);
+            if own {
+                self.turn_frame(&new, step.angles[to]);
+            }
+        }
+        if let Some((from, then)) = docs {
+            let all = r.document();
+            let all = all.iter().chain(&self.hidden);
+            let full: HashSet<Id> = all.map(|d| d.stroke().extra().layer).collect();
+            self.doc.without(from, then, |id| full.contains(&id));
+            if own && step.about_layers() && self.doc.layers.iter().any(|l| l.id == then.active) {
+                self.doc.active = then.active;
+            }
+            if step.about_layers() {
+                self.sync(r);
+            }
+        }
+        Ok(some || self.doc != old)
+    }
+
+    /// The strokes of a step as they are now, one for each piece. `from`: whether it is undone (0) or done (1).
+    fn current(&self, step: &Step, from: usize, r: &mut TileRenderer) -> Vec<Option<Drawn>> {
+        let mut missing: HashMap<Id, usize> = HashMap::new();
+        let mut now: Vec<Option<Drawn>> = Vec::with_capacity(step.pieces.len());
+        for (i, p) in step.pieces.iter().enumerate() {
+            let was = p.was[from].as_ref();
+            let there = was.and_then(|d| r.drawn(self.key(d)).filter(|n| n.id() == d.id()));
+            if was.is_some() && there.is_none() {
+                missing.insert(p.id(), i);
+            }
+            now.push(there);
+        }
+        // Hidden, somewhere else in the order by now, or gone.
+        if !missing.is_empty() {
+            for d in r.document().iter().chain(&self.hidden) {
+                if let Some(&i) = missing.get(&d.id()) {
+                    now[i] = Some(d.clone());
+                }
+            }
+        }
+        now
+    }
+
+    /// Groups that an undo would take from strokes, although arrows that came later hold on to them.
+    fn held_by_others(&self, step: &Step, to: usize, r: &mut TileRenderer) -> HashSet<Id> {
+        let group = |d: &Option<Drawn>| d.as_ref().map(|d| d.stroke().extra().group);
+        let loses = |p: &Piece| {
+            let [a, b] = [&p.was[0], &p.was[1]].map(group);
+            a.is_some() && b.is_some_and(|b| b.is_some()) && a != b
+        };
+        if to == 1 || !self.arrows || !step.pieces.iter().any(loses) {
+            return HashSet::new();
+        }
+        let own: HashSet<Id> = step.pieces.iter().map(Piece::id).collect();
+        let all = r.document();
+        let all = all.iter().chain(&self.hidden);
+        let arrows = all.filter(|d| !own.contains(&d.id()));
+        let arrows = arrows.filter_map(|d| d.stroke().extra().arrow);
+        arrows.flat_map(|a| [a.from, a.to]).collect()
+    }
+
+    /// The key that belongs to its place and its layer.
+    fn key(&self, d: &Drawn) -> u64 {
+        let rank = self.doc.rank(d.stroke().extra().layer);
+        u64::from(rank) << 56 | d.key & PLACE_BITS
+    }
+
+    fn placed(&self, d: Drawn) -> Drawn {
+        let key = self.key(&d);
+        d.with_key(key)
+    }
+
+    /// Shows the layers of these strokes, so that what happens to them can be seen.
+    fn reveal<'a>(&mut self, all: impl Iterator<Item = &'a Drawn>, r: &mut TileRenderer) {
         let ids: HashSet<Id> = all.map(|d| d.stroke().extra().layer).collect();
         let mut some = false;
         for l in &mut self.doc.layers {
@@ -688,37 +810,27 @@ impl Board {
         if some {
             self.sync(r);
         }
-        Ok(())
     }
 
     /// Brings the strokes in line with the layers: which are shown, and what is above what.
     fn sync(&mut self, r: &mut TileRenderer) {
         let doc = &self.doc;
-        let key = |d: &Drawn| {
-            let rank = doc.rank(d.stroke().extra().layer);
-            u64::from(rank) << 56 | d.key & PLACE_BITS
-        };
         let (mut old, mut new, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
         for d in r.document() {
-            let k = key(&d);
             let seen = doc.is_visible(d.stroke().extra().layer);
-            if seen && k == d.key {
+            let was = d.key;
+            let d = self.placed(d);
+            if seen && was == d.key {
                 continue;
             }
-            old.push(d.key);
+            old.push(was);
             let to = if seen { &mut new } else { &mut hidden };
-            to.push(d.with_key(k));
+            to.push(d);
         }
-        for d in std::mem::take(&mut self.hidden) {
+        for d in self.hidden.iter().cloned() {
             let seen = doc.is_visible(d.stroke().extra().layer);
             let to = if seen { &mut new } else { &mut hidden };
-            let k = key(&d);
-            to.push(d.with_key(k));
-        }
-        for step in self.done.iter_mut().chain(&mut self.undone) {
-            for d in step.before.iter_mut().chain(&mut step.after) {
-                d.key = key(d);
-            }
+            to.push(self.placed(d));
         }
         if !old.is_empty() || !new.is_empty() {
             new.sort_by_key(|d| d.key);
@@ -734,7 +846,10 @@ impl Board {
 
     /// If these are the chosen strokes, their frame turns back with them.
     fn turn_frame(&mut self, strokes: &[Drawn], angle: f64) {
-        if keys_of(strokes) == self.select.keys {
+        let (mut a, mut b) = (keys_of(strokes), self.select.keys.clone());
+        a.sort_unstable();
+        b.sort_unstable();
+        if a == b {
             self.select.angle = angle;
         }
     }
@@ -742,16 +857,6 @@ impl Board {
     fn changed(&mut self, r: &TileRenderer) {
         self.changes += 1;
         self.select.update(r);
-    }
-
-    /// Something new that can be undone. What was undone before cannot come back after it.
-    fn note(&mut self, step: Step, r: &mut TileRenderer) {
-        self.done.push(step);
-        if !self.undone.is_empty() {
-            self.undone.clear();
-            r.drop_images();
-        }
-        self.changed(r);
     }
 
     /// Changes the chosen strokes, or deletes them. `turn`: by how much that turns them, None if they
@@ -763,46 +868,25 @@ impl Board {
         f: impl FnOnce(&mut TileRenderer, &[Drawn]) -> Vec<Drawn>,
     ) -> anyhow::Result<()> {
         let old = &self.select.keys;
-        let mut before: Vec<Drawn> = old.iter().filter_map(|&k| r.drawn(k)).collect();
+        let before: Vec<Drawn> = old.iter().filter_map(|&k| r.drawn(k)).collect();
         if before.is_empty() {
             return Ok(());
         }
-        let mut after = f(r, &before);
-        r.replace(&keys_of(&before), &after)?;
+        let after = f(r, &before);
         // Those that got another place in the order.
         if keys_of(&after) != keys_of(&before) && after.len() == before.len() {
             self.select.keys = keys_of(&after);
         }
+        let mut step = Step::default();
+        self.put(&mut step, before, after, r)?;
         if turn.is_some() {
-            self.pull_along(&mut before, &mut after, r)?;
+            self.pull_along(&mut step, r)?;
         }
         let (angle, turn) = (self.select.angle, turn.unwrap_or(0.0));
         self.select.angle += turn;
-        let step = Step {
-            before,
-            after,
-            angles: [angle, angle + turn],
-            ..Step::default()
-        };
+        step.angles = [angle, angle + turn];
         self.note(step, r);
         Ok(())
-    }
-
-    /// Makes one step of the last one and the one before, if both came from arrow keys.
-    fn join_nudges(&mut self, at: Instant) {
-        let now = self.seconds(at);
-        let Some(mut last) = self.done.pop() else {
-            return;
-        };
-        last.nudged = Some(now);
-        if let Some(d) = self.done.last_mut()
-            && d.nudged.is_some_and(|t| now - t < 1.0)
-            && keys_of(&d.after) == keys_of(&last.before)
-        {
-            (d.after, d.nudged) = (last.after, last.nudged);
-        } else {
-            self.done.push(last);
-        }
     }
 
     /// Something is being drawn, moved or erased with a press.
@@ -907,8 +991,13 @@ impl Board {
                 let keys = r.keys_of_pieces(d.key, pieces.len());
                 // The first piece is still the same stroke, only shorter. The others are new ones.
                 let mut id = Some(d.id());
+                let first = e.of.get(&d.id()).copied().unwrap_or(d.id());
                 left.extend(keys.into_iter().zip(pieces).map(|(key, s)| {
-                    let id = id.take().unwrap_or_else(|| self.doc.new_id());
+                    let id = id.take().unwrap_or_else(|| {
+                        let id = self.doc.new_id();
+                        e.of.insert(id, first);
+                        id
+                    });
                     d.changed(|old| *old = s).with_key(key).named(id)
                 }));
                 true
@@ -955,11 +1044,9 @@ impl Board {
         if !keep {
             r.replace(&keys_of(&e.left), &e.gone)?;
         } else if !e.gone.is_empty() {
-            let step = Step {
-                before: e.gone,
-                after: e.left,
-                ..Step::default()
-            };
+            let mut step = Step::default();
+            step.add(e.gone, e.left);
+            step.cut(&e.of);
             self.note(step, r);
         }
         Ok(())
@@ -1047,10 +1134,8 @@ impl Board {
         })?;
         self.arrows |= arrows;
         let keys = keys_of(&after);
-        let step = Step {
-            after,
-            ..Step::default()
-        };
+        let mut step = Step::default();
+        step.add(Vec::new(), after);
         self.note(step, r);
         self.select.set(keys, r);
         Ok(())
@@ -1676,13 +1761,11 @@ impl Board {
         }
         let over = r.bounds(&keys_of(&before));
         self.soften(over, SHADE, r);
-        r.replace(&keys_of(&before), &after)?;
-        let step = Step {
-            before,
-            after,
+        let mut step = Step {
             angles: [self.select.angle; 2],
             ..Step::default()
         };
+        self.put(&mut step, before, after, r)?;
         self.note(step, r);
         Ok(())
     }
@@ -1785,31 +1868,23 @@ impl Board {
             from: self.group_of(of, &mut before, &mut after, r),
             to: self.group_of(aim, &mut before, &mut after, r),
         };
+        let mut step = Step::default();
         if !before.is_empty() {
-            r.replace(&keys_of(&before), &after)?;
+            self.put(&mut step, before, after, r)?;
         }
         let mut s = self.arrow_stroke(ends);
         self.finish_extra(&mut s, landed);
         s.set_extra(|e| e.arrow = Some(link));
         self.arrows = true;
         let key = r.finish_live(s)?;
-        after.extend(r.drawn(key));
-        let step = Step {
-            before,
-            after,
-            ..Step::default()
-        };
+        step.add(Vec::new(), r.drawn(key).into_iter().collect());
         self.note(step, r);
         Ok(())
     }
 
-    /// Lets the arrows follow what they hold on to after `after` came in the place of `before`.
-    fn pull_along(
-        &self,
-        before: &mut Vec<Drawn>,
-        after: &mut Vec<Drawn>,
-        r: &mut TileRenderer,
-    ) -> anyhow::Result<()> {
+    /// Lets the arrows follow what they hold on to after a step has moved it.
+    fn pull_along(&self, step: &mut Step, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let after: Vec<Drawn> = step.strokes(1).cloned().collect();
         if !self.arrows || after.is_empty() {
             return Ok(());
         }
@@ -1817,6 +1892,7 @@ impl Board {
         let groups = after.iter().map(|d| d.stroke().extra().group);
         let groups: HashSet<Id> = groups.filter(|g| g.is_some()).collect();
         let (mut old, mut new) = (Vec::new(), Vec::new());
+        let (mut bound, mut free) = (Vec::new(), Vec::new());
         for d in r.document() {
             let Some(a) = d.stroke().extra().arrow else {
                 continue;
@@ -1827,24 +1903,22 @@ impl Board {
             );
             // Moved alone, it lets go of what stays.
             if moved && held != [a.from.is_some(), a.to.is_some()] {
-                let free = Arrow {
+                let link = Arrow {
                     from: if held[0] { a.from } else { Id::NONE },
                     to: if held[1] { a.to } else { Id::NONE },
                 };
-                let free = with(&d, |e| e.arrow = Some(free));
-                if let Some(at) = after.iter_mut().find(|x| x.key == d.key) {
-                    *at = free.clone();
-                }
-                r.replace(&[d.key], &[free])?;
+                free.push(with(&d, |e| e.arrow = Some(link)));
+                bound.push(d);
             } else if !moved && held.contains(&true) {
                 new.extend(self.pointed_anew(&d, a, r));
                 old.push(d);
             }
         }
+        if !free.is_empty() {
+            self.put(step, bound, free, r)?;
+        }
         if old.len() == new.len() && !old.is_empty() {
-            r.replace(&keys_of(&old), &new)?;
-            before.append(&mut old);
-            after.append(&mut new);
+            self.put(step, old, new, r)?;
         }
         Ok(())
     }
@@ -2050,14 +2124,10 @@ impl Board {
                 .collect();
         }
         r.replace(&keys_of(&now), &after)?;
-        let mut before = t.old;
-        if !before.is_empty() || !after.is_empty() {
-            self.pull_along(&mut before, &mut after, r)?;
-            let step = Step {
-                before,
-                after,
-                ..Step::default()
-            };
+        if !t.old.is_empty() || !after.is_empty() {
+            let mut step = Step::default();
+            step.add(t.old, after);
+            self.pull_along(&mut step, r)?;
             self.note(step, r);
         }
         Ok(())
@@ -2116,31 +2186,6 @@ impl Board {
 
     // --- What the panels ask for ---
 
-    /// Changes the layers and strokes as one step.
-    fn change_layers(
-        &mut self,
-        r: &mut TileRenderer,
-        before: Vec<Drawn>,
-        after: Vec<Drawn>,
-        f: impl FnOnce(&mut Doc),
-    ) -> anyhow::Result<()> {
-        let old = self.doc.clone();
-        f(&mut self.doc);
-        if old == self.doc && before.is_empty() {
-            return Ok(());
-        }
-        let step = Step {
-            before,
-            after,
-            angles: [0.0; 2],
-            docs: Some(Box::new([old, self.doc.clone()])),
-            nudged: None,
-        };
-        self.note(step, r);
-        self.sync(r);
-        Ok(())
-    }
-
     pub fn act(&mut self, a: Act, r: &mut TileRenderer) -> anyhow::Result<()> {
         self.land_change(r)?;
         if !matches!(a, Act::Type(..)) {
@@ -2150,7 +2195,7 @@ impl Board {
             return Ok(());
         }
         match a {
-            Act::AddLayer => self.change_layers(r, vec![], vec![], Doc::add_layer)?,
+            Act::AddLayer => self.change_doc(Step::default(), r, Doc::add_layer),
             Act::UseLayer(id) => {
                 self.doc.active = id;
                 r.use_layer(self.doc.rank(id));
@@ -2164,7 +2209,7 @@ impl Board {
                 self.changes += 1;
             }
             Act::MoveLayer(id, up) => {
-                self.change_layers(r, vec![], vec![], |d| d.move_layer(id, up))?;
+                self.change_doc(Step::default(), r, |d| d.move_layer(id, up));
             }
             Act::RemoveLayer(id) if self.doc.layers.len() > 1 => {
                 if let Some(l) = self.doc.layer(id) {
@@ -2173,8 +2218,9 @@ impl Board {
                 self.sync(r);
                 let mut gone = r.document();
                 gone.retain(|d| d.stroke().extra().layer == id);
-                r.replace(&keys_of(&gone), &[])?;
-                self.change_layers(r, gone, vec![], |d| d.remove_layer(id))?;
+                let mut step = Step::default();
+                self.put(&mut step, gone, Vec::new(), r)?;
+                self.change_doc(step, r, |d| d.remove_layer(id));
             }
             Act::RemoveLayer(_) => {}
             Act::IntoLayer(id) => {
@@ -2192,10 +2238,11 @@ impl Board {
                 }
             }
             Act::NameLayer(id, name) => {
-                if let Some(l) = self.doc.layer(id).filter(|_| !name.trim().is_empty()) {
-                    l.name = name.trim().into();
-                    self.changes += 1;
-                }
+                self.change_doc(Step::default(), r, |d| {
+                    if let Some(l) = d.layer(id).filter(|_| !name.trim().is_empty()) {
+                        l.name = name.trim().into();
+                    }
+                });
             }
             Act::AddMark => {
                 self.land(r);
@@ -2205,7 +2252,7 @@ impl Board {
                     at: r.place().clone(),
                     cam: self.cam,
                 };
-                self.change_marks(r, |d| d.marks.push(mark));
+                self.change_doc(Step::default(), r, |d| d.marks.push(mark));
             }
             Act::GoToMark(i) => {
                 if let Some(m) = self.doc.marks.get(i).cloned() {
@@ -2228,22 +2275,24 @@ impl Board {
                 }
             }
             Act::RemoveMark(i) if i < self.doc.marks.len() => {
-                self.change_marks(r, |d| drop(d.marks.remove(i)));
+                self.change_doc(Step::default(), r, |d| drop(d.marks.remove(i)));
             }
             Act::RemoveMark(_) => {}
-            Act::MoveMark(i, up) => self.change_marks(r, |d| d.move_mark(i, up)),
+            Act::MoveMark(i, up) => {
+                self.change_doc(Step::default(), r, |d| d.move_mark(i, up));
+            }
             Act::NameMark(i, name) => {
-                let mark = self.doc.marks.get_mut(i);
-                if let Some(m) = mark.filter(|_| !name.trim().is_empty()) {
-                    m.name = name.trim().into();
-                    self.changes += 1;
-                }
+                self.change_doc(Step::default(), r, |d| {
+                    let mark = d.marks.get_mut(i);
+                    if let Some(m) = mark.filter(|_| !name.trim().is_empty()) {
+                        m.name = name.trim().into();
+                    }
+                });
             }
             Act::Pattern(p) => {
                 self.soften(None, FADE, r);
-                self.doc.pattern = p;
+                self.change_doc(Step::default(), r, |d| d.pattern = p);
                 self.show_paper(r);
-                self.changes += 1;
             }
             Act::Dark(on) => {
                 self.soften(None, FADE, r);
@@ -2282,7 +2331,8 @@ impl Board {
 
     /// Chooses what was added last, so that it can be moved at once.
     fn choose_last(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
-        let keys = self.done.last().map(|s| keys_of(&s.after));
+        let last = self.history.of(self.doc.me, 0).last();
+        let keys = last.map(|s| s.strokes(1).map(|d| d.key).collect());
         self.use_tool(Tool::Select, r)?;
         self.select.set(keys.unwrap_or_default(), r);
         Ok(())
@@ -2327,10 +2377,8 @@ impl Board {
             });
         });
         let key = r.finish_live(s)?;
-        let step = Step {
-            after: r.drawn(key).into_iter().collect(),
-            ..Step::default()
-        };
+        let mut step = Step::default();
+        step.add(Vec::new(), r.drawn(key).into_iter().collect());
         self.note(step, r);
         self.choose_last(r)
     }
@@ -2418,12 +2466,12 @@ impl Board {
             Input::Undo if self.pressed() => self.handle(at, Input::Cancel, r)?,
             Input::Undo => {
                 self.end_typing(r)?;
-                self.undo(r)?;
+                self.undo(self.doc.me, r)?;
             }
             Input::Redo if self.pressed() => {}
             Input::Redo => {
                 self.end_typing(r)?;
-                self.redo(r)?;
+                self.redo(self.doc.me, r)?;
             }
             Input::Use(tool) => {
                 if tool != self.look.tool {
@@ -2509,6 +2557,7 @@ impl Board {
                     way: vec![self.world(self.pointer); 2],
                     gone: Vec::new(),
                     left: Vec::new(),
+                    of: HashMap::new(),
                     image: None,
                     filled: None,
                 });
@@ -2678,7 +2727,7 @@ impl Board {
                     shift: by.map(|v| v * self.pt()),
                 };
                 self.edit(r, Some(0.0), |r, old| r.moved(&keys_of(old), &m))?;
-                self.join_nudges(at);
+                self.history.join_nudges(self.doc.me, self.seconds(at));
             }
             Input::Nudge(_) => {}
             Input::Delete => self.edit(r, None, |_, _| Vec::new())?,
@@ -2862,17 +2911,11 @@ impl Board {
         } else {
             r.finish_live(s)?
         };
-        let new = r.drawn(key).into_iter();
-        let more = std::mem::take(&mut self.goes_on);
-        match self.done.last_mut().filter(|_| more) {
-            Some(step) => step.after.extend(new),
-            None => {
-                let step = Step {
-                    after: new.collect(),
-                    ..Step::default()
-                };
-                self.note(step, r);
-            }
+        let new: Vec<Drawn> = r.drawn(key).into_iter().collect();
+        if !(std::mem::take(&mut self.goes_on) && self.history.go_on(self.doc.me, new.clone())) {
+            let mut step = Step::default();
+            step.add(Vec::new(), new);
+            self.note(step, r);
         }
         Ok(())
     }
@@ -3311,8 +3354,9 @@ impl Board {
             }) = group;
             link = Some(arrow);
         }
+        let mut step = Step::default();
         if !before.is_empty() {
-            r.replace(&keys_of(&before), &after)?;
+            self.put(&mut step, before, after, r)?;
         }
         let new = h.old.changed(|s| {
             *s = new;
@@ -3321,16 +3365,10 @@ impl Board {
             }
         });
         r.finish_live_as(&new)?;
-        before.push(h.old);
-        after.push(new);
+        step.add(vec![h.old], vec![new]);
         if link.is_none() {
-            self.pull_along(&mut before, &mut after, r)?;
+            self.pull_along(&mut step, r)?;
         }
-        let step = Step {
-            before,
-            after,
-            ..Step::default()
-        };
         self.note(step, r);
         Ok(())
     }
@@ -4278,10 +4316,10 @@ mod tests {
         // Another size while typing.
         play(&mut b, &mut r, &[Input::Size(4)]);
         assert_eq!(r.document().len() - 3, count);
-        let steps = b.done.len();
+        let steps = b.history.of(b.doc.me, 0).len();
         play(&mut b, &mut r, &[Input::Leave]);
         assert!(!b.look.typing);
-        assert_eq!(b.done.len(), steps + 1);
+        assert_eq!(b.history.of(b.doc.me, 0).len(), steps + 1);
         let texts = |r: &mut TileRenderer| -> Vec<String> {
             let all = r.document();
             let all = all.iter().filter_map(|d| d.stroke().extra().text.clone());
@@ -4306,11 +4344,14 @@ mod tests {
         play(&mut b, &mut r, &[Input::Undo]);
         assert_eq!(r.document().len(), 3);
         // Nothing typed leaves nothing, not even a step.
-        let steps = b.done.len();
+        let steps = b.history.of(b.doc.me, 0).len();
         play(&mut b, &mut r, &[Input::Use(Tool::Text)]);
         tap(&mut b, &mut r, [400.0, 400.0]);
         play(&mut b, &mut r, &[Input::Use(Tool::Brush)]);
-        assert_eq!((b.done.len(), r.document().len()), (steps, 3));
+        assert_eq!(
+            (b.history.of(b.doc.me, 0).len(), r.document().len()),
+            (steps, 3)
+        );
         // From the clipboard.
         act(&mut b, &mut r, Act::PasteText("Eins\nzwei".into(), true));
         assert!(b.look.chosen && b.look.tool == Tool::Select);
@@ -4414,7 +4455,10 @@ mod tests {
         let n = r.document().len();
         let keys = keys_of(&r.document());
         assert!(keys.is_sorted());
-        assert_eq!(b.done.last().unwrap().before.len(), 2);
+        assert_eq!(
+            b.history.of(b.doc.me, 0).last().unwrap().strokes(0).count(),
+            2
+        );
         play(&mut b, &mut r, &[Input::Undo]);
         assert_eq!(r.document().len(), 3);
         play(&mut b, &mut r, &[Input::Redo]);
@@ -4665,6 +4709,181 @@ mod tests {
         assert_eq!(begins(&b, &mut r), new);
     }
 
+    /// Somebody else works on the drawing from here on, with all the tools.
+    fn sit(b: &mut Board, r: &mut TileRenderer, number: u64) -> u16 {
+        play(b, r, &[Input::Use(Tool::Hand), Input::Use(Tool::Select)]);
+        b.doc.sit_down(number);
+        b.doc.me
+    }
+
+    /// Of all strokes: where they begin, and their color.
+    fn seen(b: &Board, r: &mut TileRenderer) -> Vec<([i32; 2], [u8; 4])> {
+        let colors: Vec<_> = r.document().iter().map(|d| d.stroke().color).collect();
+        begins(b, r).into_iter().zip(colors).collect()
+    }
+
+    #[test]
+    fn everybody_takes_back_what_they_did() {
+        let (mut b, mut r) = board();
+        let (b, r) = (&mut b, &mut r);
+        r.init(200, 100).unwrap();
+        let ann = sit(b, r, 1);
+        play(b, r, &[Input::Use(Tool::Brush)]);
+        stroke(b, r, &[[100.0, 100.0], [300.0, 100.0]]);
+        let first = seen(b, r);
+        let ben = sit(b, r, 2);
+        assert_ne!(ann, ben);
+        play(b, r, &[Input::Use(Tool::Brush)]);
+        stroke(b, r, &[[100.0, 400.0], [300.0, 400.0]]);
+        let both = seen(b, r);
+        // The older one goes, because it is hers.
+        b.undo(ann, r).unwrap();
+        assert_eq!(seen(b, r), both[1..]);
+        b.undo(ann, r).unwrap();
+        assert_eq!(seen(b, r), both[1..]);
+        b.redo(ann, r).unwrap();
+        assert_eq!(seen(b, r), both);
+        b.undo(ben, r).unwrap();
+        assert_eq!(seen(b, r), first);
+        b.redo(ben, r).unwrap();
+        // He colors what she has moved. Each takes back only their own part.
+        sit(b, r, 1);
+        choose(b, r, [80.0, 60.0], [320.0, 140.0]);
+        play(b, r, &[Input::Nudge([0.0, 25.0])]);
+        sit(b, r, 2);
+        choose(b, r, [80.0, 110.0], [320.0, 190.0]);
+        play(b, r, &[Input::Color(3)]);
+        let (at, old) = (both[0].0, both[0].1);
+        let there = [at[0], at[1] + 50];
+        assert_eq!(seen(b, r)[0], (there, COLORS[3]));
+        b.undo(ann, r).unwrap();
+        assert_eq!(seen(b, r)[0], (at, COLORS[3]));
+        // To take back the stroke itself would take his color from the drawing.
+        b.undo(ann, r).unwrap();
+        assert_eq!(seen(b, r)[0], (at, COLORS[3]));
+        b.redo(ann, r).unwrap();
+        assert_eq!(seen(b, r)[0], (there, COLORS[3]));
+        b.undo(ben, r).unwrap();
+        assert_eq!(seen(b, r)[0], (there, old));
+        // Now it is as she has left it.
+        b.undo(ann, r).unwrap();
+        b.undo(ann, r).unwrap();
+        assert_eq!(seen(b, r), both[1..]);
+        // Both paint the same. Hers cannot come back, because his is there by now.
+        b.redo(ann, r).unwrap();
+        sit(b, r, 1);
+        choose(b, r, [80.0, 60.0], [320.0, 140.0]);
+        play(b, r, &[Input::Color(1)]);
+        sit(b, r, 2);
+        choose(b, r, [80.0, 60.0], [320.0, 140.0]);
+        play(b, r, &[Input::Color(2)]);
+        b.undo(ann, r).unwrap();
+        assert_eq!(seen(b, r)[0], (at, COLORS[2]));
+        b.undo(ben, r).unwrap();
+        assert_eq!(seen(b, r)[0], (at, COLORS[1]));
+    }
+
+    #[test]
+    fn what_belongs_together_is_taken_back_together() {
+        let (mut b, mut r) = board();
+        let (b, r) = (&mut b, &mut r);
+        r.init(200, 100).unwrap();
+        let ann = sit(b, r, 1);
+        play(b, r, &[Input::Use(Tool::Brush)]);
+        stroke(b, r, &[[100.0, 100.0], [700.0, 100.0]]);
+        play(b, r, &[Input::Use(Tool::Eraser), Input::Parts(true)]);
+        stroke(b, r, &[[400.0, 60.0], [400.0, 140.0]]);
+        play(b, r, &[Input::Use(Tool::Text)]);
+        tap(b, r, [400.0, 400.0]);
+        type_text(b, r, "Hallo\nWelt");
+        play(b, r, &[Input::Use(Tool::Select)]);
+        let all = seen(b, r);
+        let strokes = r.document().len();
+        // Another one moves the left half, and paints the text.
+        let ben = sit(b, r, 2);
+        choose(b, r, [80.0, 60.0], [390.0, 140.0]);
+        assert_eq!(b.select.keys.len(), 1);
+        play(b, r, &[Input::Nudge([0.0, 20.0]), Input::All]);
+        play(b, r, &[Input::Color(4)]);
+        // Of her steps, none can be taken back as a whole. So nothing goes, not even a part of one.
+        let now = seen(b, r);
+        for _ in 0..3 {
+            b.undo(ann, r).unwrap();
+            assert_eq!(seen(b, r), now);
+        }
+        for _ in 0..3 {
+            b.redo(ann, r).unwrap();
+            assert_eq!(seen(b, r), now);
+        }
+        b.undo(ben, r).unwrap();
+        b.undo(ben, r).unwrap();
+        assert_eq!(seen(b, r), all);
+        b.undo(ann, r).unwrap();
+        assert!(r.document().len() < strokes);
+        b.undo(ann, r).unwrap();
+        assert_eq!(r.document().len(), 1);
+        b.undo(ann, r).unwrap();
+        assert!(r.document().is_empty());
+    }
+
+    #[test]
+    fn a_layer_stays_if_somebody_else_uses_it() {
+        let (mut b, mut r) = board();
+        let (b, r) = (&mut b, &mut r);
+        r.init(200, 100).unwrap();
+        let ann = sit(b, r, 1);
+        act(b, r, Act::AddLayer);
+        let layer = b.doc.active;
+        let ben = sit(b, r, 2);
+        play(b, r, &[Input::Use(Tool::Brush)]);
+        stroke(b, r, &[[100.0, 100.0], [300.0, 100.0]]);
+        b.undo(ann, r).unwrap();
+        assert_eq!((b.doc.layers.len(), b.doc.active), (2, layer));
+        // She deletes it with everything on it, and he adds another one.
+        let ann = sit(b, r, 1);
+        act(b, r, Act::RemoveLayer(layer));
+        assert!(r.document().is_empty());
+        sit(b, r, 2);
+        act(b, r, Act::AddLayer);
+        let his = b.doc.active;
+        b.undo(ann, r).unwrap();
+        let ids: Vec<Id> = b.doc.layers.iter().map(|l| l.id).collect();
+        assert_eq!(ids, [Id::NONE, layer, his]);
+        assert_eq!(r.document()[0].stroke().extra().layer, layer);
+        assert_eq!(b.doc.active, his);
+        // What comes back finds its layer gone.
+        choose(b, r, [80.0, 60.0], [320.0, 140.0]);
+        play(b, r, &[Input::Delete]);
+        sit(b, r, 1);
+        act(b, r, Act::RemoveLayer(layer));
+        b.undo(ben, r).unwrap();
+        assert_eq!(r.document().len(), 1);
+        assert_eq!(r.document()[0].stroke().extra().layer, Id::NONE);
+    }
+
+    #[test]
+    fn an_arrow_of_another_one_keeps_its_hold() {
+        let (mut b, mut r) = board();
+        let (b, r) = (&mut b, &mut r);
+        r.init(200, 100).unwrap();
+        let ann = sit(b, r, 1);
+        shape(b, r, &Shape::Lines(vec![[100.0, 100.0], [300.0, 100.0]]));
+        play(b, r, &[Input::Use(Tool::Arrow)]);
+        stroke(b, r, &[[200.0, 500.0], [200.0, 102.0]]);
+        let ben = sit(b, r, 2);
+        play(b, r, &[Input::Use(Tool::Arrow)]);
+        stroke(b, r, &[[500.0, 500.0], [202.0, 102.0]]);
+        let link = |r: &mut TileRenderer, i: usize| r.document()[i].stroke().extra().clone();
+        let to = link(r, 2).arrow.unwrap().to;
+        assert!(to.is_some() && to == link(r, 0).group);
+        // Hers goes, but what his points at still has its name.
+        b.undo(ann, r).unwrap();
+        let left = r.document().len();
+        assert_eq!(link(r, 0).group, to);
+        b.undo(ben, r).unwrap();
+        assert!(r.document().len() < left);
+    }
+
     #[test]
     fn places_can_be_sorted_and_come_back() {
         let (mut b, mut r) = three_lines();
@@ -4767,11 +4986,8 @@ mod tests {
         shapes::put(&s, &mut new);
         b.finish_extra(&mut new, None);
         let key = r.finish_live(new).unwrap();
-        let after = r.drawn(key).into_iter().collect();
-        let step = Step {
-            after,
-            ..Step::default()
-        };
+        let mut step = Step::default();
+        step.add(Vec::new(), r.drawn(key).into_iter().collect());
         b.note(step, r);
         key
     }

@@ -140,7 +140,9 @@ impl Doc {
 
     pub fn remove_layer(&mut self, id: Id) {
         if self.layers.len() > 1 {
-            let at = usize::from(self.rank(id));
+            let Some(at) = self.layers.iter().position(|l| l.id == id) else {
+                return;
+            };
             self.layers.remove(at);
             if self.active == id {
                 self.active = self.layers[at.saturating_sub(1)].id;
@@ -156,25 +158,23 @@ impl Doc {
         }
     }
 
-    /// After an undo or a redo that led to `then`. `marks`: it was about places, otherwise about
-    /// layers. The other ones stay as they are now, and so do
-    /// names and what is hidden.
-    pub fn back_to(&mut self, then: Self, marks: bool) {
-        if marks {
-            let now = std::mem::replace(&mut self.marks, then.marks);
-            for m in &mut self.marks {
-                if let Some(n) = now.iter().find(|n| n.id == m.id) {
-                    m.name.clone_from(&n.name);
-                }
-            }
-            return;
-        }
-        let now = std::mem::replace(&mut self.layers, then.layers);
-        self.active = then.active;
-        for l in &mut self.layers {
-            if let Some(n) = now.iter().find(|n| n.id == l.id) {
-                l.name.clone_from(&n.name);
-                l.visible = n.visible;
+    /// What comes back with an undo or a redo that leads from `from` to `to`. Names and what is hidden stay as
+    /// they are now. What goes is for `without`.
+    pub fn back_to(&mut self, from: &Self, to: &Self) {
+        let any = usize::MAX;
+        bring_back(&mut self.marks, &from.marks, &to.marks, any, |m| m.id);
+        let layers = (&from.layers, &to.layers);
+        bring_back(&mut self.layers, layers.0, layers.1, MOST_LAYERS, |l| l.id);
+        let gone = |m: &Mark| from.marks.iter().any(|f| f.id == m.id);
+        let stays = |m: &Mark| to.marks.iter().any(|t| t.id == m.id);
+        self.marks.retain(|m| stays(m) || !gone(m));
+    }
+
+    /// The same for layers that go. Those that hold something stay.
+    pub fn without(&mut self, from: &Self, to: &Self, holds: impl Fn(Id) -> bool) {
+        for l in &from.layers {
+            if to.layers.iter().all(|t| t.id != l.id) && !holds(l.id) {
+                self.remove_layer(l.id);
             }
         }
     }
@@ -185,5 +185,44 @@ impl Doc {
             self.marks.iter().all(|m| m.name != name)
         };
         format!("Place {}", (1..).find(free).unwrap_or(1))
+    }
+}
+
+/// Leads a list of layers or places from `from` to `to`, whatever others have done to it in between: what
+/// is missing comes back to its place, and the order too, unless somebody has changed that.
+/// `most`: how many there may be.
+fn bring_back<T: Clone>(
+    now: &mut Vec<T>,
+    from: &[T],
+    to: &[T],
+    most: usize,
+    id: impl Fn(&T) -> Id,
+) {
+    let ids = |all: &[T]| all.iter().map(&id).collect::<Vec<Id>>();
+    let (is, was, will) = (ids(now), ids(from), ids(to));
+    let common = |all: &[Id]| {
+        let all = all.iter().copied();
+        let all = all.filter(|i| [&is, &was, &will].iter().all(|l| l.contains(i)));
+        all.collect::<Vec<Id>>()
+    };
+    let (old, new) = (common(&was), common(&will));
+    if common(&is) == old && old != new {
+        let all = now.clone();
+        let find = |i: &Id| all.iter().find(|t| id(t) == *i).cloned();
+        let mut next = new.iter().filter_map(find);
+        for t in now.iter_mut().filter(|t| old.contains(&id(t))) {
+            if let Some(n) = next.next() {
+                *t = n;
+            }
+        }
+    }
+    for (i, t) in to.iter().enumerate() {
+        if was.contains(&will[i]) || is.contains(&will[i]) || now.len() >= most {
+            continue;
+        }
+        let below = will[..i].iter().rev();
+        let at = below.filter_map(|b| now.iter().position(|t| id(t) == *b));
+        let at = at.map(|a| a + 1).next().unwrap_or(0);
+        now.insert(at, t.clone());
     }
 }
