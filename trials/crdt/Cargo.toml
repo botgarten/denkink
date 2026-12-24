@@ -1,0 +1,25 @@
+# A trial, not a part of the app: what does it cost to keep 100,000 strokes in a CRDT library? See README.md.
+# A workspace of its own, so that the libraries get into no other lock file.
+[workspace]
+
+[package]
+name = "crdt-trial"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+# 0.11 to 0.13 take gigabytes for some hundred changes to a loaded document, see README.md.
+automerge = "0.10"
+backend-capsule = { path = "../../crates/backend-capsule" }
+bench-core = { path = "../../crates/bench-core" }
+flate2 = "1"
+loro = "1.21"
+rand = { version = "0.9", default-features = false }
+rand_chacha = { version = "0.9", default-features = false }
+yrs = { version = "0.28", features = ["sync"] }
+
+# As in the app.
+[profile.release]
+lto = "thin"
