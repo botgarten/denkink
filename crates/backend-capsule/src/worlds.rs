@@ -41,6 +41,10 @@ pub(crate) struct World {
     copies: HashMap<u32, Vec<u32>>,
     /// The copies of strokes that are gone. They can come back, as with an undo or a layer.
     spare: HashMap<u32, Vec<u32>>,
+    /// The stroke that nothing below can be seen through. What is below it has no copies in here.
+    cover: Option<u32>,
+    /// It is gone or somewhere else now, so they are missing.
+    uncovered: bool,
     /// Changes that are in here already.
     seen: usize,
     /// Some of them, that the tiles of this world do not show yet.
@@ -58,6 +62,8 @@ impl World {
             mixed: false,
             copies: HashMap::new(),
             spare: HashMap::new(),
+            cover: None,
+            uncovered: false,
             seen,
             untold: News::default(),
         }
@@ -504,6 +510,7 @@ impl Worlds {
         let ids: Vec<u32> = sources.iter().flat_map(|&s| w.parts(s)).collect();
         let boxes = ids.iter().map(|&i| w.bbox(i)).collect();
         w.remove_all(&ids);
+        w.uncovered |= w.cover.is_some_and(|c| sources.contains(&c));
         for s in sources {
             if let Some(c) = w.copies.remove(s) {
                 w.spare.insert(*s, c);
@@ -617,19 +624,49 @@ impl Worlds {
                 _ => derive(&item.stroke, map, reach),
             }
         });
-        let mut parts: Vec<(u32, Stroke)> = Vec::new();
-        for ((source, ..), (made, covers)) in found.into_iter().zip(made) {
-            if covers {
-                parts.clear();
-            }
-            parts.extend(made.into_iter().map(|s| (source, s)));
-        }
         let w = self.all.len();
         self.all
             .push(World::new(place.clone(), &[], 0, self.changes.len()));
         self.at.insert(place.clone(), w);
-        self.put(w, parts, lod);
+        self.put_seen(w, &found, made, lod);
         w
+    }
+
+    /// Adds copies of strokes, bottom first, without those that are covered.
+    fn put_seen(
+        &mut self,
+        w: usize,
+        found: &[Found],
+        made: Vec<(Vec<Stroke>, bool)>,
+        lod: &mut LodRenderer,
+    ) -> News {
+        let mut parts: Vec<(u32, Stroke)> = Vec::new();
+        for ((source, ..), (made, covers)) in found.iter().zip(made) {
+            if covers {
+                parts.clear();
+                self.all[w].cover = Some(*source);
+            }
+            parts.extend(made.into_iter().map(|s| (*source, s)));
+        }
+        self.put(w, parts, lod)
+    }
+
+    /// Adds what was covered by a stroke that is not there any more.
+    fn uncover(&mut self, w: usize, lod: &mut LodRenderer) -> News {
+        if !std::mem::take(&mut self.all[w].uncovered) {
+            return News::default();
+        }
+        self.all[w].cover = None;
+        let place = self.all[w].place.clone();
+        let mut found = self.sources(&place, lod);
+        let there = &self.all[w].copies;
+        found.retain(|f| self.source[f.0 as usize].1 as usize != w && !there.contains_key(&f.0));
+        let reach = place.reach();
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let made = in_threads(&found, threads, |(_, id, map)| {
+            derive(&lod.items[*id as usize].stroke, map, reach)
+        });
+        self.put_seen(w, &found, made, lod)
     }
 
     /// Adds copies to what a world shows.
@@ -673,10 +710,11 @@ impl Worlds {
         self.all[w].untold = news;
     }
 
-    fn update(&mut self, w: usize, lod: &mut LodRenderer) -> News {
+    pub fn update(&mut self, w: usize, lod: &mut LodRenderer) -> News {
         let mut news = std::mem::take(&mut self.all[w].untold);
         let from = self.all[w].seen;
         if from == self.changes.len() {
+            news.extend(self.uncover(w, lod));
             return news;
         }
         let place = self.all[w].place.clone();
@@ -730,6 +768,7 @@ impl Worlds {
         news.extend(self.copy(w, std::mem::take(&mut found), lod));
         news.changed.extend(self.take(w, &gone));
         self.all[w].seen = self.changes.len();
+        news.extend(self.uncover(w, lod));
         news
     }
 

@@ -890,10 +890,14 @@ impl TileRenderer {
 
     pub fn delete(&mut self, ids: &[u32]) {
         self.finish_drop();
-        let boxes = self.worlds.remove(ids);
+        let mut boxes = self.worlds.remove(ids);
+        // What was covered by them.
+        let news = self.worlds.update(self.worlds.here, &mut self.lod);
+        boxes.extend(&news.changed);
         // One that was drawn a moment ago may still wait to be drawn onto the tiles.
         let here = self.worlds.here();
         self.bake.retain(|&i| here.shows(i));
+        self.bake.extend(news.added);
         self.invalidate(&boxes);
     }
 

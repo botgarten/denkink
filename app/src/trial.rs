@@ -1850,3 +1850,46 @@ fn the_controls_know_when_something_has_landed() {
     t.picture();
     assert!(!t.b.look.holding);
 }
+
+/// From deep inside of a stroke, nothing below it can be seen. When it goes, that is there again.
+#[test]
+fn what_was_covered_is_there_when_its_cover_goes() {
+    for step in 0..5 {
+        let mut t = Trial::new();
+        let line = [[300.0, 400.0], [900.0, 400.0]];
+        t.input(Input::Color(1));
+        t.drag(&line);
+        t.act(Act::AddLayer);
+        t.input(Input::Color(3));
+        t.drag(&line);
+        t.input(Input::Move([600.0, 400.0]));
+        // Over two depths.
+        (0..160).for_each(|_| t.input(Input::Wheel(1.0)));
+        t.check();
+        assert!(t.r.depth() >= 2);
+        let above = t.picture();
+        let layer = t.b.doc.active;
+        match step {
+            0 => t.act(Act::ShowLayer(layer, false)),
+            1 => t.input(Input::Undo),
+            2 => t.act(Act::MoveLayer(layer, false)),
+            3 => t.act(Act::RemoveLayer(layer)),
+            _ => {
+                t.input(Input::Use(Tool::Select));
+                t.input(Input::All);
+                t.input(Input::Delete);
+            }
+        }
+        t.check();
+        assert_ne!(t.picture(), above, "{step}");
+        // Above it, too, and when it comes back.
+        t.input(Input::Go(View::All));
+        t.check();
+        (0..4).for_each(|_| t.input(Input::Undo));
+        (0..4).for_each(|_| t.input(Input::Redo));
+        t.act(Act::ShowLayer(layer, true));
+        t.input(Input::Move([600.0, 400.0]));
+        (0..160).for_each(|_| t.input(Input::Wheel(1.0)));
+        t.check();
+    }
+}
