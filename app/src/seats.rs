@@ -1025,23 +1025,22 @@ pub fn is_said(text: &str, scene: &Scene) -> bool {
     rest.chars().any(|c| c.is_alphanumeric() || c == '?')
 }
 
+pub const SENDS: &str = "↩ send   ⇧↩ new line";
+pub const WRITES: &str = "↩ text   ⌘↩ next card";
+
 /// Below the caret: what Return does now.
-pub fn sends(caret: [f64; 2], window: [f32; 2], skin: Skin) -> El {
+pub fn hint(words: &'static str, caret: [f64; 2], window: [f32; 2], skin: Skin) -> El {
     let [x, y, ..] = name_areas(1, caret, window)[0];
     let [w, h] = [176.0, 24.0];
     row()
-        .key("sends")
+        .key("hint")
         .absolute(x.min(window[0] - w - 8.0), y)
         .size(w, h)
         .center()
         .radius(h / 2.0)
         .fill(skin.fill())
         .border(1.0, skin.edge())
-        .child(
-            text("↩ send   ⇧↩ new line")
-                .font(type_::LABEL)
-                .color(skin.pale()),
-        )
+        .child(text(words).font(type_::LABEL).color(skin.pale()))
 }
 
 pub fn complete(edit: &mut TextEdit, name: &str) {

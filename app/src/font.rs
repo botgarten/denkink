@@ -444,6 +444,7 @@ fn width(c: char) -> f64 {
 }
 
 /// A text for letters of height 1. y goes down, and the first line stands on 0.
+#[derive(Clone)]
 pub struct Layout {
     pub lines: Vec<Line>,
     /// Where each character begins and where it stands, by its byte, and where the text ends.

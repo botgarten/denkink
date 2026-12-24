@@ -207,7 +207,7 @@ pub fn tools(look: Look, skin: Skin) -> El {
             })
     };
     let brush = match look.tool {
-        Tool::Text | Tool::Arrow => dot(9.0, skin.ink()),
+        Tool::Text | Tool::Card | Tool::Arrow => dot(9.0, skin.ink()),
         _ => brush,
     };
     let sign = |tool, i| skin.sign_if(look.tool == tool, i);
@@ -220,12 +220,20 @@ pub fn tools(look: Look, skin: Skin) -> El {
             Tool::Eraser,
             sign(Tool::Eraser, &icons::ERASER),
         ))
-        .child(tool(
-            "text",
-            ["Text", "W"],
-            Tool::Text,
-            sign(Tool::Text, &icons::TEXT),
-        ))
+        .child(match look.tool {
+            Tool::Card => tool(
+                "text",
+                ["Card", "W"],
+                Tool::Card,
+                sign(Tool::Card, &icons::CARD),
+            ),
+            _ => tool(
+                "text",
+                ["Text", "W"],
+                Tool::Text,
+                sign(Tool::Text, &icons::TEXT),
+            ),
+        })
         .child(tool(
             "arrow",
             ["Arrow", "A"],
@@ -257,10 +265,11 @@ pub fn tools(look: Look, skin: Skin) -> El {
 pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
     match p {
         Panel::Brush => brush(s.look, skin),
-        Panel::Letters => col()
+        Panel::Letters(choice, sizes) => col()
             .gap(GAP)
+            .children(choice.then(|| kinds(s.look, skin)))
             .child(colors(s.look, skin))
-            .child(widths(s.look, skin)),
+            .children(sizes.then(|| widths(s.look, skin))),
         Panel::Eraser => eraser(s.look, skin),
         Panel::Chosen => chosen(s.look, skin),
         Panel::Fill(_) => fill(s.look, skin),
@@ -313,6 +322,18 @@ fn colors(look: Look, skin: Skin) -> El {
         .on_press(move |s: &mut State| push(s, Input::Color(i as u8)))
     };
     cells().children(palette.iter().enumerate().map(swatch))
+}
+
+/// A text or a card.
+fn kinds(look: Look, skin: Skin) -> El {
+    let kind = |key, name, tool, i| {
+        let on = look.tool == tool;
+        skin.button(key, [name, "W"], on, skin.sign_if(on, i))
+            .on_press(move |s: &mut State| push(s, Input::Use(tool)))
+    };
+    cells()
+        .child(kind("a-text", "Text", Tool::Text, &icons::TEXT))
+        .child(kind("a-card", "Card", Tool::Card, &icons::CARD))
 }
 
 fn widths(look: Look, skin: Skin) -> El {
@@ -505,6 +526,10 @@ fn chosen(look: Look, skin: Skin) -> El {
         .w_full()
         .child(group)
         .child(skin.does("lock", ["Lock", "⇧⌘L"], &icons::UNLOCK, Input::Lock(true)))
+        .children(look.words.then(|| {
+            skin.button("card", ["Make a card", ""], false, skin.sign(&icons::CARD))
+                .on_press(|s: &mut State| crate::act(s, Act::IntoCards))
+        }))
         .child(el().grow(1.0))
         .child(skin.does(
             "front",

@@ -6,8 +6,9 @@
 //! frame knows who wrote it. So it can be moved, connected, drawn on, erased, exported and taken back like
 //! everything else.
 
+use super::cards::{Form, LARGE, SMALL, Sizes, WIDE, high, shown_source};
 use super::others::{Deed, Word};
-use super::{Board, P, Typed, groups_of, picture, with};
+use super::{Board, P, Typed, groups_of, with, writing};
 use crate::brand::PENS;
 use crate::font::Layout;
 use crate::shapes::{self, Bend, Shape};
@@ -44,14 +45,7 @@ const DRAWINGS: usize = 40;
 const CLOSE: f64 = 16.0;
 /// So many cards an agent of Denkink's own writes before it waits for the person.
 const ROUND: usize = 5;
-/// Of a card, in points: how wide it is, the room at its edges, and its letters.
-const WIDE: f64 = 220.0;
-const ROOM: f64 = 13.0;
-const LARGE: f64 = 16.0;
-const SMALL: f64 = 12.0;
-const TINY: f64 = 9.5;
-/// How high an image on it is at most, and the room between cards.
-const HIGH: f64 = 170.0;
+/// The room between cards.
 const APART: f64 = 26.0;
 /// If a table is full, everything on it gets this much smaller, until it is so small.
 const SHRINK: f64 = 0.5;
@@ -61,7 +55,6 @@ const WAITS: f64 = 52.0;
 const LISTENS: f64 = 60.0;
 /// Free places are looked for in steps of so many points.
 const STEP: f64 = 10.0;
-const INK: [u8; 4] = [PENS[0][0], PENS[0][1], PENS[0][2], 255];
 const GRAY: [u8; 4] = [104, 111, 134, 255];
 
 pub struct Table {
@@ -305,19 +298,6 @@ impl Thing {
     }
 }
 
-/// Of an address, what tells most.
-fn shown_source(s: &str) -> String {
-    let s = s.trim();
-    let s = s.split_once("://").map_or(s, |s| s.1);
-    let s = s.split(['?', '#']).next().unwrap_or(s);
-    let s = s.trim_start_matches("www.").trim_end_matches('/');
-    if s.chars().count() <= 38 {
-        return s.into();
-    }
-    let start: String = s.chars().take(37).collect();
-    format!("{start}…")
-}
-
 /// A number that is the same for an agent of this name in every drawing.
 fn number_of(name: &str) -> u64 {
     let step = |h: u64, b: u8| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
@@ -325,11 +305,6 @@ fn number_of(name: &str) -> u64 {
         .bytes()
         .chain(name.bytes())
         .fold(0xcbf2_9ce4_8422_2325, step)
-}
-
-/// How high a text is, in units: from the top of its first line to below its last one.
-fn high(l: &Layout, em: f64) -> f64 {
-    (l.size[1] + 1.08) * em
 }
 
 /// Where there is nothing yet, in steps.
@@ -409,48 +384,21 @@ struct Plan<'a> {
     color: Option<[u8; 4]>,
 }
 
-/// The parts of a card on top of each other, in points.
-struct Sizes {
-    title: Layout,
-    text: Layout,
-    source: String,
-    image: [f64; 2],
-    size: P,
-}
-
 impl Plan<'_> {
     fn sizes(&self) -> Sizes {
-        let inner = WIDE - 2.0 * ROOM;
-        let title = Layout::new(self.title, inner / LARGE);
-        let text = Layout::new(self.text, inner / SMALL);
-        let source = shown_source(&self.card.source);
-        let image = self.image.as_ref().map_or([0.0; 2], |(_, i)| {
-            let px = [i.width, i.height].map(f64::from);
-            let by = (inner / px[0]).min(HIGH / px[1]);
-            px.map(|v| v * by)
-        });
-        let mut parts = Vec::new();
-        if self.image.is_some() {
-            parts.push(image[1]);
-        }
-        if !self.title.is_empty() {
-            parts.push(high(&title, LARGE));
-        }
-        if !self.text.is_empty() {
-            parts.push(high(&text, SMALL));
-        }
-        if !source.is_empty() {
-            parts.push(1.08 * TINY);
-        }
-        let between = 7.0 * parts.len().saturating_sub(1) as f64;
-        let all: f64 = parts.iter().sum();
-        Sizes {
-            title,
-            text,
-            source,
-            image,
-            size: [WIDE, all + between + 2.0 * ROOM],
-        }
+        let image = self.image.as_ref().map(|i| &*i.1);
+        let texts = [self.title, self.text];
+        Sizes::new(texts, &self.card.source, image, [false; 2])
+    }
+}
+
+impl Table {
+    /// How large the cards are here, in the units of `place`. None: this is not on the table.
+    pub(super) fn pt_at(&self, at: P, place: &Place) -> Option<f64> {
+        let map = place.to(&self.place);
+        let p = map.at(at);
+        let inside = (0..2).all(|i| p[i] >= self.area[i] && p[i] <= self.area[i + 2]);
+        inside.then_some(self.pt / map.scale)
     }
 }
 
@@ -835,6 +783,10 @@ impl Board {
     /// What lies at the table, bottom first. What is too small to be read is not there for agents.
     fn things(&self, r: &mut TileRenderer) -> Vec<Thing> {
         let mut strokes = r.document();
+        // Nor does it know yet what the person types.
+        if let Some(t) = &self.typing {
+            writing::say(&mut strokes, &t.texts());
+        }
         // What the hand of the person bends is not in the drawing for a moment, but it is not gone.
         if let Some(h) = &self.held {
             let id = h.old.id();
@@ -942,7 +894,7 @@ impl Board {
     fn on_table(&self, typed: &Typed, r: &TileRenderer) -> Option<Edges> {
         let t = self.table.as_ref()?;
         let d = self.find_shown(*typed.ids.first()?, r)?;
-        let same = d.stroke().extra().text.as_ref()?.content.as_ref() == typed.text;
+        let same = d.stroke().extra().text.as_ref()?.content.as_ref() == typed.begins;
         let b = self.box_at(&typed.ids, &t.place, r).filter(|_| same)?;
         let p = middle_of(&b);
         (0..2)
@@ -1661,66 +1613,20 @@ impl Board {
     /// The strokes of a card whose upper left corner is at `at`.
     fn build(&mut self, plan: Plan, s: Sizes, at: P) -> Vec<Drawn> {
         let t = self.table.as_ref().expect("asked before");
-        let (place, pt) = (t.place.clone(), t.pt);
+        let (place, form) = (t.place.clone(), Form::flat(at, t.pt));
         let color = plan.color.unwrap_or_else(|| self.color_of(plan.who));
-        let corner = |x: f64, y: f64| [at[0] + x * s.size[0] * pt, at[1] + y * s.size[1] * pt];
-        let mut frame = Stroke {
-            points: Vec::new(),
-            width: (1.5 * pt) as f32,
-            color,
-            pressure: Vec::new(),
-            curve: true,
-            handles: Vec::new(),
-            id: plan.id,
-            extra: None,
-        };
-        let around = [
-            corner(0.0, 0.0),
-            corner(1.0, 0.0),
-            corner(1.0, 1.0),
-            corner(0.0, 1.0),
-            corner(0.0, 0.0),
-        ];
-        shapes::put(&Shape::Lines(around.to_vec()), &mut frame);
-        frame.tidy();
         let layer = self.doc.layers[0].id;
-        frame.set_extra(|e| {
-            (e.group, e.layer) = (plan.group, layer);
-            e.fill = Some(Fill {
-                hatch: false,
-                color: None,
-            });
-            e.card = Some(Arc::new(plan.card));
-        });
-        let mut all = vec![Drawn::new(place.clone(), frame)];
-        let mut y = at[1] + ROOM * pt;
-        let left = at[0] + ROOM * pt;
+        let mut all = vec![s.frame(&form, plan.id, color, plan.card)];
         if let Some((id, data)) = plan.image {
-            let half = s.image.map(|v| v * pt / 2.0);
-            let middle = [at[0] + s.size[0] * pt / 2.0, y + half[1]];
-            let mut image = picture(data, middle, half);
-            image.id = id;
-            image.set_extra(|e| (e.group, e.layer) = (plan.group, layer));
-            all.push(Drawn::new(place.clone(), image));
-            y += s.image[1] * pt + 7.0 * pt;
+            all.push(s.picture(&form, id, data));
         }
-        let inner = WIDE - 2.0 * ROOM;
-        for (text, layout, em, color) in [
-            (plan.title, Some(&s.title), LARGE, INK),
-            (plan.text, Some(&s.text), SMALL, INK),
-            (s.source.as_str(), None, TINY, GRAY),
-        ] {
-            if text.is_empty() {
-                continue;
-            }
-            let line = ([left, y + 0.82 * em * pt], em * pt, inner / em);
-            let line = if layout.is_none() {
-                (line.0, line.1, 0.0)
-            } else {
-                line
-            };
-            all.extend(self.letters((plan.who, plan.group), &place, line, text, color));
-            y += (layout.map_or(1.08 * em, |l| high(l, em)) + 7.0) * pt;
+        for s in &mut all {
+            s.set_extra(|e| (e.group, e.layer) = (plan.group, layer));
+        }
+        let all = all.into_iter().map(|s| Drawn::new(place.clone(), s));
+        let mut all: Vec<Drawn> = all.collect();
+        for b in s.blocks(&form, [plan.title, plan.text], [0; 2]) {
+            all.extend(self.lettered((plan.who, plan.group), &place, &b));
         }
         all
     }
@@ -1743,8 +1649,9 @@ impl Board {
             old.next().unwrap_or_default(),
             old.collect::<Vec<_>>().join("\n"),
         );
+        // The person can write as much as they like.
+        check(title.unwrap_or(""), text.unwrap_or(""))?;
         let (title, text) = (title.unwrap_or(&was.0), text.unwrap_or(&was.1));
-        check(title, text)?;
         let frame = thing.frame().expect("it is a card");
         let mut card = thing.card().expect("it is a card").clone();
         if let Some(s) = source {

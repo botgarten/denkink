@@ -20,10 +20,12 @@ pub enum Tool {
     Pipette,
     /// Takes hold of things and moves or bends them. Beside them it moves the canvas.
     Hand,
+    /// Writes a card.
+    Card,
 }
 
 impl Tool {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Brush,
         Self::Select,
         Self::Eraser,
@@ -31,6 +33,7 @@ impl Tool {
         Self::Arrow,
         Self::Pipette,
         Self::Hand,
+        Self::Card,
     ];
 }
 

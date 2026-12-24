@@ -58,6 +58,8 @@ impl Trial {
     }
 
     fn with_time(time: [Duration; 2], size: [u32; 2]) -> Self {
+        // For a build that is slower because it checks everything.
+        let time = time.map(|t| t * number("TRIAL_SLOWER", 1) as u32);
         rune::gpu::register_wgsl_compiler();
         let mut r = TileRenderer::new(512, time, 128 << 20);
         r.init(size[0], size[1]).unwrap();
@@ -1070,7 +1072,7 @@ impl Dice {
 
 fn anything(t: &mut Trial, d: &mut Dice) {
     let (a, b, c) = (d.place(), d.place(), d.place());
-    match d.next(58) {
+    match d.next(62) {
         0..=3 => {
             t.input(Input::Nib(Nib::ALL[d.next(6).saturating_sub(3) as usize]));
             t.drag(&[a, b, c]);
@@ -1081,6 +1083,29 @@ fn anything(t: &mut Trial, d: &mut Dice) {
             t.act(Act::Image(screenshot(w as u32, h as u32), true));
         }
         5 => text(t, a, "Hallo Welt\nzweite Zeile"),
+        58..=60 => {
+            // A card, or whatever is there.
+            t.input(Input::Use(Tool::Card));
+            t.tap(a);
+            for _ in 0..d.next(4) {
+                let say = ["Idee", "Idee\nmit Text 🎄", "", "\n\nnur Text", "a\nb\nc"];
+                let say = say[d.next(5) as usize];
+                t.act(Act::Type(say.into(), 0, say.len()));
+                match d.next(6) {
+                    0 => t.act(Act::NextCard),
+                    1 => t.input(Input::Color(d.next(6) as u8)),
+                    2 => t.tap(b),
+                    _ => {}
+                }
+            }
+            if d.next(3) > 0 {
+                t.act(Act::EndTyping);
+            }
+        }
+        61 => {
+            t.input(Input::All);
+            t.act(Act::IntoCards);
+        }
         6..=9 => {
             t.input(Input::Use(Tool::Select));
             t.tap(a);
@@ -1337,6 +1362,191 @@ fn a_stroke_keeps_its_id() {
     t.check_file();
 }
 
+fn typed(t: &mut Trial, text: &str) {
+    t.act(Act::Type(text.into(), text.len(), text.len()));
+}
+
+/// Of the only card with this title: its frame, and how high it is.
+fn card_with(t: &mut Trial, title: &str) -> (Drawn, f64) {
+    let all = t.r.document();
+    let says = |d: &&Drawn| {
+        let text = d.stroke().extra().text.as_ref();
+        text.is_some_and(|t| *t.content == *title)
+    };
+    let group = all.iter().find(says).expect(title).stroke().extra().group;
+    let frame = |d: &&Drawn| d.stroke().extra().group == group && d.stroke().extra().card.is_some();
+    let frame = all.iter().find(frame).expect("a card").clone();
+    let b = t.r.bounds(&[frame.key]).unwrap();
+    (frame, b[3] - b[1])
+}
+
+/// The person writes a card like a text: the first line is its title. It grows, and can be opened again anywhere.
+#[test]
+fn a_card_by_hand() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    let before = t.all();
+    t.input(Input::Use(Tool::Card));
+    t.tap([600.0, 500.0]);
+    assert!(t.b.look.card);
+    assert_eq!(t.b.opened.take(), Some((String::new(), 0)));
+    // Nothing written, nothing left.
+    t.act(Act::EndTyping);
+    assert_eq!(t.all(), before);
+    t.tap([600.0, 500.0]);
+    typed(&mut t, "Zoo");
+    typed(&mut t, "Zoo\n");
+    typed(&mut t, "Zoo\nIm Winter ist es dort leer.");
+    // An agent sees it while it is written, as it is.
+    let v = asks(&mut t, "scout", "table_look", "{}").unwrap();
+    let v = v.pointer("/cards/0").unwrap().to_string();
+    assert!(
+        v.contains(r#""title":"Zoo","text":"Im Winter ist es dort leer.""#),
+        "{v}"
+    );
+    assert!(
+        v.contains(r#""author":"the person""#) && !v.contains("broken"),
+        "{v}"
+    );
+    // On to the next one, below it.
+    t.act(Act::NextCard);
+    typed(&mut t, "Kino");
+    t.act(Act::NextCard);
+    typed(&mut t, "Museum\n\n");
+    t.act(Act::EndTyping);
+    let (zoo, high) = card_with(&mut t, "Zoo");
+    let edges = |t: &Trial, d: &Drawn| t.r.bounds(&[d.key]).unwrap();
+    let kino = card_with(&mut t, "Kino").0;
+    let museum = card_with(&mut t, "Museum");
+    let (a, b, c) = (edges(&t, &zoo), edges(&t, &kino), edges(&t, &museum.0));
+    assert!(
+        a[3] < b[1] && b[3] < c[1] && (a[0] - c[0]).abs() < 1.0,
+        "{a:?} {b:?} {c:?}"
+    );
+    // Empty lines at the end are no text.
+    assert!((museum.1 - (b[3] - b[1])).abs() < 0.5);
+    // An arrow comes along when a card grows.
+    let link = format!(r#"{{"from":"{}","to":"{}"}}"#, zoo.id(), kino.id());
+    asks(&mut t, "scout", "card_connect", &link).unwrap();
+    // Opened at its text: what is there comes into the field, and the caret is where the pointer is.
+    let m = t.b.cam;
+    let on_screen = |p: P| [0, 1].map(|i| (p[i] - m.center[i]) * m.zoom + t.b.size[i] / 2.0);
+    let at = on_screen([a[0] + 20.0, a[3] - 18.0]);
+    let whole = t.all();
+    t.input(Input::Use(Tool::Text));
+    t.tap(at);
+    let (text, caret) = t.b.opened.take().unwrap();
+    assert_eq!(text, "Zoo\nIm Winter ist es dort leer.");
+    assert!(caret >= 4 && t.b.look.card, "{caret}");
+    t.act(Act::EndTyping);
+    assert_eq!(t.all(), whole, "only looked at");
+    t.tap(at);
+    let long = format!("{text}\n{}", "Und noch viel mehr dazu. ".repeat(8));
+    typed(&mut t, &long);
+    t.input(Input::Color(3));
+    t.act(Act::EndTyping);
+    let (new, higher) = card_with(&mut t, "Zoo");
+    show_table_to(&mut t, "scout", "by-hand.png");
+    // Those below it make room, and the arrow still points at one of them.
+    let kino = card_with(&mut t, "Kino").0;
+    let museum = card_with(&mut t, "Museum").0;
+    let (a, b, c) = (edges(&t, &new), edges(&t, &kino), edges(&t, &museum));
+    assert!(a[3] < b[1] && b[3] < c[1], "{a:?} {b:?} {c:?}");
+    assert!(
+        higher > high * 1.5 && new.id() == zoo.id(),
+        "{high} {higher}"
+    );
+    assert_eq!(new.stroke().color, crate::cursor::COLORS[3]);
+    t.check_file();
+    t.input(Input::Undo);
+    assert_eq!(t.all(), whole);
+    // An agent can change it, and it stays a card of the person.
+    let v = format!(r#"{{"id":"{}","text":"Mit Pinguinen"}}"#, zoo.id());
+    asks(&mut t, "scout", "card_change", &v).unwrap();
+    let v = asks(&mut t, "scout", "table_look", "{}")
+        .unwrap()
+        .to_string();
+    assert!(
+        v.contains(r#""title":"Zoo","text":"Mit Pinguinen","author":"the person""#),
+        "{v}"
+    );
+    // Everything taken out of it takes it away.
+    t.tap(at);
+    typed(&mut t, " ");
+    t.act(Act::EndTyping);
+    assert!(t.r.document().iter().all(|d| d.id() != zoo.id()));
+    t.check();
+    t.check_file();
+}
+
+/// Turned and in any size, it is the same card when it is opened again.
+#[test]
+fn a_turned_card_is_opened() {
+    let mut t = Trial::new();
+    t.input(Input::Use(Tool::Card));
+    t.tap([400.0, 300.0]);
+    typed(&mut t, "Schief\nund doch gerade");
+    t.act(Act::EndTyping);
+    t.input(Input::All);
+    let first = t.r.document();
+    let keys: Vec<u64> = first.iter().map(|d| d.key).collect();
+    let b = t.r.bounds(&keys).unwrap();
+    let turn = backend_capsule::Motion {
+        pivot: [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0],
+        rotation: 0.6,
+        scale: 0.5,
+        shift: [0.0; 2],
+    };
+    let new = t.r.moved(&keys, &turn);
+    t.r.replace(&keys, &new).unwrap();
+    let frame = |t: &mut Trial| card_with(t, "Schief").0.stroke().points.clone();
+    let was = frame(&mut t);
+    t.input(Input::Use(Tool::Card));
+    t.input(Input::Go(View::All));
+    (0..100).for_each(|_| {
+        t.frame();
+    });
+    t.tap([400.0, 300.0]);
+    assert_eq!(t.b.opened.take().unwrap().0, "Schief\nund doch gerade");
+    typed(&mut t, "Schief\nund doch gerader");
+    t.act(Act::EndTyping);
+    for (a, b) in was.iter().zip(frame(&mut t)) {
+        assert!(
+            (a[0] - b[0]).hypot(a[1] - b[1]) < 0.2,
+            "{was:?} {:?}",
+            frame(&mut t)
+        );
+    }
+    t.check_file();
+}
+
+/// A note becomes a card where it is, and what points at it still does.
+#[test]
+fn texts_become_cards() {
+    let mut t = Trial::new();
+    text(&mut t, [200.0, 200.0], "Einkaufen\nMilch\nBrot");
+    text(&mut t, [200.0, 420.0], "Anrufen");
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[500.0, 100.0], [600.0, 100.0]]);
+    let before = t.all();
+    t.input(Input::All);
+    assert!(t.b.look.words);
+    t.act(Act::IntoCards);
+    assert!(!t.b.look.words && t.b.look.chosen);
+    let frames = |t: &mut Trial| {
+        let all = t.r.document();
+        let cards = all.iter().filter(|d| d.stroke().extra().card.is_some());
+        cards.count()
+    };
+    assert_eq!(frames(&mut t), 2);
+    card_with(&mut t, "Einkaufen");
+    card_with(&mut t, "Milch\nBrot");
+    t.check_file();
+    t.input(Input::Undo);
+    assert_eq!(t.all(), before);
+}
+
 /// `TRIALS` is how many, and `TRIAL_FILE` a drawing to begin with.
 #[test]
 fn whatever_somebody_does_the_picture_is_right() {
@@ -1350,11 +1560,13 @@ fn whatever_somebody_does_the_picture_is_right() {
         if std::env::var("SAY").is_ok() {
             println!("seed {seed}");
         }
-        let mut d = Dice(seed * 0x9e37_79b9_7f4a_7c15);
+        let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let begin = t.all();
         for _ in 0..number("TRIAL_STEPS", 25) {
             let from = t.said.len();
             let old = t.all().len();
+            // What is empty goes away when it ends.
+            let typing = t.b.look.typing;
             anything(&mut t, &mut d);
             let new = t.all();
             if std::env::var("SAY").is_ok() {
@@ -1371,7 +1583,9 @@ fn whatever_somebody_does_the_picture_is_right() {
             }
             let new = new.len();
             let chosen = t.b.look.tool == Tool::Select;
-            let same = !matches!(t.said.last().map(|s| s.as_str()), Some("Primary(false)"));
+            let last = t.said.last().map(|s| s.as_str());
+            let same =
+                !matches!(last, Some("Primary(false)")) || last == Some("IntoCards") || typing;
             assert!(
                 !chosen || same || old == new,
                 "{old} {new} {:#?}",
@@ -1479,6 +1693,12 @@ impl Books {
                     list.push((who, new));
                     break;
                 }
+                // Somebody has changed it, and then back to exactly what they had made of it.
+                let as_left = |l: &(u16, Option<u64>)| l.0 == who && l.1 == last.1;
+                if !own && let Some(i) = list.iter().rposition(as_left) {
+                    list.truncate(i + 1);
+                    continue;
+                }
                 assert!(
                     own,
                     "{who} took back part {part} of {id}: {of:?} is {new:?} {:#?}",
@@ -1528,7 +1748,7 @@ fn four_at_one_drawing() {
             t.open(std::path::Path::new(&f));
         }
         t.said.push(format!("seed {seed}"));
-        let mut d = Dice(seed * 0x9e37_79b9_7f4a_7c15);
+        let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         t.books = Some(Books::new(&mut t));
         let mut seats = vec![t.b.doc.me];
         for _ in 0..number("TRIAL_STEPS", 25) {
@@ -4025,7 +4245,7 @@ impl Guests {
         let mut sit = |n: u64| t.b.sit(&format!("guest {n}"), n == 3, n);
         Self {
             who: vec![sit(2), sit(3)],
-            dice: Dice((seed * 0x9e37_79b9_7f4a_7c15) | 1),
+            dice: Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
             asked: None,
             came: [0; 3],
             waited: false,
@@ -4112,7 +4332,7 @@ fn nothing_falls_out_of_the_hand() {
             t.open(std::path::Path::new(&f));
         }
         t.said.push(format!("seed {seed}"));
-        let mut d = Dice(seed * 0x9e37_79b9_7f4a_7c15);
+        let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         t.books = Some(Books::new(&mut t));
         t.guests = Some(Guests::new(&mut t, seed + 7));
         // What shines takes its time, and with it every check.
@@ -4610,42 +4830,83 @@ fn memory() {
     let mut t = Trial::new();
     let mut seen = Vec::new();
     for round in 0..number("TRIALS", 40) {
-        match which.as_str() {
-            "open" => t.open(std::path::Path::new(&file)),
-            "image" => {
-                t.act(Act::Image(screenshot(1500 + round as u32, 900), false));
-                t.input(Input::Undo);
-            }
-            "sweep" => {
-                t.input(Input::Use(Tool::Brush));
-                t.drag(&[[100.0, 300.0], [1100.0, 420.0]]);
-                t.input(Input::Use(Tool::Eraser));
-                t.input(Input::Parts(true));
-                for x in 1..20 {
-                    let x = f64::from(x) * 55.0;
-                    t.drag(&[[x, 200.0], [x + 20.0, 500.0]]);
+        // As the app does it after each event. Here nobody would clear away what macOS keeps until then.
+        objc2::rc::autoreleasepool(|_| {
+            match which.as_str() {
+                "open" => t.open(std::path::Path::new(&file)),
+                "image" => {
+                    t.act(Act::Image(screenshot(1500 + round as u32, 900), false));
+                    t.input(Input::Undo);
                 }
-                t.input(Input::Use(Tool::Select));
-                t.input(Input::All);
-                t.input(Input::Delete);
-            }
-            "travel" => {
-                if round == 0 {
-                    t.open(std::path::Path::new(&file));
-                    t.input(Input::Go(View::Full));
-                    (0..60).for_each(|_| t.input(Input::Wheel(1.0)));
+                "sweep" => {
+                    t.input(Input::Use(Tool::Brush));
+                    t.drag(&[[100.0, 300.0], [1100.0, 420.0]]);
+                    t.input(Input::Use(Tool::Eraser));
+                    t.input(Input::Parts(true));
+                    for x in 1..20 {
+                        let x = f64::from(x) * 55.0;
+                        t.drag(&[[x, 200.0], [x + 20.0, 500.0]]);
+                    }
+                    t.input(Input::Use(Tool::Select));
+                    t.input(Input::All);
+                    t.input(Input::Delete);
                 }
-                for _ in 0..20 {
-                    t.input(Input::Scroll([-600.0, 0.0]));
+                "cards" => {
+                    t.input(Input::Use(Tool::Card));
+                    for k in 0..10 {
+                        t.tap([100.0 + 90.0 * f64::from(k), 200.0]);
+                        let say = "Idee\nmit Text 🎄 und noch mehr davon, damit sie wächst";
+                        for (i, _) in say.char_indices().skip(1) {
+                            t.b.act(Act::Type(say[..i].into(), i, i), &mut t.r).unwrap();
+                        }
+                        t.act(Act::NextCard);
+                        typed(&mut t, "Noch eine");
+                        t.act(Act::EndTyping);
+                    }
+                    t.input(Input::Use(Tool::Select));
+                    t.input(Input::All);
+                    t.input(Input::Delete);
+                }
+                "agents" => {
+                    if round == 0 {
+                        t.act(Act::OpenTable);
+                        t.b.hire("scout");
+                        t.b.hire("designer");
+                    }
+                    let mut ids = Vec::new();
+                    for k in 0..10 {
+                        let v = format!(
+                            r#"{{"title":"Karte {k}","text":"Mit ein paar Worten dazu."}}"#
+                        );
+                        ids.push(id_of(&asks(&mut t, "scout", "card_add", &v).unwrap()));
+                    }
+                    asks(&mut t, "designer", "table_look", r#"{"picture":true}"#).unwrap();
+                    for id in ids {
+                        let v = format!(r#"{{"id":"{id}","title":"Neu"}}"#);
+                        asks(&mut t, "designer", "card_change", &v).unwrap();
+                        let v = format!(r#"{{"ids":["{id}"]}}"#);
+                        asks(&mut t, "designer", "card_remove", &v).unwrap();
+                    }
+                }
+                "travel" => {
+                    if round == 0 {
+                        t.open(std::path::Path::new(&file));
+                        t.input(Input::Go(View::Full));
+                        (0..60).for_each(|_| t.input(Input::Wheel(1.0)));
+                    }
+                    for _ in 0..20 {
+                        t.input(Input::Scroll([-600.0, 0.0]));
+                    }
+                }
+                _ => {
+                    for _ in 0..200 {
+                        t.frame();
+                    }
                 }
             }
-            _ => {
-                for _ in 0..200 {
-                    t.frame();
-                }
-            }
-        }
-        t.picture();
+            // Not with a picture to look at: those are kept for the next ones, up to some 200 MB.
+            (0..2000).any(|_| t.frame());
+        });
         if round % 5 == 4 {
             seen.push(footprint().round());
         }
@@ -4670,7 +4931,7 @@ fn damaged_drawings_do_no_harm() {
     let picture = t.b.rest().picture(&mut t.r);
     let good = crate::file::encode(&picture.strokes, &picture.at, picture.cam, &picture.doc);
     assert!(crate::file::decode(&good).is_ok());
-    let mut d = Dice(number("TRIAL_SEED", 7) * 0x9e37_79b9_7f4a_7c15);
+    let mut d = Dice(number("TRIAL_SEED", 7).wrapping_mul(0x9e37_79b9_7f4a_7c15));
     let (mut read, mut shown) = (0, 0);
     for round in 0..number("TRIALS", 300) {
         let bad = crate::file::damaged(&good, |n| d.next(n));
@@ -5045,4 +5306,122 @@ fn the_controls_know_when_something_has_landed() {
     t.input(Input::Primary(false));
     t.picture();
     assert!(!t.b.look.holding);
+}
+
+/// What an agent sends may be anything: numbers beyond all bounds, texts without an end, things in things in things.
+#[test]
+fn nothing_an_agent_sends_does_harm() {
+    let mut t = Trial::new();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    let deep = format!("{}{}", "[".repeat(200_000), "]".repeat(200_000));
+    assert!(rune_json::parse_owned(&deep).is_err());
+    let long = "ä🎄".repeat(100_000);
+    let numbers = [
+        "0",
+        "-1",
+        "1e308",
+        "-1e308",
+        "1e-308",
+        "1e999",
+        "null",
+        "true",
+        "\"7\"",
+        "[]",
+        "{}",
+        "9223372036854775807",
+        "-9223372036854775808",
+        "18446744073709551616",
+    ];
+    let tools = crate::mcp::tools(true);
+    let names = |t: &rune_json::Value| t.get("name").unwrap().as_str().unwrap().to_string();
+    let all: Vec<&rune_json::Value> = tools.as_array().unwrap().iter().collect();
+    assert!(all.len() > 10);
+    let mut tried = 0;
+    for tool in all {
+        let fields = tool.pointer("/inputSchema/properties").unwrap();
+        let keys: Vec<String> = fields
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|f| f.0.clone())
+            .collect();
+        // One field after the other, and all of them at once.
+        for n in numbers
+            .iter()
+            .map(|n| n.to_string())
+            .chain([format!("\"{long}\"")])
+        {
+            let one = |k: &String| format!("{{\"{k}\":{n}}}");
+            let every: Vec<String> = keys.iter().map(|k| format!("\"{k}\":{n}")).collect();
+            let every = format!("{{{}}}", every.join(","));
+            for v in keys.iter().map(one).chain([every]) {
+                let Ok(v) = rune_json::parse_owned(&v) else {
+                    continue;
+                };
+                tried += 1;
+                if let Ok(c) = crate::agents::read(&names(tool), &v) {
+                    let _ = t.b.call("scout", &c, &mut t.r);
+                    t.frame();
+                }
+            }
+        }
+    }
+    // Shapes with numbers like that inside of them.
+    for n in &numbers {
+        for kind in ["box", "ellipse", "line", "curve", "arrow", "text"] {
+            let v = format!(
+                r#"{{"size":[300,300],"parts":[{{"shape":"{kind}","at":[{n},{n}],"box":[1,{n},{n},10],"points":[[{n},1],[2,{n}]],"width":{n},"letters":{n},"wide":{n},"text":"a"}}]}}"#
+            );
+            // Of numbers that are too large, not even that much is read.
+            let Ok(v) = rune_json::parse_owned(&v) else {
+                continue;
+            };
+            tried += 1;
+            if let Ok(c) = crate::agents::read("sketch_add", &v) {
+                let _ = t.b.call("scout", &c, &mut t.r);
+                t.frame();
+            }
+        }
+    }
+    println!("{tried} calls");
+    t.check_file();
+    let good = asks(&mut t, "scout", "table_look", "{}").unwrap();
+    assert!(good.get("cards").is_some());
+}
+
+/// A whole book is pasted: as a text, and into a card.
+#[test]
+fn a_long_text_does_no_harm() {
+    let mut t = Trial::new();
+    let book = "Ein ganzes Buch, Zeile für Zeile.\n".repeat(600);
+    t.act(Act::PasteText(book.clone(), true));
+    t.input(Input::Use(Tool::Card));
+    t.tap([900.0, 100.0]);
+    typed(&mut t, &book);
+    t.act(Act::EndTyping);
+    t.check_file();
+    t.input(Input::Undo);
+    t.input(Input::Undo);
+    assert!(t.all().is_empty());
+}
+
+/// Seen from so close, a stroke reaches over far more tiles than there are on the screen.
+#[test]
+fn a_stroke_is_changed_from_very_close() {
+    let mut t = Trial::new();
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[100.0, 100.0], [640.0, 400.0], [1200.0, 760.0]]);
+    let before = t.all();
+    t.input(Input::Move([640.0, 400.0]));
+    let from = Instant::now();
+    for i in 0..260 {
+        t.input(Input::Wheel(1.0));
+        if i % 4 == 0 {
+            t.input(Input::Undo);
+            t.input(Input::Redo);
+        }
+    }
+    assert!(from.elapsed() < Duration::from_secs(20));
+    assert_eq!(t.all(), before);
 }

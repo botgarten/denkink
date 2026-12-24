@@ -7,13 +7,12 @@ use crate::cursor::{
 };
 use crate::cut::cut;
 use crate::doc::{Doc, Mark};
-use crate::font::{self, Layout};
 use crate::input::{Also, Input, Inside, Tool, View};
 use crate::library::{self, Spot};
 use crate::pull::{self, Grab, Hold};
 use crate::search::{Entry, Kind};
 use crate::select::{self, Done, Select};
-use crate::settings::{LETTERS, MARKER, Nib, Settings};
+use crate::settings::{CARDS, LETTERS, MARKER, Nib, Settings};
 use crate::shapes::{self, Bend, Shape};
 use crate::smooth::{Filter, Line, STEP, Smoother};
 use crate::soft::{AIM, FADE, Morph, PATIENCE, SHADE, SNAP, SWING, ease, spring, swing};
@@ -27,13 +26,16 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod cards;
 mod others;
 mod table;
+mod writing;
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
 pub use table::{
     ALL, Answer, Call, Doing, Is, Keep, Mark as Marked, New, Shift, Sketch, TEXT, TITLE, Table,
     Times, color as color_named, is_told,
 };
+use writing::Typing;
 
 type P = [f64; 2];
 
@@ -210,27 +212,14 @@ struct Growing {
     last: P,
 }
 
-/// A text that is being typed.
-struct Typing {
-    /// As in `Text`.
-    at: P,
-    em: P,
-    wrap: f64,
-    group: Id,
-    color: [u8; 4],
-    text: String,
-    layout: Layout,
-    /// Bytes in the text: the other end of what is marked, and the caret.
-    marks: [usize; 2],
-    /// Its strokes before, and now.
-    old: Vec<Drawn>,
-    now: Vec<(u64, Stroke)>,
-}
-
 /// See `Board::typed`.
 struct Typed {
+    /// First one of the letters that `begins` is written with.
     ids: Vec<Id>,
+    begins: String,
     text: String,
+    /// It is on a card of somebody else, which is not taken away with it.
+    stays: bool,
 }
 
 /// A stroke that the hand has. It is not in the drawing once it has moved.
@@ -301,6 +290,10 @@ pub struct Look {
     pub can_redo: bool,
     pub can_paste: bool,
     pub typing: bool,
+    /// What is typed is a card.
+    pub card: bool,
+    /// There is a text among what is chosen that is no card.
+    pub words: bool,
     pub dark: bool,
     /// The same from 0 to 1, while it changes.
     pub dusk: f32,
@@ -330,6 +323,8 @@ impl Default for Look {
             can_redo: false,
             can_paste: false,
             typing: false,
+            card: false,
+            words: false,
             dark: false,
             dusk: 0.0,
             pattern: Pattern::None,
@@ -346,7 +341,7 @@ pub struct Rest {
     hidden: Vec<Drawn>,
     landed: bool,
     /// The strokes of the text that is being typed do not know yet that they are one.
-    typing: Option<(HashSet<u64>, Text)>,
+    typing: Vec<(HashSet<u64>, Text)>,
 }
 
 impl Rest {
@@ -357,11 +352,7 @@ impl Rest {
 
     pub fn picture(self, r: &mut TileRenderer) -> crate::store::Picture {
         let mut strokes = r.document();
-        if let Some((keys, text)) = self.typing.filter(|t| !t.1.content.is_empty()) {
-            for d in strokes.iter_mut().filter(|d| keys.contains(&d.key)) {
-                *d = with(d, |e| e.text = Some(text.clone()));
-            }
-        }
+        writing::say(&mut strokes, &self.typing);
         if !self.hidden.is_empty() {
             strokes.extend(self.hidden);
             strokes.sort_by_key(|d| d.key);
@@ -380,17 +371,18 @@ impl Look {
     pub fn pen(&self) -> usize {
         match self.tool {
             Tool::Text => LETTERS,
+            Tool::Card => CARDS,
             Tool::Arrow => 0,
             _ => self.nib.pen(),
         }
     }
 
     pub fn widths(&self) -> [f64; 6] {
-        [WIDTHS_PT, MARKERS_PT, LETTERS_PT, WIDTHS_PT][self.pen()]
+        [WIDTHS_PT, MARKERS_PT, LETTERS_PT, WIDTHS_PT, LETTERS_PT][self.pen()]
     }
 
     pub fn palette(&self) -> [[u8; 4]; 6] {
-        [COLORS, MARKERS, COLORS, GLOWS][self.pen()]
+        [COLORS, MARKERS, COLORS, GLOWS, COLORS][self.pen()]
     }
 
     pub fn width_pt(&self) -> f64 {
@@ -474,6 +466,10 @@ pub enum Act {
     AgentsThorough(bool),
     /// The text is finished. In one line with `Type`, so that it does not overtake the last letters.
     EndTyping,
+    /// Ends the card that is being typed and begins one below it.
+    NextCard,
+    /// Makes cards of the texts that are chosen.
+    IntoCards,
     /// Takes away what was said to an agent, by its group, and the arrows to it.
     CloseWord(Id),
     /// Takes back the last change of all others.
@@ -675,10 +671,7 @@ impl Board {
                 let held = self.landed.clone().into_iter().chain(held).next();
                 self.hidden.iter().cloned().chain(held).collect()
             },
-            typing: self.typing.as_ref().map(|t| {
-                let keys = t.now.iter().map(|s| s.0).collect();
-                (keys, t.as_text())
-            }),
+            typing: self.typing.as_ref().map(Typing::texts).unwrap_or_default(),
         }
     }
 
@@ -699,6 +692,8 @@ impl Board {
         l.can_redo = !self.history.of(self.doc.me, 1).is_empty();
         l.can_paste = self.clip.is_some();
         l.typing = self.typing.is_some();
+        l.card = self.typing.as_ref().is_some_and(Typing::is_card);
+        l.words = l.chosen && !l.locked && self.select.words;
         l.table = self.table.is_some();
         (l.auto, l.talk) = (self.settings.auto, self.settings.talk);
         l.thorough = self.settings.thorough;
@@ -2106,6 +2101,10 @@ impl Board {
         let Some(typed) = self.typed.get(&group).filter(|_| !self.drawing()) else {
             return Ok(());
         };
+        if typed.stays {
+            self.typed.remove(&group);
+            return Ok(());
+        }
         let own: HashSet<Id> = typed.ids.iter().copied().collect();
         let all = r.document();
         let of = |d: &Drawn| d.stroke().extra().group;
@@ -2187,250 +2186,11 @@ impl Board {
         Some(new)
     }
 
-    // --- Texts ---
-
-    /// The text at a place: one of its strokes.
-    fn text_at(&self, at: P, r: &mut TileRenderer) -> Option<Drawn> {
-        let near = 40.0 * self.pt();
-        let view = [at[0] - near, at[1] - near, at[0] + near, at[1] + near];
-        let keys: Vec<u64> = r.look(&view).into_iter().map(|l| l.0).collect();
-        let mut seen = HashSet::new();
-        for k in keys.into_iter().rev() {
-            let Some(d) = r.drawn(k) else { continue };
-            let e = d.stroke().extra();
-            if e.text.is_none() || e.locked || !seen.insert(e.group) {
-                continue;
-            }
-            let room = 6.0 * self.pt();
-            if let Some(b) = self.box_of(k, r)
-                && (0..2).all(|i| at[i] > b[i] - room && at[i] < b[i + 2] + room)
-            {
-                return Some(d);
-            }
-        }
-        None
-    }
-
-    /// Opens the text at the pointer, or a new one.
-    fn begin_typing(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
-        self.show_active(r);
-        let at = self.world(self.pointer);
-        let found = self.text_at(at, r);
-        let text = found.as_ref().and_then(|d| d.stroke().extra().text.clone());
-        let typing = match (found, text) {
-            (Some(d), Some(t)) => {
-                let map = d.place.to(r.place());
-                let group = d.stroke().extra().group;
-                let mut old: Vec<Drawn> = select::members(&HashSet::from([group]), r)
-                    .into_iter()
-                    .filter_map(|k| r.drawn(k))
-                    // On a card, the title and the text below it are two.
-                    .filter(|d| d.stroke().extra().text.as_ref() == Some(&t))
-                    .collect();
-                old.sort_by_key(|d| d.key);
-                let (at, em) = (
-                    map.at(t.at.map(f64::from)),
-                    t.em.map(|v| f64::from(v) * map.scale),
-                );
-                Typing {
-                    at,
-                    em,
-                    wrap: t.wrap.into(),
-                    group,
-                    color: d.stroke().color,
-                    text: String::new(),
-                    layout: Layout::new("", 0.0),
-                    marks: [0; 2],
-                    now: old
-                        .iter()
-                        .map(|d| (d.key, Stroke::clone(d.stroke())))
-                        .collect(),
-                    old,
-                }
-            }
-            _ => {
-                let em = LETTERS_PT[self.settings.pens[2].width] * self.pt();
-                let right = (self.size[0] / self.scale - 24.0) * self.pt();
-                let left = self.world([0.0; 2])[0];
-                Typing {
-                    // The pointer is in the middle of the letters.
-                    at: [at[0], at[1] + em * 0.3],
-                    em: [em, 0.0],
-                    wrap: ((left + right - at[0]) / em).clamp(8.0, 40.0),
-                    group: self.doc.new_id(),
-                    color: self.settings.pens[2].color,
-                    text: String::new(),
-                    layout: Layout::new("", 0.0),
-                    marks: [0; 2],
-                    old: Vec::new(),
-                    now: Vec::new(),
-                }
-            }
-        };
-        self.select.set(Vec::new(), r);
-        self.typing = Some(typing);
-        let content = self.typing.as_ref().and_then(|t| t.old.first());
-        let content = content.and_then(|d| d.stroke().extra().text.clone());
-        let content = content.map_or(String::new(), |t| t.content.to_string());
-        let caret = {
-            let t = self.typing.as_mut().expect("just set");
-            t.layout = Layout::new(&content, t.wrap);
-            t.byte_at(at)
-        };
-        self.write(&content, caret, caret, r)?;
-        self.opened = Some((content, caret));
-        Ok(())
-    }
-
-    /// Shows a text as it is typed. Only the strokes from the first change on are new.
-    fn write(
-        &mut self,
-        text: &str,
-        anchor: usize,
-        focus: usize,
-        r: &mut TileRenderer,
-    ) -> anyhow::Result<()> {
-        let layer = self.doc.active;
-        let Some(t) = &mut self.typing else {
-            return Ok(());
-        };
-        t.marks = [anchor, focus];
-        if t.text == text && !t.now.is_empty() {
-            return Ok(());
-        }
-        t.text = text.into();
-        t.layout = Layout::new(text, t.wrap);
-        let layer = t.old.first().map_or(layer, |d| d.stroke().extra().layer);
-        let mut new: Vec<Stroke> = t.layout.lines.iter().map(|l| t.letter(l, layer)).collect();
-        let same = |a: &Stroke, b: &Stroke| {
-            let shape = a.points == b.points && a.handles == b.handles;
-            shape && a.color == b.color && a.image() == b.image()
-        };
-        let equal = t
-            .now
-            .iter()
-            .zip(&new)
-            .take_while(|(a, b)| same(&a.1, b))
-            .count();
-        let (gone, mut ids): (Vec<u64>, Vec<Id>) =
-            t.now[equal..].iter().map(|s| (s.0, s.1.id)).unzip();
-        t.now.truncate(equal);
-        // A line in the place of another one is that one, changed.
-        let rest = &mut new[equal..];
-        ids.reverse();
-        for s in rest.iter_mut() {
-            s.id = ids.pop().unwrap_or_else(|| self.doc.new_id());
-        }
-        let keys = r.keys_at_end(rest.len(), self.doc.rank(layer), true);
-        let here = r.place().clone();
-        let add: Vec<Drawn> = keys
-            .iter()
-            .zip(rest.iter())
-            .map(|(&key, s)| Drawn::new(here.clone(), s.clone()).with_key(key))
-            .collect();
-        t.now.extend(keys.into_iter().zip(rest.iter().cloned()));
-        if !gone.is_empty() || !add.is_empty() {
-            r.erase(&gone, &add)?;
-            self.changes += 1;
-        }
-        Ok(())
-    }
-
-    /// Makes one step of everything that was typed.
-    pub fn end_typing(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
-        let Some(t) = self.typing.take() else {
-            return Ok(());
-        };
-        r.overlay(None);
-        self.opened = None;
-        let now: Vec<Drawn> = t.now.iter().filter_map(|s| r.drawn(s.0)).collect();
-        let old = |d: &Drawn| d.stroke().extra().text.as_ref().map(|t| t.content.clone());
-        if t.old.first().and_then(old).as_deref() == Some(&t.text) && t.old.len() == now.len() {
-            r.replace(&keys_of(&now), &t.old)?;
-            return Ok(());
-        }
-        let text = t.as_text();
-        let mut after = Vec::new();
-        if !text.content.is_empty() {
-            after = now
-                .iter()
-                .map(|d| with(d, |e| e.text = Some(text.clone())))
-                .collect();
-        }
-        r.replace(&keys_of(&now), &after)?;
-        // What came from elsewhere may name somebody as well, and nobody here has said that.
-        let old_text = t.old.first().and_then(old).filter(|o| o.contains('@'));
-        let own = self.typed.remove(&t.group).is_some() || old_text.is_none();
-        if own && !self.pasting && !after.is_empty() {
-            let ids = after.iter().map(Drawn::id).collect();
-            let text = text.content.to_string();
-            self.typed.insert(t.group, Typed { ids, text });
-        }
-        if !t.old.is_empty() || !after.is_empty() {
-            let mut step = Step::default();
-            step.add(t.old, after);
-            self.pull_along(self.doc.me, &mut step, r)?;
-            self.note(step, r);
-        }
-        Ok(())
-    }
-
-    /// The caret, or a line below what is marked.
-    fn caret(&self) -> Option<Stroke> {
-        let t = self.typing.as_ref()?;
-        let [a, b] = t.marks.map(|m| t.layout.caret(m));
-        let mut line = Vec::new();
-        if a == b {
-            line.extend([[b[0], b[1] + 0.22], [b[0], b[1] - 0.82]]);
-        } else {
-            let (from, to) = if (a[1], a[0]) < (b[1], b[0]) {
-                (a, b)
-            } else {
-                (b, a)
-            };
-            let mut y = from[1];
-            let mut x = from[0];
-            while y < to[1] - 0.1 {
-                line.extend([
-                    [x, y + 0.26],
-                    [t.layout.size[0], y + 0.26],
-                    [0.0, y + 0.26 + font::LINE],
-                ]);
-                (x, y) = (0.0, y + font::LINE);
-            }
-            line.extend([[x, to[1] + 0.26], [to[0], to[1] + 0.26]]);
-        }
-        let mut s = Stroke {
-            points: line
-                .into_iter()
-                .map(|p| t.place(p).map(|v| v as f32))
-                .collect(),
-            width: (1.6 * self.pt()) as f32,
-            color: select::COLOR,
-            pressure: Vec::new(),
-            curve: false,
-            handles: Vec::new(),
-            id: Id::NONE,
-            extra: None,
-        };
-        shapes::straighten(&mut s);
-        Some(s)
-    }
-
-    /// Where the field for typing has to be, so that the system's help appears there. Points.
-    pub fn caret_pt(&self) -> Option<P> {
-        let t = self.typing.as_ref()?;
-        let at = t.place(t.layout.caret(t.marks[1]));
-        Some([0, 1].map(|i| {
-            ((at[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0) / self.scale
-        }))
-    }
-
     // --- What the panels ask for ---
 
     pub fn act(&mut self, a: Act, r: &mut TileRenderer) -> anyhow::Result<()> {
         self.land_change(r)?;
-        if !matches!(a, Act::Type(..)) {
+        if !matches!(a, Act::Type(..) | Act::NextCard) {
             self.end_typing(r)?;
         }
         if self.pressed() {
@@ -2536,6 +2296,8 @@ impl Board {
             Act::AgentsTalk(on) => self.settings.talk = on,
             Act::AgentsThorough(on) => self.settings.thorough = on,
             Act::EndTyping => self.end_typing(r)?,
+            Act::NextCard => self.next_card(r)?,
+            Act::IntoCards => self.into_cards(r)?,
             Act::CloseWord(group) => self.close_word(group, r)?,
             Act::TakeBack => self.take_back_others(),
             Act::MoveMark(i, up) => {
@@ -2770,13 +2532,7 @@ impl Board {
         self.still = (at, self.pointer);
         if self.typing.is_some() {
             // In the text, it moves the caret, elsewhere it ends the typing.
-            let p = self.world(self.pointer);
-            let t = self.typing.as_ref().expect("just seen");
-            if self.look.tool == Tool::Text && t.holds(p) {
-                let i = t.byte_at(p);
-                let text = t.text.clone();
-                self.write(&text, i, i, r)?;
-                self.opened = Some((text, i));
+            if self.point_caret() {
                 return Ok(());
             }
             self.end_typing(r)?;
@@ -2802,7 +2558,7 @@ impl Board {
                     filled: None,
                 });
             }
-            Tool::Text => self.begin_typing(r)?,
+            Tool::Text | Tool::Card => self.begin_typing(r)?,
             Tool::Pipette => self.pick_color(r)?,
             Tool::Arrow => {
                 self.show_active(r);
@@ -3097,34 +2853,6 @@ impl Board {
             let new = |d: &Drawn| d.changed(|s| s.color = f(s.color[3]));
             old.iter().map(new).collect()
         })
-    }
-
-    /// Another color or size for the text that is being typed, and the next ones.
-    fn restyle(&mut self, e: Input, r: &mut TileRenderer) -> anyhow::Result<()> {
-        let pen = &mut self.settings.pens[LETTERS];
-        let was = pen.width;
-        match e {
-            Input::Color(i) => pen.color = COLORS[usize::from(i).min(COLORS.len() - 1)],
-            Input::Ink(c) => {
-                let [red, green, blue, _] = c.to_be_bytes();
-                pen.color = [red, green, blue, 255];
-            }
-            Input::Width(up) => {
-                let i = was as i32 + if up { 1 } else { -1 };
-                pen.width = i.clamp(0, LETTERS_PT.len() as i32 - 1) as usize;
-            }
-            Input::Size(i) => pen.width = usize::from(i).min(LETTERS_PT.len() - 1),
-            _ => {}
-        }
-        let (color, by) = (pen.color, LETTERS_PT[pen.width] / LETTERS_PT[was]);
-        let Some(t) = &mut self.typing else {
-            return Ok(());
-        };
-        t.em = t.em.map(|v| v * by);
-        t.wrap /= by;
-        t.color = color;
-        let (text, [a, b]) = (std::mem::take(&mut t.text), t.marks);
-        self.write(&text, a, b, r)
     }
 
     fn finish(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
@@ -3751,87 +3479,6 @@ impl Board {
 /// The part of the full width at this pressure.
 fn thickness(pressure: f64) -> f32 {
     (LIGHTEST + (1.0 - LIGHTEST) * pressure.clamp(0.0, 1.0).powf(0.8)) as f32
-}
-
-impl Typing {
-    fn as_text(&self) -> Text {
-        Text {
-            content: self.text.trim_end().into(),
-            at: self.at.map(|v| v as f32),
-            em: self.em.map(|v| v as f32),
-            wrap: self.wrap as f32,
-        }
-    }
-
-    /// Down, as long as the letters are high.
-    fn down(&self) -> P {
-        [-self.em[1], self.em[0]]
-    }
-
-    /// From the coordinates of the layout to the canvas.
-    fn place(&self, p: P) -> P {
-        let down = self.down();
-        [0, 1].map(|i| self.at[i] + self.em[i] * p[0] + down[i] * p[1])
-    }
-
-    fn back(&self, p: P) -> P {
-        let (d, q) = (self.down(), [p[0] - self.at[0], p[1] - self.at[1]]);
-        let long = self.em[0] * self.em[0] + self.em[1] * self.em[1];
-        [self.em, d].map(|e| (q[0] * e[0] + q[1] * e[1]) / long)
-    }
-
-    fn byte_at(&self, p: P) -> usize {
-        self.layout.byte_at(self.back(p))
-    }
-
-    fn holds(&self, p: P) -> bool {
-        let [x, y] = self.back(p);
-        let size = self.layout.size;
-        x > -0.5 && x < size[0].max(1.0) + 1.0 && y > -1.2 && y < size[1] + 0.6
-    }
-
-    fn letter(&self, l: &font::Line, layer: Id) -> Stroke {
-        let down = self.down();
-        let turn = |x: f64, y: f64| [0, 1].map(|i| (self.em[i] * x + down[i] * y) as f32);
-        let picture = l.emoji.as_ref().map(|e| crate::photo::emoji(e));
-        let mut s = Stroke {
-            points: l
-                .points
-                .iter()
-                .map(|p| self.place(*p).map(|v| v as f32))
-                .collect(),
-            width: (font::WIDTH * self.em[0].hypot(self.em[1])) as f32,
-            color: self.color,
-            pressure: Vec::new(),
-            curve: true,
-            handles: l
-                .handles
-                .iter()
-                .map(|h| {
-                    let (a, b) = (turn(h[0], h[1]), turn(h[2], h[3]));
-                    [a[0], a[1], b[0], b[1]]
-                })
-                .collect(),
-            id: Id::NONE,
-            extra: None,
-        };
-        match picture {
-            Some(Some(data)) => {
-                (s.width, s.curve) = (0.0, false);
-                let uv = [0.0, 0.0, 1.0, 1.0];
-                s.set_extra(|e| e.image = Some(Image { data, uv }));
-            }
-            // An empty box says that there is something.
-            Some(None) => {
-                s.points.push(s.points[0]);
-                shapes::straighten(&mut s);
-            }
-            None => {}
-        }
-        s.tidy();
-        s.set_extra(|e| (e.group, e.layer) = (self.group, layer));
-        s
-    }
 }
 
 #[cfg(test)]

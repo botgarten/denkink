@@ -87,7 +87,7 @@ fn about(hired: bool) -> String {
     )
 }
 
-fn tools(hired: bool) -> Value {
+pub fn tools(hired: bool) -> Value {
     let id = |what: &str| json!({ "type": "string", "description": (what) });
     let object = |properties: Value, required: Value| json!({ "type": "object", "properties": (properties), "required": (required) });
     let title = format!("At most {TITLE} letters");
@@ -179,7 +179,7 @@ fn tools(hired: bool) -> Value {
         },
         {
             "name": "card_add",
-            "description": "Puts a card on the table. A free place is found for it. Needs a title, a text or an image.",
+            "description": "Puts a card on the table. A free place is found for it. Needs a title, a text or an image. What is said about the image of a card that is there, such as a caption, becomes its title with card_change, no card of its own: so it stays with the image.",
             "inputSchema": (object(
                 json!({
                     "title": { "type": "string", "description": (title.as_str()) },

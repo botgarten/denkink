@@ -104,7 +104,7 @@ fn pixels(width_pt: f64, color: [u8; 4]) -> Vec<u8> {
 pub fn of(look: Look) -> Cursor {
     let (width, color) = match look.tool {
         Tool::Select | Tool::Arrow | Tool::Pipette => return Cursor::Crosshair,
-        Tool::Text => return Cursor::Text,
+        Tool::Text | Tool::Card => return Cursor::Text,
         Tool::Hand if look.holding => return Cursor::Grabbing,
         Tool::Hand => return Cursor::Grab,
         Tool::Eraser => (ERASERS_PT[look.eraser], ERASER),

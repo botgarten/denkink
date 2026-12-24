@@ -4,7 +4,8 @@
 //! that is in the hand here: that waits until it is let go. Who they are, where they point and what is new from
 //! them is not a part of the drawing, and it is neither saved nor taken back.
 
-use super::{Board, P, ROOM_PT, Typing, groups_of, keys_of, picture, with};
+use super::writing::{Block, Typing};
+use super::{Board, P, ROOM_PT, groups_of, keys_of, picture, with};
 use crate::change::{SHAPE, Step};
 use crate::font::Layout;
 use backend_capsule::{Drawn, Motion, Shot, TileRenderer, around};
@@ -381,26 +382,32 @@ impl Board {
         text: &str,
         color: [u8; 4],
     ) -> Vec<Drawn> {
-        let t = Typing {
+        let block = Block {
+            part: 0,
+            start: 0,
             at,
             em: [em, 0.0],
             wrap,
-            group,
             color,
             text: text.into(),
             layout: Layout::new(text, wrap),
-            marks: [0; 2],
-            old: Vec::new(),
-            now: Vec::new(),
         };
+        self.lettered((who, group), place, &block)
+    }
+
+    pub(super) fn lettered(
+        &mut self,
+        (who, group): (u16, Id),
+        place: &Place,
+        block: &Block,
+    ) -> Vec<Drawn> {
         let layer = self.doc.layers[0].id;
-        let one = |l| {
-            let mut s = t.letter(l, layer);
+        let one = |mut s: bench_core::Stroke| {
             s.id = self.doc.id_of(who);
-            s.set_extra(|e| e.text = Some(t.as_text()));
+            s.set_extra(|e| e.text = Some(block.as_text()));
             Drawn::new(place.clone(), s)
         };
-        t.layout.lines.iter().map(one).collect()
+        block.strokes(group, layer).map(one).collect()
     }
 
     /// An image of `who`, for `Deed::Add`. `middle` and `half`: where it is, and how far it reaches to each side.
@@ -505,9 +512,10 @@ impl Board {
             all.any(|s| s.id == id || s.extra().arrow.as_ref().is_some_and(ends))
         };
         self.select.holds() && (self.select.keys.contains(&d.key) || along())
-            || self.typing.as_ref().is_some_and(|t| {
-                group.is_some() && t.group == group || t.now.iter().any(|s| s.1.id == id)
-            })
+            || self
+                .typing
+                .as_ref()
+                .is_some_and(|t| group.is_some() && t.group() == group || t.ids().any(|i| i == id))
             || self.held.as_ref().is_some_and(|h| h.old.id() == id)
             || self.erasing.as_ref().is_some_and(|e| {
                 let mut all = e.gone.iter().chain(&e.left);
@@ -675,8 +683,8 @@ impl Board {
     fn is_away(&self, ids: &[Id]) -> bool {
         let gone = self.erasing.iter().flat_map(|e| &e.gone);
         let held = self.held.iter().map(|h| &h.old);
-        let old = self.typing.iter().flat_map(|t| &t.old);
-        let typed = self.typing.iter().flat_map(|t| &t.now).map(|s| s.1.id);
+        let old = self.typing.iter().flat_map(Typing::before);
+        let typed = self.typing.iter().flat_map(Typing::ids);
         let mut all = gone.chain(held).chain(old).map(Drawn::id).chain(typed);
         all.any(|i| ids.contains(&i))
     }
@@ -949,7 +957,7 @@ impl Board {
             all.extend(self.along.iter().map(|a| a.arrow.id()));
         }
         all.extend(self.held.iter().map(|h| h.old.id()));
-        all.extend(self.typing.iter().flat_map(|t| &t.now).map(|s| s.1.id));
+        all.extend(self.typing.iter().flat_map(Typing::ids));
         let erased = self
             .erasing
             .iter()
@@ -965,7 +973,7 @@ impl Board {
         let held = self.held.as_ref();
         let held = held.map(|h| (h.old.id(), h.new.as_ref().map(line), h.from));
         let typing = self.typing.as_ref();
-        let typing = typing.map(|t| (&t.text, t.marks, t.at, t.em));
+        let typing = typing.map(|t| (&t.text, t.marks, t.stands()));
         let erased = (self.erasing.as_ref()).map(|e| (e.way.len(), e.gone.len(), e.left.len()));
         let arrow = self.arrow.as_ref().map(|a| (a.from, a.done));
         let moving = (self.select.holds(), self.select.moving(), r.is_picked());

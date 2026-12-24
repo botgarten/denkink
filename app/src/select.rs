@@ -145,6 +145,8 @@ pub struct Select {
     pub fill: Option<Option<Fill>>,
     /// The same with the color that is seen, also if it is that of the line.
     pub seen: Option<Option<Fill>>,
+    /// There is a text among it that is no card and no word on an arrow.
+    pub words: bool,
     /// Arrows that hold on to them. While they are moved, `Board` shows these where they will be.
     pub along: Vec<u64>,
     /// How far they have been turned since they were chosen, and their frame with them.
@@ -241,6 +243,18 @@ impl Select {
                 color: color(f),
                 ..f
             })
+        });
+        let drawn = || self.keys.iter().filter_map(|&k| r.drawn(k));
+        let more = |d: &backend_capsule::Drawn| {
+            d.stroke().extra().card.is_some() || d.stroke().extra().arrow.is_some()
+        };
+        let other: HashSet<Id> = drawn()
+            .filter(more)
+            .map(|d| d.stroke().extra().group)
+            .collect();
+        self.words = drawn().any(|d| {
+            let e = d.stroke().extra();
+            e.text.is_some() && e.group.is_some() && !other.contains(&e.group)
         });
         let angle = self.angle;
         let frame = r.box_around(&self.keys, angle);

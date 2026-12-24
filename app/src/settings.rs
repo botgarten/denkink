@@ -32,6 +32,8 @@ impl Nib {
 /// The number of the marker's pen, and that of the letters.
 pub const MARKER: usize = 1;
 pub const LETTERS: usize = 2;
+/// That of the cards. Only its color is used.
+pub const CARDS: usize = 4;
 
 /// A pen, the marker or the letters: which width, and the color.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -43,7 +45,7 @@ pub struct Pen {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub dark: bool,
-    pub pens: [Pen; 4],
+    pub pens: [Pen; 5],
     pub nib: Nib,
     /// The line gets thinner when the trackpad or a pen is pressed less.
     pub pressure: bool,
@@ -69,6 +71,7 @@ impl Default for Settings {
                 pen(2, crate::cursor::MARKERS[0]),
                 pen(2, COLORS[0]),
                 pen(2, crate::cursor::GLOWS[0]),
+                pen(2, COLORS[4]),
             ],
             nib: Nib::Pen,
             pressure: false,
@@ -89,12 +92,13 @@ impl Settings {
             format!("{} {} {} {} {}", p.width, c[0], c[1], c[2], c[3])
         });
         format!(
-            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\nagents-auto {}\nagents-talk {}\nagents-thorough {}\nme {}\n",
+            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\ncards {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\nagents-auto {}\nagents-talk {}\nagents-thorough {}\nme {}\n",
             u8::from(self.dark),
             pens[0],
             pens[1],
             pens[2],
             pens[3],
+            pens[4],
             self.nib as u8,
             u8::from(self.pressure),
             self.eraser,
@@ -126,6 +130,7 @@ impl Settings {
                 "marker" => pen(&mut s.pens[1]),
                 "letters" => pen(&mut s.pens[2]),
                 "glow" => pen(&mut s.pens[3]),
+                "cards" => pen(&mut s.pens[CARDS]),
                 "use-marker" => {
                     let i = v.first().copied().unwrap_or(0);
                     s.nib = Nib::ALL.get(i).copied().unwrap_or_default();

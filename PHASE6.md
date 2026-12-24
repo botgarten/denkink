@@ -445,6 +445,21 @@ target/release/denkink --try                       # J opens a table
 claude --mcp-config target/scout.json              # "Sit down at the table and ..."
 ```
 
+### Step 4: cards by hand
+
+- **Written like a text.** `W` is the text tool, `W` once more the card tool. A click opens a card, its first line is the title, and
+  what follows Return is the text below it. The frame grows with it. `⌘↩` begins the next card below, Escape ends it, and what is
+  empty goes away. Cards below one that grows make room, in the same step.
+- **Everything on a card can be opened again** with a click of either tool or a double click: cards of agents as well, turned ones, and
+  those with an image, whose title is then a caption. A bent frame is straight again after a change. Whoever has written a
+  card stays its author.
+- **Notes become cards:** a button for chosen texts makes a card of each one, as large as its letters. Arrows stay with it.
+- **On a table** they are as large as the others there. Agents see what is being written with title and text, and what is said
+  with an `@` on a card reaches them. The `×` below takes a card of the person away, but not a card of somebody else.
+- **One look for all cards:** `cards.rs` lays them out for agents and people, and `writing.rs` has everything that is typed.
+- **Captions of images** become the title of their card. A trial with 101 images had 99 captions as cards of their own, some far
+  away from their image, until the table was full with 200 cards.
+
 Not yet: rounds with their limit of five cards (the description of the tools only asks for it), roles, cards face down, and that a
 card you have changed becomes yours.
 

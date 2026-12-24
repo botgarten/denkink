@@ -1,0 +1,997 @@
+//! Texts and cards while the person writes them. The first line of a card is its title, and what follows is the text
+//! below it. So a card is written like any other text, and grows with it.
+
+use super::cards::{self, Form, LARGE, ROOM, SMALL, Sizes, TINY, WIDE};
+use super::{Board, P, Typed, with};
+use crate::change::Step;
+use crate::cursor::{COLORS, LETTERS_PT};
+use crate::font::{self, Layout};
+use crate::input::{Input, Tool};
+use crate::select;
+use crate::settings::{CARDS, LETTERS};
+use crate::shapes;
+use backend_capsule::{Drawn, TileRenderer};
+use bench_core::{Card, Id, Image, ImageData, Stroke, Text, deep::Map};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
+
+/// Between a card and the next one that is written below it, in its points.
+const APART: f64 = 20.0;
+
+/// A text as it stands on the canvas: all of one, or a part of a card.
+#[derive(Clone)]
+pub struct Block {
+    /// Which part of a card. A text is only the first one.
+    pub part: usize,
+    /// The byte that it begins with in everything that is typed.
+    pub start: usize,
+    /// As in `Text`.
+    pub at: P,
+    pub em: P,
+    pub wrap: f64,
+    pub color: [u8; 4],
+    pub text: String,
+    pub layout: Layout,
+}
+
+/// A text or a card that is being typed.
+pub struct Typing {
+    blocks: Vec<Block>,
+    group: Id,
+    pub text: String,
+    /// Bytes in the text: the other end of what is marked, and the caret.
+    pub marks: [usize; 2],
+    card: Option<OnCard>,
+    /// Its strokes before, and now.
+    old: Vec<Drawn>,
+    now: Vec<Now>,
+    /// What it was, to see whether it is something else.
+    was: (String, Style),
+}
+
+/// One stroke of what is typed, and the part it belongs to.
+struct Now {
+    key: u64,
+    part: usize,
+    stroke: Stroke,
+}
+
+type Style = (P, [u8; 4]);
+
+/// What a card has besides its text.
+struct OnCard {
+    id: Id,
+    form: Form,
+    card: Card,
+    color: [u8; 4],
+    image: Option<(Id, Arc<ImageData>)>,
+}
+
+impl Block {
+    /// Down, as long as the letters are high.
+    fn down(&self) -> P {
+        [-self.em[1], self.em[0]]
+    }
+
+    /// From the coordinates of the layout to the canvas.
+    fn place(&self, p: P) -> P {
+        let down = self.down();
+        [0, 1].map(|i| self.at[i] + self.em[i] * p[0] + down[i] * p[1])
+    }
+
+    fn back(&self, p: P) -> P {
+        let (d, q) = (self.down(), [p[0] - self.at[0], p[1] - self.at[1]]);
+        let long = self.em[0] * self.em[0] + self.em[1] * self.em[1];
+        [self.em, d].map(|e| (q[0] * e[0] + q[1] * e[1]) / long)
+    }
+
+    fn holds(&self, p: P) -> bool {
+        let [x, y] = self.back(p);
+        let size = self.layout.size;
+        x > -0.5 && x < size[0].max(1.0) + 1.0 && y > -1.2 && y < size[1] + 0.6
+    }
+
+    pub fn as_text(&self) -> Text {
+        Text {
+            content: self.text.trim_end().into(),
+            at: self.at.map(|v| v as f32),
+            em: self.em.map(|v| v as f32),
+            wrap: self.wrap as f32,
+        }
+    }
+
+    /// Its strokes. They do not know yet that they are one text.
+    pub fn strokes(&self, group: Id, layer: Id) -> impl Iterator<Item = Stroke> {
+        self.layout.lines.iter().map(move |l| {
+            let mut s = self.letter(l);
+            s.set_extra(|e| (e.group, e.layer) = (group, layer));
+            s
+        })
+    }
+
+    fn letter(&self, l: &font::Line) -> Stroke {
+        let down = self.down();
+        let turn = |x: f64, y: f64| [0, 1].map(|i| (self.em[i] * x + down[i] * y) as f32);
+        let picture = l.emoji.as_ref().map(|e| crate::photo::emoji(e));
+        let mut s = Stroke {
+            points: l
+                .points
+                .iter()
+                .map(|p| self.place(*p).map(|v| v as f32))
+                .collect(),
+            width: (font::WIDTH * self.em[0].hypot(self.em[1])) as f32,
+            color: self.color,
+            pressure: Vec::new(),
+            curve: true,
+            handles: l
+                .handles
+                .iter()
+                .map(|h| {
+                    let (a, b) = (turn(h[0], h[1]), turn(h[2], h[3]));
+                    [a[0], a[1], b[0], b[1]]
+                })
+                .collect(),
+            id: Id::NONE,
+            extra: None,
+        };
+        match picture {
+            Some(Some(data)) => {
+                (s.width, s.curve) = (0.0, false);
+                let uv = [0.0, 0.0, 1.0, 1.0];
+                s.set_extra(|e| e.image = Some(Image { data, uv }));
+            }
+            // An empty box says that there is something.
+            Some(None) => {
+                s.points.push(s.points[0]);
+                shapes::straighten(&mut s);
+            }
+            None => {}
+        }
+        s.tidy();
+        s
+    }
+}
+
+impl Typing {
+    fn style(&self) -> Style {
+        match &self.card {
+            Some(c) => (c.form.unit, c.color),
+            None => (self.blocks[0].em, self.blocks[0].color),
+        }
+    }
+
+    /// The parts that are typed. The line that says where a card is from is not.
+    fn typed(&self) -> impl DoubleEndedIterator<Item = &Block> {
+        self.blocks.iter().filter(|b| b.part != cards::SOURCE)
+    }
+
+    /// The part with this byte.
+    fn block(&self, byte: usize) -> &Block {
+        let own = self.typed().rev().find(|b| b.start <= byte);
+        own.unwrap_or(&self.blocks[0])
+    }
+
+    fn byte_at(&self, p: P) -> usize {
+        // The lowest one that does not begin below it.
+        let above = |b: &&Block| b.back(p)[1] > -1.1;
+        let b = self.typed().rev().find(above).unwrap_or(&self.blocks[0]);
+        b.start + b.layout.byte_at(b.back(p))
+    }
+
+    fn holds(&self, p: P) -> bool {
+        let Some(c) = &self.card else {
+            return self.blocks[0].holds(p);
+        };
+        let size = self.sizes(c, [true; 2]).size;
+        let q = c.form.back(p);
+        (0..2).all(|i| q[i] >= 0.0 && q[i] <= size[i])
+    }
+
+    /// The first line, and everything below it.
+    fn parts(&self) -> [&str; 2] {
+        let (title, text) = self.text.split_once('\n').unwrap_or((&self.text, ""));
+        [title, text]
+    }
+
+    fn sizes(&self, c: &OnCard, open: [bool; 2]) -> Sizes {
+        let image = c.image.as_ref().map(|i| &*i.1);
+        Sizes::new(self.parts(), &c.card.source, image, open)
+    }
+
+    /// Lays the text out again and returns all strokes, with their parts. `open`: it is still being typed, so also an
+    /// empty line has its place.
+    fn laid(&mut self, layer: Id, open: bool) -> Vec<(usize, Stroke)> {
+        let mut all = Vec::new();
+        if let Some(c) = &self.card {
+            let sizes = self.sizes(c, [open, open && self.text.contains('\n')]);
+            let parts = self.parts();
+            let blocks = sizes.blocks(&c.form, parts, [0, parts[0].len() + 1]);
+            let frame = sizes.frame(&c.form, c.id, c.color, c.card.clone());
+            all.push((cards::FRAME, frame));
+            if let Some((id, data)) = &c.image {
+                all.push((cards::IMAGE, sizes.picture(&c.form, *id, data.clone())));
+            }
+            for (_, s) in &mut all {
+                s.set_extra(|e| (e.group, e.layer) = (self.group, layer));
+            }
+            self.blocks = blocks;
+        } else {
+            let b = &mut self.blocks[0];
+            b.layout = Layout::new(&self.text, b.wrap);
+            b.text.clone_from(&self.text);
+        }
+        for b in &self.blocks {
+            all.extend(b.strokes(self.group, layer).map(|s| (b.part, s)));
+        }
+        all
+    }
+
+    /// Which strokes are one text, and which one. They do not know it yet.
+    pub fn texts(&self) -> Vec<(HashSet<u64>, Text)> {
+        let one = |b: &Block| {
+            let own = self.now.iter().filter(|n| n.part == b.part);
+            (own.map(|n| n.key).collect(), b.as_text())
+        };
+        self.blocks.iter().map(one).collect()
+    }
+
+    /// Where the letters stand now, to compare.
+    #[cfg(test)]
+    pub fn stands(&self) -> Vec<(P, P)> {
+        self.blocks.iter().map(|b| (b.at, b.em)).collect()
+    }
+
+    pub fn group(&self) -> Id {
+        self.group
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = Id> {
+        self.now.iter().map(|n| n.stroke.id)
+    }
+
+    /// Its strokes as they were.
+    pub fn before(&self) -> &[Drawn] {
+        &self.old
+    }
+
+    pub fn is_card(&self) -> bool {
+        self.card.is_some()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.text.trim().is_empty() && self.card.as_ref().is_none_or(|c| c.image.is_none())
+    }
+}
+
+/// Lets strokes know what they say.
+pub fn say(all: &mut [Drawn], texts: &[(HashSet<u64>, Text)]) {
+    for (keys, text) in texts.iter().filter(|t| !t.1.content.is_empty()) {
+        for d in all.iter_mut().filter(|d| keys.contains(&d.key)) {
+            *d = with(d, |e| e.text = Some(text.clone()));
+        }
+    }
+}
+
+/// The texts of some strokes, each once, the largest letters first, with where they are on the canvas.
+fn texts_of(all: &[(Drawn, Map)]) -> Vec<(Text, P, P)> {
+    let mut texts: Vec<(Text, P, P)> = Vec::new();
+    for (d, map) in all {
+        let Some(t) = &d.stroke().extra().text else {
+            continue;
+        };
+        if texts.iter().all(|o| o.0 != *t) {
+            let em = t.em.map(|v| f64::from(v) * map.scale);
+            texts.push((t.clone(), map.at(t.at.map(f64::from)), em));
+        }
+    }
+    let high = |em: P| em[0].hypot(em[1]);
+    texts.sort_by(|a, b| {
+        let larger = high(b.2).total_cmp(&high(a.2));
+        larger.then(a.1[1].total_cmp(&b.1[1]))
+    });
+    texts
+}
+
+/// As it is typed: the first one is the title, in one line.
+fn joined(texts: &[(Text, P, P)]) -> String {
+    let mut all = texts.iter().map(|t| t.0.content.to_string());
+    let mut text = all.next().unwrap_or_default().replace('\n', " ");
+    for t in all {
+        text.push('\n');
+        text.push_str(&t);
+    }
+    text
+}
+
+impl Board {
+    /// The text at a place: one of its strokes.
+    pub(super) fn text_at(&self, at: P, r: &mut TileRenderer) -> Option<Drawn> {
+        let near = 40.0 * self.pt();
+        let view = [at[0] - near, at[1] - near, at[0] + near, at[1] + near];
+        let keys: Vec<u64> = r.look(&view).into_iter().map(|l| l.0).collect();
+        let mut seen = HashSet::new();
+        for k in keys.into_iter().rev() {
+            let Some(d) = r.drawn(k) else { continue };
+            let e = d.stroke().extra();
+            if e.text.is_none()
+                || e.locked
+                || !seen.insert((e.group, e.text.as_ref().map(|t| t.content.clone())))
+            {
+                continue;
+            }
+            let room = 6.0 * self.pt();
+            if let Some(b) = self.box_of(k, r)
+                && (0..2).all(|i| at[i] > b[i] - room && at[i] < b[i + 2] + room)
+            {
+                return Some(d);
+            }
+        }
+        None
+    }
+
+    /// The group of the card at a place, whether something is written there or not.
+    fn card_at(&self, at: P, r: &mut TileRenderer) -> Option<Id> {
+        let keys = r.filled_at(at);
+        let all = keys.into_iter().rev().filter_map(|k| r.drawn(k));
+        let mut cards = all.filter(|d| d.stroke().extra().card.is_some());
+        let e = cards.next()?;
+        let e = e.stroke().extra();
+        (!e.locked).then_some(e.group)
+    }
+
+    /// The strokes of a group from the bottom up, and how each lies on the canvas.
+    fn of_group(&self, group: Id, r: &mut TileRenderer) -> Vec<(Drawn, Map)> {
+        let keys = select::members(&HashSet::from([group]), r);
+        let mut all: Vec<Drawn> = keys.into_iter().filter_map(|k| r.drawn(k)).collect();
+        all.sort_by_key(|d| d.key);
+        let map = |d: Drawn| {
+            let map = d.place.to(r.place());
+            (d, map)
+        };
+        all.into_iter().map(map).collect()
+    }
+
+    /// Opens a card that is there. None: this group is not one card, or something is locked.
+    fn open_card(&self, group: Id, r: &mut TileRenderer) -> Option<Typing> {
+        let all = self.of_group(group, r);
+        let mut frames = all
+            .iter()
+            .filter(|(d, _)| d.stroke().extra().card.is_some());
+        let (frame, map) = frames.next()?;
+        let locked = |(d, _): &(Drawn, Map)| d.stroke().extra().locked;
+        if frames.next().is_some() || all.iter().any(locked) {
+            return None;
+        }
+        let card = Card::clone(frame.stroke().extra().card.as_ref()?);
+        let shown = cards::shown_source(&card.source);
+        let (sources, texts): (Vec<_>, Vec<_>) = texts_of(&all)
+            .into_iter()
+            .partition(|t| !shown.is_empty() && *t.0.content == *shown);
+        let points: Vec<P> = frame
+            .stroke()
+            .points
+            .iter()
+            .map(|p| map.at(p.map(f64::from)))
+            .collect();
+        // Which way it is turned is best seen in what is written on it. The frame can be bent.
+        let written = texts.first().or(sources.first()).map(|t| t.2);
+        let way = written.unwrap_or_else(|| {
+            let (a, b) = (points[0], points.get(1).copied().unwrap_or(points[0]));
+            [b[0] - a[0], b[1] - a[1]]
+        });
+        let long = way[0].hypot(way[1]);
+        let way = if long > 0.0 {
+            way.map(|v| v / long)
+        } else {
+            [1.0, 0.0]
+        };
+        let turned = Form {
+            corner: [0.0; 2],
+            unit: way,
+        };
+        let points: Vec<P> = points.iter().map(|p| turned.back(*p)).collect();
+        let edge = |i: usize, f: fn(f64, f64) -> f64| points.iter().map(|p| p[i]).reduce(f);
+        let least = [edge(0, f64::min)?, edge(1, f64::min)?];
+        let wide = (edge(0, f64::max)? - least[0]) / WIDE;
+        // How large it is as well.
+        let as_written = texts.iter().chain(&sources).flat_map(|t| {
+            let em = t.2[0].hypot(t.2[1]);
+            [LARGE, SMALL, TINY].map(|v| em / v)
+        });
+        let far = |v: &f64| (v / wide).ln().abs();
+        let pt = as_written.min_by(|a, b| far(a).total_cmp(&far(b)));
+        let pt = pt.filter(|v| *v > 0.0).unwrap_or(wide);
+        let left = texts.first().or(sources.first());
+        let left = left.map_or(least[0], |t| turned.back(t.1)[0] - ROOM * pt);
+        let form = Form {
+            corner: turned.at(left, least[1]),
+            unit: way.map(|v| v * pt),
+        };
+        let is_image =
+            |d: &Drawn| d.stroke().image().is_some() && d.stroke().extra().text.is_none();
+        let image = all.iter().find(|a| is_image(&a.0));
+        let image = image.and_then(|(d, _)| Some((d.id(), d.stroke().image()?.data.clone())));
+        // What else is in the group, such as something that was drawn on it, stays as it is.
+        let part = |d: &Drawn| {
+            let e = d.stroke().extra();
+            Some(match () {
+                () if e.card.is_some() => cards::FRAME,
+                () if image.as_ref().is_some_and(|i| i.0 == d.id()) => cards::IMAGE,
+                () => {
+                    let t = e.text.as_ref()?;
+                    let is = |a: &&(Text, P, P)| a.0 == *t;
+                    match () {
+                        () if sources.iter().any(|s| is(&s)) => cards::SOURCE,
+                        () if texts.first().is_some_and(|s| is(&s)) => cards::TITLE,
+                        () => cards::TEXT,
+                    }
+                }
+            })
+        };
+        let (mut old, mut now) = (Vec::new(), Vec::new());
+        for (d, _) in &all {
+            let Some(part) = part(d) else { continue };
+            let (key, stroke) = (d.key, Stroke::clone(d.stroke()));
+            now.push(Now { key, part, stroke });
+            old.push(d.clone());
+        }
+        let on = OnCard {
+            id: frame.id(),
+            form,
+            card,
+            color: frame.stroke().color,
+            image,
+        };
+        let text = joined(&texts);
+        let was = (text.clone(), (on.form.unit, on.color));
+        Some(Typing {
+            blocks: Vec::new(),
+            group,
+            text,
+            marks: [0; 2],
+            card: Some(on),
+            old,
+            now,
+            was,
+        })
+    }
+
+    /// Opens a text that is there.
+    fn open_text(&self, d: &Drawn, r: &mut TileRenderer) -> Option<Typing> {
+        let e = d.stroke().extra();
+        let t = e.text.clone()?;
+        let map = d.place.to(r.place());
+        let old: Vec<Drawn> = self
+            .of_group(e.group, r)
+            .into_iter()
+            .map(|a| a.0)
+            // There can be several in one group.
+            .filter(|d| d.stroke().extra().text.as_ref() == Some(&t))
+            .collect();
+        let one = |d: &Drawn| Now {
+            key: d.key,
+            part: 0,
+            stroke: Stroke::clone(d.stroke()),
+        };
+        let block = Block {
+            part: 0,
+            start: 0,
+            at: map.at(t.at.map(f64::from)),
+            em: t.em.map(|v| f64::from(v) * map.scale),
+            wrap: t.wrap.into(),
+            color: d.stroke().color,
+            text: String::new(),
+            layout: Layout::new("", 0.0),
+        };
+        let text = t.content.to_string();
+        Some(Typing {
+            group: e.group,
+            was: (text.clone(), (block.em, block.color)),
+            blocks: vec![block],
+            text,
+            marks: [0; 2],
+            card: None,
+            now: old.iter().map(one).collect(),
+            old,
+        })
+    }
+
+    fn new_text(&mut self, at: P) -> Typing {
+        let pen = self.settings.pens[LETTERS];
+        let em = LETTERS_PT[pen.width] * self.pt();
+        let right = (self.size[0] / self.scale - 24.0) * self.pt();
+        let left = self.world([0.0; 2])[0];
+        let block = Block {
+            part: 0,
+            start: 0,
+            // The pointer is in the middle of the letters.
+            at: [at[0], at[1] + em * 0.3],
+            em: [em, 0.0],
+            wrap: ((left + right - at[0]) / em).clamp(8.0, 40.0),
+            color: pen.color,
+            text: String::new(),
+            layout: Layout::new("", 0.0),
+        };
+        Typing {
+            was: (String::new(), (block.em, block.color)),
+            blocks: vec![block],
+            group: self.doc.new_id(),
+            text: String::new(),
+            marks: [0; 2],
+            card: None,
+            old: Vec::new(),
+            now: Vec::new(),
+        }
+    }
+
+    fn new_card(&mut self, form: Form) -> Typing {
+        let card = OnCard {
+            id: self.doc.new_id(),
+            form,
+            // Without a name, it is of whoever draws here.
+            card: Card::default(),
+            color: self.settings.pens[CARDS].color,
+            image: None,
+        };
+        Typing {
+            was: (String::new(), (form.unit, card.color)),
+            blocks: Vec::new(),
+            group: self.doc.new_id(),
+            text: String::new(),
+            marks: [0; 2],
+            card: Some(card),
+            old: Vec::new(),
+            now: Vec::new(),
+        }
+    }
+
+    /// Opens the text or the card at the pointer, or a new one.
+    pub(super) fn begin_typing(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.show_active(r);
+        let at = self.world(self.pointer);
+        let found = self.text_at(at, r);
+        let group = found.as_ref().map(|d| d.stroke().extra().group);
+        let group = group.or_else(|| self.card_at(at, r));
+        let card = group.filter(|g| g.is_some());
+        let card = card.and_then(|g| self.open_card(g, r));
+        let text = found.filter(|_| card.is_none());
+        let there = card.or_else(|| self.open_text(&text?, r));
+        let typing = match there {
+            Some(t) => t,
+            None if self.look.tool == Tool::Card => {
+                let pt = self.card_pt(at, r);
+                // The pointer is where the title begins.
+                let corner = [at[0] - ROOM * pt, at[1] - (ROOM + 0.5 * LARGE) * pt];
+                self.new_card(Form::flat(corner, pt))
+            }
+            None => self.new_text(at),
+        };
+        self.look.tool = if typing.is_card() {
+            Tool::Card
+        } else {
+            Tool::Text
+        };
+        self.select.set(Vec::new(), r);
+        self.typing = Some(typing);
+        self.lay(true, r)?;
+        let t = self.typing.as_mut().expect("just set");
+        let caret = t.byte_at(at);
+        t.marks = [caret; 2];
+        self.opened = Some((t.text.clone(), caret));
+        Ok(())
+    }
+
+    /// How large a new card is: as those on the table around it, or as one sees it best.
+    fn card_pt(&self, at: P, r: &TileRenderer) -> f64 {
+        let on_table = self.table.as_ref().and_then(|t| t.pt_at(at, r.place()));
+        on_table.unwrap_or(self.pt())
+    }
+
+    /// Shows a text as it is typed.
+    pub(super) fn write(
+        &mut self,
+        text: &str,
+        anchor: usize,
+        focus: usize,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        let Some(t) = &mut self.typing else {
+            return Ok(());
+        };
+        t.marks = [anchor, focus];
+        if t.text == text && !t.now.is_empty() {
+            return Ok(());
+        }
+        t.text = text.into();
+        self.lay(true, r)
+    }
+
+    /// Lays out what is typed. Only the strokes that look different now are new. See `Typing::laid`.
+    fn lay(&mut self, open: bool, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let layer = self.doc.active;
+        let Some(t) = &mut self.typing else {
+            return Ok(());
+        };
+        let layer = t.old.first().map_or(layer, |d| d.stroke().extra().layer);
+        let new = t.laid(layer, open);
+        let same = |a: &Stroke, b: &Stroke| {
+            let shape = a.points == b.points && a.handles == b.handles;
+            shape && a.color == b.color && a.image() == b.image()
+        };
+        let mut before: HashMap<usize, VecDeque<Now>> = HashMap::new();
+        for n in t.now.drain(..) {
+            before.entry(n.part).or_default().push_back(n);
+        }
+        let here = r.place().clone();
+        let (mut gone, mut add) = (Vec::new(), Vec::new());
+        let mut fresh = Vec::new();
+        for (part, mut stroke) in new {
+            // A line in the place of another one is that one, changed.
+            let was = before.get_mut(&part).and_then(VecDeque::pop_front);
+            let key = match was {
+                Some(n) if same(&n.stroke, &stroke) => {
+                    t.now.push(n);
+                    continue;
+                }
+                Some(n) => {
+                    stroke.id = n.stroke.id;
+                    gone.push(n.key);
+                    add.push(Drawn::new(here.clone(), stroke.clone()).with_key(n.key));
+                    n.key
+                }
+                None => {
+                    if stroke.id.is_none() {
+                        stroke.id = self.doc.new_id();
+                    }
+                    fresh.push(t.now.len());
+                    0
+                }
+            };
+            t.now.push(Now { key, part, stroke });
+        }
+        gone.extend(before.into_values().flatten().map(|n| n.key));
+        let keys = r.keys_at_end(fresh.len(), self.doc.rank(layer), true);
+        for (i, key) in fresh.into_iter().zip(keys) {
+            let n = &mut t.now[i];
+            n.key = key;
+            add.push(Drawn::new(here.clone(), n.stroke.clone()).with_key(key));
+        }
+        if !gone.is_empty() || !add.is_empty() {
+            r.erase(&gone, &add)?;
+            self.changes += 1;
+        }
+        Ok(())
+    }
+
+    /// Makes one step of everything that was typed.
+    pub fn end_typing(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        if self.typing.is_none() {
+            return Ok(());
+        }
+        r.overlay(None);
+        self.opened = None;
+        let t = self.typing.as_mut().expect("just seen");
+        let same = !t.old.is_empty() && t.was == (t.text.clone(), t.style());
+        if !same && t.is_card() {
+            // Without empty lines around it, so there is always a title if there is a text.
+            t.text = t.text.trim().into();
+            if let Some((title, text)) = t.text.split_once('\n') {
+                t.text = format!("{}\n{}", title.trim_end(), text.trim_start_matches('\n'));
+            }
+            self.lay(false, r)?;
+        }
+        let t = self.typing.take().expect("just seen");
+        let mut now: Vec<Drawn> = t.now.iter().filter_map(|n| r.drawn(n.key)).collect();
+        let keys = super::keys_of(&now);
+        if same {
+            return r.replace(&keys, &t.old);
+        }
+        say(&mut now, &t.texts());
+        let after = if t.is_empty() { Vec::new() } else { now };
+        r.replace(&keys, &after)?;
+        self.said(&t, &after);
+        if !t.old.is_empty() || !after.is_empty() {
+            let mut step = Step::default();
+            let down = self.pushed_down(&t, r);
+            step.add(t.old, after);
+            for (all, by) in down {
+                let new = TileRenderer::shifted(&all, [0.0, by], &r.place().clone());
+                self.put(&mut step, all, new, r)?;
+            }
+            self.pull_along(self.doc.me, &mut step, r)?;
+            self.note(step, r);
+        }
+        Ok(())
+    }
+
+    /// The cards that this one has grown into, or that would be pushed into by those: their strokes, and how far
+    /// down they have to go. Only those below it, and what lay on each other before stays like that.
+    fn pushed_down(&self, t: &Typing, r: &mut TileRenderer) -> Vec<(Vec<Drawn>, f64)> {
+        let Some(c) = t
+            .card
+            .as_ref()
+            .filter(|c| c.form.unit[1].abs() < 1e-3 * c.form.unit[0])
+        else {
+            return Vec::new();
+        };
+        let (pt, [x, y]) = (c.form.pt(), c.form.corner);
+        let high = |s: Sizes| s.size[1];
+        let before = match t.was.0.split_once('\n').unwrap_or((&t.was.0, "")) {
+            _ if t.old.is_empty() => 2.0 * ROOM + LARGE,
+            (title, text) => {
+                let image = c.image.as_ref().map(|i| &*i.1);
+                high(Sizes::new([title, text], &c.card.source, image, [false; 2]))
+            }
+        };
+        let now = high(t.sizes(c, [false; 2]));
+        if t.is_empty() || now <= before {
+            return Vec::new();
+        }
+        let mut others: Vec<(Id, [f64; 4])> = Vec::new();
+        for d in r.document() {
+            let e = d.stroke().extra();
+            if e.card.is_some() && !e.locked && e.group.is_some() && e.group != t.group {
+                others.extend(r.bounds(&[d.key]).map(|b| (e.group, b)));
+            }
+        }
+        others.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+        // Left and right edge, where it ended, and where it ends now.
+        let mut pushing = vec![[x, x + WIDE * pt, y + before * pt, y + now * pt]];
+        let mut down = Vec::new();
+        let mut gone = HashSet::new();
+        for (group, b) in others {
+            let hit = |p: &&[f64; 4]| b[0] < p[1] && b[2] > p[0] && b[1] >= p[2] && b[1] < p[3];
+            let far = pushing.iter().filter(hit).map(|p| {
+                let room = (b[1] - p[2]).min(APART * 3.0 * pt);
+                p[3] + room - b[1]
+            });
+            let Some(by) = far.reduce(f64::max) else {
+                continue;
+            };
+            // Several cards can be one group.
+            if !gone.insert(group) {
+                continue;
+            }
+            pushing.push([b[0], b[2], b[3], b[3] + by]);
+            let all = self.of_group(group, r).into_iter().map(|a| a.0).collect();
+            down.push((all, by));
+        }
+        down
+    }
+
+    /// Remembers what the person has typed, for those who are named in it.
+    fn said(&mut self, t: &Typing, after: &[Drawn]) {
+        // What came from elsewhere may name somebody as well, and nobody here has said that.
+        let foreign = t.was.0.contains('@');
+        let own = self.typed.remove(&t.group).is_some() || !foreign;
+        // What tells that it is still there comes first.
+        let words = |d: &&Drawn| d.stroke().extra().text.is_some();
+        let first = after.iter().find(words);
+        let Some(first) = first.filter(|_| own && !self.pasting) else {
+            return;
+        };
+        let mut ids = vec![first.id()];
+        ids.extend(after.iter().map(Drawn::id).filter(|i| *i != first.id()));
+        let begins = first.stroke().extra().text.as_ref();
+        let typed = Typed {
+            ids,
+            begins: begins.map_or_else(String::new, |t| t.content.to_string()),
+            text: t.text.trim_end().into(),
+            // A card that somebody else has written is more than what was said on it.
+            stays: t.card.as_ref().is_some_and(|c| !c.card.author.is_empty()),
+        };
+        self.typed.insert(t.group, typed);
+    }
+
+    /// Ends this card and begins another one below it, or below what lies there.
+    pub(super) fn next_card(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let Some(t) = &self.typing else {
+            return Ok(());
+        };
+        let Some(c) = t.card.as_ref().filter(|_| !t.is_empty()) else {
+            return Ok(());
+        };
+        let form = c.form;
+        self.end_typing(r)?;
+        // With room for a title and a line.
+        let high = 2.0 * ROOM + LARGE + 2.0 * SMALL;
+        let corners = |y: f64| {
+            let all = [[0.0, y], [WIDE, y], [0.0, y + high], [WIDE, y + high]];
+            all.map(|[x, y]| form.at(x, y))
+        };
+        let around = |y: f64| {
+            let c = corners(y);
+            let edge = |i: usize, f: fn(f64, f64) -> f64| c.iter().map(|p| p[i]).reduce(f);
+            let least = [0, 1].map(|i| edge(i, f64::min).expect("four"));
+            let most = [0, 1].map(|i| edge(i, f64::max).expect("four"));
+            [least[0], least[1], most[0], most[1]]
+        };
+        let steps = (1..400).map(|i| f64::from(i) * APART / 2.0);
+        let mut free = steps.filter(|&y| {
+            let [x0, y0, x1, y1] = around(y);
+            let room = 0.4 * APART * form.pt();
+            r.look(&[x0, y0 - room, x1, y1 + room]).is_empty()
+        });
+        let y = free.next().unwrap_or(high);
+        let form = Form {
+            corner: form.at(0.0, y),
+            unit: form.unit,
+        };
+        // Whoever writes sees it.
+        let b = around(y);
+        let (from, to) = (self.world([0.0; 2]), self.world(self.size));
+        let room = 90.0 * self.pt();
+        let below = (b[3] + room - to[1]).max(0.0);
+        let above = (b[1] - room - from[1] - below).min(0.0);
+        self.cam.center[1] += below + above;
+        let t = self.new_card(form);
+        self.typing = Some(t);
+        self.look.tool = Tool::Card;
+        self.lay(true, r)
+    }
+
+    /// Makes a card of each text that is chosen, as large as its letters are.
+    pub(super) fn into_cards(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let chosen = self.select.keys.iter().filter_map(|&k| r.drawn(k));
+        let mut groups: Vec<Id> = Vec::new();
+        for d in chosen {
+            let e = d.stroke().extra();
+            if e.text.is_some() && e.group.is_some() && !groups.contains(&e.group) {
+                groups.push(e.group);
+            }
+        }
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for g in groups {
+            let all = self.of_group(g, r);
+            // The word on an arrow is none, and in a card there is no other one.
+            let other = |(d, _): &(Drawn, Map)| {
+                let e = d.stroke().extra();
+                e.card.is_some() || e.arrow.is_some() || e.locked
+            };
+            let texts = texts_of(&all);
+            let Some(first) = texts.first().filter(|_| !all.iter().any(other)) else {
+                continue;
+            };
+            let old: Vec<Drawn> = all
+                .iter()
+                .filter(|(d, _)| d.stroke().extra().text.is_some())
+                .map(|a| a.0.clone())
+                .collect();
+            let unit = first.2.map(|v| v / LARGE);
+            let up = Form {
+                corner: first.1,
+                unit,
+            };
+            let corner = up.at(-ROOM, -ROOM - 0.82 * LARGE);
+            let mut t = self.new_card(Form { corner, unit });
+            let mut content = texts.iter().map(|t| t.0.content.trim().to_string());
+            t.text = content.next().unwrap_or_default();
+            content.for_each(|c| t.text = format!("{}\n{c}", t.text));
+            t.group = g;
+            let layer = old[0].stroke().extra().layer;
+            let new = t.laid(layer, false);
+            let keys = r.keys_at_end(after.len() + new.len(), self.doc.rank(layer), true);
+            for ((part, mut stroke), key) in new.into_iter().zip(keys.into_iter().skip(after.len()))
+            {
+                if stroke.id.is_none() {
+                    stroke.id = self.doc.new_id();
+                }
+                let text = t.blocks.iter().find(|b| b.part == part);
+                if let Some(b) = text {
+                    stroke.set_extra(|e| e.text = Some(b.as_text()));
+                }
+                after.push(Drawn::new(r.place().clone(), stroke).with_key(key));
+            }
+            before.extend(old);
+        }
+        if before.is_empty() {
+            return Ok(());
+        }
+        let keys = super::keys_of(&after);
+        let mut step = Step::default();
+        self.put(&mut step, before, after, r)?;
+        self.pull_along(self.doc.me, &mut step, r)?;
+        self.note(step, r);
+        self.select.set(keys, r);
+        Ok(())
+    }
+
+    /// The caret, or a line below what is marked.
+    pub(super) fn caret(&self) -> Option<Stroke> {
+        let t = self.typing.as_ref()?;
+        let mut line = Vec::new();
+        let [a, b] = t.marks;
+        if a == b {
+            let on = t.block(b);
+            let c = on.layout.caret(b - on.start.min(b));
+            line.extend([on.place([c[0], c[1] + 0.22]), on.place([c[0], c[1] - 0.82])]);
+        }
+        let (first, last) = (a.min(b), a.max(b));
+        for on in t.typed().filter(|_| a != b) {
+            let end = on.start + on.text.len();
+            let (from, to) = (first.max(on.start), last.min(end));
+            if from >= to {
+                continue;
+            }
+            let [from, to] = [from, to].map(|v| on.layout.caret(v - on.start));
+            let [mut x, mut y] = from;
+            let mut add = |p: P| line.push(on.place(p));
+            while y < to[1] - 0.1 {
+                add([x, y + 0.26]);
+                add([on.layout.size[0], y + 0.26]);
+                add([0.0, y + 0.26 + font::LINE]);
+                (x, y) = (0.0, y + font::LINE);
+            }
+            add([x, to[1] + 0.26]);
+            add([to[0], to[1] + 0.26]);
+        }
+        let mut s = Stroke {
+            points: line.into_iter().map(|p| p.map(|v| v as f32)).collect(),
+            width: (1.6 * self.pt()) as f32,
+            color: select::COLOR,
+            pressure: Vec::new(),
+            curve: false,
+            handles: Vec::new(),
+            id: Id::NONE,
+            extra: None,
+        };
+        shapes::straighten(&mut s);
+        (s.points.len() > 1).then_some(s)
+    }
+
+    /// Where the field for typing has to be, so that the system's help appears there. Points.
+    pub fn caret_pt(&self) -> Option<P> {
+        let t = self.typing.as_ref()?;
+        let on = t.block(t.marks[1]);
+        let at = on.place(on.layout.caret(t.marks[1] - on.start.min(t.marks[1])));
+        Some([0, 1].map(|i| {
+            ((at[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0) / self.scale
+        }))
+    }
+
+    /// Moves the caret to the pointer. False: that is not in what is typed.
+    pub(super) fn point_caret(&mut self) -> bool {
+        let p = self.world(self.pointer);
+        let own = matches!(self.look.tool, Tool::Text | Tool::Card);
+        let Some(t) = self.typing.as_mut().filter(|t| own && t.holds(p)) else {
+            return false;
+        };
+        let i = t.byte_at(p);
+        t.marks = [i; 2];
+        self.opened = Some((t.text.clone(), i));
+        true
+    }
+
+    /// Another color or size for what is typed, and for what will be.
+    pub(super) fn restyle(&mut self, e: Input, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let on_card = self.typing.as_ref().is_some_and(Typing::is_card);
+        let pen = &mut self.settings.pens[if on_card { CARDS } else { LETTERS }];
+        let was = pen.width;
+        match e {
+            Input::Color(i) => pen.color = COLORS[usize::from(i).min(COLORS.len() - 1)],
+            Input::Ink(c) => {
+                let [red, green, blue, _] = c.to_be_bytes();
+                pen.color = [red, green, blue, 255];
+            }
+            Input::Width(up) if !on_card => {
+                let i = was as i32 + if up { 1 } else { -1 };
+                pen.width = i.clamp(0, LETTERS_PT.len() as i32 - 1) as usize;
+            }
+            Input::Size(i) if !on_card => pen.width = usize::from(i).min(LETTERS_PT.len() - 1),
+            _ => return Ok(()),
+        }
+        let (color, by) = (pen.color, LETTERS_PT[pen.width] / LETTERS_PT[was]);
+        let Some(t) = &mut self.typing else {
+            return Ok(());
+        };
+        if let Some(c) = &mut t.card {
+            c.color = color;
+        } else {
+            let b = &mut t.blocks[0];
+            b.em = b.em.map(|v| v * by);
+            b.wrap /= by;
+            b.color = color;
+        }
+        self.lay(true, r)
+    }
+}

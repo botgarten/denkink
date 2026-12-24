@@ -39,6 +39,7 @@ pub const GROUPS: [(&str, &[Key]); 6] = [
             ("Glowing pen", &["S"]),
             ("Eraser", &["E"]),
             ("Text", &["W"]),
+            ("Card", &["W", "W"]),
             ("Arrow", &["A"]),
             ("Choose", &["V"]),
             ("Move and bend", &["D"]),
@@ -72,6 +73,7 @@ pub const GROUPS: [(&str, &[Key]); 6] = [
             ("Fly from place to place", &["←", "→"]),
             ("Table for agents", &["J"]),
             ("Send what begins with @", &["↩"]),
+            ("Write the next card", &["⌘↩"]),
         ],
     ),
     (
@@ -324,7 +326,7 @@ mod tests {
     fn every_key_on_the_page_works() {
         let dir = std::env::temp_dir().join(format!("denkink-keys-{}", std::process::id()));
         for keys in GROUPS.iter().flat_map(|g| g.1).flat_map(|k| k.1) {
-            if ["⌘V", "⌘F", "↩"].contains(keys) {
+            if ["⌘V", "⌘F", "↩", "⌘↩"].contains(keys) {
                 continue;
             }
             let shared = crate::Link::default();

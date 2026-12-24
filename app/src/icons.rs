@@ -42,6 +42,10 @@ pub static TEXT: Icon = Icon::svg(
     "denkink-text",
     r#"<svg viewBox="0 0 20 20"><path d="M4.500 6V4H15.500V6M10 4V16M7.500 16H12.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
+pub static CARD: Icon = Icon::svg(
+    "denkink-card",
+    r#"<svg viewBox="0 0 20 20"><path d="M3.500 4.500H16.500V15.500H3.500ZM6.500 8.200H11.500M6.500 11.800H13.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
 pub static ARROW: Icon = Icon::svg(
     "denkink-arrow",
     r#"<svg viewBox="0 0 20 20"><path d="M4 16L16 4M8.500 4H16V11.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,

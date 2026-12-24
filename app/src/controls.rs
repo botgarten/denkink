@@ -247,7 +247,8 @@ fn above(window: [f32; 2], size: [f32; 2]) -> Rect {
 pub enum Panel {
     Brush,
     Eraser,
-    Letters,
+    /// With the choice between a text and a card, and with sizes.
+    Letters(bool, bool),
     Chosen,
     /// What is inside of it, and in which color if there is something.
     Fill(bool),
@@ -273,7 +274,7 @@ impl Panel {
         match self {
             Self::Brush => "brush-panel",
             Self::Eraser => "eraser-panel",
-            Self::Letters => "letters-panel",
+            Self::Letters(..) => "letters-panel",
             Self::Chosen => "chosen-panel",
             Self::Fill(_) => "fill-panel",
             Self::Locked => "locked-panel",
@@ -297,7 +298,10 @@ impl Panel {
         };
         let size = match self {
             Self::Brush | Self::Chosen => [length(6), length(3)],
-            Self::Letters => [length(6), length(2)],
+            Self::Letters(choice, sizes) => [
+                length(6),
+                length(1 + usize::from(choice) + usize::from(sizes)),
+            ],
             Self::Eraser => [length(5), length(1)],
             Self::Fill(false) => [length(3), length(1)],
             Self::Fill(true) => [length(6), length(2)],
@@ -358,11 +362,11 @@ impl Controls {
                 look.fill.map(|f| Panel::Fill(f.is_some()))
             }
             _ if of_choice.is_some() => of_choice,
-            _ if look.typing => Some(Panel::Letters),
+            _ if look.typing => Some(Panel::Letters(false, !look.card)),
             Some(Open::Tool) => match look.tool {
                 Tool::Brush | Tool::Arrow => Some(Panel::Brush),
                 Tool::Eraser => Some(Panel::Eraser),
-                Tool::Text => Some(Panel::Letters),
+                Tool::Text | Tool::Card => Some(Panel::Letters(true, look.tool == Tool::Text)),
                 Tool::Select | Tool::Pipette | Tool::Hand => None,
             },
             // What was chosen is gone.
@@ -1204,6 +1208,90 @@ mod tests {
         // Tools still have their keys.
         keys(s, &[("Escape", false, false), ("e", false, false)]);
         assert!(!shared.borrow().queue.is_empty());
+    }
+
+    /// With the window's own keys and field, and the canvas behind them.
+    #[test]
+    fn cards_are_written_one_after_the_other() {
+        use crate::trial::Trial;
+        use rune::{Env, Key, KeyEvent, LogicalKey, Mods, Runtime};
+        let shared = crate::Link::default();
+        shared.borrow_mut().pad.window = WINDOW.map(f64::from);
+        let state = State(shared.clone(), Fields::default());
+        let size = (WINDOW[0], WINDOW[1]);
+        let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+        rt.frame(0.0);
+        let mut t = Trial::new();
+        t.input(Input::Use(Tool::Card));
+        t.tap([300.0, 200.0]);
+        let mut now = 0.0;
+        // As the window and the canvas do it in every frame.
+        let mut frame = |rt: &mut Runtime<State>, t: &mut Trial| {
+            for _ in 0..3 {
+                now += 0.1;
+                let acts = std::mem::take(&mut shared.borrow_mut().acts);
+                acts.into_iter().for_each(|a| t.act(a));
+                {
+                    let s = &mut *shared.borrow_mut();
+                    s.look = t.b.look;
+                    s.caret = t.b.caret_pt();
+                    s.opened = t.b.opened.take().or(s.opened.take());
+                }
+                rt.update(|s, tx| {
+                    crate::poll(s, 0.0, tx);
+                });
+                rt.frame(now);
+            }
+        };
+        frame(&mut rt, &mut t);
+        let press = |rt: &mut Runtime<State>, named: Option<&str>, text: &str, cmd: bool| {
+            let key = match named {
+                Some(n) => LogicalKey::Named(n.into()),
+                None => LogicalKey::Character(text.into()),
+            };
+            let mods = Mods {
+                cmd,
+                ..Mods::default()
+            };
+            let mut done = false;
+            let e = rune::RawKeyEvent::from_parts(
+                rune::PhysicalKey::Unidentified(rune::NativeKeyCode::Unidentified),
+                key,
+                None,
+                rune::KeyLocation::Standard,
+                true,
+                false,
+                None,
+                mods,
+                Mods::default(),
+            );
+            rt.update(|s, tx| done = crate::on_event(s, &rune::WindowEvent::Key(e), tx));
+            if !done {
+                let key = named.map_or(Key::Text(text.into()), |_| Key::Enter);
+                rt.key(KeyEvent { key, mods });
+            }
+        };
+        for word in ["Zoo", "Kino", "Museum"] {
+            for c in word.chars() {
+                press(&mut rt, None, &c.to_string(), false);
+                frame(&mut rt, &mut t);
+            }
+            press(&mut rt, Some("Enter"), "", true);
+            // Whoever is quick does not wait for the next picture.
+        }
+        frame(&mut rt, &mut t);
+        t.act(Act::EndTyping);
+        let all = t.r.document();
+        let text = |d: &backend_capsule::Drawn| {
+            d.stroke()
+                .extra()
+                .text
+                .as_ref()
+                .map(|t| t.content.to_string())
+        };
+        let mut said: Vec<String> = all.iter().filter_map(text).collect();
+        said.dedup();
+        assert_eq!(said, ["Zoo", "Kino", "Museum"]);
     }
 
     #[test]

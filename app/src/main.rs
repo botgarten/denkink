@@ -305,8 +305,8 @@ struct Shared {
     others: Scene,
     /// Names that fit to what is being typed after an @, the best one first.
     names: Vec<String>,
-    /// What is typed is said to an agent, so Return sends it.
-    sends: bool,
+    /// What Return does with what is typed, where that is not known by itself.
+    hint: Option<&'static str>,
     /// What agents ask for, and the way in for them while a table is open.
     questions: agents::Questions,
     /// Agents that are started from here, what the window shows of them, and what the person wants of them.
@@ -620,8 +620,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let (false, Some(caret)) = (shared.names.is_empty(), shared.caret) {
         let window = cx.window_size().into();
         page = page.children(seats::names(&shared.names, caret, window, skin));
-    } else if let (true, Some(caret)) = (shared.sends, shared.caret) {
-        page = page.child(seats::sends(caret, cx.window_size().into(), skin));
+    } else if let (Some(words), Some(caret)) = (shared.hint, shared.caret) {
+        page = page.child(seats::hint(words, caret, cx.window_size().into(), skin));
     }
     if !pad.on {
         return page;
@@ -646,6 +646,20 @@ fn send(state: &State) -> bool {
     said
 }
 
+/// Ends the card that is being written, and goes on with an empty one.
+fn next_card(state: &mut State, tx: &mut Tx) {
+    if state.1.text.text.trim().is_empty() {
+        return;
+    }
+    tell_text(state);
+    act(state, Act::NextCard);
+    // At once, so that the next letters are on the new one.
+    state.1.text = TextEdit::new(String::new());
+    *state.1.told.borrow_mut() = (String::new(), 0, 0);
+    // A field that gets another text from here loses the keys.
+    tx.focus_when_shown("typing", false);
+}
+
 /// Tells the canvas what is in the field for typing.
 fn tell_text(state: &State) {
     let edit = &state.1.text;
@@ -661,7 +675,13 @@ fn tell_text(state: &State) {
     } else {
         Vec::new()
     };
-    s.sends = typing && s.names.is_empty() && seats::is_said(&edit.text, &s.others);
+    s.hint = match () {
+        () if !typing || !s.names.is_empty() => None,
+        () if seats::is_said(&edit.text, &s.others) => Some(seats::SENDS),
+        // A card that has just begun.
+        () if s.look.card && edit.text.is_empty() => Some(seats::WRITES),
+        () => None,
+    };
     let window = s.pad.window.map(|v| v as f32);
     let caret = s.caret.unwrap_or_default();
     s.controls.names = seats::name_areas(s.names.len(), caret, window);
@@ -1438,6 +1458,8 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
             "m" => Some(Input::Nib(Nib::Marker)),
             "s" => Some(Input::Nib(Nib::Glow)),
             "c" => Some(Input::Fill(Inside::Next)),
+            // Once more: a card.
+            "w" if look.tool == Tool::Text => Some(Input::Use(Tool::Card)),
             "w" => Some(Input::Use(Tool::Text)),
             "a" => Some(Input::Use(Tool::Arrow)),
             "d" => Some(Input::Use(Tool::Hand)),
@@ -1587,9 +1609,15 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
                 act(state, Act::EndTyping);
                 return true;
             }
+            let return_key = matches!(key, LogicalKey::Named(n) if n == "Enter");
+            let on_card = typing && !naming && state.0.borrow().look.card;
+            if k.pressed && m.cmd && return_key && on_card {
+                next_card(state, tx);
+                return true;
+            }
             let plain = k.pressed && !m.shift && !m.alt && !m.ctrl;
             let tab = matches!(key, LogicalKey::Named(n) if n == "Tab");
-            let enter = plain && matches!(key, LogicalKey::Named(n) if n == "Enter");
+            let enter = plain && return_key;
             let first = state.0.borrow().names.first().cloned();
             if let (true, Some(name)) = (k.pressed && tab || enter, first) {
                 write_name(state, &name, tx);
