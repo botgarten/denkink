@@ -48,7 +48,7 @@ pub enum Deed {
 }
 
 impl Deed {
-    fn ids(&self) -> &[Id] {
+    pub(super) fn ids(&self) -> &[Id] {
         match self {
             Self::Remove(ids) | Self::Shift(ids, ..) => ids,
             Self::Color(ids, _) | Self::Change(ids, _) => ids,
@@ -56,6 +56,9 @@ impl Deed {
         }
     }
 }
+
+/// So many changes of others can be taken back.
+const DEEDS: usize = 500;
 
 struct Somebody {
     who: u16,
@@ -102,6 +105,8 @@ pub struct Others {
     moves: bool,
     /// Nobody wants to see them at the moment.
     pub hidden: bool,
+    /// Who has changed something, one after the other.
+    did: Vec<u16>,
 }
 
 /// In which direction something is, or whether it is too small or too large to be seen.
@@ -167,6 +172,8 @@ pub struct Word {
     pub at: [f32; 2],
     pub text: String,
     pub heard: bool,
+    /// Of the text itself.
+    pub group: Id,
 }
 
 /// All that the window shows of others.
@@ -179,9 +186,13 @@ pub struct Scene {
     pub signs: Vec<Sign>,
     /// Below what was said to agents: whether they have heard it.
     pub words: Vec<Word>,
+    /// Somebody else has changed something, see `Act::TakeBack`.
+    pub can_take_back: bool,
     /// Where the table is, and who wants to sit down there.
     pub table: Option<[f32; 4]>,
     pub knocking: Vec<String>,
+    /// Who wants to load an image, and from where.
+    pub loading: Option<(String, String)>,
     /// Boxes around what is new, with the color of who made it and how strong they are.
     pub shines: Vec<([f32; 4], usize, f32)>,
 }
@@ -449,6 +460,14 @@ impl Board {
         self.others.late = true;
     }
 
+    /// Takes back the last change of all others, whoever has done it. In this order nothing of it is left, also where
+    /// one has changed what another one did.
+    pub(super) fn take_back_others(&mut self) {
+        if let Some(who) = self.others.did.pop() {
+            self.ask(who, Deed::Undo);
+        }
+    }
+
     // --- Finding strokes by their ids ---
 
     /// Notes which keys these strokes have now. Whoever gives strokes to the renderer calls it, except for a text that
@@ -645,6 +664,10 @@ impl Board {
         let new: Vec<Drawn> = step.strokes(1).cloned().collect();
         self.others.tell(who, &new);
         self.note_of(who, step, r);
+        self.others.did.push(who);
+        if self.others.did.len() > DEEDS {
+            self.others.did.remove(0);
+        }
         Ok(true)
     }
 
@@ -758,6 +781,7 @@ impl Board {
     pub fn scene(&mut self, r: &TileRenderer) -> Scene {
         let table = self.table_on_screen(r);
         let words = self.words(r);
+        let loading = self.loading();
         let knocking = self.table.as_ref().map(|t| t.knocking.clone());
         let eye = self.eye(r.place());
         let o = &mut self.others;
@@ -766,7 +790,9 @@ impl Board {
         o.moves = false;
         let mut scene = Scene {
             count: o.all.len(),
+            loading,
             words,
+            can_take_back: !o.did.is_empty(),
             table,
             knocking: knocking.unwrap_or_default(),
             ..Scene::default()

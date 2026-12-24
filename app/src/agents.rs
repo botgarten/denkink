@@ -2,8 +2,9 @@
 //! Each line that comes is what an agent asks for, and each line that goes is the answer. The board stays the only
 //! one that changes the drawing: a question waits here until a frame, or a wake-up of the window, takes it.
 
-use crate::board::{Answer, Board, Call, New};
+use crate::board::{Answer, Board, Call, Marked, New, Shift, Sketch, Times, color_named};
 use crate::photo;
+use crate::settings::Nib;
 use anyhow::{Context as _, ensure};
 use backend_capsule::TileRenderer;
 use bench_core::Id;
@@ -23,6 +24,8 @@ pub const LARGEST: usize = 10 << 20;
 const LONGEST: u64 = (LARGEST as u64) * 4 / 3 + (1 << 16);
 /// So long an agent waits for an answer. Then it hears that there is nothing yet, and may ask again.
 const PATIENCE: Duration = Duration::from_secs(50);
+/// The same for a question that only the person can answer.
+const LONG_PATIENCE: Duration = Duration::from_secs(600);
 
 /// Where the socket is. Looks at nothing and changes nothing.
 pub fn path() -> Option<PathBuf> {
@@ -147,6 +150,11 @@ fn ask(line: &str, questions: &Questions, wake: &dyn Fn()) -> Result<Value, Stri
     let tool = v.get("tool").and_then(Value::as_str).unwrap_or("");
     let call = read(tool, v.get("arguments").unwrap_or(&Value::Null))?;
     let waits = matches!(call, Call::Wait);
+    let patience = if matches!(call, Call::MayLoad(_)) {
+        LONG_PATIENCE
+    } else {
+        PATIENCE
+    };
     let put = |call: Call| {
         let (reply, answer) = sync_channel(1);
         let here = Arc::new(());
@@ -160,7 +168,7 @@ fn ask(line: &str, questions: &Questions, wake: &dyn Fn()) -> Result<Value, Stri
         (here, answer)
     };
     let (_here, answer) = put(call);
-    let a = match answer.recv_timeout(PATIENCE) {
+    let a = match answer.recv_timeout(patience) {
         Ok(a) => a?,
         Err(RecvTimeoutError::Timeout) if waits => {
             let (_here, answer) = put(Call::Here);
@@ -208,7 +216,7 @@ fn id(v: &Value) -> Result<Id, String> {
 }
 
 /// What the arguments of a tool say.
-fn read(tool: &str, v: &Value) -> Result<Call, String> {
+pub fn read(tool: &str, v: &Value) -> Result<Call, String> {
     let text = |key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
     let some = |key: &str| text(key).unwrap_or_default();
     let one = |key: &str| v.get(key).filter(|v| !v.is_null()).map(id).transpose();
@@ -217,12 +225,36 @@ fn read(tool: &str, v: &Value) -> Result<Call, String> {
         let all = v.and_then(Value::as_array).unwrap_or_default();
         all.iter().map(id).collect()
     };
+    let color = || {
+        let c = text("color");
+        c.map(|c| color_named(&c, Nib::Pen)).transpose()
+    };
     Ok(match tool {
         "table_look" => Call::Look {
             picture: v.get("picture").and_then(Value::as_bool) == Some(true),
             around: one("around")?,
         },
         "table_wait" => Call::Wait,
+        "schedule" => {
+            let number = |key: &str| v.get(key).and_then(Value::as_f64).filter(|n| n.is_finite());
+            Call::Schedule(Times {
+                task: some("task"),
+                every: number("every_seconds"),
+                first: number("first_in_seconds"),
+                times: number("times").map(|t| t.max(1.0) as usize),
+            })
+        }
+        "unschedule" => {
+            let number = v.get("number").and_then(Value::as_f64);
+            Call::Unschedule(number.map(|n| n as u32))
+        }
+        "keep_doing" => Call::KeepDoing(some("task")),
+        "wait_for" => {
+            let all = v.get("agents").and_then(Value::as_array);
+            let all = all.unwrap_or_default().iter().filter_map(Value::as_str);
+            Call::WaitFor(all.map(String::from).collect())
+        }
+        "image_load" => Call::MayLoad(some("address")),
         "card_add" => Call::Add(New {
             title: some("title"),
             text: some("text"),
@@ -233,17 +265,27 @@ fn read(tool: &str, v: &Value) -> Result<Call, String> {
                 Some(i) => Some(image(&i)?),
                 None => None,
             },
+            color: color()?,
         }),
+        "sketch_add" => Call::Sketch(Sketch::read(v, one("near")?, one("on")?)?),
+        "sketch_change" => Call::Redraw(must("id")?, Sketch::read(v, None, None)?),
+        "mark" => Call::Mark(Marked::read(v, ids(v.get("ids"))?)?),
         "card_change" => Call::Change {
             id: must("id")?,
             title: text("title"),
             text: text("text"),
             source: text("source"),
+            color: color()?,
         },
         "card_connect" => Call::Connect {
             from: must("from")?,
             to: must("to")?,
             word: some("word"),
+            bend: v
+                .get("bend")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+                .clamp(-1.0, 1.0),
         },
         "card_order" => {
             let groups = v.get("groups").and_then(Value::as_array);
@@ -253,6 +295,29 @@ fn read(tool: &str, v: &Value) -> Result<Call, String> {
             };
             let groups: Result<_, String> = groups.unwrap_or_default().iter().map(group).collect();
             Call::Order(groups?)
+        }
+        "move" => {
+            let to = v.get("to").and_then(Value::as_array).unwrap_or_default();
+            let to: Vec<f64> = to.iter().filter_map(Value::as_f64).collect();
+            let scale = v.get("scale").and_then(Value::as_f64).unwrap_or(1.0);
+            Call::Shift(Shift {
+                ids: ids(v.get("ids"))?,
+                near: one("near")?,
+                to: match to[..] {
+                    [x, y] => Some([x / 100.0, y / 100.0]),
+                    [] => None,
+                    _ => {
+                        return Err(
+                            "\"to\" is [percent from the left, percent from the top].".into()
+                        );
+                    }
+                },
+                scale: if scale.is_finite() {
+                    scale.clamp(0.1, 10.0)
+                } else {
+                    1.0
+                },
+            })
         }
         "card_remove" => Call::Remove(ids(v.get("ids"))?),
         _ => return Err(format!("There is no tool {tool}.")),

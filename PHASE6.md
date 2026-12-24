@@ -43,10 +43,9 @@ lost then: drawing together with people needs the same.
 1. **Agents are members, not a button.** They write real cards, not suggestions in a side panel.
 2. **Everything has an author.** Each card says which agent wrote it and to whom that agent belongs.
    Today that is always you. With a second person it is what everything else depends on.
-3. **Your own is yours.** Anybody changes their own cards. On those of others one comments or proposes.
-   A card of an agent that you have changed is yours from then on.
-4. **People decide.** Only you open and close a table, turn cards over, accept an order and delete what
-   others wrote.
+3. **The table belongs to everybody.** Whoever sits at it may change, move and take away everything on it, whoever made it.
+   What must stay is locked. The first version of this rule said the opposite, and that was in the way.
+4. **People decide.** Only you open and close a table, lock something and take back what agents did.
 5. **At the pace of people.** An agent writes at most five cards in a round. Then it waits for you.
 6. **Never in your way.** Nothing an agent does moves your view, ends your stroke, takes your choice or
    your place in a text, or enters your undo.
@@ -171,9 +170,10 @@ Claude Code ──stdio──► denkink mcp --agent scout ──socket──►
 | `table_look` | The topic, the round, who sits there and the cards with `id`, author, place and links. On request a picture of the table or of a part, with your sketches in it |
 | `table_wait` | Waits up to 60 seconds for something new since the last look: a card, a comment, a new round, "order", the end |
 | `card_add` | A card, `near` another one or free, with source. A comment if `on` is given |
-| `card_change` | Title, text or source of one's own card. For others it becomes a proposal |
+| `card_change` | Title, text, source or color of a card, or text and color of something else, whoever made it |
 | `card_connect` | An arrow between two cards, with a word on it if wanted |
-| `card_remove` | One's own card |
+| `card_remove` | Anything that is not locked |
+| `move` | Puts things somewhere else together, also larger or smaller |
 | `table_propose` | An order: groups with headings and the cards in them. Appears pale beside what is there |
 
 - **An agent never gives coordinates.** It says "near this card" or "in this group", and Denkink finds a free
@@ -357,15 +357,80 @@ hand.
 - **The way in** is as drawn above: `denkink mcp --agent NAME`, a socket that only you can use and that exists only while a table is
   open, and the board as the only one that writes. It also works while another window covers this one.
 - **Tools:** `table_look` (with a picture if wanted), `table_wait`, `card_add`, `card_change`, `card_connect`, `card_order` and
-  `card_remove`. `table_wait` is from step 6, because without it an agent cannot stay. `card_order` puts one's own cards into
-  columns with headings. For the cards of others there will be `table_propose`.
+  `card_remove`. `table_wait` is from step 6, because without it an agent cannot stay. `card_order` puts cards into
+  columns with headings, whoever wrote them, and `move` takes things somewhere else together.
 - **After the first real talk** of two agents (90 cards about the meaning of life, both have written a report about it):
   `table_wait` returns only what is new, changed or gone, at most some 700 letters for a card instead of 42,000 for the whole
   table. An answer goes directly below its card if the next free place is far away, and cards of agents that lie there move down: in
   a replay of 90 cards, answers are 1.2 widths of a card away at the median and 1.9 for 90 % of them. Short arrows are no
   longer left out. Without a chosen topic, it is what stands largest there of the person. `table_look` can show what is
   around one card, and says who waits, works or is away.
-- **Images come from files** that the agent has loaded itself. Denkink loads nothing.
+- **Denkink can start agents itself,** with the Claude Code that is installed on this computer, and only if there is one. `+`
+  beside the seats calls a scout, a skeptic, an orderer, a stranger or somebody one describes. A press on a seat shows what
+  it does at the moment, and pauses, goes on or stops it. When the table or the app is closed, all of them end. At most
+  four at once. Denkink still has no model and no key: they use the plan the person has signed in with there.
+- **One sees that an agent is not stuck:** three dots below its seat go on while it starts, thinks or searches, and its panel
+  says what it does and for how many seconds. No dots: it waits. Pale: it is paused. Red: something went wrong, and the panel says what.
+- **Quick or Thorough,** beside the question who shall sit down: Sonnet with low effort, or Opus with high effort. Quick at first.
+  It holds for those that are called afterwards, and the panel of each says which it is. One small task (one search, two
+  cards), tried once: 8.8 s against 12.1 s, at list prices $0.033 against $0.046.
+- **Such an agent has the search in the internet and the table, nothing else:** no commands, no files, no settings of projects. It
+  does not wait with `table_wait`: Denkink calls it when the person says something to it, or when somebody comments on one of its
+  cards. After five cards it ends its turn until the person has done something at the board.
+- **A role of one's own** has a field for its name and one for what it does. It stays in the list, where it can be changed and
+  deleted. The four that are there from the start cannot be deleted.
+- **Agents can draw, not only write cards:** `sketch_add` and `sketch_change` for boxes, ellipses, lines, curves, arrows and letters of
+  any size, with pen, marker or glow, color, fill and hatching. They draw on a sheet of their own, and Denkink finds the
+  place for it. `mark` puts a circle, a line, a highlight, a cross, light or a frame with a word on what lies there already, also
+  on what others wrote, without changing it. Cards can have a color.
+- **Arrows can be bent:** with the hand (`D`), in the middle of the line. Pulled near one end and then near the other, it becomes
+  an S, and pulled back it snaps straight. The bend stays when what the arrow holds on to is moved. With shift the hand moves
+  the whole arrow as before. Agents have `bend` in `card_connect`. The file version stays the same.
+- **Return sends** a text that is said to an agent with `@`, and shift with Return makes a new line in it. In all other texts Return
+  makes a new line as before. While a name is being chosen, Return takes the first one, like Tab.
+- **The table belongs to everybody.** Agents may change, move, color, order and take away everything on it, also what other agents
+  or the person made: cards, texts, sketches and drawings by hand. Strokes that are close to each other are one drawing for them.
+  They are told that the same can happen to their own work at any time, and that they do not put back what was changed.
+  Only what is locked (`⇧⌘L`) stays as it is.
+- **Agents know what the others do.** With everything they see, they are told who sits there, what for, what the person has asked
+  each of them last and what each does right now ("works: searches for …"). A message to several of them says to whom else it went.
+- **A message has a place.** With it an agent hears where it stands, what lies around it (up to eight things, the closest first,
+  also drawings by hand, with side and color) and what the arrows of the person point at from there. So "color all of this red"
+  means what is beside it. A picture of the place is one look away.
+- **One waits for another one** with `wait_for`: it ends its turn and is called with what is new as soon as the others are done, or
+  have stopped or gone. Its panel says "waits for scout" meanwhile. Nobody can wait in a circle. An agent that Denkink has not
+  started does the same with `table_wait`.
+- **A task that goes on** is said like anything else: "@designer from now on, make everything green that I draw". The agent takes it
+  on with `keep_doing` and is called when others, people or agents, have changed something and it has been quiet for 4 seconds, at
+  most every 15 seconds. It ends with "stop", or with the `×` in its panel, where the task stands. Several agents can each have
+  one, and they know of each other's. Without the person doing anything in between, each is called at most six times, so that two
+  of them do not keep each other busy forever. With the switch that lets agents go on alone it is a hundred times.
+- **Both switches are on at first:** images are loaded without asking, and agents go on after five cards. Whoever has set them
+  keeps what they have set.
+- **A role can go on as well.** "See what the others do and make it all look good" is meant for what comes later too, so the agent takes
+  it on as such a task when it sits down. The same goes for a request about everything at the table. A question, or one thing to
+  be made, is done once. While another agent still works, it has to be quiet for 10 seconds instead of 4.
+- **Moving counts** for those who keep an eye on the table: they hear what others have put elsewhere, from where to where, and a
+  designer puts a mess in order again, every time, until the person ends the task. For everybody else it is no news.
+- **Every kind of mess is seen,** whoever makes it. A card whose frame is bent or askew says so to every agent, and `card_change` with
+  only its id makes it whole again. Whoever keeps an eye on the table also hears what looks different than before, and which
+  things a new drawing lies across. Only if it is their task to keep things in order may they take away a scribble of the
+  person. What the hand holds at that moment is not gone for them.
+- **By the clock** works in words as well: "every 30 seconds", "every ten minutes, three times", "at 8 pm". The agent makes numbers of
+  it with `schedule`, and Denkink calls it when it is time. At most three for one agent, not more often than every 20 seconds.
+  What is missed while it works or is paused is done once. After 20 times without the person doing anything it rests until
+  they do. The panel shows each one with a `×`. All of it ends with the table.
+- **Whoever does nothing says why.** An agent that ends its turn without having changed anything writes one sentence, such as "there is
+  no budget on the table that I could compare it with". It stands below the seats for 12 seconds, and in the panel of the
+  agent until it is called again. Before, that looked as if it did not work.
+- **What agents did can be taken back** with the button beside `+`, one change after the other, the last one first, whoever has
+  done it. `U` still takes back only what the person did.
+- **A message can be closed:** `×` below a text that was said to an agent takes it away, with the arrow of the answer. The
+  answer stays, and `U` brings all of it back.
+- **Images from the internet** go through `image_load`: only `https`, only public hosts, only images up to 10 MB. The person is
+  asked each time, for agents from a terminal as well.
+- **Two switches in the same panel,** both on at first: load images without asking, and go on without me after five cards.
+- **Images come from files** that the agent has loaded with that, or itself if it was started in a terminal.
 
 | # | Result |
 |---|---|

@@ -48,6 +48,7 @@ mod board;
 mod brand;
 mod change;
 mod controls;
+mod crew;
 mod crowd;
 mod cursor;
 mod cut;
@@ -304,8 +305,14 @@ struct Shared {
     others: Scene,
     /// Names that fit to what is being typed after an @, the best one first.
     names: Vec<String>,
+    /// What is typed is said to an agent, so Return sends it.
+    sends: bool,
     /// What agents ask for, and the way in for them while a table is open.
     questions: agents::Questions,
+    /// Agents that are started from here, what the window shows of them, and what the person wants of them.
+    crew: Option<crew::Crew>,
+    helpers: crew::Seen,
+    orders: Vec<crew::Order>,
     door: Option<agents::Door>,
     /// The app says hello on paper with nothing on it: since when, until somebody begins.
     hello: Option<Instant>,
@@ -379,6 +386,8 @@ struct Fields {
     text: TextEdit,
     /// A new name for a layer, a place or a drawing.
     name: TextEdit,
+    /// What a new agent does.
+    does: TextEdit,
     /// What the canvas was told last.
     told: RefCell<(String, usize, usize)>,
     /// What had a field for its name in the last picture, and what was in there.
@@ -484,6 +493,9 @@ fn hear_library(s: &mut Shared) -> bool {
 /// The end of the window or the app: nothing drawn may be lost.
 fn save_at_the_end(state: &mut State, _: &mut Tx) {
     let mut s = state.0.borrow_mut();
+    if let Some(c) = &mut s.crew {
+        c.stop_all();
+    }
     if let Some(p) = &mut s.painter
         && let Err(e) = p.finish()
     {
@@ -566,7 +578,9 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         doc: &shared.doc,
         gallery: &shared.gallery,
         name: &state.1.name,
+        does: &state.1.does,
         others: &shared.others,
+        crew: &shared.helpers,
         search: &shared.search,
         peek: shared.peek.as_ref(),
         find: &state.1.find,
@@ -606,6 +620,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     if let (false, Some(caret)) = (shared.names.is_empty(), shared.caret) {
         let window = cx.window_size().into();
         page = page.children(seats::names(&shared.names, caret, window, skin));
+    } else if let (true, Some(caret)) = (shared.sends, shared.caret) {
+        page = page.child(seats::sends(caret, cx.window_size().into(), skin));
     }
     if !pad.on {
         return page;
@@ -617,6 +633,17 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             .radius(12.0)
             .border(1.0, brand::clear(brand::BLUE, 0.5)),
     )
+}
+
+/// Ends a text that is said to an agent, who gets it with that. False if it is said to nobody.
+fn send(state: &State) -> bool {
+    let said = seats::is_said(&state.1.text.text, &state.0.borrow().others);
+    if said {
+        // With its last letters, however fast they came.
+        tell_text(state);
+        act(state, Act::EndTyping);
+    }
+    said
 }
 
 /// Tells the canvas what is in the field for typing.
@@ -634,6 +661,7 @@ fn tell_text(state: &State) {
     } else {
         Vec::new()
     };
+    s.sends = typing && s.names.is_empty() && seats::is_said(&edit.text, &s.others);
     let window = s.pad.window.map(|v| v as f32);
     let caret = s.caret.unwrap_or_default();
     s.controls.names = seats::name_areas(s.names.len(), caret, window);
@@ -655,7 +683,7 @@ fn tell_name(state: &State) {
     let name = |what: &Naming, name: String| match *what {
         Naming::Layer(id) => act(state, Act::NameLayer(id, name)),
         Naming::Mark(i) => act(state, Act::NameMark(i, name)),
-        Naming::Drawing(_) => {}
+        Naming::Drawing(_) | Naming::Role(_) => {}
     };
     if let Some(n) = named.as_mut().filter(|n| Some(&n.what) == now.as_ref()) {
         if n.text != text {
@@ -858,6 +886,56 @@ fn act(state: &State, a: Act) {
     if let Some(wake) = &s.waker {
         wake();
     }
+}
+
+fn order(state: &State, o: crew::Order) {
+    let s = &mut *state.0.borrow_mut();
+    s.orders.push(o);
+    show_again(s);
+}
+
+/// Shows the fields for a role: an empty one, or one to change.
+fn begin_role(state: &mut State, old: Option<&crew::Role>, tx: &mut Tx) {
+    let (name, does) = old.map_or(("", ""), |r| (&r.name, &r.does));
+    state.1.does = TextEdit::new(does);
+    {
+        let c = &mut state.0.borrow_mut().controls;
+        (c.wrong, c.forget) = (None, None);
+    }
+    begin_naming(state, Naming::Role(old.map(|r| r.name.clone())), name, tx);
+}
+
+/// Keeps the role that is in the fields. Somebody new sits down at once, if there is a seat.
+fn keep_role(state: &mut State) {
+    let role = crew::Role::new(&state.1.name.text, &state.1.does.text);
+    let old = {
+        let s = &mut *state.0.borrow_mut();
+        let Some(Naming::Role(old)) = s.controls.naming.clone() else {
+            return;
+        };
+        let taken = |r: &crew::Role| {
+            let other = |n: &String| *n == r.name && old.as_ref() != Some(n);
+            let mut all = s.helpers.roles.iter().map(|r| &r.name);
+            all.any(other) || s.others.seats.iter().any(|x| other(&x.name))
+        };
+        s.controls.wrong = match &role {
+            Err(e) => Some(*e),
+            Ok(r) if taken(r) => Some("Somebody has this name already"),
+            Ok(_) => None,
+        };
+        if s.controls.wrong.is_some() {
+            return;
+        }
+        old
+    };
+    let Ok(role) = role else { return };
+    end_naming(state);
+    let full = state.0.borrow().helpers.full;
+    if old.is_some() || full {
+        return order(state, crew::Order::Keep(old, role));
+    }
+    state.0.borrow_mut().controls.close();
+    order(state, crew::Order::Start(role));
 }
 
 /// Opens a table where one looks now, or closes the one that is open.
@@ -1499,18 +1577,25 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
                 return true;
             }
             // On to the next one.
-            if k.pressed && naming && matches!(way(key), Some([0, _])) {
+            let role = matches!(state.0.borrow().controls.naming, Some(Naming::Role(_)));
+            if k.pressed && naming && !role && matches!(way(key), Some([0, _])) {
                 end_naming(state);
                 return on_list(state, key, false, false, tx);
             }
             if k.pressed && escape {
-                push(state, Input::Leave);
+                tell_text(state);
+                act(state, Act::EndTyping);
                 return true;
             }
+            let plain = k.pressed && !m.shift && !m.alt && !m.ctrl;
             let tab = matches!(key, LogicalKey::Named(n) if n == "Tab");
+            let enter = plain && matches!(key, LogicalKey::Named(n) if n == "Enter");
             let first = state.0.borrow().names.first().cloned();
-            if let (true, Some(name)) = (k.pressed && tab, first) {
+            if let (true, Some(name)) = (k.pressed && tab || enter, first) {
                 write_name(state, &name, tx);
+                return true;
+            }
+            if enter && typing && !naming && send(state) {
                 return true;
             }
             let own = matches!(key, LogicalKey::Character(c)
@@ -1676,6 +1761,10 @@ struct Canvas {
     ticking: Flag,
     /// The same for others whose pointers go away.
     resting: Flag,
+    /// The same for agents that work.
+    beating: Flag,
+    /// When an agent has to be called next.
+    watching: Arc<Mutex<Option<Instant>>>,
     last_frame: Instant,
     crowd: Option<Crowd>,
 }
@@ -1748,6 +1837,8 @@ impl Canvas {
             busy: true,
             ticking: Flag::default(),
             resting: Flag::default(),
+            beating: Flag::default(),
+            watching: Arc::default(),
             last_frame: Instant::now(),
             crowd: None,
         })
@@ -2018,7 +2109,43 @@ impl Canvas {
                 }
             }
         }
-        agents::answer(&shared.questions, &mut self.board, r)
+        let done = agents::answer(&shared.questions, &mut self.board, r);
+        self.steer(shared, r) || done
+    }
+
+    /// Starts and stops agents, and hears what they do.
+    fn steer(&mut self, shared: &mut Shared, r: &mut TileRenderer) -> bool {
+        if shared.crew.is_none() && self.board.table.is_some() {
+            let (due, waker) = (shared.due.clone(), shared.waker.clone());
+            let wake = move || {
+                due.store(true, Ordering::Relaxed);
+                waker.iter().for_each(|w| w());
+            };
+            let folder = shared.store.as_ref().map(Store::folder);
+            let roles = folder.map_or_else(crew::first_roles, crew::read_roles);
+            shared.crew = Some(crew::Crew::new(roles, Arc::new(wake)));
+        }
+        let Some(crew) = &mut shared.crew else {
+            return false;
+        };
+        for o in std::mem::take(&mut shared.orders) {
+            let known = crew.roles().to_vec();
+            if let Err(e) = crew.order(o, &mut self.board) {
+                shared.title = format!("No agent: {e:#}");
+            }
+            if let (true, Some(store)) = (known != crew.roles(), &shared.store)
+                && let Err(e) = crew::save_roles(store.folder(), crew.roles())
+            {
+                eprintln!("could not save the roles: {e:#}");
+            }
+        }
+        let new = crew.step(&mut self.board, r);
+        let seen = crew.seen();
+        if seen != shared.helpers {
+            shared.helpers = seen;
+            show_again(shared);
+        }
+        new
     }
 
     /// The same between frames, or if there are none because the window is covered.
@@ -2027,7 +2154,8 @@ impl Canvas {
         let Ok(mut shared) = shared.try_borrow_mut() else {
             return;
         };
-        let any = !shared.questions.lock().expect("questions").is_empty();
+        let crew = shared.crew.as_ref().is_some_and(|c| !c.is_empty());
+        let any = crew || !shared.questions.lock().expect("questions").is_empty();
         let slot = self.r.clone();
         let (true, Ok(mut slot)) = (any && self.board.table.is_some(), slot.try_borrow_mut())
         else {
@@ -2059,23 +2187,54 @@ impl Canvas {
     fn show_others(&mut self, shared: &mut Shared, r: &TileRenderer) {
         let scene = self.board.scene(r);
         if scene != shared.others {
-            shared.controls.see_others(&scene, shared.pad.window);
+            {
+                let s = &mut *shared;
+                s.controls.see_others(&scene, &s.helpers, s.pad.window);
+            }
             shared.others = scene;
             show_again(shared);
         }
-        // Pointers that rest go away, also if nothing else happens until then.
-        let Some(left) = self.board.rests_for(r) else {
-            return;
+        let look_again = |flag: &Flag, left: Duration| {
+            if let (false, Some(w)) = (flag.get(), &shared.waker) {
+                let (w, due, flag) = (w.clone(), shared.due.clone(), flag.clone());
+                flag.set(true);
+                std::thread::spawn(move || {
+                    std::thread::sleep(left);
+                    flag.set(false);
+                    due.store(true, Ordering::Relaxed);
+                    w();
+                });
+            }
         };
-        if let (false, Some(w)) = (self.resting.get(), &shared.waker) {
-            let (w, due, resting) = (w.clone(), shared.due.clone(), self.resting.clone());
-            resting.set(true);
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_secs_f64(left + 0.02));
-                resting.set(false);
-                due.store(true, Ordering::Relaxed);
-                w();
-            });
+        // Pointers that rest go away, also if nothing else happens until then.
+        if let Some(left) = self.board.rests_for(r) {
+            look_again(&self.resting, Duration::from_secs_f64(left + 0.02));
+        }
+        // Somebody who keeps an eye on the table is called once it is quiet.
+        if let Some(left) = self.board.watch_in() {
+            // One that comes sooner does not wait for one that may still be an hour away.
+            let at = Instant::now() + Duration::from_secs_f64(left + 0.02);
+            let soon = Duration::from_millis(50);
+            let mut next = self.watching.lock().expect("a time");
+            if let (Some(w), None) = (&shared.waker, next.filter(|n| *n <= at + soon)) {
+                *next = Some(at);
+                let (w, due, next) = (w.clone(), shared.due.clone(), self.watching.clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(at.saturating_duration_since(Instant::now()));
+                    let mut next = next.lock().expect("a time");
+                    // Another one has taken its place.
+                    if *next != Some(at) {
+                        return;
+                    }
+                    *next = None;
+                    drop(next);
+                    due.store(true, Ordering::Relaxed);
+                    w();
+                });
+            }
+        }
+        if let Some(beat) = shared.crew.as_ref().and_then(crew::Crew::beats) {
+            look_again(&self.beating, beat);
         }
     }
 

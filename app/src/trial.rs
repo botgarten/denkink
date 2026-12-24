@@ -2026,6 +2026,7 @@ fn an_agent_works_at_the_table() {
             near: Some(if i < 12 { question } else { ids[i - 12] }),
             on: (i == 7).then(|| ids[2]),
             image: (i % 6 == 1).then(|| screenshot(300 + 50 * i as u32, 240)),
+            color: None,
         };
         ids.push(id_of(&call(&mut t, "scout", Call::Add(new)).unwrap()));
     }
@@ -2075,6 +2076,7 @@ fn an_agent_works_at_the_table() {
         title: Some(title.into()),
         text: None,
         source: None,
+        color: None,
     };
     call(&mut t, "scout", change(ids[0], "Anders")).unwrap();
     let v = look(&mut t).unwrap();
@@ -2083,8 +2085,7 @@ fn an_agent_works_at_the_table() {
     for key in ["text", "source", "place"] {
         assert_eq!(now.get(key), before.get(key), "{key}");
     }
-    // What the person wrote is not theirs, and nobody finds what is not there.
-    assert!(call(&mut t, "scout", Call::Remove(vec![question])).is_err());
+    // Nobody finds what is not there.
     let nowhere = Id { who: 9, n: 9 };
     assert!(call(&mut t, "scout", change(nowhere, "x")).is_err());
     assert!(call(&mut t, "scout", change(ids[0], &"x".repeat(81))).is_err());
@@ -2093,6 +2094,7 @@ fn an_agent_works_at_the_table() {
         from: question,
         to: ids[0],
         word: "führt zu".into(),
+        bend: 0.0,
     };
     let arrow = id_of(&call(&mut t, "scout", connect).unwrap());
     let tip = |t: &mut Trial| t.b.find_shown(arrow, &t.r).unwrap().stroke().points[1];
@@ -2201,7 +2203,8 @@ fn an_agent_comes_through_the_door() {
             "params": { "name": (tool), "arguments": (arguments) }
         });
         let (path, line, from) = (path.clone(), line.to_string(), Instant::now());
-        let agent = std::thread::spawn(move || crate::mcp::reply("scout", &path, &line).unwrap());
+        let agent =
+            std::thread::spawn(move || crate::mcp::reply("scout", false, &path, &line).unwrap());
         while !agent.is_finished() {
             crate::agents::answer(&questions, &mut t.b, &mut t.r);
             t.frame();
@@ -2269,7 +2272,7 @@ fn an_agent_comes_through_the_door() {
     drop(door);
     assert!(!path.exists());
     let line = r#"{"id":1,"method":"tools/call","params":{"name":"table_look"}}"#;
-    let v = crate::mcp::reply("scout", &path, line).unwrap();
+    let v = crate::mcp::reply("scout", false, &path, line).unwrap();
     assert!(v.to_string().contains("no table is open"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -2385,6 +2388,1333 @@ fn agents_hear_what_the_person_says_to_them() {
     assert_eq!(hears(&mut t, "skeptic"), None);
     t.input(Input::Redo);
     assert!(hears(&mut t, "skeptic").is_some());
+}
+
+/// What an agent asks for in the words of its tools.
+fn asks(t: &mut Trial, agent: &str, tool: &str, v: &str) -> Result<rune_json::Value, String> {
+    let c = crate::agents::read(tool, &rune_json::parse_owned(v).unwrap())?;
+    call(t, agent, c)
+}
+
+/// A picture of the table for whoever looks at the test, if they say where to.
+fn show_table(t: &mut Trial, name: &str) {
+    show_table_to(t, "designer", name);
+}
+
+/// Whoever looks has seen everything then.
+fn show_table_to(t: &mut Trial, who: &str, name: &str) {
+    let look = Call::Look {
+        picture: true,
+        around: None,
+    };
+    let paint = t.b.call(who, &look, &mut t.r).unwrap().unwrap().paint;
+    let ([w, h], px) = paint.unwrap()().unwrap();
+    assert!(px.chunks(4).any(|p| p[0] < 200));
+    if let Some(folder) = std::env::var_os("DENKINK_PICTURES") {
+        let png = crate::photo::encode(&px, w, h).unwrap();
+        std::fs::write(std::path::Path::new(&folder).join(name), png).unwrap();
+    }
+}
+
+/// A table without a window for a real agent: `DENKINK_TABLE` says where its socket is, `DENKINK_SECONDS` for how long,
+/// `DENKINK_SAYS` what the person has written, with | between texts, and `DENKINK_PICTURES` where a picture goes at the end.
+#[test]
+#[ignore = "waits for somebody to come"]
+fn a_table_for_a_real_agent() {
+    let path = std::path::PathBuf::from(std::env::var_os("DENKINK_TABLE").expect("a path"));
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("designer");
+    // What the person has on the table, and what they say.
+    for (i, said) in std::env::var("DENKINK_SAYS")
+        .iter()
+        .flat_map(|s| s.split('|'))
+        .enumerate()
+    {
+        t.input(Input::Use(Tool::Text));
+        t.tap([300.0, 300.0 + 200.0 * i as f64]);
+        t.act(Act::Type(said.into(), said.len(), said.len()));
+        t.act(Act::EndTyping);
+    }
+    let questions = crate::agents::Questions::default();
+    let _door = crate::agents::Door::open(path, questions.clone(), || {}).unwrap();
+    let until = Instant::now() + Duration::from_secs(number("DENKINK_SECONDS", 60));
+    while Instant::now() < until {
+        crate::agents::answer(&questions, &mut t.b, &mut t.r);
+        t.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    show_table(&mut t, "real.png");
+}
+
+/// The person writes this there and is done with it.
+fn say(t: &mut Trial, at: P, said: &str) {
+    t.input(Input::Use(Tool::Text));
+    t.tap(at);
+    t.act(Act::Type(said.into(), said.len(), said.len()));
+    t.act(Act::EndTyping);
+}
+
+/// Real agents that Denkink starts itself, until all have nothing to do and `next` has nothing either. It does the next
+/// thing that the person does, and says for how many seconds at least one waits for them then. `DENKINK_ME`: the program that is their way to the
+/// table, and the others as above.
+fn real_agents(
+    t: &mut Trial,
+    roles: &[[&str; 2]],
+    mut next: impl FnMut(&mut Trial, usize) -> Option<u64>,
+) {
+    use crate::crew::{Crew, Order, Role, State};
+    let path = std::path::PathBuf::from(std::env::var_os("DENKINK_TABLE").expect("a path"));
+    let questions = crate::agents::Questions::default();
+    let _door = crate::agents::Door::open(path, questions.clone(), || {}).unwrap();
+    let mut crew = Crew::new(Vec::new(), Arc::new(|| {}));
+    crew.by_way_of(std::env::var_os("DENKINK_ME").expect("a program").into());
+    for [name, does] in roles {
+        let role = Role::new(name, does).unwrap();
+        crew.order(Order::Start(role), &mut t.b).unwrap();
+    }
+    let start = Instant::now();
+    let (mut idle, mut before) = (None, Vec::new());
+    let (mut steps, mut stay) = (0, start);
+    while start.elapsed().as_secs() < number("DENKINK_SECONDS", 85) {
+        crate::agents::answer(&questions, &mut t.b, &mut t.r);
+        crew.step(&mut t.b, &mut t.r);
+        t.frame();
+        let now: Vec<_> = (crew.seen().helpers.into_iter())
+            .map(|h| (h.name, h.state, h.doing + &h.said))
+            .collect();
+        if now != before {
+            let keeps: Vec<bool> = roles
+                .iter()
+                .map(|r| !t.b.keeps_of(r[0]).is_empty())
+                .collect();
+            println!(
+                "{:>4.0} s  {now:?} {keeps:?}",
+                start.elapsed().as_secs_f64()
+            );
+        }
+        let free = now.iter().all(|h| h.1 == State::Waits);
+        before = now;
+        // Nothing is loaded for a test.
+        if let Some((_, address)) = t.b.scene(&t.r).loading {
+            t.act(Act::MayLoad(address, false));
+        }
+        if !free {
+            idle = None;
+        } else if idle.get_or_insert_with(Instant::now).elapsed().as_secs() > 2
+            && stay < Instant::now()
+        {
+            let Some(seconds) = next(t, steps) else { break };
+            println!(
+                "{:>4.0} s  ---- step {steps}",
+                start.elapsed().as_secs_f64()
+            );
+            steps += 1;
+            idle = None;
+            stay = Instant::now() + Duration::from_secs(seconds);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    println!("{}", asks(t, "designer", "table_look", "{}").unwrap());
+}
+
+const SHOWS: [&str; 2] = [
+    "designer",
+    "Shows instead of writing: sketches, diagrams, colors with a meaning.",
+];
+
+/// One text of the person is said to both.
+#[test]
+#[ignore = "starts Claude Code"]
+fn two_real_agents_work_together() {
+    let mut t = Trial::large();
+    text(&mut t, [300.0, 200.0], "Kaffee");
+    t.act(Act::OpenTable);
+    let said = std::env::var("DENKINK_SAYS").unwrap();
+    say(&mut t, [300.0, 900.0], &said);
+    let finds = [
+        "scout",
+        "Looks for examples, facts and images in the internet, and always says where they are from.",
+    ];
+    real_agents(&mut t, &[finds, SHOWS], |_, _| None);
+    show_table(&mut t, "together.png");
+}
+
+/// Two drawings by hand on the left and three on the right.
+fn left_and_right(t: &mut Trial) -> [Vec<Id>; 2] {
+    t.input(Input::Use(Tool::Brush));
+    let mut ids = [Vec::new(), Vec::new()];
+    for (side, x) in [
+        (0, 300.0),
+        (0, 520.0),
+        (1, 1900.0),
+        (1, 2120.0),
+        (1, 2340.0),
+    ] {
+        let corner = [
+            [0.0, 0.0],
+            [130.0, 0.0],
+            [130.0, 120.0],
+            [0.0, 120.0],
+            [0.0, 0.0],
+        ];
+        let before: HashSet<Id> = t.r.document().iter().map(Drawn::id).collect();
+        t.drag(&corner.map(|c: P| [x + c[0], 500.0 + c[1]]));
+        wait(t, 0.3);
+        let all = t.r.document();
+        ids[side].extend(all.iter().map(Drawn::id).filter(|i| !before.contains(i)));
+    }
+    ids
+}
+
+#[test]
+#[ignore = "starts Claude Code"]
+fn a_real_agent_sees_what_is_meant() {
+    let mut t = Trial::large();
+    let sides = left_and_right(&mut t);
+    t.act(Act::OpenTable);
+    say(
+        &mut t,
+        [1880.0, 780.0],
+        "@designer schau, hier muss man alles rot einfärben",
+    );
+    real_agents(&mut t, &[SHOWS], |_, _| None);
+    show_table(&mut t, "place.png");
+    for (side, ids) in ["left", "right"].iter().zip(sides) {
+        for id in ids {
+            println!(
+                "{side} {id}: {:?}",
+                t.b.find_shown(id, &t.r).map(|d| d.stroke().color)
+            );
+        }
+    }
+}
+
+/// A task that goes on, in plain words, and its end.
+#[test]
+#[ignore = "starts Claude Code"]
+fn a_real_agent_does_it_again_and_again() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    say(
+        &mut t,
+        [300.0, 200.0],
+        "@designer färbe ab jetzt immer alles grün, was ich zeichne",
+    );
+    let square = |t: &mut Trial, x: f64| {
+        t.input(Input::Use(Tool::Brush));
+        let corner = [
+            [0.0, 0.0],
+            [130.0, 0.0],
+            [130.0, 120.0],
+            [0.0, 120.0],
+            [0.0, 0.0],
+        ];
+        t.drag(&corner.map(|c: P| [x + c[0], 900.0 + c[1]]));
+    };
+    real_agents(&mut t, &[SHOWS], |t, step| match step {
+        0 => {
+            square(t, 300.0);
+            square(t, 900.0);
+            Some(17)
+        }
+        1 => {
+            say(
+                t,
+                [1500.0, 300.0],
+                "@designer danke, das reicht, hör damit auf",
+            );
+            Some(3)
+        }
+        2 => {
+            square(t, 1500.0);
+            Some(6)
+        }
+        _ => None,
+    });
+    show_table(&mut t, "again.png");
+}
+
+/// As the person has tried it: something that is no card, and a limit that comes only later.
+#[test]
+#[ignore = "starts Claude Code"]
+fn real_agents_say_why_they_do_nothing() {
+    let mut t = Trial::large();
+    text(&mut t, [300.0, 100.0], "Silvester bei mir, 12 Leute");
+    t.act(Act::OpenTable);
+    say(
+        &mut t,
+        [300.0, 300.0],
+        "@designer gib ab jetzt jeder neuen Karte eine Farbe: Essen orange, Musik violett, Kosten grün",
+    );
+    say(
+        &mut t,
+        [300.0, 700.0],
+        "@skeptic schreib ab jetzt immer eine kurze Warnkarte, wenn etwas das Budget sprengt",
+    );
+    let doubts = [
+        "skeptic",
+        "Doubts. Says what is wrong with a card, or what has to be true for it to work.",
+    ];
+    real_agents(&mut t, &[SHOWS, doubts], |t, step| {
+        let said = ["Feuerwerk für 90 €", "Budget insgesamt: 80 €"].get(step)?;
+        say(t, [1500.0, 300.0 + 300.0 * step as f64], said);
+        Some(17)
+    });
+    show_table(&mut t, "why.png");
+}
+
+/// As the person has tried it: the designer has only its role for it, and the scout has to add something later.
+#[test]
+#[ignore = "starts Claude Code"]
+fn a_role_goes_on() {
+    let mut t = Trial::large();
+    text(&mut t, [300.0, 100.0], "Zwischen Weihnachten und Neujahr");
+    t.act(Act::OpenTable);
+    let asked = "@scout was kann man da unternehmen? Drei Karten aus dem Kopf, ohne Suche";
+    say(&mut t, [300.0, 300.0], asked);
+    let own = [
+        "designer",
+        "schau was die anderen machen und gestalte alles schön",
+    ];
+    let finds = [
+        "scout",
+        "Looks for examples, facts and images in the internet, and always says where they are from.",
+    ];
+    real_agents(&mut t, &[own, finds], |t, step| {
+        let more = "@scout es muss noch etwas für Kinder rein, wieder ohne Suche";
+        match step {
+            // The designer has its turn first.
+            0 => Some(16),
+            1 => {
+                say(t, [300.0, 1000.0], more);
+                Some(20)
+            }
+            _ => None,
+        }
+    });
+    show_table(&mut t, "role.png");
+}
+
+/// The designer has only its role for it, and the person makes a mess of what lies there in order.
+#[test]
+#[ignore = "starts Claude Code"]
+fn a_real_agent_tidies_up() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    let mut ids = Vec::new();
+    for title in ["Zoo", "Kino", "Wandern", "Backen", "Museum", "Eislaufen"] {
+        let v = format!(r#"{{"title":"{title}","text":"Eine Idee für die freien Tage."}}"#);
+        ids.push(id_of(&asks(&mut t, "scout", "card_add", &v).unwrap()));
+    }
+    let own = [
+        "designer",
+        "schau was die anderen machen und gestalte alles schön",
+    ];
+    real_agents(&mut t, &[own], |t, step| match step {
+        // Again and again, each time in another way.
+        0..3 => {
+            show_table_to(t, "scout", &format!("tidy-{step}-before.png"));
+            for (i, id) in ids.iter().enumerate() {
+                let key = t.b.find_shown(*id, &t.r).unwrap().key;
+                let keys = crate::select::with_group(key, &mut t.r);
+                let b = t.r.bounds(&keys).unwrap();
+                t.input(Input::Use(Tool::Select));
+                t.b.select.set(keys, &t.r);
+                let p = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+                let to = [
+                    900.0 + 300.0 * step as f64 + 130.0 * i as f64,
+                    700.0 + 90.0 * ((i + step) % 3) as f64,
+                ];
+                t.drag(&[p, [(p[0] + to[0]) / 2.0, (p[1] + to[1]) / 2.0], to]);
+                t.input(Input::Leave);
+            }
+            show_table_to(t, "scout", &format!("tidy-{step}-mess.png"));
+            Some(17)
+        }
+        _ => None,
+    });
+    show_table(&mut t, "tidy-end.png");
+}
+
+/// As the person has done it: a frame that is bent and a scribble, while somebody else moves cards.
+#[test]
+#[ignore = "starts Claude Code"]
+fn a_real_agent_sees_every_mess() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    let mut ids = Vec::new();
+    for title in ["Zoo", "Kino", "Wandern", "Backen", "Museum", "Eislaufen"] {
+        let v = format!(
+            r#"{{"title":"{title}","text":"Eine Idee für die freien Tage, mit ein paar Worten dazu, damit die Karte größer ist."}}"#
+        );
+        ids.push(id_of(&asks(&mut t, "scout", "card_add", &v).unwrap()));
+    }
+    let own = [
+        "designer",
+        "du achtest sehr akribisch darauf, dass alles auf den bildern hübsch und aufgeräumt und professionell aussieht. alles was nicht passt gestaltest du neu, alte sachen gehören dann weg",
+    ];
+    real_agents(&mut t, &[own], |t, step| {
+        let of = |t: &Trial, i: usize| {
+            let key = t.b.find_shown(ids[i], &t.r).unwrap().key;
+            t.r.bounds(&[key]).unwrap()
+        };
+        (step == 0).then(|| {
+            let b = of(t, 1);
+            t.input(Input::Use(Tool::Hand));
+            let to = [(b[0] + b[2]) / 2.0, b[1] + 60.0];
+            t.drag(&[[b[2] - 2.0, b[1] + 2.0], [b[2] - 40.0, b[1] + 30.0], to]);
+            t.input(Input::Use(Tool::Brush));
+            t.drag(&[[b[0] - 40.0, b[1] + 60.0], [b[2] + 90.0, b[1] + 40.0]]);
+            t.drag(&[
+                [b[2] + 60.0, b[1] - 60.0],
+                [b[0] + 90.0, b[3] + 20.0],
+                [b[0] + 20.0, b[3]],
+            ]);
+            let v = format!(r#"{{"ids":["{}"],"to":[90,90]}}"#, ids[4]);
+            asks(t, "scout", "move", &v).unwrap();
+            show_table_to(t, "scout", "mess-1.png");
+        })?;
+        Some(20)
+    });
+    show_table(&mut t, "mess-2.png");
+}
+
+/// Those that everybody has do their part once.
+#[test]
+#[ignore = "starts Claude Code"]
+fn first_roles_do_not_go_on() {
+    let mut t = Trial::large();
+    text(&mut t, [300.0, 100.0], "Ein Café nur für Leute, die lesen");
+    t.act(Act::OpenTable);
+    let all = crate::crew::first_roles();
+    let of = |i: usize| [&*all[i].name, &*all[i].does];
+    real_agents(&mut t, &[SHOWS, of(1), of(2)], |_, _| None);
+    for name in ["designer", "skeptic", "orderer"] {
+        println!("{name} keeps doing: {:?}", t.b.keeps_of(name));
+    }
+}
+
+/// One that has a task that goes on is called when others have changed something and it is quiet, and not without end.
+#[test]
+fn a_task_goes_on() {
+    use crate::board::{Doing, Is};
+    let mut t = Trial::large();
+    // Both are on at first.
+    assert!(t.b.settings.talk && t.b.settings.auto);
+    t.act(Act::AgentsTalk(false));
+    t.act(Act::AgentsAuto(false));
+    t.act(Act::OpenTable);
+    let free = |t: &mut Trial, name: &str| {
+        let doing = Doing {
+            state: Is::Free,
+            ..Doing::default()
+        };
+        t.b.agent_does(name, doing);
+    };
+    // Nothing moves in between, so nobody has to see that.
+    let later = |t: &mut Trial, seconds: f64| {
+        t.now += Duration::from_secs_f64(seconds);
+        wait(t, 0.1);
+    };
+    for name in ["designer", "scout"] {
+        t.b.hire(name);
+        free(&mut t, name);
+        asks(&mut t, name, "table_look", "{}").unwrap();
+    }
+    let line = |t: &mut Trial, y: f64| {
+        t.input(Input::Use(Tool::Brush));
+        t.drag(&[[500.0, y], [800.0, y]]);
+    };
+    line(&mut t, 300.0);
+    later(&mut t, 20.0);
+    assert_eq!(t.b.calls_for("designer", &mut t.r), None);
+    asks(&mut t, "designer", "keep_doing", r#"{"task":"Alles grün"}"#).unwrap();
+    assert_eq!(t.b.task_of("designer"), "Alles grün");
+    later(&mut t, 20.0);
+    // It has been there before, so it is not new.
+    assert_eq!(t.b.calls_for("designer", &mut t.r), None);
+    line(&mut t, 600.0);
+    assert_eq!(t.b.calls_for("designer", &mut t.r), None);
+    let left = t.b.watch_in().unwrap();
+    assert!(left > 3.0 && left < 4.1, "{left}");
+    wait(&mut t, 2.0);
+    // Somebody who goes on drawing is not disturbed.
+    line(&mut t, 900.0);
+    assert_eq!(t.b.calls_for("designer", &mut t.r), None);
+    wait(&mut t, 3.0);
+    assert_eq!(t.b.calls_for("designer", &mut t.r), None);
+    wait(&mut t, 1.5);
+    let v = t.b.calls_for("designer", &mut t.r).unwrap();
+    let v = rune_json::parse_owned(&v).unwrap();
+    assert_eq!(
+        v.get("you_keep_doing").unwrap().as_str(),
+        Some("Alles grün")
+    );
+    assert_eq!(
+        v.get("new_drawings").unwrap().as_array().unwrap().len(),
+        2,
+        "{v}"
+    );
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    // What it does itself does not call it.
+    let id = id_of(v.pointer("/new_drawings/0").unwrap());
+    let v = format!(r#"{{"id":"{id}","color":"green"}}"#);
+    asks(&mut t, "designer", "card_change", &v).unwrap();
+    later(&mut t, 20.0);
+    assert_eq!(
+        (t.b.calls_for("designer", &mut t.r), t.b.watch_in()),
+        (None, None)
+    );
+    // What another agent does calls it as well.
+    let v = r#"{"title":"Neu"}"#;
+    let card = id_of(&asks(&mut t, "scout", "card_add", v).unwrap());
+    // The crew looks after every change.
+    free(&mut t, "scout");
+    wait(&mut t, 4.5);
+    assert!(t.b.calls_for("designer", &mut t.r).unwrap().contains("Neu"));
+    // Two of them do not go on forever without the person.
+    asks(&mut t, "scout", "keep_doing", r#"{"task":"Antworte"}"#).unwrap();
+    line(&mut t, 1000.0);
+    free(&mut t, "scout");
+    let mut calls = 0;
+    for i in 0..12 {
+        for name in ["scout", "designer"] {
+            later(&mut t, 16.0);
+            if t.b.calls_for(name, &mut t.r).is_some() {
+                calls += 1;
+                let v = format!(r#"{{"id":"{card}","title":"{name} {i}"}}"#);
+                asks(&mut t, name, "card_change", &v).unwrap();
+                free(&mut t, name);
+            }
+        }
+    }
+    assert!((6..=12).contains(&calls), "{calls}");
+    line(&mut t, 1100.0);
+    free(&mut t, "scout");
+    later(&mut t, 16.0);
+    assert!(t.b.calls_for("designer", &mut t.r).is_some());
+    let v = asks(&mut t, "scout", "table_look", "{}").unwrap();
+    assert!(
+        v.get("agents_at_the_table")
+            .unwrap()
+            .to_string()
+            .contains("Alles grün")
+    );
+    // What others move is new for it, what it moves itself is not.
+    t.b.calls_for("designer", &mut t.r);
+    let push = |t: &mut Trial, id: Id| {
+        let key = t.b.find_shown(id, &t.r).unwrap().key;
+        let keys = crate::select::with_group(key, &mut t.r);
+        let b = t.r.bounds(&keys).unwrap();
+        t.input(Input::Use(Tool::Select));
+        t.b.select.set(keys, &t.r);
+        let p = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+        t.drag(&[p, [p[0] + 60.0, p[1] + 90.0], [p[0] + 160.0, p[1] + 190.0]]);
+        t.input(Input::Leave);
+    };
+    push(&mut t, card);
+    free(&mut t, "scout");
+    later(&mut t, 16.0);
+    let v = t.b.calls_for("designer", &mut t.r).unwrap();
+    let v = rune_json::parse_owned(&v).unwrap();
+    let moved = v.get("moved").unwrap().as_array().unwrap().to_vec();
+    assert_eq!((moved.len(), id_of(&moved[0])), (1, card), "{v}");
+    let v = format!(r#"{{"ids":["{card}"],"to":[20,20]}}"#);
+    asks(&mut t, "designer", "move", &v).unwrap();
+    line(&mut t, 1150.0);
+    free(&mut t, "scout");
+    later(&mut t, 16.0);
+    let v = t.b.calls_for("designer", &mut t.r).unwrap();
+    assert!(!v.contains(r#""moved""#), "{v}");
+    // Nor is it only its place: a frame that somebody bends, and a scribble across it.
+    t.b.calls_for("designer", &mut t.r);
+    let at = |t: &Trial| {
+        let key = t.b.find_shown(card, &t.r).unwrap().key;
+        t.r.bounds(&[key]).unwrap()
+    };
+    let b = at(&t);
+    t.input(Input::Use(Tool::Hand));
+    t.drag(&[
+        [b[0] + 2.0, b[1] + 2.0],
+        [b[0] + 30.0, b[1] + 20.0],
+        [b[0] + 60.0, b[1] + 40.0],
+    ]);
+    let v = asks(&mut t, "scout", "table_look", "{}")
+        .unwrap()
+        .to_string();
+    assert!(v.contains("Its frame is bent"), "{v}");
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[b[0] - 30.0, b[1] + 60.0], [b[2] + 60.0, b[1] + 50.0]]);
+    free(&mut t, "scout");
+    later(&mut t, 16.0);
+    let v = t.b.calls_for("designer", &mut t.r).unwrap();
+    let v = rune_json::parse_owned(&v).unwrap();
+    assert_eq!(id_of(v.pointer("/looks_different/0").unwrap()), card, "{v}");
+    let across = v
+        .pointer("/new_drawings/0/lies_across")
+        .unwrap()
+        .to_string();
+    assert!(across.contains(&card.to_string()), "{v}");
+    // Made whole again, it is as large as before, and that is no news for whoever has done it.
+    asks(
+        &mut t,
+        "designer",
+        "card_change",
+        &format!(r#"{{"id":"{card}"}}"#),
+    )
+    .unwrap();
+    let now = at(&t);
+    assert!(
+        ((now[2] - now[0]) - (b[2] - b[0])).abs() < 1.0,
+        "{b:?} {now:?}"
+    );
+    let v = asks(&mut t, "scout", "table_look", "{}")
+        .unwrap()
+        .to_string();
+    assert!(!v.contains("broken"), "{v}");
+    line(&mut t, 1180.0);
+    free(&mut t, "scout");
+    later(&mut t, 16.0);
+    let v = t.b.calls_for("designer", &mut t.r).unwrap();
+    assert!(!v.contains("looks_different"), "{v}");
+    // The person ends it, or it is told to.
+    t.b.end_task("designer");
+    asks(&mut t, "scout", "keep_doing", r#"{"task":""}"#).unwrap();
+    line(&mut t, 1200.0);
+    later(&mut t, 20.0);
+    for name in ["scout", "designer"] {
+        assert_eq!(t.b.calls_for(name, &mut t.r), None);
+    }
+    assert_eq!(t.b.watch_in(), None);
+}
+
+/// By the clock: every so often, so many times or once, and not for a whole night without the person.
+#[test]
+fn a_task_goes_by_the_clock() {
+    use crate::board::{Doing, Is};
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    let is = |t: &mut Trial, state: Is| {
+        let doing = Doing {
+            state,
+            ..Doing::default()
+        };
+        t.b.agent_does("scout", doing);
+    };
+    let later = |t: &mut Trial, seconds: f64| {
+        t.now += Duration::from_secs_f64(seconds);
+        t.frame();
+    };
+    let words =
+        |t: &Trial| -> Vec<String> { t.b.keeps_of("scout").into_iter().map(|k| k.words).collect() };
+    is(&mut t, Is::Free);
+    let v = asks(&mut t, "scout", "table_look", "{}").unwrap();
+    assert_eq!(v.get("time").unwrap().as_str().unwrap().len(), 5);
+    assert!(asks(&mut t, "scout", "schedule", r#"{"task":"x"}"#).is_err());
+    assert!(asks(&mut t, "scout", "schedule", r#"{"every_seconds":30}"#).is_err());
+    let v = r#"{"task":"Unordnung","every_seconds":30}"#;
+    asks(&mut t, "scout", "schedule", v).unwrap();
+    assert_eq!(words(&t), ["Every 30 s: Unordnung"]);
+    let left = t.b.watch_in().unwrap();
+    assert!((29.0..=30.0).contains(&left), "{left}");
+    later(&mut t, 28.0);
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    later(&mut t, 2.0);
+    let v = t.b.calls_for("scout", &mut t.r).unwrap();
+    assert!(
+        v.contains("it_is_time_for") && v.contains("Unordnung"),
+        "{v}"
+    );
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    // What it misses while it works or is paused is done once, and then it is in step again.
+    is(&mut t, Is::Working);
+    later(&mut t, 100.0);
+    assert_eq!(t.b.watch_in(), None);
+    is(&mut t, Is::Free);
+    assert_eq!(t.b.watch_in(), Some(0.0));
+    assert!(t.b.calls_for("scout", &mut t.r).is_some());
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    assert!(t.b.watch_in().unwrap() < 21.0);
+    // Without the person it rests at some time, and goes on when they do something.
+    let mut calls = 2;
+    for _ in 0..40 {
+        later(&mut t, 30.0);
+        calls += usize::from(t.b.calls_for("scout", &mut t.r).is_some());
+    }
+    assert_eq!((calls, t.b.watch_in()), (20, None));
+    assert!(words(&t)[0].starts_with("Rests until you do something"));
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[500.0, 300.0], [800.0, 300.0]]);
+    assert!(t.b.calls_for("scout", &mut t.r).is_some());
+    assert_eq!(words(&t), ["Every 30 s: Unordnung"]);
+    // So many times, and once.
+    let v = r#"{"task":"Zählen","every_seconds":1,"times":2}"#;
+    let v = asks(&mut t, "scout", "schedule", v).unwrap().to_string();
+    assert!(v.contains("cannot be more often"), "{v}");
+    let v = r#"{"task":"Bescheid sagen","first_in_seconds":50}"#;
+    asks(&mut t, "scout", "schedule", v).unwrap();
+    let e = asks(&mut t, "scout", "schedule", v).unwrap_err();
+    assert!(e.contains("3 of them"), "{e}");
+    assert!(
+        words(&t)[1].starts_with("Every 20 s, 2 more"),
+        "{:?}",
+        words(&t)
+    );
+    assert!(words(&t)[2].starts_with("At "), "{:?}", words(&t));
+    t.b.end_keep("scout", 1);
+    let mut said = String::new();
+    for _ in 0..12 {
+        later(&mut t, 10.0);
+        said += &t.b.calls_for("scout", &mut t.r).unwrap_or_default();
+    }
+    let count = |what: &str| said.matches(&format!(r#""task":"{what}""#)).count();
+    assert_eq!((count("Zählen"), count("Bescheid sagen")), (2, 1), "{said}");
+    assert!(words(&t).is_empty() && t.b.watch_in().is_none());
+    asks(
+        &mut t,
+        "scout",
+        "schedule",
+        r#"{"task":"a","every_seconds":60}"#,
+    )
+    .unwrap();
+    asks(&mut t, "scout", "unschedule", "{}").unwrap();
+    assert!(words(&t).is_empty());
+    assert!(asks(&mut t, "scout", "unschedule", "{}").is_err());
+}
+
+/// A role and a request that go by the clock, in plain words.
+#[test]
+#[ignore = "starts Claude Code"]
+fn real_agents_go_by_the_clock() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    for title in ["Zoo", "Kino", "Wandern"] {
+        asks(
+            &mut t,
+            "scout",
+            "card_add",
+            &format!(r#"{{"title":"{title}"}}"#),
+        )
+        .unwrap();
+    }
+    let asked = "@designer schreib alle 20 Sekunden die Uhrzeit dazu, insgesamt zweimal, und in einer halben Minute einmal Hallo";
+    say(&mut t, [300.0, 300.0], asked);
+    let chaos = [
+        "chaosmonkey",
+        "du bringst jede 30 sekunden etwas unordnung in das bild",
+    ];
+    real_agents(&mut t, &[SHOWS, chaos], |t, step| {
+        for name in ["designer", "chaosmonkey"] {
+            println!("{name}: {:?}", t.b.keeps_of(name));
+        }
+        (step == 0).then_some(55)
+    });
+    show_table(&mut t, "clock.png");
+}
+
+/// With what is said to an agent it hears where that stands, and what is there.
+#[test]
+fn a_message_has_a_place() {
+    let mut t = Trial::large();
+    let [left, right] = left_and_right(&mut t);
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    asks(&mut t, "scout", "table_look", "{}").unwrap();
+    say(&mut t, [1880.0, 780.0], "@scout hier alles rot");
+    let v = t.b.calls_for("scout", &mut t.r).unwrap();
+    let v = rune_json::parse_owned(&v).unwrap();
+    let said = v.pointer("/from_the_person_to_you/0").unwrap();
+    let place = said.pointer("/place/from_left_percent").unwrap().as_i64();
+    assert!(place > Some(50), "{said}");
+    let near = said
+        .get("closest_first")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .to_vec();
+    let ids: Vec<Id> = near.iter().map(id_of).collect();
+    assert_eq!(ids.len(), 3, "{said}");
+    assert!(right.iter().all(|i| ids.contains(i)) && !left.iter().any(|i| ids.contains(i)));
+    let first = &near[0];
+    assert_eq!(first.get("what").unwrap().as_str(), Some("drawing"));
+    assert!(
+        near.iter()
+            .any(|n| n.get("where").unwrap().as_str() == Some("above it")),
+        "{said}"
+    );
+    // What an arrow of the person points at, and what is drawn around the text.
+    say(&mut t, [400.0, 1200.0], "@scout das hier");
+    let all = t.r.document();
+    let group = all.last().unwrap().stroke().extra().group;
+    let all = all.iter().filter(|d| d.stroke().extra().group == group);
+    let b = t.r.bounds(&all.map(|d| d.key).collect::<Vec<_>>()).unwrap();
+    t.input(Input::Use(Tool::Arrow));
+    t.drag(&[[b[0] + 40.0, b[1] - 12.0], [380.0, 800.0], [365.0, 640.0]]);
+    wait(&mut t, 0.5);
+    t.input(Input::Use(Tool::Brush));
+    let [x, y, z, w] = [b[0] - 60.0, b[1] - 60.0, 1100.0, b[3] + 90.0];
+    t.drag(&[[x, y], [z, y], [z, w], [x, w], [x, y]]);
+    wait(&mut t, 0.3);
+    let v = t.b.calls_for("scout", &mut t.r).unwrap();
+    let v = rune_json::parse_owned(&v).unwrap();
+    let said = v.pointer("/from_the_person_to_you/0").unwrap();
+    let at = said.get("its_arrows_point_at").map(ToString::to_string);
+    assert_eq!(at, Some(format!(r#"["{}"]"#, left[0])), "{said}");
+    assert!(said.to_string().contains("around it"), "{said}");
+}
+
+/// Agents know what the others do and what was said to all of them, and one waits for the result of another one.
+#[test]
+fn agents_wait_for_each_other() {
+    use crate::board::{Doing, Is};
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    let names = ["designer", "scout", "skeptic"];
+    let is = |t: &mut Trial, name: &str, state: Is, what: &str| {
+        let doing = Doing {
+            role: format!("Rolle von {name}"),
+            state,
+            what: what.into(),
+        };
+        t.b.agent_does(name, doing);
+    };
+    for name in names {
+        t.b.hire(name);
+        is(&mut t, name, Is::Free, "");
+        asks(&mut t, name, "table_look", "{}").unwrap();
+    }
+    t.input(Input::Use(Tool::Text));
+    t.tap([400.0, 1000.0]);
+    let said = "@scout such drei Zahlen, @designer mach ein Bild daraus";
+    t.act(Act::Type(said.into(), said.len(), said.len()));
+    t.act(Act::EndTyping);
+    // The one who is told first already knows that the other one is about to begin.
+    let v = t.b.calls_for("designer", &mut t.r).unwrap();
+    let v = rune_json::parse_owned(&v).unwrap();
+    let also = v.pointer("/from_the_person_to_you/0/also_said_to").unwrap();
+    assert_eq!(also.to_string(), r#"["scout"]"#);
+    let others = v.get("agents_at_the_table").unwrap().to_string();
+    assert!(
+        others.contains("is about to begin") && others.contains("Rolle von scout"),
+        "{others}"
+    );
+    is(&mut t, "designer", Is::Working, "thinks");
+    let wait = |t: &mut Trial, who: &str, whom: &str| {
+        asks(t, who, "wait_for", &format!(r#"{{"agents":[{whom}]}}"#))
+    };
+    let v = wait(&mut t, "designer", r#""@Scout""#).unwrap().to_string();
+    assert!(
+        v.contains("End your turn") && !v.contains("comment on"),
+        "{v}"
+    );
+    assert_eq!(t.b.waits_for("designer"), ["scout"]);
+    is(&mut t, "designer", Is::Free, "");
+    assert_eq!(t.b.calls_for("designer", &mut t.r), None);
+    assert!(t.b.calls_for("scout", &mut t.r).is_some());
+    is(&mut t, "scout", Is::Working, "searches for “Preise”");
+    let v = asks(&mut t, "skeptic", "table_look", "{}").unwrap();
+    let others = v.get("agents_at_the_table").unwrap().to_string();
+    for part in ["works: searches for", "waits for scout", "such drei Zahlen"] {
+        assert!(others.contains(part), "{others}");
+    }
+    // Nobody waits in a circle, also not by way of somebody else.
+    assert!(wait(&mut t, "scout", r#""designer""#).is_err());
+    wait(&mut t, "skeptic", r#""designer""#).unwrap();
+    assert!(wait(&mut t, "scout", r#""skeptic""#).is_err());
+    assert!(wait(&mut t, "scout", r#""scout""#).is_err());
+    assert!(wait(&mut t, "scout", r#""kim""#).is_err());
+    // It is not called in the middle of it, only once the other one is done.
+    asks(&mut t, "scout", "card_add", r#"{"title":"Zahl 1"}"#).unwrap();
+    assert_eq!(t.b.calls_for("designer", &mut t.r), None);
+    is(&mut t, "scout", Is::Paused, "");
+    assert_eq!(t.b.calls_for("designer", &mut t.r), None);
+    is(&mut t, "scout", Is::Working, "thinks");
+    asks(&mut t, "scout", "card_add", r#"{"title":"Zahl 2"}"#).unwrap();
+    is(&mut t, "scout", Is::Free, "");
+    let v = t.b.calls_for("designer", &mut t.r).unwrap();
+    assert!(v.contains(r#""you_have_waited_for":["scout"]"#), "{v}");
+    assert!(v.contains("Zahl 1") && v.contains("Zahl 2"), "{v}");
+    is(&mut t, "designer", Is::Working, "draws");
+    assert_eq!(t.b.calls_for("skeptic", &mut t.r), None);
+    // Whoever is done already is not waited for.
+    asks(&mut t, "scout", "card_add", r#"{"title":"Zahl 3"}"#).unwrap();
+    let v = wait(&mut t, "designer", r#""scout""#).unwrap().to_string();
+    assert!(v.contains("Zahl 3") && v.contains("done already"), "{v}");
+    assert!(t.b.waits_for("designer").is_empty());
+    // One that has nothing to do has to be told first.
+    let v = wait(&mut t, "designer", r#""scout""#).unwrap().to_string();
+    assert!(v.contains("comment on"), "{v}");
+    is(&mut t, "designer", Is::Free, "");
+    assert_eq!(t.b.calls_for("designer", &mut t.r), None);
+    // Nobody waits for somebody who has gone, or who has stopped.
+    is(&mut t, "scout", Is::Failed, "");
+    assert!(
+        t.b.calls_for("designer", &mut t.r)
+            .unwrap()
+            .contains("has stopped")
+    );
+    t.b.dismiss("designer");
+    assert!(
+        t.b.calls_for("skeptic", &mut t.r)
+            .unwrap()
+            .contains("designer")
+    );
+    assert_eq!(t.b.calls_for("skeptic", &mut t.r), None);
+}
+
+/// Agents draw with everything the pens can do, and mark what is there, also what is not theirs.
+#[test]
+fn agents_draw_and_mark() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("designer");
+    t.b.hire("scout");
+    let flow = r##"{"size":[420,190],"parts":[
+        {"shape":"box","box":[4,60,110,60],"fill":"plain","color":"blue"},
+        {"shape":"text","at":[22,80],"text":"Idee","letters":18,"color":"ink"},
+        {"shape":"arrow","points":[[120,90],[150,60],[200,60]],"color":"gray"},
+        {"shape":"ellipse","box":[206,20,100,80],"fill":"hatch","fill_color":"orange","color":"orange"},
+        {"shape":"text","at":[228,50],"text":"Skizze","letters":14},
+        {"shape":"curve","points":[[320,60],[340,30],[370,90],[410,60]],"pen":"glow","color":"violet","width":4},
+        {"shape":"line","points":[[210,150],[400,150]],"pen":"marker","color":"yellow","width":18},
+        {"shape":"text","at":[214,140],"text":"das zählt am meisten","letters":15,"color":"#112233"},
+        {"shape":"line","points":[[330,170],[350,130],[370,170]],"closed":true,"fill":"plain"}]}"##;
+    let v = asks(&mut t, "designer", "sketch_add", flow).unwrap();
+    let sketch = id_of(&v);
+    let card = |t: &mut Trial, title: &str, color: &str| {
+        let v = format!(
+            r#"{{"title":"{title}","text":"Ein Satz dazu, der erklärt, was gemeint ist.","color":"{color}"}}"#
+        );
+        id_of(&asks(t, "scout", "card_add", &v).unwrap())
+    };
+    let a = card(&mut t, "Wer braucht das?", "green");
+    let b = card(&mut t, "Was kostet es?", "red");
+    let c = card(&mut t, "Bis wann?", "ink");
+    let d = card(&mut t, "Mit wem?", "ink");
+    // The scout has written them, somebody else marks them.
+    let v = format!(r#"{{"ids":["{a}"],"how":"circle","color":"pink"}}"#);
+    asks(&mut t, "designer", "mark", &v).unwrap();
+    let v = format!(r#"{{"ids":["{b}","{sketch}"],"how":"highlight"}}"#);
+    asks(&mut t, "designer", "mark", &v).unwrap();
+    let v = format!(r#"{{"ids":["{c}"],"how":"underline"}}"#);
+    asks(&mut t, "designer", "mark", &v).unwrap();
+    let v =
+        format!(r#"{{"ids":["{c}","{d}"],"how":"frame","word":"Noch offen","color":"violet"}}"#);
+    let frame = asks(&mut t, "designer", "mark", &v).unwrap();
+    let frame = frame
+        .pointer("/ids/0")
+        .unwrap()
+        .as_str()
+        .unwrap()
+        .to_string();
+    let v = format!(r#"{{"ids":["{d}"],"how":"glow"}}"#);
+    asks(&mut t, "designer", "mark", &v).unwrap();
+    t.check();
+    t.check_file();
+    show_table(&mut t, "drawn.png");
+    // Everybody sees that there is a sketch, and what is written on it.
+    let v = asks(&mut t, "scout", "table_look", "{}")
+        .unwrap()
+        .to_string();
+    assert!(
+        v.contains(r#""kind":"sketch""#) && v.contains("das zählt am meisten"),
+        "{v}"
+    );
+    // A mark goes where its card goes.
+    let marks = |t: &mut Trial, id: Id| {
+        let all = t.r.document();
+        let group = all
+            .iter()
+            .find(|d| d.id() == id)
+            .unwrap()
+            .stroke()
+            .extra()
+            .group;
+        let own = all.iter().filter(|d| d.stroke().extra().group == group);
+        own.filter(|d| d.id().who != id.who).count()
+    };
+    assert_eq!((marks(&mut t, a), marks(&mut t, c)), (1, 1));
+    // Anybody can take it away.
+    let off = format!(r#"{{"ids":["{a}"],"how":"nothing"}}"#);
+    asks(&mut t, "scout", "mark", &off).unwrap();
+    assert!(asks(&mut t, "designer", "mark", &off).is_err());
+    assert_eq!(marks(&mut t, a), 0);
+    let gone = format!(r#"{{"ids":["{frame}"]}}"#);
+    asks(&mut t, "scout", "card_remove", &gone).unwrap();
+    assert!(asks(&mut t, "designer", "card_remove", &gone).is_err());
+    // What was marked can still be changed by whoever wrote it, and stays where it is and in its color.
+    let at = |t: &mut Trial, id: Id| cards(t).into_iter().find(|c| c.0 == id).unwrap().1;
+    let color = |t: &mut Trial, id: Id| {
+        let all = t.r.document();
+        all.iter().find(|d| d.id() == id).unwrap().stroke().color
+    };
+    let before = (at(&mut t, c), color(&mut t, b));
+    let v = format!(r#"{{"id":"{c}","title":"Bis wann denn?"}}"#);
+    asks(&mut t, "scout", "card_change", &v).unwrap();
+    let now = at(&mut t, c);
+    assert!((now[0] - before.0[0]).abs() < 0.5 && (now[1] - before.0[1]).abs() < 0.5);
+    let v = format!(r#"{{"id":"{b}","text":"Neu"}}"#);
+    asks(&mut t, "scout", "card_change", &v).unwrap();
+    assert_eq!(color(&mut t, b), before.1);
+    // Another sketch in its place has the same id.
+    let other = |id: Id| {
+        format!(
+            r#"{{"id":"{id}","size":[200,60],"parts":[{{"shape":"text","at":[10,5],"text":"Groß","letters":40}}]}}"#
+        )
+    };
+    let v = asks(&mut t, "scout", "sketch_change", &other(sketch)).unwrap();
+    assert_eq!(id_of(&v), sketch);
+    assert!(t.b.find_shown(sketch, &t.r).is_some());
+    asks(&mut t, "designer", "sketch_change", &other(sketch)).unwrap();
+    assert!(asks(&mut t, "designer", "sketch_change", &other(a)).is_err());
+    // A sketch about a card is tied to it.
+    let v = format!(
+        r#"{{"on":"{b}","size":[80,80],"parts":[{{"shape":"ellipse","box":[5,5,70,70]}}]}}"#
+    );
+    asks(&mut t, "designer", "sketch_add", &v).unwrap();
+    let v = asks(&mut t, "scout", "table_look", "{}").unwrap();
+    let arrows = v.get("arrows").unwrap().to_string();
+    assert!(arrows.contains(&format!(r#""to":"{b}""#)), "{arrows}");
+    // A bent arrow, and another one in its place.
+    let count = |t: &mut Trial| {
+        let all = t.r.document();
+        let arrows = all.iter().filter(|d| d.stroke().extra().arrow.is_some());
+        arrows.count()
+    };
+    let before = count(&mut t);
+    let connect = |t: &mut Trial, bend: f64, word: &str| {
+        let v = format!(r#"{{"from":"{a}","to":"{d}","word":"{word}","bend":{bend}}}"#);
+        id_of(&asks(t, "designer", "card_connect", &v).unwrap())
+    };
+    let first = connect(&mut t, 0.3, "und dann");
+    let bent = |t: &mut Trial, id: Id| {
+        let d = t.b.find_shown(id, &t.r).unwrap();
+        d.stroke().handles.iter().flatten().any(|v| *v != 0.0)
+    };
+    assert!(bent(&mut t, first));
+    show_table(&mut t, "bent.png");
+    assert_eq!(connect(&mut t, 0.0, "danach"), first);
+    assert!(!bent(&mut t, first) && count(&mut t) == before + 1);
+    let v = asks(&mut t, "scout", "table_look", "{}")
+        .unwrap()
+        .to_string();
+    assert!(v.contains("danach") && !v.contains("und dann"), "{v}");
+    t.check();
+    t.check_file();
+    show_table(&mut t, "changed.png");
+    // What is wrong is told in words that help.
+    for (v, needed) in [
+        (r#"{"size":[100,100],"parts":[]}"#, "1 to 80"),
+        (
+            r#"{"size":[9000,100],"parts":[{"shape":"box","box":[0,0,9,9]}]}"#,
+            "640",
+        ),
+        (r#"{"size":[100,100],"parts":[{"shape":"star"}]}"#, "star"),
+        (
+            r#"{"size":[100,100],"parts":[{"shape":"box","box":[50,50,90,10]}]}"#,
+            "sheet",
+        ),
+        (
+            r#"{"size":[100,100],"parts":[{"shape":"text","at":[0,0],"text":"viel zu lang für dieses Blatt","letters":20}]}"#,
+            "wide",
+        ),
+        (
+            r#"{"size":[100,100],"parts":[{"shape":"line","points":[[0,0],[9,9]],"color":"mauve"}]}"#,
+            "rrggbb",
+        ),
+        (
+            r#"{"size":[100,100],"parts":[{"shape":"line","points":[[0,0],["x",9]]}]}"#,
+            "points",
+        ),
+        (
+            r#"{"size":[100,100],"parts":[{"shape":"line","points":[[0,0],[9,9]],"fill":"plain"}]}"#,
+            "closed",
+        ),
+    ] {
+        let e = asks(&mut t, "designer", "sketch_add", v).unwrap_err();
+        assert!(e.contains(needed), "{e}");
+    }
+}
+
+/// Agents change what others and the person have made, unless it is locked, and all of it can be taken back.
+#[test]
+fn everybody_changes_everything() {
+    let mut t = Trial::large();
+    text(&mut t, [500.0, 300.0], "Mein Gedanke");
+    t.input(Input::Use(Tool::Brush));
+    // Two lines close to each other, and one far away.
+    t.drag(&[[2000.0, 1200.0], [2150.0, 1260.0]]);
+    t.drag(&[[2010.0, 1270.0], [2160.0, 1200.0]]);
+    t.drag(&[[300.0, 1300.0], [420.0, 1300.0]]);
+    t.input(Input::Use(Tool::Hand));
+    wait(&mut t, 0.5);
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    t.b.hire("skeptic");
+    let look = |t: &mut Trial, who: &str| asks(t, who, "table_look", "{}").unwrap();
+    let v = look(&mut t, "scout");
+    assert_eq!(v.get("drawings_without_text").unwrap().as_i64(), Some(2));
+    let drawing = |v: &rune_json::Value, right: bool| {
+        let all = v.get("drawings").unwrap().as_array().unwrap().to_vec();
+        let left = |d: &rune_json::Value| d.pointer("/place/from_left_percent").unwrap().as_i64();
+        let d = all
+            .into_iter()
+            .find(|d| (left(d) > Some(50)) == right)
+            .unwrap();
+        id_of(&d)
+    };
+    let (cross, line) = (drawing(&v, true), drawing(&v, false));
+    let mine = id_of(v.pointer("/other_things/0").unwrap());
+    let all = t.all();
+    let me = t.b.doc.me;
+    let place = |t: &Trial, id: Id| {
+        let k = t.b.find_shown(id, &t.r).unwrap().key;
+        t.r.bounds(&[k]).unwrap()
+    };
+    let written = |t: &Trial, id: Id| {
+        let d = t.b.find_shown(id, &t.r).unwrap();
+        d.stroke()
+            .extra()
+            .text
+            .as_ref()
+            .unwrap()
+            .content
+            .to_string()
+    };
+    // The text of the person: other words at the same place, then it is moved and smaller.
+    let before = place(&t, mine);
+    let v = format!(r#"{{"id":"{mine}","text":"Unser Gedanke","color":"blue"}}"#);
+    asks(&mut t, "scout", "card_change", &v).unwrap();
+    assert_eq!(written(&t, mine), "Unser Gedanke");
+    assert!((place(&t, mine)[0] - before[0]).abs() < 12.0);
+    let v = format!(r#"{{"ids":["{mine}","{cross}"],"to":[50,50],"scale":0.5}}"#);
+    let far = |t: &Trial| {
+        let (a, b) = (place(t, mine), place(t, cross));
+        (a[0] - b[0]).hypot(a[1] - b[1])
+    };
+    let apart = far(&t);
+    asks(&mut t, "skeptic", "move", &v).unwrap();
+    assert!((far(&t) / apart - 0.5).abs() < 0.03, "{} {apart}", far(&t));
+    t.check();
+    // Both lines went, and both are taken away together.
+    let count = t.r.document().len();
+    let v = format!(r#"{{"ids":["{cross}"]}}"#);
+    asks(&mut t, "scout", "card_remove", &v).unwrap();
+    assert_eq!(t.r.document().len(), count - 2);
+    // What somebody has done is no news for them, but for the others.
+    look(&mut t, "skeptic");
+    let card = id_of(&asks(&mut t, "scout", "card_add", r#"{"title":"Idee"}"#).unwrap());
+    look(&mut t, "skeptic");
+    look(&mut t, "scout");
+    let v = format!(r#"{{"id":"{card}","title":"Bessere Idee"}}"#);
+    asks(&mut t, "skeptic", "card_change", &v).unwrap();
+    assert!(
+        t.b.call("skeptic", &Call::Wait, &mut t.r)
+            .unwrap()
+            .is_none()
+    );
+    let v =
+        t.b.call("scout", &Call::Wait, &mut t.r)
+            .unwrap()
+            .unwrap()
+            .json;
+    assert!(
+        v.pointer("/changed/0")
+            .unwrap()
+            .to_string()
+            .contains("Bessere"),
+        "{v}"
+    );
+    // Its author stays, and what is about something that is gone stands for itself.
+    let v = look(&mut t, "skeptic").to_string();
+    assert!(
+        v.contains(r#""title":"Bessere Idee""#) && v.contains(r#""author":"scout""#),
+        "{v}"
+    );
+    asks(
+        &mut t,
+        "skeptic",
+        "card_remove",
+        &format!(r#"{{"ids":["{card}"]}}"#),
+    )
+    .unwrap();
+    let v = format!(r#"{{"title":"Dazu noch","on":"{card}"}}"#);
+    let v = asks(&mut t, "scout", "card_add", &v).unwrap();
+    assert!(
+        v.get("note").unwrap().to_string().contains("not there"),
+        "{v}"
+    );
+    asks(
+        &mut t,
+        "scout",
+        "card_remove",
+        &format!(r#"{{"ids":["{}"]}}"#, id_of(&v)),
+    )
+    .unwrap();
+    // What is locked stays.
+    let d = t.b.find_shown(line, &t.r).unwrap();
+    let px = place(&t, line);
+    t.input(Input::Use(Tool::Select));
+    t.tap([(px[0] + px[2]) / 2.0, (px[1] + px[3]) / 2.0]);
+    t.input(Input::Lock(true));
+    for (tool, v) in [
+        ("card_remove", format!(r#"{{"ids":["{line}"]}}"#)),
+        ("move", format!(r#"{{"ids":["{line}"],"to":[10,10]}}"#)),
+        ("card_change", format!(r#"{{"id":"{line}","color":"red"}}"#)),
+    ] {
+        let e = asks(&mut t, "scout", tool, &v).unwrap_err();
+        assert!(e.contains("locked"), "{e}");
+    }
+    t.input(Input::Undo);
+    t.input(Input::Leave);
+    assert_eq!(t.b.find_shown(line, &t.r).unwrap().stroke(), d.stroke());
+    // Step by step, everything comes back, whoever has done it.
+    let mut steps = 0;
+    while t.b.scene(&t.r).can_take_back {
+        t.act(Act::TakeBack);
+        wait(&mut t, 0.1);
+        steps += 1;
+    }
+    assert_eq!(steps, 8);
+    let now = t.all();
+    let other: Vec<_> = now.iter().filter(|d| !all.contains(d)).collect();
+    assert!(other.is_empty(), "{other:#?} {all:#?}");
+    assert_eq!(t.all().len(), all.len());
+    assert!(t.r.document().iter().all(|d| d.id().who == me));
+    t.check();
+    t.check_file();
+}
+
+/// What was said to an agent is taken away with one press, with the arrow of the answer, and comes back with one undo.
+#[test]
+fn a_message_is_closed() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    t.input(Input::Use(Tool::Text));
+    t.tap([500.0, 500.0]);
+    let said = "@scout was kostet das?";
+    t.act(Act::Type(said.into(), said.len(), said.len()));
+    t.act(Act::EndTyping);
+    wait(&mut t, 0.2);
+    let v = t.b.calls_for("scout", &mut t.r).unwrap();
+    let v = rune_json::parse_owned(&v).unwrap();
+    let id = id_of(v.pointer("/from_the_person_to_you/0").unwrap());
+    let v = format!(r#"{{"title":"Zehn Euro","on":"{id}"}}"#);
+    let answer = id_of(&asks(&mut t, "scout", "card_add", &v).unwrap());
+    let word = t.b.scene(&t.r).words[0].clone();
+    assert!(word.heard && word.text.contains("scout"));
+    let all = t.all().len();
+    t.act(Act::CloseWord(word.group));
+    let left = t.r.document();
+    let group = t.b.find_shown(answer, &t.r).unwrap().stroke().extra().group;
+    assert!(
+        left.iter().all(|d| d.stroke().extra().group == group),
+        "only the answer"
+    );
+    assert!(t.b.scene(&t.r).words.is_empty());
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    t.check();
+    t.input(Input::Undo);
+    wait(&mut t, 0.2);
+    assert_eq!((t.all().len(), t.b.scene(&t.r).words.len()), (all, 1));
+    // It has heard it already.
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    t.check();
+}
+
+/// Agents that Denkink has started write five cards and then wait for the person, are called when somebody talks to them,
+/// and ask before they load an image, unless the person does not want to be asked.
+#[test]
+fn hired_agents_wait_for_the_person() {
+    let mut t = Trial::large();
+    // Both are on at first.
+    assert!(t.b.settings.talk && t.b.settings.auto);
+    t.act(Act::AgentsTalk(false));
+    t.act(Act::AgentsAuto(false));
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    t.b.hire("skeptic");
+    // Nobody has to let them in.
+    assert!(t.b.scene(&t.r).knocking.is_empty());
+    let card = |on: Option<Id>| {
+        Call::Add(New {
+            title: "Gedanke".into(),
+            on,
+            ..New::default()
+        })
+    };
+    let mut last = None;
+    for _ in 0..5 {
+        last = Some(id_of(&call(&mut t, "scout", card(None)).unwrap()));
+    }
+    let e = call(&mut t, "scout", card(None)).unwrap_err();
+    assert!(e.contains("End your turn"), "{e}");
+    // Somebody else has written something, but not to it.
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    call(&mut t, "skeptic", card(None)).unwrap();
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    // A comment does not wake it either as long as the person has done nothing.
+    call(&mut t, "skeptic", card(last)).unwrap();
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[300.0, 1300.0], [500.0, 1300.0]]);
+    let v = t.b.calls_for("scout", &mut t.r).unwrap();
+    assert!(v.contains("comment_on"), "{v}");
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    call(&mut t, "scout", card(None)).unwrap();
+    // The person talks to it.
+    t.input(Input::Use(Tool::Text));
+    t.tap([400.0, 1000.0]);
+    let text = "@scout und was noch?";
+    t.b.act(Act::Type(text.into(), text.len(), text.len()), &mut t.r)
+        .unwrap();
+    t.act(Act::EndTyping);
+    assert!(!t.b.look.typing && !t.b.look.chosen);
+    assert!(
+        t.b.calls_for("scout", &mut t.r)
+            .unwrap()
+            .contains("was noch?")
+    );
+    assert!(
+        !t.b.calls_for("skeptic", &mut t.r)
+            .unwrap_or_default()
+            .contains("was noch?")
+    );
+    // With the switch, they go on by themselves.
+    t.act(Act::AgentsTalk(true));
+    let mut on = last;
+    for i in 0..14 {
+        let (me, other) = [("skeptic", "scout"), ("scout", "skeptic")][i % 2];
+        on = Some(id_of(&call(&mut t, me, card(on)).unwrap()));
+        assert!(t.b.calls_for(other, &mut t.r).is_some(), "{i}");
+    }
+    // Images.
+    let load = |n: usize| Call::MayLoad(format!("https://example.com/{n}.png"));
+    assert!(t.b.call("scout", &load(1), &mut t.r).unwrap().is_none());
+    let (who, address) = t.b.scene(&t.r).loading.unwrap();
+    assert_eq!((&*who, &*address), ("scout", "https://example.com/1.png"));
+    t.act(Act::MayLoad(address.clone(), false));
+    assert!(t.b.call("scout", &load(1), &mut t.r).is_err());
+    assert!(t.b.call("scout", &load(2), &mut t.r).unwrap().is_none());
+    t.act(Act::MayLoad("https://example.com/2.png".into(), true));
+    assert!(t.b.call("scout", &load(2), &mut t.r).unwrap().is_some());
+    assert!(t.b.call("scout", &load(3), &mut t.r).unwrap().is_none());
+    t.act(Act::AgentsAuto(true));
+    // Also what was asked already.
+    assert!(t.b.scene(&t.r).loading.is_none());
+    for n in [3, 4] {
+        assert!(t.b.call("scout", &load(n), &mut t.r).unwrap().is_some());
+    }
+    t.act(Act::AgentsAuto(false));
+    assert!(t.b.call("scout", &load(4), &mut t.r).unwrap().is_none());
+    t.b.dismiss("scout");
+    assert!(t.b.scene(&t.r).loading.is_none() && !t.b.sits("scout"));
 }
 
 /// Two agents talk with each other for a long time, as they have done on Dec 24, 2026: each hears only what is new, answers
@@ -2831,6 +4161,19 @@ fn differ(t: &Trial, a: &[String], b: &[String], what: &str) {
     }
 }
 
+/// As it was seen last, next to the file.
+#[test]
+#[ignore = "draws files: TRIAL_FILE, with | between several"]
+fn how_it_looks() {
+    for f in std::env::var("TRIAL_FILE").unwrap().split('|') {
+        let mut t = Trial::large();
+        t.open(std::path::Path::new(f));
+        let px = t.picture();
+        let [w, h] = size_of(&t);
+        std::fs::write(format!("{f}.png"), crate::photo::encode(&px, w, h).unwrap()).unwrap();
+    }
+}
+
 #[test]
 #[ignore = "shows what a file holds: TRIAL_FILE"]
 fn what_is_in_it() {
@@ -2841,6 +4184,9 @@ fn what_is_in_it() {
     );
     for (place, s) in &d.strokes {
         let e = s.extra();
+        if let Some(c) = &e.card {
+            println!("card {} group {} {c:?} {:?}", s.id, e.group, s.points);
+        }
         if e.image.is_some() || e.text.is_some() || e.layer.is_some() || e.locked {
             let i = s.image().map(|i| (i.data.width, i.data.height, i.uv));
             println!(
@@ -3436,6 +4782,80 @@ fn empty_paper_is_untouched_until_something_is_done() {
     assert!(!t.b.untouched());
 }
 
+/// The hand bends an arrow in its middle. It stays bent when its box is moved, in the file, and after an undo.
+#[test]
+fn an_arrow_is_bent_and_stays_bent() {
+    let mut t = Trial::new();
+    outline(&mut t, &boxed([150.0, 300.0], [100.0, 80.0]));
+    outline(&mut t, &boxed([650.0, 300.0], [100.0, 80.0]));
+    t.input(Input::Use(Tool::Arrow));
+    t.drag(&[[200.0, 340.0], [700.0, 340.0]]);
+    wait(&mut t, 0.5);
+    let arrow = |t: &mut Trial| {
+        let all = t.r.document();
+        let is = |d: &&Drawn| d.stroke().extra().arrow.is_some();
+        all.iter().find(is).unwrap().clone()
+    };
+    let straight = arrow(&mut t);
+    let world = |t: &mut Trial| {
+        let d = arrow(t);
+        let map = d.place.to(t.r.place());
+        let line = crate::shapes::shaft(d.stroke());
+        let line: Vec<P> = line.iter().map(|p| map.at(*p)).collect();
+        let (cam, size) = (t.b.cam, t.b.size);
+        let px = |p: &P| [0, 1].map(|i| (p[i] - cam.center[i]) * cam.zoom + size[i] / 2.0);
+        line.iter().map(px).collect::<Vec<P>>()
+    };
+    let near = |line: &[P], p: P| {
+        let far = line.iter().map(|q| (q[0] - p[0]).hypot(q[1] - p[1]));
+        far.fold(f64::MAX, f64::min)
+    };
+    t.input(Input::Use(Tool::Hand));
+    t.input(Input::Move([450.0, 340.0]));
+    t.input(Input::Primary(true));
+    for k in 1..=12 {
+        t.input(Input::Move([450.0, 340.0 - f64::from(k) * 12.0]));
+        t.frame();
+    }
+    // One sees it already while it is held.
+    let px = now(&mut t, "bent-0");
+    let dark = (186..206).any(|y| at(&px, [450.0, f64::from(y)])[0] < 128);
+    assert!(dark);
+    t.input(Input::Primary(false));
+    wait(&mut t, 0.6);
+    let line = world(&mut t);
+    assert!(near(&line, [450.0, 196.0]) < 12.0, "{line:?}");
+    let link = arrow(&mut t).stroke().extra().arrow;
+    assert_eq!(link, straight.stroke().extra().arrow);
+    t.check();
+    t.check_file();
+    // Its box goes down, the bend comes along.
+    let bent = crate::shapes::Bend::of(arrow(&mut t).stroke());
+    t.input(Input::Use(Tool::Select));
+    t.tap([750.0, 340.0]);
+    t.drag(&[[700.0, 340.0], [700.0, 500.0]]);
+    wait(&mut t, 0.5);
+    let now_bent = crate::shapes::Bend::of(arrow(&mut t).stroke());
+    assert!(now_bent.is_like(&bent), "{now_bent:?} {bent:?}");
+    let line = world(&mut t);
+    assert!(line[24][1] > 400.0, "{line:?}");
+    t.check();
+    t.input(Input::Undo);
+    t.input(Input::Undo);
+    wait(&mut t, 0.3);
+    assert_eq!(arrow(&mut t).stroke(), straight.stroke());
+    // The word of an agent beside its arrow comes along with the middle, and pulled back it is straight.
+    t.input(Input::Redo);
+    wait(&mut t, 0.3);
+    t.input(Input::Use(Tool::Hand));
+    let middle = world(&mut t)[12];
+    t.drag(&[middle, [middle[0], 341.0]]);
+    wait(&mut t, 0.6);
+    let handles = arrow(&mut t).stroke().handles.clone();
+    assert!(handles.iter().flatten().all(|v| *v == 0.0), "{handles:?}");
+    t.check();
+}
+
 /// The hand moves an arrow after a box: only that arrow is on its way.
 #[test]
 fn an_arrow_in_the_hand_brings_no_other_one() {
@@ -3457,6 +4877,8 @@ fn an_arrow_in_the_hand_brings_no_other_one() {
     let px = now(&mut t, "arrow-0");
     let before = [420.0, 530.0, 640.0].map(|x| dark(&px, x, [150, 500]));
     assert!(before.iter().all(|b| !b.is_empty()));
+    // With shift it is moved as it is.
+    t.input(Input::Also(crate::input::Also::Add));
     t.input(Input::Move([550.0, 600.0]));
     t.input(Input::Primary(true));
     (1..=10).for_each(|k| t.input(Input::Move([550.0, 600.0 + f64::from(k) * 12.0])));

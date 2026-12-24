@@ -1,15 +1,16 @@
 //! What is seen of others: who is there, where they point, what is new from them, and where something is new that
 //! is not in view. None of it is in the way: only the seats and the signs at the edge take a press.
 
-use crate::board::{Act, Scene, Seat, Sign, Tag, Way};
+use crate::board::{Act, Scene, Seat, Sign, Tag, Way, Word, is_told};
 use crate::brand::{BLUE, PENS, clear, color};
-use crate::controls::Rect;
+use crate::controls::{Controls, Naming, Open, PADDING, Rect, Seen};
+use crate::crew::{Helper, Order, Role, Seen as Crew, State as Is};
 use crate::panels::Skin;
 use crate::{State, act, icons};
 use rune::tok::type_;
 use rune::{
-    Color, Cursor, El, Icon, TextEdit, Transition, Tx, VectorScene, VectorShape, canvas_vector,
-    col, el, icon, row, text,
+    Color, Cursor, El, Icon, ScrollSpec, TextEdit, Transition, Tx, VectorScene, VectorShape,
+    canvas_vector, col, el, icon, row, text, text_input,
 };
 
 /// In the upper right corner.
@@ -49,17 +50,43 @@ fn sign_area(window: [f32; 2], s: &Sign) -> Rect {
 }
 
 /// All that takes a press.
-pub fn areas(scene: &Scene, window: [f32; 2]) -> Vec<Rect> {
+pub fn areas(scene: &Scene, able: bool, window: [f32; 2]) -> Vec<Rect> {
     let count = scene.seats.len();
+    let more = (able && scene.table.is_some()).then(|| more_area(window, count));
     let seats = (0..count.min(MOST)).map(|i| seat_area(window, i, count));
     let signs = scene.signs.iter().map(|s| sign_area(window, s));
-    let knock = scene.knocking.first().map(|_| knock_area(window));
-    seats.chain(signs).chain(knock).collect()
+    let asks = scene.knocking.first().is_some() || scene.loading.is_some();
+    let knock = asks.then(|| knock_area(window));
+    let close = scene.words.iter().map(close_area);
+    let back = takes_back(scene).then(|| back_area(window, count, able));
+    let edge = seats.chain(signs).chain(knock).chain(more).chain(back);
+    edge.chain(close).collect()
 }
 
-/// Of the question whether somebody may sit down.
+/// Of the button that takes away what was said, below the text.
+const CLOSE: f32 = 18.0;
+fn close_area(w: &Word) -> Rect {
+    [w.at[0] - 3.0, w.at[1] + 3.0, CLOSE, CLOSE]
+}
+
+/// Of the button that calls somebody to the table, left of all seats.
+fn more_area(window: [f32; 2], count: usize) -> Rect {
+    let [x, y, w, h] = seat_area(window, 0, count.min(MOST) + 1);
+    [x, y, w, h]
+}
+
+fn takes_back(scene: &Scene) -> bool {
+    scene.table.is_some() && scene.can_take_back
+}
+
+/// Of the button that takes back what agents have done, left of that one.
+fn back_area(window: [f32; 2], count: usize, able: bool) -> Rect {
+    seat_area(window, 0, count.min(MOST) + 1 + usize::from(able))
+}
+
+/// Of a question.
 fn knock_area(window: [f32; 2]) -> Rect {
-    let w = 372.0f32.min(window[0] - 2.0 * EDGE);
+    let w = 452.0f32.min(window[0] - 2.0 * EDGE);
     [((window[0] - w) / 2.0).round(), TOP, w, 52.0]
 }
 
@@ -81,6 +108,33 @@ fn pen(i: usize, skin: Skin) -> Color {
     skin.between(color(c), color(c.map(|v| v + (255 - v) / 8)))
 }
 
+/// Below the seats for a moment: why somebody has done nothing. Otherwise that looks as if it did not work.
+pub fn said(scene: &Scene, crew: &Crew, window: [f32; 2], skin: Skin) -> Vec<El> {
+    if !scene.knocking.is_empty() || scene.loading.is_some() {
+        return Vec::new();
+    }
+    let fresh = crew.helpers.iter().filter(|h| h.fresh);
+    let one = |(i, h): (usize, &Helper)| {
+        row()
+            .absolute(window[0] - EDGE - CREW, TOP + SEAT + 12.0 + i as f32 * 66.0)
+            .size(CREW, 60.0)
+            .padding(8.0)
+            .radius(8.0)
+            .fill(skin.fill())
+            .border(1.0, skin.edge())
+            .inert()
+            .child(
+                text(format!("{}: {}", h.name, h.said))
+                    .font(type_::LABEL)
+                    .color(skin.pale())
+                    .max_lines(3)
+                    .min_w(0.0)
+                    .grow(1.0),
+            )
+    };
+    fresh.enumerate().map(one).collect()
+}
+
 /// Pointers and what shines, in the colors of who made it. Presses go through them.
 pub fn on_paper(scene: &Scene, skin: Skin) -> Vec<El> {
     let shine = |([x, y, w, h], c, left): &(Rect, usize, f32)| {
@@ -100,12 +154,29 @@ pub fn on_paper(scene: &Scene, skin: Skin) -> Vec<El> {
             .font(type_::LABEL)
             .color(color)
             .max_lines(1)
-            .absolute(w.at[0], w.at[1] + 5.0)
+            .absolute(w.at[0] + CLOSE + 2.0, w.at[1] + 5.0)
             .inert()
+    });
+    let close = scene.words.iter().map(|w| {
+        let ([x, y, width, height], group) = (close_area(w), w.group);
+        el().key(format!("close-{group}"))
+            .role("button")
+            .label("Close")
+            .help("Close this message")
+            .absolute(x, y)
+            .size(width, height)
+            .center()
+            .radius(CLOSE / 2.0)
+            .hover(skin.quiet())
+            .cursor(Cursor::Default)
+            .keyboard_focus_only()
+            .on_press(move |s: &mut State| act(s, Act::CloseWord(group)))
+            .child(icon(&icons::CLOSE, 12.0).color(skin.pale()))
     });
     table
         .into_iter()
         .chain(words)
+        .chain(close)
         .chain(shines)
         .chain(scene.tags.iter().map(|t| tag(t, skin)))
         .collect()
@@ -139,10 +210,16 @@ fn table([x, y, w, h]: Rect, scene: &Scene, skin: Skin) -> El {
         )
 }
 
-/// The question whether somebody may sit down.
-fn knock(name: &str, area: Rect, skin: Skin) -> El {
-    let answer = |key: &'static str, shown: &'static str, yes: bool| {
-        let who = name.to_string();
+/// A question at the top of the window, with a quiet no and a yes.
+fn asks(
+    question: String,
+    [no, yes]: [&'static str; 2],
+    answer: impl Fn(bool) -> Act,
+    area: Rect,
+    skin: Skin,
+) -> El {
+    let button = |key: &'static str, shown: &'static str, is: bool| {
+        let says = answer(is);
         let e = el()
             .key(key)
             .role("button")
@@ -153,15 +230,14 @@ fn knock(name: &str, area: Rect, skin: Skin) -> El {
             .radius(8.0)
             .cursor(Cursor::Default)
             .keyboard_focus_only()
-            .on_press(move |s: &mut State| act(s, Act::LetIn(who.clone(), yes)));
+            .on_press(move |s: &mut State| act(s, says.clone()));
         let style = text(shown).font(type_::BODY);
-        if yes {
+        if is {
             e.fill(skin.accent()).child(style.color(Color::WHITE))
         } else {
             e.hover(skin.quiet()).child(style.color(skin.pale()))
         }
     };
-    let question = format!("{name} wants to sit down");
     skin.surface("knock", area).child(
         row()
             .w_full()
@@ -174,11 +250,32 @@ fn knock(name: &str, area: Rect, skin: Skin) -> El {
                     .font(type_::BODY)
                     .color(skin.ink())
                     .max_lines(1)
+                    .min_w(0.0)
                     .grow(1.0),
             )
-            .child(answer("knock-no", "Not now", false))
-            .child(answer("knock-yes", "Let in", true)),
+            .child(button("knock-no", no, false))
+            .child(button("knock-yes", yes, true)),
     )
+}
+
+/// What of an address tells somebody whether they want it: the file and the host.
+fn shown_address(a: &str) -> String {
+    let a = a.split_once("://").map_or(a, |a| a.1);
+    let host = a.split('/').next().unwrap_or(a);
+    let file = a.split(['?', '#']).next().unwrap_or(a);
+    let file = file.rsplit('/').next().unwrap_or("").trim();
+    let cut = |s: &str, most: usize| {
+        let start: String = s.chars().take(most).collect();
+        if start.len() < s.len() {
+            format!("{start}…")
+        } else {
+            start
+        }
+    };
+    if file.is_empty() || file == host {
+        return format!("an image from {}", cut(host, 34));
+    }
+    format!("{} from {}", cut(file, 20), cut(host, 26))
 }
 
 fn tag(t: &Tag, skin: Skin) -> El {
@@ -212,17 +309,62 @@ fn tag(t: &Tag, skin: Skin) -> El {
 }
 
 /// Who is there, and signs for what is new elsewhere.
-pub fn at_the_edge(scene: &Scene, window: [f32; 2], skin: Skin) -> Vec<El> {
+pub fn at_the_edge(scene: &Scene, crew: &Crew, window: [f32; 2], skin: Skin) -> Vec<El> {
     let count = scene.seats.len();
     let seats = scene.seats.iter().take(MOST).enumerate();
-    let seats = seats.map(|(i, s)| seat(s, seat_area(window, i, count), skin));
+    let seats = seats.map(|(i, s)| seat(s, crew, seat_area(window, i, count), skin));
+    let more = crew.able && scene.table.is_some();
+    let round = |key: &'static str, help: &'static str, i: &'static Icon, [x, y, w, h]: Rect| {
+        el().key(key)
+            .role("button")
+            .label(help)
+            .help(help)
+            .absolute(x, y)
+            .size(w, h)
+            .center()
+            .radius(SEAT / 2.0)
+            .fill(skin.fill())
+            .border(1.0, skin.edge())
+            .hover(skin.quiet())
+            .cursor(Cursor::Default)
+            .keyboard_focus_only()
+            .child(icon(i, 18.0).color(skin.ink()))
+    };
+    let more = more.then(|| {
+        let area = more_area(window, count);
+        round(
+            "call-agent",
+            "Call an agent to the table",
+            &icons::PLUS,
+            area,
+        )
+        .on_press(|s: &mut State| s.0.borrow_mut().controls.toggle(Open::Crew))
+    });
+    let back = takes_back(scene).then(|| {
+        let area = back_area(window, count, crew.able);
+        let help = "Take back the last change of an agent";
+        round("take-back", help, &icons::UNDO, area).on_press(|s: &mut State| act(s, Act::TakeBack))
+    });
     let signs = scene.signs.iter().map(|s| sign(s, window, skin));
-    let asks = scene.knocking.first();
-    let asks = asks.map(|name| knock(name, knock_area(window), skin));
-    seats.chain(signs).chain(asks).collect()
+    let area = knock_area(window);
+    let asks = if let Some(name) = scene.knocking.first() {
+        let who = name.clone();
+        let answer = move |yes| Act::LetIn(who.clone(), yes);
+        let question = format!("{name} wants to sit down");
+        Some(asks(question, ["Not now", "Let in"], answer, area, skin))
+    } else if let Some((name, address)) = &scene.loading {
+        let from = address.clone();
+        let answer = move |yes| Act::MayLoad(from.clone(), yes);
+        let question = format!("{name} wants to load {}", shown_address(address));
+        Some(asks(question, ["No", "Load"], answer, area, skin))
+    } else {
+        None
+    };
+    let edge = seats.chain(signs).chain(more).chain(back);
+    edge.chain(asks).collect()
 }
 
-fn seat(s: &Seat, [x, y, w, h]: Rect, skin: Skin) -> El {
+fn seat(s: &Seat, crew: &Crew, [x, y, w, h]: Rect, skin: Skin) -> El {
     let first: String = s
         .name
         .chars()
@@ -237,6 +379,13 @@ fn seat(s: &Seat, [x, y, w, h]: Rect, skin: Skin) -> El {
         (_, Some((_, place))) => format!("{}{kind}, is {place}", s.name),
     };
     let who = s.who;
+    // One that was started from here can be steered, the others only be found.
+    let helper = crew.helpers.iter().position(|h| h.name == s.name);
+    let state = helper.map(|i| &crew.helpers[i].state);
+    let help = match helper.map(|i| &crew.helpers[i]) {
+        Some(h) => format!("{} {}", h.name, state_of(h)),
+        None => help,
+    };
     let mut e = el()
         .key(format!("seat-{who}"))
         .role("button")
@@ -250,7 +399,11 @@ fn seat(s: &Seat, [x, y, w, h]: Rect, skin: Skin) -> El {
         .shadow(1.0, 5.0, skin.shade())
         .cursor(Cursor::Default)
         .keyboard_focus_only()
-        .on_press(move |s: &mut State| act(s, Act::GoTo(who)))
+        .on_press(move |s: &mut State| match helper {
+            Some(i) => s.0.borrow_mut().controls.toggle(Open::Helper(i)),
+            None => act(s, Act::GoTo(who)),
+        })
+        .opacity(if state == Some(&Is::Paused) { 0.5 } else { 1.0 })
         .child(
             text(first)
                 .font(rune::TextStyle::new(13.0, 650.0))
@@ -267,7 +420,48 @@ fn seat(s: &Seat, [x, y, w, h]: Rect, skin: Skin) -> El {
                 .child(icon(i, 13.0).color(skin.ink())),
         );
     }
+    // Below it: three dots that go on while it works, or one that needs somebody to look.
+    let dot = |x: f32, c: Color| {
+        el().absolute(w / 2.0 + x - 2.5, h + 5.0)
+            .size(5.0, 5.0)
+            .radius(2.5)
+            .fill(c)
+    };
+    match helper.map(|i| &crew.helpers[i]) {
+        Some(h) if h.state == Is::Works => {
+            let one = |i: usize| {
+                let lit = i == h.beat;
+                let c = if lit {
+                    skin.accent()
+                } else {
+                    skin.pale().alpha(0.45)
+                };
+                dot((i as f32 - 1.0) * 8.0, c)
+            };
+            e = e.children((0..3).map(one));
+        }
+        Some(h) if matches!(h.state, Is::Failed(_)) => e = e.child(dot(0.0, skin.alarm())),
+        _ => {}
+    }
     e.transition(Transition::opacity())
+}
+
+fn state_of(h: &Helper) -> String {
+    match &h.state {
+        // Thinking can take long. The seconds say that it goes on.
+        Is::Works if h.since >= 3 => format!("{} · {} s", h.doing, h.since),
+        Is::Works => h.doing.clone(),
+        Is::Waits if h.doing.is_empty() && !h.said.is_empty() => {
+            format!("has changed nothing: {}", h.said)
+        }
+        Is::Waits if h.doing.is_empty() && !h.keeps.is_empty() => {
+            "keeps an eye on the table".into()
+        }
+        Is::Waits if h.doing.is_empty() => "waits for you".into(),
+        Is::Waits => h.doing.clone(),
+        Is::Paused => "is paused".into(),
+        Is::Failed(why) => why.clone(),
+    }
 }
 
 fn sign(s: &Sign, window: [f32; 2], skin: Skin) -> El {
@@ -300,6 +494,480 @@ fn sign(s: &Sign, window: [f32; 2], skin: Skin) -> El {
         .child(icon(i, 16.0).color(skin.ink()))
         .child(text(count).font(type_::LABEL).color(skin.ink()))
         .transition(Transition::opacity())
+}
+
+// --- Agents that are started from here ---
+
+const CREW: f32 = 340.0;
+const ROLE: f32 = 50.0;
+const LINE: f32 = 34.0;
+/// Of what somebody does, while it is typed.
+const FIELD: f32 = 92.0;
+/// Above the rows, and the last line below them.
+const HEAD: f32 = 36.0;
+const FOOT: f32 = 26.0;
+
+/// None: with the fields for one role.
+pub fn crew_area(window: [f32; 2], roles: Option<usize>) -> Rect {
+    let list = |n: usize| HEAD + n as f32 * ROLE + 3.0 * LINE + 9.0 + FOOT;
+    let h = roles.map_or(HEAD + LINE + FIELD + 2.0 * LINE + 18.0, list) + 2.0 * PADDING;
+    let y = TOP + SEAT + 12.0;
+    let h = h.min(window[1] - y - 90.0);
+    [window[0] - EDGE - CREW, y, CREW, h]
+}
+
+/// Of the lines that say what it does again and again.
+const KEEPS: f32 = 52.0;
+
+pub fn helper_area(window: [f32; 2], keeps: usize) -> Rect {
+    let h = 128.0 + keeps as f32 * (KEEPS + 6.0);
+    [window[0] - EDGE - CREW, TOP + SEAT + 12.0, CREW, h]
+}
+
+/// Who may be called, a field for somebody else, and what they may do on their own.
+pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
+    if let Some(Naming::Role(old)) = &c.naming {
+        return role_fields(s, c, old.as_deref(), skin);
+    }
+    let role = |r: &Role| {
+        let there = s.others.seats.iter().any(|seat| seat.name == r.name);
+        let (start, free) = (r.clone(), !there && !s.crew.full);
+        let line = row().w_full().h(ROLE).items_center().radius(8.0);
+        if c.forget.as_ref() == Some(&r.name) {
+            let (name, no) = (
+                r.name.clone(),
+                quiet_button("forget-no", "No", skin.ink(), skin),
+            );
+            let question = if there {
+                format!("Send {} away and delete it?", r.name)
+            } else {
+                format!("Delete {}?", r.name)
+            };
+            let yes = quiet_button("forget-yes", "Delete", skin.alarm(), skin);
+            return line
+                .px(10.0)
+                .gap(6.0)
+                .child(
+                    text(question)
+                        .font(type_::BODY)
+                        .color(skin.ink())
+                        .max_lines(2)
+                        .min_w(0.0)
+                        .grow(1.0),
+                )
+                .child(no.on_press(|s: &mut State| s.0.borrow_mut().controls.forget = None))
+                .child(yes.on_press(move |s: &mut State| {
+                    s.0.borrow_mut().controls.forget = None;
+                    crate::order(s, Order::Forget(name.clone()));
+                }));
+        }
+        let mut e = col()
+            .key(format!("role-{}", r.name))
+            .role("button")
+            .label(r.name.clone())
+            .h(ROLE)
+            .min_w(0.0)
+            .grow(1.0)
+            .px(10.0)
+            .justify_center()
+            .radius(8.0)
+            .cursor(Cursor::Default)
+            .child(
+                text(r.name.clone())
+                    .font(type_::TITLE)
+                    .color(skin.ink())
+                    .max_lines(1),
+            )
+            .child(
+                text(r.does.clone())
+                    .font(type_::LABEL)
+                    .color(skin.pale())
+                    .max_lines(2),
+            );
+        e = if free {
+            e.hover(skin.quiet()).on_press(move |s: &mut State| {
+                s.0.borrow_mut().controls.close();
+                crate::order(s, Order::Start(start.clone()));
+            })
+        } else {
+            e.opacity(0.4)
+        };
+        if r.is_first() {
+            return line.child(e);
+        }
+        let (old, name) = (r.clone(), r.name.clone());
+        let change = skin
+            .small(format!("change-{name}"), ["Change", ""], &icons::PEN)
+            .on_press(move |s: &mut State, tx: &mut Tx| crate::begin_role(s, Some(&old), tx));
+        let forget = skin
+            .small(format!("forget-{name}"), ["Delete", ""], &icons::DELETE)
+            .on_press(move |s: &mut State| {
+                s.0.borrow_mut().controls.forget = Some(name.clone());
+            });
+        line.child(e).child(change).child(forget)
+    };
+    let own = row()
+        .key("own-role")
+        .role("button")
+        .label("Somebody else")
+        .w_full()
+        .h(LINE)
+        .px(10.0)
+        .items_center()
+        .radius(8.0)
+        .cursor(Cursor::Default)
+        .hover(skin.quiet())
+        .on_press(|s: &mut State, tx: &mut Tx| crate::begin_role(s, None, tx))
+        .child(text("Somebody else…").font(type_::BODY).color(skin.ink()));
+    let turn = |key: &'static str, shown: &'static str, on: bool, does: fn(bool) -> Act| {
+        let knob = el().size(14.0, 14.0).radius(7.0).fill(Color::WHITE);
+        let slot = el()
+            .size(30.0, 18.0)
+            .radius(9.0)
+            .fill(if on { skin.accent() } else { skin.edge() })
+            .child(knob.absolute(if on { 14.0 } else { 2.0 }, 2.0));
+        row()
+            .key(key)
+            .role("switch")
+            .label(shown)
+            .w_full()
+            .h(LINE)
+            .px(10.0)
+            .items_center()
+            .radius(8.0)
+            .cursor(Cursor::Default)
+            .hover(skin.quiet())
+            .on_press(move |s: &mut State| act(s, does(!on)))
+            .child(text(shown).font(type_::BODY).color(skin.ink()).grow(1.0))
+            .child(slot)
+    };
+    // How those think that are called next.
+    let way = |key: &'static str, thorough: bool| {
+        let (shown, help) = pace_of(thorough);
+        let on = s.look.thorough == thorough;
+        let e = el()
+            .key(key)
+            .role("button")
+            .label(shown)
+            .help(help)
+            .h(22.0)
+            .px(9.0)
+            .center()
+            .radius(6.0)
+            .cursor(Cursor::Default)
+            .on_press(move |s: &mut State| act(s, Act::AgentsThorough(thorough)));
+        let color = if on { skin.ink() } else { skin.pale() };
+        let e = e.child(text(shown).font(type_::LABEL).color(color));
+        if on { e.fill(skin.fill()) } else { e }
+    };
+    let pace = row()
+        .h(26.0)
+        .px(2.0)
+        .items_center()
+        .radius(8.0)
+        .fill(skin.quiet())
+        .child(way("agents-quick", false))
+        .child(way("agents-thorough", true));
+    let line = el()
+        .w_full()
+        .h(9.0)
+        .py(4.0)
+        .child(el().w_full().h(1.0).fill(skin.edge()));
+    let foot = if s.crew.full {
+        "Four at once is the most"
+    } else {
+        "They use your Claude Code and its limits"
+    };
+    let label = |shown: &'static str, h: f32| {
+        row()
+            .w_full()
+            .h(h)
+            .px(10.0)
+            .items_center()
+            .child(text(shown).font(type_::LABEL).color(skin.pale()))
+    };
+    col()
+        .w_full()
+        .h_full()
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(
+            row()
+                .w_full()
+                .h(HEAD)
+                .pr(6.0)
+                .items_center()
+                .child(label("Who shall sit down?", HEAD).grow(1.0))
+                .child(pace),
+        )
+        .children(s.crew.roles.iter().map(role))
+        .child(own)
+        .child(line)
+        .child(turn(
+            "agents-auto",
+            "Load images without asking",
+            s.look.auto,
+            Act::AgentsAuto,
+        ))
+        .child(turn(
+            "agents-talk",
+            "Go on without me after 5 cards",
+            s.look.talk,
+            Act::AgentsTalk,
+        ))
+        .child(label(foot, FOOT))
+}
+
+fn quiet_button(key: &'static str, shown: &'static str, color: Color, skin: Skin) -> El {
+    el().key(key)
+        .role("button")
+        .label(shown)
+        .h(30.0)
+        .px(12.0)
+        .center()
+        .radius(8.0)
+        .fill(skin.quiet())
+        .hover(skin.edge())
+        .cursor(Cursor::Default)
+        .child(text(shown).font(type_::BODY).color(color))
+}
+
+/// A field for the name and one for what they do.
+fn role_fields(s: &Seen, c: &Controls, old: Option<&str>, skin: Skin) -> El {
+    let boxed = |h: f32| {
+        el().w_full()
+            .h(h)
+            .px(10.0)
+            .py(7.0)
+            .radius(8.0)
+            .border(1.0, skin.edge())
+    };
+    let name = text_input(s.name, type_::BODY)
+        .key("name")
+        .color(skin.ink())
+        .caret(skin.accent(), skin.chosen())
+        .placeholder("Name", skin.pale())
+        .w_full()
+        .single_line()
+        .on_edit(|s: &mut State| &mut s.1.name)
+        .on_submit(|_: &mut State, tx| tx.focus_when_shown("does", false));
+    let does = text_input(s.does, type_::BODY)
+        .key("does")
+        .color(skin.ink())
+        .caret(skin.accent(), skin.chosen())
+        .placeholder(
+            "What they do at the table, in one or two sentences",
+            skin.pale(),
+        )
+        .w_full()
+        .on_edit(|s: &mut State| &mut s.1.does)
+        .on_submit(|s: &mut State, _| crate::keep_role(s));
+    let head = old.map_or("Somebody else".to_string(), |n| format!("Change {n}"));
+    let yes = if old.is_some() || s.crew.full {
+        "Save"
+    } else {
+        "Call to the table"
+    };
+    let hint = match (c.wrong, old) {
+        (Some(wrong), _) => (wrong, skin.alarm()),
+        (None, Some(_)) => ("Holds when they are called next", skin.pale()),
+        (None, None) => ("Kept in this list for later", skin.pale()),
+    };
+    col()
+        .w_full()
+        .h_full()
+        .px(6.0)
+        .gap(6.0)
+        .child(
+            row().h(HEAD - 6.0).items_center().child(
+                text(head)
+                    .font(type_::LABEL)
+                    .color(skin.pale())
+                    .max_lines(1),
+            ),
+        )
+        .child(boxed(LINE).child(name))
+        .child(
+            boxed(FIELD).child(
+                col()
+                    .w_full()
+                    .h_full()
+                    .scroll(ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(does),
+            ),
+        )
+        .child(
+            row()
+                .h(20.0)
+                .items_center()
+                .child(text(hint.0).font(type_::LABEL).color(hint.1).max_lines(1)),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .child(el().grow(1.0))
+                .child(
+                    quiet_button("role-back", "Back", skin.ink(), skin)
+                        .on_press(|s: &mut State| crate::end_naming(s)),
+                )
+                .child(
+                    quiet_button("role-keep", yes, Color::WHITE, skin)
+                        .fill(skin.accent())
+                        .hover(skin.accent())
+                        .on_press(|s: &mut State| crate::keep_role(s)),
+                ),
+        )
+}
+
+/// What the two ways to think are called, and what they are.
+fn pace_of(thorough: bool) -> (&'static str, &'static str) {
+    if thorough {
+        (
+            "Thorough",
+            "Opus, high effort: to doubt, to order and to sum up",
+        )
+    } else {
+        ("Quick", "Sonnet, low effort: to search and for short cards")
+    }
+}
+
+/// What one does at the moment, and how to steer it.
+pub fn helper(s: &Seen, c: &Controls, skin: Skin) -> El {
+    let Some(Open::Helper(i)) = c.open else {
+        return el();
+    };
+    let Some(h) = s.crew.helpers.get(i) else {
+        return el();
+    };
+    let button = |key: &'static str, shown: &'static str, alarm: bool| {
+        el().key(key)
+            .role("button")
+            .label(shown)
+            .h(32.0)
+            .grow(1.0)
+            .center()
+            .radius(8.0)
+            .fill(skin.quiet())
+            .hover(skin.edge())
+            .cursor(Cursor::Default)
+            .child(text(shown).font(type_::BODY).color(if alarm {
+                skin.alarm()
+            } else {
+                skin.ink()
+            }))
+    };
+    let orders = |key, shown, alarm, o: Order| {
+        button(key, shown, alarm).on_press(move |s: &mut State| crate::order(s, o.clone()))
+    };
+    let name = h.name.clone();
+    let turn = match h.state {
+        Is::Paused => Some(orders(
+            "helper-go-on",
+            "Go on",
+            false,
+            Order::GoOn(name.clone()),
+        )),
+        Is::Failed(_) if h.again => Some(orders(
+            "helper-go-on",
+            "Try again",
+            false,
+            Order::GoOn(name.clone()),
+        )),
+        Is::Failed(_) => None,
+        _ => Some(orders(
+            "helper-pause",
+            "Pause",
+            false,
+            Order::Pause(name.clone()),
+        )),
+    };
+    let who = s
+        .others
+        .seats
+        .iter()
+        .find(|seat| seat.name == h.name)
+        .map(|seat| seat.who);
+    let find = who.map(|who| {
+        button("helper-find", "Show", false).on_press(move |s: &mut State| act(s, Act::GoTo(who)))
+    });
+    let keeps = h.keeps.iter().map(|k| {
+        let end = Order::EndKeep(name.clone(), k.number);
+        row()
+            .w_full()
+            .h(KEEPS)
+            .items_center()
+            .gap(6.0)
+            .child(
+                text(k.words.clone())
+                    .font(type_::LABEL)
+                    .color(skin.ink())
+                    .max_lines(3)
+                    .min_w(0.0)
+                    .grow(1.0),
+            )
+            .child(
+                el().key(format!("helper-end-{}", k.number))
+                    .role("button")
+                    .label("End this task")
+                    .help("End this task")
+                    .size(24.0, 24.0)
+                    .center()
+                    .radius(12.0)
+                    .hover(skin.quiet())
+                    .cursor(Cursor::Default)
+                    .on_press(move |s: &mut State| crate::order(s, end.clone()))
+                    .child(icon(&icons::CLOSE, 12.0).color(skin.pale())),
+            )
+    });
+    let failed = matches!(h.state, Is::Failed(_));
+    col()
+        .w_full()
+        .gap(6.0)
+        .padding(4.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .child(
+                    text(h.name.clone())
+                        .font(type_::TITLE)
+                        .color(skin.ink())
+                        .max_lines(1)
+                        .min_w(0.0)
+                        .grow(1.0),
+                )
+                .child(
+                    text(match h.thorough {
+                        true => "Thorough · Opus",
+                        false => "Quick · Sonnet",
+                    })
+                    .font(type_::LABEL)
+                    .color(skin.pale()),
+                ),
+        )
+        .child(
+            row().w_full().h(34.0).child(
+                text(state_of(h))
+                    .font(type_::LABEL)
+                    .color(if failed { skin.alarm() } else { skin.pale() })
+                    .max_lines(2)
+                    .min_w(0.0)
+                    .grow(1.0),
+            ),
+        )
+        .children(keeps)
+        .child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .children(find)
+                .children(turn)
+                .child(orders("helper-stop", "Stop", true, Order::Stop(name))),
+        )
 }
 
 // --- Names after an @ ---
@@ -340,6 +1008,42 @@ pub fn fitting(edit: &TextEdit, scene: &Scene) -> Vec<String> {
     all
 }
 
+/// Whether a text says something to an agent at the table, so that Return sends it.
+pub fn is_said(text: &str, scene: &Scene) -> bool {
+    let agents = scene.seats.iter().filter(|s| s.agent);
+    let mut names: Vec<String> = agents.map(|s| s.name.to_lowercase()).collect();
+    if scene.table.is_none() || names.is_empty() || !is_told(text, &names) {
+        return false;
+    }
+    names.extend(crate::board::ALL.map(String::from));
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    // A name alone says nothing yet.
+    let mut rest = text.to_lowercase();
+    for n in names {
+        rest = rest.replace(&format!("@{n}"), "");
+    }
+    rest.chars().any(|c| c.is_alphanumeric() || c == '?')
+}
+
+/// Below the caret: what Return does now.
+pub fn sends(caret: [f64; 2], window: [f32; 2], skin: Skin) -> El {
+    let [x, y, ..] = name_areas(1, caret, window)[0];
+    let [w, h] = [176.0, 24.0];
+    row()
+        .key("sends")
+        .absolute(x.min(window[0] - w - 8.0), y)
+        .size(w, h)
+        .center()
+        .radius(h / 2.0)
+        .fill(skin.fill())
+        .border(1.0, skin.edge())
+        .child(
+            text("↩ send   ⇧↩ new line")
+                .font(type_::LABEL)
+                .color(skin.pale()),
+        )
+}
+
 pub fn complete(edit: &mut TextEdit, name: &str) {
     let Some((at, _)) = begun(edit) else { return };
     let end = edit.focus;
@@ -367,7 +1071,7 @@ pub fn names(all: &[String], caret: [f64; 2], window: [f32; 2], skin: Skin) -> O
     let [x, y, w, h] = *areas.first()?;
     let one = |(i, name): (usize, &String)| {
         let who = name.clone();
-        let hint = if i == 0 { "Tab" } else { "" };
+        let hint = if i == 0 { "↩" } else { "" };
         let e = row()
             .key(format!("name-{name}"))
             .role("button")
@@ -442,6 +1146,27 @@ mod tests {
         ] {
             assert_eq!(fits(text, at), "", "{text}");
         }
+        // Return sends only what says something to somebody who is there.
+        for (text, said) in [
+            ("@scout such drei Beispiele", true),
+            ("Bitte, @Skeptic: stimmt das", true),
+            ("@all weiter", true),
+            ("@scout\nsuch", true),
+            ("@scout ?", true),
+            ("@scout ", false),
+            ("@all", false),
+            ("@kim such", false),
+            ("@scouting ist toll", false),
+            ("ich@scout.de", false),
+            ("scout such", false),
+        ] {
+            assert_eq!(is_said(text, &scene), said, "{text}");
+        }
+        let closed = Scene {
+            table: None,
+            ..scene.clone()
+        };
+        assert!(!is_said("@scout such", &closed));
         let mut e = TextEdit::new("Äh, @sk mehr");
         (e.anchor, e.focus) = (8, 8);
         complete(&mut e, "skeptic");

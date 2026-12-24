@@ -50,6 +50,11 @@ pub struct Settings {
     pub eraser: usize,
     /// The eraser takes only what it touches, not whole strokes.
     pub parts: bool,
+    /// Agents load images without asking, and go on talking with each other without waiting for the person.
+    pub auto: bool,
+    pub talk: bool,
+    /// Agents that are called from now on think longer, with a larger model.
+    pub thorough: bool,
     /// Who draws here: a number that nobody else has. Things that are made here know it. 0: not chosen yet.
     pub me: u64,
 }
@@ -69,6 +74,9 @@ impl Default for Settings {
             pressure: false,
             eraser: 1,
             parts: false,
+            auto: true,
+            talk: true,
+            thorough: false,
             me: 0,
         }
     }
@@ -81,7 +89,7 @@ impl Settings {
             format!("{} {} {} {} {}", p.width, c[0], c[1], c[2], c[3])
         });
         format!(
-            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\nme {}\n",
+            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\nagents-auto {}\nagents-talk {}\nagents-thorough {}\nme {}\n",
             u8::from(self.dark),
             pens[0],
             pens[1],
@@ -91,6 +99,9 @@ impl Settings {
             u8::from(self.pressure),
             self.eraser,
             u8::from(self.parts),
+            u8::from(self.auto),
+            u8::from(self.talk),
+            u8::from(self.thorough),
             self.me
         )
     }
@@ -122,6 +133,9 @@ impl Settings {
                 "pressure" => s.pressure = on,
                 "eraser" => s.eraser = v.first().copied().unwrap_or(1).min(2),
                 "parts" => s.parts = on,
+                "agents-auto" => s.auto = on,
+                "agents-talk" => s.talk = on,
+                "agents-thorough" => s.thorough = on,
                 "me" => s.me = v.first().map_or(0, |v| *v as u64),
                 _ => {}
             }
@@ -212,6 +226,7 @@ mod tests {
             assert_eq!(Settings::parse(&s.text()), s);
         }
         (s.dark, s.eraser, s.parts) = (true, 2, true);
+        (s.auto, s.talk, s.thorough) = (false, false, true);
         s.introduce();
         assert_ne!(s.me, 0);
         // One of the old colors, taken from an old drawing.

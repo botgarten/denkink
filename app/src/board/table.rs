@@ -10,7 +10,7 @@ use super::others::{Deed, Word};
 use super::{Board, P, Typed, groups_of, picture, with};
 use crate::brand::PENS;
 use crate::font::Layout;
-use crate::shapes::{self, Shape};
+use crate::shapes::{self, Bend, Shape};
 use crate::soft::FADE;
 use backend_capsule::{Drawn, Motion, Shot, TileRenderer};
 use bench_core::{
@@ -22,12 +22,28 @@ use rune_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+mod clock;
+mod shift;
+mod sketch;
+mod together;
+mod watch;
+pub use clock::{Keep, Plan as Times};
+pub use shift::Shift;
+pub use sketch::{Mark, Sketch, color};
+pub use together::{Doing, Is};
+
 type Edges = [f64; 4];
 
 pub const TITLE: usize = 80;
 pub const TEXT: usize = 600;
 const CARDS: usize = 200;
 const SEATS: usize = 8;
+/// So many drawings an agent is told about, one by one. The picture shows all.
+const DRAWINGS: usize = 40;
+/// Strokes of a hand that are so close to each other, in points, are one drawing.
+const CLOSE: f64 = 16.0;
+/// So many cards an agent of Denkink's own writes before it waits for the person.
+const ROUND: usize = 5;
 /// Of a card, in points: how wide it is, the room at its edges, and its letters.
 const WIDE: f64 = 220.0;
 const ROOM: f64 = 13.0;
@@ -56,9 +72,13 @@ pub struct Table {
     first: f64,
     topic: String,
     seats: HashMap<String, Sitting>,
+    /// Images that agents want to load, and what the person says to that.
+    loads: Vec<Load>,
     /// Who wants to sit down, and who may not.
     pub knocking: Vec<String>,
     refused: HashSet<String>,
+    /// `Board::changes` and since when that has been so, in seconds.
+    still: (u64, f64),
 }
 
 /// Of an agent at the table.
@@ -71,13 +91,35 @@ struct Sitting {
     heads: Vec<(Id, Vec<Id>)>,
     /// What the person has said to them and they have heard, by the group of the text.
     heard: HashMap<Id, String>,
+    /// What its last change was about.
+    touched: HashSet<Id>,
+    /// Denkink has started it itself, see `crew`. How many cards it has written since the person has done something
+    /// last, and when that was, by `Board::changes`.
+    hired: bool,
+    cards: usize,
+    round: u64,
     /// When they asked for something last, and until when they wait for something new, in seconds.
     asked: f64,
     waits: f64,
+    /// What it does, if Denkink knows, what the person has said to it last, and for whom it waits.
+    doing: Option<Doing>,
+    asked_for: String,
+    waits_for: Vec<together::WaitsFor>,
+    watch: watch::Watch,
+    jobs: Vec<clock::Job>,
+}
+
+/// An agent wants to load an image from the internet.
+struct Load {
+    agent: String,
+    address: String,
+    may: Option<bool>,
 }
 
 /// What an agent asks for.
 pub enum Call {
+    /// Whether it may load an image from this address. It does that itself then.
+    MayLoad(String),
     Look {
         picture: bool,
         /// Only what is around this one is in the picture, and larger.
@@ -87,17 +129,32 @@ pub enum Call {
     Here,
     /// Answered as soon as somebody else has changed something at the table since the last look.
     Wait,
+    /// It is called once these are done.
+    WaitFor(Vec<String>),
+    /// What it does again and again from now on. Empty: nothing any more.
+    KeepDoing(String),
+    /// What it does by the clock.
+    Schedule(Times),
+    Unschedule(Option<u32>),
     Add(New),
     Change {
         id: Id,
         title: Option<String>,
         text: Option<String>,
         source: Option<String>,
+        color: Option<[u8; 4]>,
     },
+    Sketch(Sketch),
+    /// Another sketch in the place of one.
+    Redraw(Id, Sketch),
+    Mark(Mark),
+    Shift(Shift),
     Connect {
         from: Id,
         to: Id,
         word: String,
+        /// See `Bend::to_side`.
+        bend: f64,
     },
     /// Groups with a heading each, and the cards in them.
     Order(Vec<(String, Vec<Id>)>),
@@ -113,6 +170,15 @@ pub struct New {
     pub on: Option<Id>,
     pub near: Option<Id>,
     pub image: Option<Arc<ImageData>>,
+    /// None: the color of the agent.
+    pub color: Option<[u8; 4]>,
+}
+
+/// A free place for something new, and the things that move down for it, by their index.
+struct Spot {
+    at: P,
+    size: P,
+    moved: Vec<(usize, f64)>,
 }
 
 type Paint = Box<dyn FnOnce() -> anyhow::Result<([u32; 2], Vec<u8>)> + Send>;
@@ -178,6 +244,60 @@ impl Thing {
         let source = self.card().map(|c| shown_source(&c.source));
         let texts = all.into_iter().map(|a| a.2.to_string());
         texts.filter(|t| Some(t) != source.as_ref()).collect()
+    }
+
+    /// What somebody has done to the frame of a card, if it is not as it was made.
+    fn broken(&self) -> Option<&'static str> {
+        let frame = self.frame()?;
+        let p: Vec<P> = frame
+            .stroke()
+            .points
+            .iter()
+            .map(|p| p.map(f64::from))
+            .collect();
+        let all = |i: usize, f: fn(f64, f64) -> f64| p.iter().map(|p| p[i]).reduce(f);
+        let low = [all(0, f64::min)?, all(1, f64::min)?];
+        let high = [all(0, f64::max)?, all(1, f64::max)?];
+        let little = 0.02 * (high[0] - low[0]).max(high[1] - low[1]);
+        let near = |a: f64, b: f64| (a - b).abs() < little;
+        let corner = |x: f64, y: f64| p.iter().any(|p| near(p[0], x) && near(p[1], y));
+        let corners = [low[0], high[0]]
+            .iter()
+            .all(|&x| corner(x, low[1]) && corner(x, high[1]));
+        let at_edge = |p: &P| (0..2).any(|i| near(p[i], low[i]) || near(p[i], high[i]));
+        if corners && p.iter().all(at_edge) {
+            return None;
+        }
+        // As long on both sides and to both corners: only turned.
+        let far = |a: P, b: P| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let turned = p.len() == 5
+            && near(far(p[0], p[1]), far(p[2], p[3]))
+            && near(far(p[1], p[2]), far(p[3], p[0]))
+            && near(far(p[0], p[2]), far(p[1], p[3]));
+        Some(if turned {
+            "It is askew"
+        } else {
+            "Its frame is bent"
+        })
+    }
+
+    /// As it can be seen in a picture.
+    fn color(&self) -> String {
+        let [r, g, b, _] = self.strokes[0].stroke().color;
+        format!("#{r:02x}{g:02x}{b:02x}")
+    }
+
+    fn locked(&self) -> bool {
+        self.strokes.iter().any(|d| d.stroke().extra().locked)
+    }
+
+    /// Only lines of a hand.
+    fn is_drawing(&self) -> bool {
+        self.strokes.iter().all(|d| {
+            let e = d.stroke().extra();
+            let plain = e.card.is_none() && e.text.is_none() && e.image.is_none();
+            plain && e.arrow.is_none() && e.group.is_none()
+        })
     }
 
     fn ids(&self) -> Vec<Id> {
@@ -286,6 +406,7 @@ struct Plan<'a> {
     title: &'a str,
     text: &'a str,
     image: Option<(Id, Arc<ImageData>)>,
+    color: Option<[u8; 4]>,
 }
 
 /// The parts of a card on top of each other, in points.
@@ -364,8 +485,10 @@ impl Board {
             pt,
             topic,
             seats: HashMap::new(),
+            loads: Vec::new(),
             knocking: Vec::new(),
             refused: HashSet::new(),
+            still: (0, 0.0),
         });
     }
 
@@ -389,12 +512,133 @@ impl Board {
             saw: HashMap::new(),
             heads: Vec::new(),
             heard: HashMap::new(),
+            touched: HashSet::new(),
+            hired: false,
+            cards: 0,
+            round: 0,
             asked: self.now,
             waits: 0.0,
+            doing: None,
+            asked_for: String::new(),
+            waits_for: Vec::new(),
+            watch: watch::Watch::default(),
+            jobs: Vec::new(),
         };
         if let Some(t) = &mut self.table {
             t.seats.insert(name.into(), seat);
         }
+    }
+
+    /// Somebody that Denkink has started comes to the table without knocking.
+    pub fn hire(&mut self, name: &str) {
+        self.let_in(name, true);
+        if let Some(s) = self.table.as_mut().and_then(|t| t.seats.get_mut(name)) {
+            s.hired = true;
+        }
+    }
+
+    /// It goes. Its cards stay.
+    pub fn dismiss(&mut self, name: &str) {
+        let Some(t) = &mut self.table else { return };
+        t.loads.retain(|l| l.agent != name);
+        if let Some(s) = t.seats.remove(name) {
+            self.leave(s.who);
+        }
+    }
+
+    pub fn sits(&self, name: &str) -> bool {
+        self.table
+            .as_ref()
+            .is_some_and(|t| t.seats.contains_key(name))
+    }
+
+    /// The first of what agents want to load: who, and from where.
+    pub(super) fn loading(&self) -> Option<(String, String)> {
+        let all = self.table.iter().flat_map(|t| &t.loads);
+        let open = all.into_iter().find(|l| l.may.is_none())?;
+        Some((open.agent.clone(), open.address.clone()))
+    }
+
+    pub(super) fn may_load(&mut self, address: &str, yes: bool) {
+        for l in self.table.iter_mut().flat_map(|t| &mut t.loads) {
+            if l.address == address && l.may.is_none() {
+                l.may = Some(yes);
+            }
+        }
+    }
+
+    /// What has to be said to an agent that has nothing to do: the person has told it something, or somebody has
+    /// commented on one of its cards. None: nothing of that. Everything else it sees when it looks again.
+    pub fn calls_for(&mut self, agent: &str, r: &mut TileRenderer) -> Option<String> {
+        let v = self.news_to_call(agent, r)?;
+        Some(self.with_task(agent, v).to_string())
+    }
+
+    fn news_to_call(&mut self, agent: &str, r: &mut TileRenderer) -> Option<Value> {
+        self.look_whether_still();
+        let s = self.table.as_ref()?.seats.get(agent)?;
+        let (who, seen) = (s.who, s.seen);
+        let told = !self.said_to(agent, r).is_empty();
+        let new = |(w, at): (&u16, &u64)| *w != who && *at > seen;
+        let waits = !s.waits_for.is_empty();
+        let due = self.due_jobs(agent);
+        if !due.is_empty() {
+            let mut v = self.news_or_none(agent, who, r);
+            if let Value::Object(v) = &mut v {
+                v.insert(0, ("it_is_time_for".into(), Value::Array(due)));
+            }
+            return Some(v);
+        }
+        if !told && !waits && !self.others.acted.iter().any(new) {
+            return None;
+        }
+        if let Some(done) = self.waited(agent, r) {
+            return Some(self.news_after(agent, who, done, r));
+        }
+        let about = {
+            let (all, ..) = self.items(agent, who, r);
+            let s = self.table.as_ref()?.seats.get(agent)?;
+            let own: HashSet<String> = all
+                .iter()
+                .filter(|i| i.own)
+                .map(|i| i.id.to_string())
+                .collect();
+            let new = all.iter().filter(|i| !i.own && !s.saw.contains_key(&i.id));
+            let on = |i: &Item| {
+                i.json
+                    .get("comment_on")
+                    .and_then(Value::as_str)
+                    .map(String::from)
+            };
+            new.filter_map(on).any(|on| own.contains(&on))
+        };
+        let enough = self.has_said_enough(agent);
+        if !told && (!about || enough) {
+            if self.has_task(agent) {
+                return self.news_to_watch(agent, who, r);
+            }
+            // Not again before something else happens. What is new stays new.
+            let changes = self.changes;
+            if let Some(s) = self.table.as_mut().and_then(|t| t.seats.get_mut(agent)) {
+                s.seen = changes;
+            }
+            return None;
+        }
+        self.news_for(agent, who, r)
+    }
+
+    /// It has written as many cards as it may before the person does something.
+    fn has_said_enough(&mut self, agent: &str) -> bool {
+        let last = self.others.acted.get(&self.doc.me).copied().unwrap_or(0);
+        let on_their_own = self.settings.talk;
+        let Some(s) = self.table.as_mut().and_then(|t| t.seats.get_mut(agent)) else {
+            return false;
+        };
+        if last > s.round {
+            (s.round, s.cards) = (last, 0);
+            s.watch.times = 0;
+        }
+        s.hired && !on_their_own && s.cards >= ROUND
     }
 
     /// Where the table is on the screen, in points, and its topic.
@@ -450,7 +694,17 @@ impl Board {
             };
         }
         // What comes now would delay a picture that is shown only once it is complete.
-        let changes = !matches!(call, Call::Look { .. } | Call::Wait | Call::Here);
+        let changes = !matches!(
+            call,
+            Call::Look { .. }
+                | Call::Wait
+                | Call::WaitFor(_)
+                | Call::KeepDoing(_)
+                | Call::Schedule(_)
+                | Call::Unschedule(_)
+                | Call::Here
+                | Call::MayLoad(_)
+        );
         if changes && r.gathers() {
             return Ok(None);
         }
@@ -464,8 +718,34 @@ impl Board {
                 let json = self.look_at_table(agent, who, r);
                 Answer { json, paint }
             }
+            Call::MayLoad(address) => {
+                let auto = self.settings.auto;
+                let t = self.table.as_mut().expect("asked before");
+                let same = |l: &Load| l.agent == agent && l.address == *address;
+                let known = t.loads.iter().position(same);
+                let may = known.map_or(auto.then_some(true), |i| t.loads[i].may);
+                let Some(may) = may else {
+                    if known.is_none() {
+                        t.loads.push(Load {
+                            agent: agent.into(),
+                            address: address.clone(),
+                            may: None,
+                        });
+                    }
+                    return Ok(None);
+                };
+                t.loads.retain(|l| !same(l));
+                if !may {
+                    return Err("The person does not want this image to be loaded.".into());
+                }
+                json!({ "may_load": true }).into()
+            }
+            Call::Schedule(p) => self.schedule(agent, p)?.into(),
+            Call::Unschedule(n) => self.unschedule(agent, *n)?.into(),
+            Call::KeepDoing(task) => self.keep_doing(agent, task, r).into(),
+            Call::WaitFor(names) => self.wait_for(agent, who, names, r)?.into(),
             Call::Here => {
-                json!({ "nothing_new": true, "agents_at_the_table": (self.agents()) }).into()
+                json!({ "nothing_new": true, "agents_at_the_table": (self.agents(r)) }).into()
             }
             Call::Wait => {
                 let s = &self.table.as_ref().expect("just seen").seats[agent];
@@ -478,7 +758,12 @@ impl Board {
                     None => return Ok(None),
                 }
             }
-            Call::Add(_) | Call::Change { .. } | Call::Order(_) => loop {
+            Call::Add(_)
+            | Call::Change { .. }
+            | Call::Order(_)
+            | Call::Sketch(_)
+            | Call::Shift(_)
+            | Call::Redraw(..) => loop {
                 let done = match call {
                     Call::Add(new) => self.add_card(agent, who, new, r)?,
                     Call::Change {
@@ -486,10 +771,14 @@ impl Board {
                         title,
                         text,
                         source,
+                        color,
                     } => {
                         let parts = [title, text, source].map(Option::as_deref);
-                        self.change_card(agent, who, *id, parts, r)?
+                        self.change_card(who, *id, parts, *color, r)?
                     }
+                    Call::Sketch(new) => self.add_sketch(agent, who, new, r)?,
+                    Call::Shift(s) => self.shift(who, s, r)?,
+                    Call::Redraw(id, new) => self.change_sketch(who, *id, new, r)?,
                     Call::Order(groups) => self.order(agent, who, groups, r)?,
                     _ => None,
                 };
@@ -504,12 +793,20 @@ impl Board {
                     return Err(FULL.into());
                 }
             },
-            Call::Connect { from, to, word } => self.connect(who, [*from, *to], word, r)?.into(),
+            Call::Connect {
+                from,
+                to,
+                word,
+                bend,
+            } => self
+                .connect(who, [*from, *to], word, Bend::to_side(*bend), r)?
+                .into(),
+            Call::Mark(m) => self.mark(who, m, r)?.into(),
             Call::Remove(ids) => {
                 let things = self.things(r);
                 let mut all = Vec::new();
                 for id in ids {
-                    all.extend(own(&things, *id, agent, who)?.ids());
+                    all.extend(free(&things, *id)?.ids());
                 }
                 self.does(who, Deed::Remove(all), r)?;
                 json!({ "removed": (ids.len() as u64) }).into()
@@ -523,6 +820,11 @@ impl Board {
 
     /// Does it at once, or says that it has to wait for the hand of the person.
     fn does(&mut self, who: u16, deed: Deed, r: &mut TileRenderer) -> Result<bool, String> {
+        // What it has done to others is no news for it.
+        let seats = self.table.iter_mut().flat_map(|t| t.seats.values_mut());
+        if let Some(s) = seats.into_iter().find(|s| s.who == who) {
+            s.touched.extend(deed.ids());
+        }
         let done = self.do_deed(who, &deed, r).map_err(|e| format!("{e:#}"))?;
         if !done {
             self.ask(who, deed);
@@ -532,40 +834,54 @@ impl Board {
 
     /// What lies at the table, bottom first. What is too small to be read is not there for agents.
     fn things(&self, r: &mut TileRenderer) -> Vec<Thing> {
-        let mut all = self.everything(r);
+        let mut strokes = r.document();
+        // What the hand of the person bends is not in the drawing for a moment, but it is not gone.
+        if let Some(h) = &self.held {
+            let id = h.old.id();
+            if strokes.iter().all(|d| d.id() != id) {
+                let landed = self.landed.iter().find(|d| d.id() == id);
+                strokes.push(landed.unwrap_or(&h.old).clone());
+                strokes.sort_by_key(|d| d.key);
+            }
+        }
+        let mut all = self.lying(strokes);
         let least = self.table.as_ref().map_or(0.0, |t| 1.5 * t.pt);
         let large = |b: &Edges| (b[2] - b[0]).max(b[3] - b[1]) > least;
         // An arrow counts, however short it is.
         all.retain(|t| large(&t.around) || t.arrow().is_some());
-        all
+        let close = self.table.as_ref().map_or(0.0, |t| CLOSE * t.pt);
+        let area = self.table.as_ref().map_or([0.0; 4], |t| t.area);
+        shift::drawings(all, close, area)
     }
 
     /// Everything whose middle lies at the table.
     fn everything(&self, r: &mut TileRenderer) -> Vec<Thing> {
+        self.lying(r.document())
+    }
+
+    /// These strokes as things, where their middle lies at the table.
+    fn lying(&self, strokes: Vec<Drawn>) -> Vec<Thing> {
         let Some(t) = &self.table else {
             return Vec::new();
         };
         let mut all: Vec<Thing> = Vec::new();
         let mut at: HashMap<Id, usize> = HashMap::new();
         let mut maps: HashMap<Place, Map> = HashMap::new();
-        for d in r.document() {
+        for d in strokes {
             let map = *maps
                 .entry(d.place.clone())
                 .or_insert_with(|| d.place.to(&t.place));
-            let b = d.stroke().extra().arrow.map_or_else(
-                || bench_core::cull::bbox(d.stroke()),
-                |_| {
-                    let p = &d.stroke().points;
-                    let edge = |i: usize, f: fn(f32, f32) -> f32| f(p[0][i], p[1][i]);
-                    [
-                        edge(0, f32::min),
-                        edge(1, f32::min),
-                        edge(0, f32::max),
-                        edge(1, f32::max),
-                    ]
-                },
-            );
-            let b = b.map(f64::from);
+            let b = if d.stroke().extra().arrow.is_some() {
+                let p = shapes::shaft(d.stroke());
+                let edge = |i: usize, f: fn(f64, f64) -> f64| {
+                    let all = p.iter().map(|p| p[i]);
+                    all.reduce(f).expect("some")
+                };
+                let (least, most): (fn(f64, f64) -> f64, _) = (f64::min, f64::max);
+                [edge(0, least), edge(1, least), edge(0, most), edge(1, most)]
+            } else {
+                bench_core::cull::bbox(d.stroke()).map(f64::from)
+            };
             let ([x, y], [right, bottom]) = (map.at([b[0], b[1]]), map.at([b[2], b[3]]));
             let near = right > t.area[0] && x < t.area[2] && bottom > t.area[1] && y < t.area[3];
             if !near {
@@ -671,6 +987,7 @@ impl Board {
             all.push(Word {
                 at,
                 heard: to.iter().all(|s| heard(s.1)),
+                group: *group,
                 text: to.iter().map(one).collect::<Vec<_>>().join(", "),
             });
         }
@@ -694,26 +1011,6 @@ impl Board {
     pub fn rests_for(&self, r: &TileRenderer) -> Option<f64> {
         let all = [self.others.rests_for(), self.deaf_in(r)];
         all.into_iter().flatten().reduce(f64::min)
-    }
-
-    /// Who sits there and what they do, for agents.
-    fn agents(&self) -> Value {
-        let seats = self.table.iter().flat_map(|t| &t.seats);
-        let mut all: Vec<(&String, &str)> = seats
-            .map(|(n, s)| {
-                let does = if self.now <= s.waits {
-                    "waits"
-                } else if self.now - s.asked <= LISTENS {
-                    "works"
-                } else {
-                    "is away"
-                };
-                (n, does)
-            })
-            .collect();
-        all.sort();
-        let one = |(n, does): (&String, &str)| json!({ "name": (n.as_str()), "does": (does) });
-        Value::Array(all.into_iter().map(one).collect())
     }
 
     /// Where something is, for agents: in parts of the table.
@@ -771,6 +1068,10 @@ impl Board {
                 if thing.image().is_some() {
                     v.push(("has_image".into(), true.into()));
                 }
+                if let Some(how) = thing.broken() {
+                    let help = "card_change with only its id makes it whole again";
+                    v.push(("broken".into(), format!("{how}. {help}").into()));
+                }
             } else if let Some(a) = thing.arrow() {
                 kind = Kind::Arrow;
                 let end = |g: Id| group_owner.get(&g).map_or(Value::Null, |i| id(*i).into());
@@ -781,17 +1082,19 @@ impl Board {
                     v.push(("word".into(), word.into()));
                 }
             } else {
-                kind = Kind::Other;
                 let text = texts.collect::<Vec<_>>().join("\n");
+                let by = name(thing.id.who);
+                let written = |d: &Drawn| d.stroke().extra().text.is_some();
                 let what = if thing.image().is_some() {
                     "image"
+                } else if by.is_some() && !thing.strokes.iter().all(written) {
+                    "sketch"
                 } else if !text.is_empty() {
                     "text"
                 } else {
                     drawings += 1;
-                    continue;
+                    "drawing"
                 };
-                let by = name(thing.id.who);
                 if by.is_none() {
                     let em = |d: &Drawn| {
                         let e = d.stroke().extra().text.as_ref().map(|t| t.em);
@@ -803,14 +1106,35 @@ impl Board {
                         largest = (em, text.clone());
                     }
                 }
-                v.push(("kind".into(), what.into()));
-                v.push(("text".into(), text.into()));
+                kind = if what == "drawing" {
+                    Kind::Drawing
+                } else {
+                    v.push(("kind".into(), what.into()));
+                    v.push(("yours".into(), own.into()));
+                    v.push(("text".into(), text.into()));
+                    Kind::Other
+                };
                 let by = by.unwrap_or_else(|| "the person".into());
                 v.push(("author".into(), by.into()));
+            }
+            if thing.locked() {
+                v.push(("locked".into(), true.into()));
             }
             let plain = Value::Object(v.clone()).to_string();
             if kind != Kind::Arrow {
                 v.push(("place".into(), self.place_of(&thing.around)));
+            }
+            if kind == Kind::Drawing {
+                let part = |i: usize| {
+                    let side = thing.around[i + 2] - thing.around[i];
+                    (side / (t.area[i + 2] - t.area[i]) * 100.0).round() as i64
+                };
+                let size = json!({ "wide_percent": (part(0)), "high_percent": (part(1)) });
+                v.push(("size".into(), size));
+                v.push(("color".into(), thing.color().into()));
+                if drawings > DRAWINGS {
+                    continue;
+                }
             }
             all.push(Item {
                 id: thing.id,
@@ -824,11 +1148,28 @@ impl Board {
     }
 
     /// What the person says to this agent. It has heard it then.
-    fn hear(&mut self, agent: &str, r: &TileRenderer) -> Value {
+    fn hear(&mut self, agent: &str, r: &mut TileRenderer) -> Value {
         let said = self.said_to(agent, r);
-        let one = |(_, i, text): &(Id, Id, String)| json!({ "id": (i.to_string()), "text": (text.as_str()) });
+        if said.is_empty() {
+            return Value::Array(Vec::new());
+        }
+        let things = self.things(r);
+        let one = |(_, i, text): &(Id, Id, String)| {
+            let mut v = json!({ "id": (i.to_string()), "text": (text.as_str()) });
+            let others = self.also_said_to(text, agent);
+            if let (Value::Object(v), false) = (&mut v, others.is_empty()) {
+                v.push(("also_said_to".into(), Value::Array(others)));
+            }
+            if let Value::Object(v) = &mut v {
+                v.extend(self.stands_at(*i, &things));
+            }
+            v
+        };
         let all = said.iter().map(one).collect();
         if let Some(s) = self.table.as_mut().and_then(|t| t.seats.get_mut(agent)) {
+            if let Some(last) = said.last() {
+                s.asked_for.clone_from(&last.2);
+            }
             let said = said.into_iter().map(|(group, _, text)| (group, text));
             s.heard.extend(said);
         }
@@ -838,15 +1179,17 @@ impl Board {
     /// What lies there, for an agent, who has seen it then.
     fn look_at_table(&mut self, agent: &str, who: u16, r: &mut TileRenderer) -> Value {
         let (all, drawings, largest) = self.items(agent, who, r);
+        self.new_to_watch(agent, &all, r);
         let to_you = self.hear(agent, r);
-        let agents = self.agents();
+        let agents = self.agents(r);
         let changes = self.changes;
         let Some(t) = &mut self.table else {
             return Value::Null;
         };
         if let Some(s) = t.seats.get_mut(agent) {
             s.seen = changes;
-            s.saw = all.iter().map(|i| (i.id, i.plain.clone())).collect();
+            let known = all.iter().filter(|i| i.kind != Kind::Drawing);
+            s.saw = known.map(|i| (i.id, i.plain.clone())).collect();
         }
         let of = |kind: Kind| {
             let own = all.iter().filter(|i| i.kind == kind);
@@ -859,6 +1202,7 @@ impl Board {
         };
         json!({
             "topic": (topic),
+            "time": (clock::clock_in(0.0)),
             "you": (agent),
             "from_the_person_to_you": (to_you),
             "agents_at_the_table": (agents),
@@ -866,15 +1210,19 @@ impl Board {
             "other_things": (of(Kind::Other)),
             "arrows": (of(Kind::Arrow)),
             "drawings_without_text": (drawings as u64),
+            "drawings": (of(Kind::Drawing)),
             "note": (NOTE)
         })
     }
 
     /// Only what others have changed since this agent has looked. None if that is nothing.
     fn news_for(&mut self, agent: &str, who: u16, r: &mut TileRenderer) -> Option<Value> {
-        let (all, ..) = self.items(agent, who, r);
+        let (mut all, ..) = self.items(agent, who, r);
+        // Whoever wants to know what is drawn looks, unless it has to keep an eye on everything.
+        let [drawn, moved, different] = self.new_to_watch(agent, &all, r);
+        all.retain(|i| i.kind != Kind::Drawing);
         let to_you = self.hear(agent, r);
-        let agents = self.agents();
+        let agents = self.agents(r);
         let changes = self.changes;
         let s = self.table.as_mut()?.seats.get_mut(agent)?;
         s.seen = changes;
@@ -898,6 +1246,9 @@ impl Board {
             ("new_cards", of(Kind::Card)),
             ("new_things", of(Kind::Other)),
             ("new_arrows", of(Kind::Arrow)),
+            ("new_drawings", drawn),
+            ("moved", moved),
+            ("looks_different", different),
             ("changed", changed),
             ("gone", gone),
         ];
@@ -916,13 +1267,19 @@ impl Board {
 
     /// What an agent has just done itself is no news for it.
     fn knows_own(&mut self, agent: &str, who: u16, r: &mut TileRenderer) {
+        self.has_moved_itself(agent, who, r);
         let (all, ..) = self.items(agent, who, r);
         let there: HashSet<Id> = all.iter().map(|i| i.id).collect();
         let Some(s) = self.table.as_mut().and_then(|t| t.seats.get_mut(agent)) else {
             return;
         };
-        s.saw.retain(|i, _| i.who != who || there.contains(i));
-        let own = all.into_iter().filter(|i| i.own);
+        let touched = std::mem::take(&mut s.touched);
+        s.saw
+            .retain(|i, _| i.who != who && !touched.contains(i) || there.contains(i));
+        let own = |i: &Item| i.own || touched.contains(&i.id);
+        let own = all
+            .into_iter()
+            .filter(|i| own(i) && i.kind != Kind::Drawing);
         s.saw.extend(own.map(|i| (i.id, i.plain)));
     }
 
@@ -992,6 +1349,17 @@ impl Board {
         let new = [at[0], at[1], at[0] + size[0] * pt, at[1] + size[1] * pt];
         let mut boxes: Vec<Edges> = things.iter().map(|t| t.around).collect();
         let mut by = vec![0.0; things.len()];
+        // What an agent has drawn around cards does not lie in their way.
+        let lies_on = |thing: &Thing| {
+            let b = thing.around;
+            let inside = |o: &Thing| {
+                let m = middle_of(&o.around);
+                (0..2).all(|i| m[i] > b[i] && m[i] < b[i + 2])
+            };
+            let cards = || things.iter().filter(|o| o.card().is_some());
+            thing.card().is_none() && self.may_move(thing) && cards().any(inside)
+        };
+        let through: Vec<bool> = things.iter().map(lies_on).collect();
         // Which one pushes. None: the new one.
         let mut pushing = vec![None];
         let (mut deepest, mut steps) = (new[3], 0);
@@ -1000,11 +1368,13 @@ impl Board {
             for (i, thing) in things.iter().enumerate() {
                 let b = boxes[i];
                 let gap = 6.0 * pt;
-                let hits = b[0] < p[2] + gap
-                    && b[2] + gap > p[0]
-                    && b[1] < p[3] + gap
-                    && b[3] + gap > p[1];
-                if !hits || thing.arrow().is_some() || who == Some(i) {
+                let hits = meets(&b, &p, gap);
+                let beside = || {
+                    let near = |d: &Drawn| edges_at(d, &t.place).is_none_or(|b| meets(&b, &p, gap));
+                    thing.is_drawing() && !thing.strokes.iter().any(near)
+                };
+                let free = through[i] || thing.arrow().is_some() || who == Some(i);
+                if !hits || free || beside() {
                     continue;
                 }
                 steps += 1;
@@ -1044,6 +1414,11 @@ impl Board {
         let mut all = Vec::new();
         for thing in things.iter().filter(|t| !but.contains(&t.id)) {
             let b = thing.around;
+            if thing.is_drawing() && thing.strokes.len() > 1 {
+                // There may be room between its lines.
+                all.extend(thing.strokes.iter().filter_map(|d| edges_at(d, &t.place)));
+                continue;
+            }
             if thing.arrow().is_some() {
                 // Only its line, not all of its box.
                 let map = thing.strokes[0].place.to(&t.place);
@@ -1052,13 +1427,15 @@ impl Board {
                     .iter()
                     .find(|d| d.stroke().extra().arrow.is_some());
                 let line = line.expect("it is an arrow").stroke();
-                let [from, to] = [0, 1].map(|i| map.at(line.points[i].map(f64::from)));
-                let steps = ((to[0] - from[0]).hypot(to[1] - from[1]) / (STEP * t.pt)).ceil();
-                all.extend((0..=steps as usize).map(|k| {
-                    let part = k as f64 / steps.max(1.0);
-                    let at = [0, 1].map(|i| from[i] + (to[i] - from[i]) * part);
-                    [at[0], at[1], at[0], at[1]]
-                }));
+                for w in shapes::shaft(line).windows(2) {
+                    let [from, to] = [w[0], w[1]].map(|p| map.at(p));
+                    let steps = ((to[0] - from[0]).hypot(to[1] - from[1]) / (STEP * t.pt)).ceil();
+                    all.extend((0..=steps as usize).map(|k| {
+                        let part = k as f64 / steps.max(1.0);
+                        let at = [0, 1].map(|i| from[i] + (to[i] - from[i]) * part);
+                        [at[0], at[1], at[0], at[1]]
+                    }));
+                }
                 continue;
             }
             // A line around nearly everything leaves room inside of it.
@@ -1149,6 +1526,7 @@ impl Board {
         self.others.go_along(&m, area, &place);
         self.changes += 1;
         let t = self.table.as_mut().expect("asked before");
+        t.seats.values_mut().for_each(|s| s.watch.go_along(&m));
         t.pt *= SHRINK;
         Ok(true)
     }
@@ -1161,6 +1539,9 @@ impl Board {
         new: &New,
         r: &mut TileRenderer,
     ) -> Result<Option<Value>, String> {
+        if self.has_said_enough(agent) {
+            return Err(enough());
+        }
         check(&new.title, &new.text)?;
         if new.title.is_empty() && new.text.is_empty() && new.image.is_none() {
             return Err("A card needs a title, a text or an image.".into());
@@ -1171,10 +1552,7 @@ impl Board {
                 "There are {CARDS} cards at the table. That is the most."
             ));
         }
-        let near = match new.near.or(new.on) {
-            Some(id) => Some(known(&things, id)?),
-            None => None,
-        };
+        let ([near, on], note) = still_there(&things, [new.near, new.on]);
         let id = self.id_for(who);
         let plan = Plan {
             who,
@@ -1184,37 +1562,71 @@ impl Board {
                 author: agent.into(),
                 agent: true,
                 source: new.source.trim().into(),
-                on: new.on.unwrap_or_default(),
+                on: on.unwrap_or_default(),
             },
             title: &new.title,
             text: &new.text,
             image: new.image.clone().map(|i| (self.id_for(who), i)),
+            color: new.color,
         };
         let sizes = plan.sizes();
+        let Some(spot) = self.spot(&things, sizes.size, near, on)? else {
+            return Ok(None);
+        };
+        let strokes = self.build(plan, sizes, spot.at);
+        let v = self.lay_down(agent, who, id, strokes, spot, on, &things, r)?;
+        Ok(Some(noted(v, note)))
+    }
+
+    /// Where something new of this size goes. None: there is no room.
+    fn spot(
+        &self,
+        things: &[Thing],
+        size: P,
+        near: Option<Id>,
+        on: Option<Id>,
+    ) -> Result<Option<Spot>, String> {
+        let near = match near.or(on) {
+            Some(id) => Some(known(things, id)?),
+            None => None,
+        };
         let t = self.table.as_ref().expect("asked before");
         let (pt, to) = (t.pt, middle_of(near.map_or(&t.area, |n| &n.around)));
-        let taken = self.taken(&things, &HashSet::new());
-        let mut found = self.place_near(sizes.size, pt, to, &taken, new.on.is_some());
+        let taken = self.taken(things, &HashSet::new());
+        let mut found = self.place_near(size, pt, to, &taken, on.is_some());
         let mut moved = Vec::new();
-        if let (Some(n), true) = (near, new.on.is_some()) {
+        if let (Some(n), true) = (near, on.is_some()) {
             // What is said about a card is close to it.
             let away = |at: P| {
-                let m = [0, 1].map(|i| at[i] + sizes.size[i] * pt / 2.0);
+                let m = [0, 1].map(|i| at[i] + size[i] * pt / 2.0);
                 (m[0] - to[0]).hypot(m[1] - to[1]) / pt
             };
             if found.is_none_or(|at| away(at) > WIDE * 1.6)
-                && let Some((at, down)) = self.below(&things, n, sizes.size)
+                && let Some((at, down)) = self.below(things, n, size)
             {
                 (found, moved) = (Some(at), down);
             }
         }
-        let Some(at) = found else {
-            return Ok(None);
-        };
-        let place = t.place.clone();
-        let end = [0, 1].map(|i| at[i] + sizes.size[i] * pt);
+        Ok(found.map(|at| Spot { at, size, moved }))
+    }
+
+    /// Puts something new there, with an arrow to what it is about.
+    #[allow(clippy::too_many_arguments)]
+    fn lay_down(
+        &mut self,
+        agent: &str,
+        who: u16,
+        id: Id,
+        mut strokes: Vec<Drawn>,
+        Spot { at, size, moved }: Spot,
+        on: Option<Id>,
+        things: &[Thing],
+        r: &mut TileRenderer,
+    ) -> Result<Value, String> {
+        let t = self.table.as_ref().expect("asked before");
+        let (place, pt) = (t.place.clone(), t.pt);
+        let end = [0, 1].map(|i| at[i] + size[i] * pt);
         let where_it_is = self.place_of(&[at[0], at[1], end[0], end[1]]);
-        let mut strokes = self.build(plan, sizes, at);
         // A comment is tied to what it is about.
         let mut old = Vec::new();
         for (i, down) in moved {
@@ -1223,15 +1635,16 @@ impl Board {
             strokes.splice(0..0, new);
         }
         let count = strokes.len();
-        if let Some(on) = new.on {
-            let on = known(&things, on)?;
+        if let Some(on) = on {
+            let on = known(things, on)?;
             let own: Vec<Drawn> = {
                 let group = strokes[count - 1].stroke().extra().group;
                 let own = strokes.iter().filter(|d| d.stroke().extra().group == group);
                 own.cloned().collect()
             };
             let boxes = [&own_box(&own), &on.around];
-            let (link, changed) = self.arrow_between(who, boxes, [None, Some(on)], &own);
+            let (link, changed) =
+                self.arrow_between(who, boxes, [None, Some(on)], &own, Bend::NONE);
             old.extend(changed.iter().map(Drawn::id));
             strokes.extend(changed);
             strokes.push(link);
@@ -1239,22 +1652,22 @@ impl Board {
         let own: Vec<Drawn> = strokes.iter().filter(|d| d.id() == id).cloned().collect();
         self.point_at(who, &own);
         self.does(who, Deed::Change(old, strokes), r)?;
-        Ok(Some(
-            json!({ "id": (id.to_string()), "place": (where_it_is) }),
-        ))
+        if let Some(s) = self.table.as_mut().and_then(|t| t.seats.get_mut(agent)) {
+            s.cards += 1;
+        }
+        Ok(json!({ "id": (id.to_string()), "place": (where_it_is) }))
     }
 
     /// The strokes of a card whose upper left corner is at `at`.
     fn build(&mut self, plan: Plan, s: Sizes, at: P) -> Vec<Drawn> {
         let t = self.table.as_ref().expect("asked before");
         let (place, pt) = (t.place.clone(), t.pt);
-        let color = self.others.color(plan.who);
-        let [red, green, blue] = PENS[color];
+        let color = plan.color.unwrap_or_else(|| self.color_of(plan.who));
         let corner = |x: f64, y: f64| [at[0] + x * s.size[0] * pt, at[1] + y * s.size[1] * pt];
         let mut frame = Stroke {
             points: Vec::new(),
             width: (1.5 * pt) as f32,
-            color: [red, green, blue, 255],
+            color,
             pressure: Vec::new(),
             curve: true,
             handles: Vec::new(),
@@ -1314,14 +1727,17 @@ impl Board {
 
     fn change_card(
         &mut self,
-        agent: &str,
         who: u16,
         id: Id,
         [title, text, source]: [Option<&str>; 3],
+        color: Option<[u8; 4]>,
         r: &mut TileRenderer,
     ) -> Result<Option<Value>, String> {
         let things = self.things(r);
-        let thing = own(&things, id, agent, who)?;
+        let thing = free(&things, id)?;
+        if thing.card().is_none() {
+            return self.change_other(who, thing, [title, text, source], color, r);
+        }
         let mut old = thing.texts().into_iter();
         let was = (
             old.next().unwrap_or_default(),
@@ -1344,10 +1760,13 @@ impl Board {
             image: thing
                 .image()
                 .and_then(|d| Some((d.id(), d.stroke().image()?.data.clone()))),
+            color: Some(color.unwrap_or(frame.stroke().color)),
         };
         let sizes = plan.sizes();
         let t = self.table.as_ref().expect("asked before");
-        let at = [thing.around[0], thing.around[1]].map(|v| v + 0.75 * t.pt);
+        // Without what was marked on it. That goes with the change.
+        let edges = edges_at(frame, &t.place).unwrap_or(thing.around);
+        let at = [edges[0], edges[1]].map(|v| v + 0.75 * t.pt);
         // If it has grown into another one, it goes to the closest place that is free.
         let but = HashSet::from([id]);
         let (pt, area) = (t.pt, t.area);
@@ -1377,6 +1796,7 @@ impl Board {
         boxes: [&Edges; 2],
         things: [Option<&Thing>; 2],
         own: &[Drawn],
+        bend: Bend,
     ) -> (Drawn, Vec<Drawn>) {
         let mut changed = Vec::new();
         let groups = things.map(|t| {
@@ -1391,19 +1811,19 @@ impl Board {
         let t = self.table.as_ref().expect("asked before");
         let (place, pt) = (t.place.clone(), t.pt);
         let [a, b] = boxes.map(|b| ([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0], Some(*b)));
-        let ends = shapes::ends(a, b, 6.0 * pt);
+        let ends = bend.ends(a, b, 6.0 * pt);
+        let (points, handles) = bend.arrow(ends, 2.5 * pt, pt);
         let [red, green, blue] = PENS[self.others.color(who)];
         let mut s = Stroke {
-            points: shapes::arrow(ends[0], ends[1], 2.5 * pt, pt),
+            points,
             width: (2.5 * pt) as f32,
             color: [red, green, blue, 255],
             pressure: Vec::new(),
-            curve: false,
-            handles: Vec::new(),
+            curve: true,
+            handles,
             id: self.id_for(who),
             extra: None,
         };
-        shapes::straighten(&mut s);
         let layer = self.doc.layers[0].id;
         s.set_extra(|e| {
             e.layer = layer;
@@ -1420,6 +1840,7 @@ impl Board {
         who: u16,
         ids: [Id; 2],
         word: &str,
+        bend: Bend,
         r: &mut TileRenderer,
     ) -> Result<Value, String> {
         if word.chars().count() > 30 {
@@ -1431,20 +1852,38 @@ impl Board {
             return Err("An arrow goes from one card to another.".into());
         }
         let (mut arrow, changed) =
-            self.arrow_between(who, [&a.around, &b.around], [Some(a), Some(b)], &[]);
+            self.arrow_between(who, [&a.around, &b.around], [Some(a), Some(b)], &[], bend);
+        let mut old: Vec<Id> = changed.iter().map(Drawn::id).collect();
+        // Once more between the same two: another one in the place of the first.
+        let link = arrow.stroke().extra().arrow;
+        let same = |t: &&Thing| t.arrow() == link && !t.locked();
+        if let Some(before) = things.iter().find(same) {
+            let line = before.strokes.iter();
+            let line = line.filter(|d| d.stroke().extra().arrow.is_some());
+            for d in line {
+                arrow = named(&arrow, d.id());
+            }
+            old.extend(before.ids());
+        }
         let id = arrow.id();
-        let old: Vec<Id> = changed.iter().map(Drawn::id).collect();
         let mut new = changed;
         if !word.is_empty() {
             let t = self.table.as_ref().expect("asked before");
             let (place, pt) = (t.place.clone(), t.pt);
             let p = |i: usize| arrow.stroke().points[i].map(f64::from);
+            let middle = shapes::at(arrow.stroke(), 0.5);
             let wide = Layout::new(word, 0.0).size[0] * SMALL * pt;
             let (from, to) = (p(0), p(1));
-            let middle = [0, 1].map(|i| (from[i] + to[i]) / 2.0);
             // Beside its middle, not on it.
             let flat = (to[0] - from[0]).abs() > (to[1] - from[1]).abs();
-            let at = if flat {
+            // Of a bow, on its outer side.
+            let below = middle[1] > (from[1] + to[1]) / 2.0 + 2.0 * pt;
+            let at = if flat && below {
+                [
+                    middle[0] - wide / 2.0,
+                    middle[1] + (0.82 * SMALL + 6.0) * pt,
+                ]
+            } else if flat {
                 [middle[0] - wide / 2.0, middle[1] - 7.0 * pt]
             } else {
                 [middle[0] + 8.0 * pt, middle[1] + 4.0 * pt]
@@ -1476,7 +1915,10 @@ impl Board {
             check(name, "")?;
             let mut all = Vec::new();
             for id in ids {
-                let thing = own(&things, *id, agent, who)?;
+                let thing = free(&things, *id)?;
+                if thing.arrow().is_some() {
+                    return Err(format!("{id} is an arrow. It goes where its cards go."));
+                }
                 if !moving.insert(thing.id) {
                     return Err(format!("{id} is in the order twice."));
                 }
@@ -1585,6 +2027,8 @@ enum Kind {
     Card,
     Arrow,
     Other,
+    /// Lines of the person, without a text.
+    Drawing,
 }
 
 /// A thing as an agent sees it.
@@ -1625,6 +2069,11 @@ fn told(text: &str) -> impl Iterator<Item = &str> {
         .map(|(i, _)| &text[i + 1..])
 }
 
+/// Whether a text is said to one of these agents.
+pub fn is_told(text: &str, names: &[String]) -> bool {
+    told(text).any(|said| names.iter().any(|n| is_name(said, n)))
+}
+
 /// Words that mean everybody.
 pub const ALL: [&str; 2] = ["all", "alle"];
 
@@ -1640,6 +2089,26 @@ fn is_name(said: &str, name: &str) -> bool {
         same && end.is_none_or(|c| !(c.is_alphanumeric() || matches!(c, '-' | '_')))
     };
     begins(name) || ALL.iter().any(|a| begins(a))
+}
+
+fn enough() -> String {
+    format!(
+        "You have written {ROUND} cards. End your turn now, without waiting. You are called as soon as the person has said or done something."
+    )
+}
+
+/// The same stroke with the id of another one, whose place it takes.
+fn named(d: &Drawn, id: Id) -> Drawn {
+    let s = Stroke {
+        id,
+        ..d.stroke().clone()
+    };
+    Drawn::new(d.place.clone(), s)
+}
+
+/// Whether two boxes are closer than `gap`.
+fn meets(a: &Edges, b: &Edges, gap: f64) -> bool {
+    (0..2).all(|i| a[i] < b[i + 2] + gap && a[i + 2] + gap > b[i])
 }
 
 fn own_box(strokes: &[Drawn]) -> Edges {
@@ -1663,16 +2132,35 @@ fn known(things: &[Thing], id: Id) -> Result<&Thing, String> {
     things
         .iter()
         .find(has)
-        .ok_or_else(|| format!("There is nothing with the id {id} at the table."))
+        .ok_or_else(|| {
+            format!("There is nothing with the id {id} at the table. Somebody may have taken it away. table_look tells what is there.")
+        })
 }
 
-/// A card that this agent wrote.
-fn own<'a>(things: &'a [Thing], id: Id, agent: &str, who: u16) -> Result<&'a Thing, String> {
+/// Something that may be changed: everything that is not locked, whoever made it.
+fn free(things: &[Thing], id: Id) -> Result<&Thing, String> {
     let thing = known(things, id)?;
-    match thing.card() {
-        Some(c) if c.author == agent && thing.id.who == who => Ok(thing),
-        Some(c) if c.author.is_empty() => Err(format!("{id} is a card of the person, not yours.")),
-        Some(c) => Err(format!("{id} is a card of {}, not yours.", c.author)),
-        None => Err(format!("{id} is not a card.")),
+    if thing.locked() {
+        return Err(format!("The person has locked {id}. It stays as it is."));
     }
+    Ok(thing)
+}
+
+/// The things a new one is about and near to, if they are still there, and what to say if they are not.
+fn still_there(things: &[Thing], ids: [Option<Id>; 2]) -> ([Option<Id>; 2], Option<String>) {
+    let there = ids.map(|id| id.filter(|id| known(things, *id).is_ok()));
+    let gone = ids.into_iter().zip(there).find(|(id, t)| id != t);
+    let gone = gone.and_then(|g| g.0).map(|id| {
+        format!(
+            "{id} is not there any more, somebody has taken it away. This stands for itself now."
+        )
+    });
+    (there, gone)
+}
+
+fn noted(mut v: Value, note: Option<String>) -> Value {
+    if let (Value::Object(v), Some(note)) = (&mut v, note) {
+        v.push(("note".into(), note.into()));
+    }
+    v
 }

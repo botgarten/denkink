@@ -1,6 +1,6 @@
 //! Neat shapes from what was drawn by hand, and arrows.
 
-use bench_core::Stroke;
+use bench_core::{Stroke, curve};
 use std::f64::consts::TAU;
 
 type P = [f64; 2];
@@ -255,6 +255,173 @@ pub fn arrow(from: P, to: P, width: f64, pt: f64) -> Vec<[f32; 2]> {
     all.map(|p| p.map(|v| v as f32)).to_vec()
 }
 
+/// How the line of an arrow is bent: the handles of its curve as one sees them on the way from its beginning, [0, 0], to
+/// its tip, [1, 0]. So it stays the same bend when the ends go somewhere else.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bend([P; 2]);
+
+impl Bend {
+    pub const NONE: Self = Self([[1.0 / 3.0, 0.0], [2.0 / 3.0, 0.0]]);
+
+    /// Its middle is so far beside the straight way, in parts of that. More than 0: on the right.
+    pub fn to_side(by: f64) -> Self {
+        let y = by * 4.0 / 3.0;
+        Self([[1.0 / 3.0, y], [2.0 / 3.0, y]])
+    }
+
+    pub fn of(s: &Stroke) -> Self {
+        let straight = |h: &[f32; 4]| h.iter().all(|v| *v == 0.0);
+        if s.points.len() < 2 || s.handles.iter().take(2).all(straight) {
+            return Self::NONE;
+        }
+        Self::seen(curve::cubic(s, 0))
+    }
+
+    fn seen([a, c, d, b]: [P; 4]) -> Self {
+        let way = sub(b, a);
+        let long = (way[0] * way[0] + way[1] * way[1]).max(f64::MIN_POSITIVE);
+        Self([c, d].map(|p| {
+            let p = sub(p, a);
+            [
+                (p[0] * way[0] + p[1] * way[1]) / long,
+                (p[1] * way[0] - p[0] * way[1]) / long,
+            ]
+        }))
+    }
+
+    #[cfg(test)]
+    pub fn is_like(&self, other: &Self) -> bool {
+        self.0.iter().zip(&other.0).all(|(p, q)| far(*p, *q) < 0.02)
+    }
+
+    fn is_none(&self) -> bool {
+        self.0.iter().all(|p| p[1].abs() < 1e-6)
+    }
+
+    /// The curve between these ends.
+    pub fn between(&self, [a, b]: [P; 2]) -> [P; 4] {
+        let way = sub(b, a);
+        let at = |p: P| {
+            [
+                a[0] + p[0] * way[0] - p[1] * way[1],
+                a[1] + p[0] * way[1] + p[1] * way[0],
+            ]
+        };
+        [a, at(self.0[0]), at(self.0[1]), b]
+    }
+
+    /// Where an arrow begins and ends that is bent like this. It leaves each box in the direction it goes to.
+    pub fn ends(&self, from: End, to: End, room: f64) -> [P; 2] {
+        if self.is_none() {
+            return ends(from, to, room);
+        }
+        let [a, b] = [from, to].map(middle);
+        let q = self.between([a, b]);
+        let leave = |e: End, m: P, handle: P, other: P| {
+            let Some(x) = e.1 else { return m };
+            let way = if far(handle, m) > 0.0 {
+                sub(handle, m)
+            } else {
+                sub(other, m)
+            };
+            let away = (x[2] - x[0]) + (x[3] - x[1]) + room;
+            let by = 4.0 * away / way[0].hypot(way[1]).max(f64::MIN_POSITIVE);
+            edge(x, [m[0] + way[0] * by, m[1] + way[1] * by], room)
+        };
+        [leave(from, a, q[1], b), leave(to, b, q[2], a)]
+    }
+
+    /// Bent on, so that the place `part` of the way along it comes to `goal`. Nearly straight is straight.
+    pub fn pulled(&self, from: End, to: End, room: f64, (part, goal): (f64, P), snap: f64) -> Self {
+        let mut bend = *self;
+        let t = part.clamp(0.15, 0.85);
+        let u = 1.0 - t;
+        // What is nearer to one end moves rather the handle there.
+        let w = [3.0 * u * u * t, 3.0 * u * t * t];
+        let all = w[0] * w[0] + w[1] * w[1];
+        // Its ends move along the boxes with that, so it takes some steps.
+        for _ in 0..40 {
+            let mut q = bend.between(bend.ends(from, to, room));
+            let d = sub(goal, on_curve(&q, t));
+            if d[0].hypot(d[1]) < snap * 0.1 {
+                break;
+            }
+            for (i, w) in w.iter().enumerate() {
+                q[i + 1] = [0, 1].map(|k| q[i + 1][k] + d[k] * w / all);
+            }
+            bend = Self::seen(q);
+        }
+        let [a, b] = bend.ends(from, to, room);
+        let q = bend.between([a, b]);
+        let off = (1..8).map(|i| to_line(on_curve(&q, f64::from(i) / 8.0), a, b));
+        if off.fold(0.0, f64::max) < snap {
+            return Self::NONE;
+        }
+        bend
+    }
+
+    /// The points and the handles of the whole arrow.
+    pub fn arrow(&self, ends: [P; 2], width: f64, pt: f64) -> (Vec<[f32; 2]>, Vec<[f32; 4]>) {
+        let [from, to] = ends;
+        if self.is_none() {
+            return (arrow(from, to, width, pt), vec![[0.0; 4]; 5]);
+        }
+        let q = self.between(ends);
+        // Its head lies on the last part of the curve.
+        let long = far(from, to);
+        let head = (width * 3.6).max(11.0 * pt).min(long * 0.6);
+        let back = (0..64).rev().map(|i| on_curve(&q, f64::from(i) / 64.0));
+        let back = back.into_iter().find(|p| far(*p, to) >= head);
+        let back = back.unwrap_or(from);
+        // As long as that of a straight one.
+        let way = sub(to, back);
+        let by = long / way[0].hypot(way[1]).max(f64::MIN_POSITIVE);
+        let start = [to[0] - way[0] * by, to[1] - way[1] * by];
+        let mut points = arrow(start, to, width, pt);
+        points[0] = from.map(|v| v as f32);
+        let mut handles = vec![[0.0; 4]; 5];
+        let (a, b) = (sub(q[1], from), sub(q[2], to));
+        handles[0] = [0.0, 0.0, a[0] as f32, a[1] as f32];
+        handles[1] = [b[0] as f32, b[1] as f32, 0.0, 0.0];
+        (points, handles)
+    }
+}
+
+fn on_curve(q: &[P; 4], t: f64) -> P {
+    let u = 1.0 - t;
+    let w = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+    [0, 1].map(|k| (0..4).map(|i| w[i] * q[i][k]).sum())
+}
+
+/// The line of an arrow without its head, as places on it from its beginning to its tip.
+pub fn shaft(s: &Stroke) -> Vec<P> {
+    let q = curve::cubic(s, 0);
+    let steps = if Bend::of(s).is_none() { 1 } else { 24 };
+    let at = |i: i32| on_curve(&q, f64::from(i) / f64::from(steps));
+    (0..=steps).map(at).collect()
+}
+
+/// The place on the line of an arrow after this part of the way.
+pub fn at(s: &Stroke, part: f64) -> P {
+    on_curve(&curve::cubic(s, 0), part)
+}
+
+/// Which part of the way along an arrow is nearest to `p`.
+pub fn nearest(s: &Stroke, p: P) -> f64 {
+    let q = curve::cubic(s, 0);
+    let away = |t: &f64| far(on_curve(&q, *t), p);
+    let all = (0..=200).map(|i| f64::from(i) / 200.0);
+    let near = all.min_by(|a, b| away(a).total_cmp(&away(b)));
+    near.expect("some")
+}
+
+/// An end of an arrow: a place, or the box around what it holds on to.
+pub type End = (P, Option<[f64; 4]>);
+
+fn middle(e: End) -> P {
+    e.1.map_or(e.0, |b| [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0])
+}
+
 /// Where the line from the middle of a box towards `p` leaves it, `room` outside of it.
 pub fn edge(b: [f64; 4], p: P, room: f64) -> P {
     let m = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
@@ -270,11 +437,8 @@ pub fn edge(b: [f64; 4], p: P, room: f64) -> P {
 }
 
 /// Both ends of an arrow between what they hold on to, or places.
-pub fn ends(from: (P, Option<[f64; 4]>), to: (P, Option<[f64; 4]>), room: f64) -> [P; 2] {
-    let middle = |e: &(P, Option<[f64; 4]>)| {
-        e.1.map_or(e.0, |b| [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0])
-    };
-    let (a, b) = (middle(&from), middle(&to));
+pub fn ends(from: End, to: End, room: f64) -> [P; 2] {
+    let (a, b) = (middle(from), middle(to));
     [
         from.1.map_or(a, |x| edge(x, b, room)),
         to.1.map_or(b, |x| edge(x, a, room)),
@@ -379,5 +543,55 @@ mod tests {
         );
         assert_eq!((a, z), ([150.0, 140.0], [150.0, 300.0]));
         assert_eq!(arrow(a, z, 2.0, 1.0).len(), 5);
+    }
+
+    #[test]
+    fn a_bent_arrow_goes_where_it_is_pulled() {
+        let boxes = [[0.0, 0.0, 100.0, 60.0], [400.0, 0.0, 500.0, 60.0]];
+        let [from, to] = boxes.map(|b| ([0.0; 2], Some(b)));
+        let place = |b: &Bend, t: f64| on_curve(&b.between(b.ends(from, to, 6.0)), t);
+        for (t, goal) in [
+            (0.5, [250.0, -80.0]),
+            (0.5, [250.0, 200.0]),
+            (0.3, [180.0, 90.0]),
+            (0.8, [350.0, -60.0]),
+        ] {
+            let b = Bend::NONE.pulled(from, to, 6.0, (t, goal), 4.0);
+            assert!(far(place(&b, t), goal) < 3.0, "{goal:?} {:?}", place(&b, t));
+            // Its ends are at the edges of what it holds on to.
+            for (end, x) in b.ends(from, to, 6.0).into_iter().zip(boxes) {
+                let out = (0..2).map(|i| (x[i] - end[i]).max(end[i] - x[i + 2]));
+                let out = out.fold(f64::MIN, f64::max);
+                assert!((out - 6.0).abs() < 1e-6, "{end:?} {out}");
+            }
+            // The same after it was drawn, and when everything is turned and larger.
+            let (points, handles) = b.arrow(b.ends(from, to, 6.0), 2.0, 1.0);
+            let s = Stroke {
+                points,
+                width: 2.0,
+                color: [0, 0, 0, 255],
+                pressure: Vec::new(),
+                curve: true,
+                handles,
+                id: bench_core::Id::NONE,
+                extra: None,
+            };
+            let again = Bend::of(&s);
+            for (p, q) in again.0.iter().zip(&b.0) {
+                assert!(far(*p, *q) < 1e-4, "{again:?} {b:?}");
+            }
+            let q = again.between([[0.0, 0.0], [0.0, 10.0]]);
+            assert!(far(q[0], [0.0; 2]) + far(q[3], [0.0, 10.0]) < 1e-9);
+            assert!(far(at(&s, nearest(&s, goal)), goal) < 5.0);
+        }
+        // Back to where it came from, it is straight again, and one can bend it to an S.
+        let b = Bend::to_side(0.3).pulled(from, to, 6.0, (0.5, [250.0, 31.0]), 4.0);
+        assert_eq!(b, Bend::NONE);
+        let b = Bend::NONE.pulled(from, to, 6.0, (0.25, [180.0, -30.0]), 4.0);
+        let b = b.pulled(from, to, 6.0, (0.75, [320.0, 90.0]), 4.0);
+        assert!(b.0[0][1] * b.0[1][1] < 0.0, "{b:?}");
+        // On the right, as one goes.
+        let q = Bend::to_side(0.2).between([[0.0, 0.0], [100.0, 0.0]]);
+        assert!(far(on_curve(&q, 0.5), [50.0, 20.0]) < 1e-9);
     }
 }

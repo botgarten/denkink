@@ -7,7 +7,7 @@ use crate::doc::Doc;
 use crate::input::{Input, Tool};
 use crate::keys;
 use crate::panels::{self, ITEMS, Skin};
-use crate::seats;
+use crate::{crew, seats};
 use bench_core::Id;
 use rune::{El, TextEdit};
 use std::time::{Duration, Instant};
@@ -89,6 +89,10 @@ pub enum Open {
     Layers,
     Marks,
     Search,
+    /// Who may be called to the table.
+    Crew,
+    /// One of them, by its place among the helpers.
+    Helper(usize),
     /// All drawings, over the whole window.
     Gallery,
     /// All keys, over everything.
@@ -127,6 +131,8 @@ pub enum Naming {
     Layer(Id),
     Mark(usize),
     Drawing(std::path::PathBuf),
+    /// A role for an agent: a new one, or the one with this name.
+    Role(Option<String>),
 }
 
 #[derive(Clone)]
@@ -147,6 +153,13 @@ pub struct Controls {
     pub others: usize,
     pub others_hidden: bool,
     seats: Vec<Rect>,
+    /// How many roles there are for agents.
+    pub roles: usize,
+    /// How many things each agent goes on doing.
+    keeps: Vec<usize>,
+    /// What is wrong with the role that is being typed, and which one may be forgotten once that is confirmed.
+    pub wrong: Option<&'static str>,
+    pub forget: Option<String>,
     /// Names to choose from while a text is typed.
     pub names: Vec<Rect>,
     /// Out of the way of the stroke that is being drawn there.
@@ -179,6 +192,10 @@ impl Default for Controls {
             others: 0,
             others_hidden: false,
             seats: Vec::new(),
+            roles: 0,
+            keeps: Vec::new(),
+            wrong: None,
+            forget: None,
             names: Vec::new(),
             aside: false,
             press: Press::None,
@@ -243,6 +260,10 @@ pub enum Panel {
     Marks,
     /// With so many hits.
     Search(usize),
+    /// With so many roles. None: with the fields for one.
+    Crew(Option<usize>),
+    /// How many things it goes on doing.
+    Helper(usize),
     Gallery,
     Keys,
 }
@@ -262,6 +283,8 @@ impl Panel {
             Self::Layers => "layers-panel",
             Self::Marks => "marks-panel",
             Self::Search(_) => "search-panel",
+            Self::Crew(_) => "crew-panel",
+            Self::Helper(_) => "helper-panel",
             Self::Gallery => "gallery",
             Self::Keys => "keys",
         }
@@ -299,6 +322,8 @@ impl Panel {
                 let h = FIND[1] + GAP + rows * HIT + FOOT + 2.0 * PADDING;
                 return [MARGIN, TOP, w, h];
             }
+            Self::Crew(roles) => return seats::crew_area(window, roles),
+            Self::Helper(keeps) => return seats::helper_area(window, keeps),
             Self::Gallery | Self::Keys => return [0.0, 0.0, window[0], window[1]],
         };
         above(window, size)
@@ -320,6 +345,11 @@ impl Controls {
             Some(Open::Search) => Some(Panel::Search(self.found)),
             Some(Open::Keys) => Some(Panel::Keys),
             _ if pad => None,
+            Some(Open::Crew) => {
+                let one = matches!(self.naming, Some(Naming::Role(_)));
+                Some(Panel::Crew((!one).then_some(self.roles)))
+            }
+            Some(Open::Helper(i)) => Some(Panel::Helper(self.keeps.get(i).copied().unwrap_or(0))),
             Some(Open::Menu) => Some(Panel::Menu),
             Some(Open::Paper) => Some(Panel::Paper),
             Some(Open::Gallery) => Some(Panel::Gallery),
@@ -433,9 +463,18 @@ impl Controls {
     }
 
     /// What is there of others now.
-    pub fn see_others(&mut self, scene: &Scene, window: [f64; 2]) {
-        self.others = scene.count;
-        self.seats = seats::areas(scene, window.map(|v| v as f32));
+    pub fn see_others(&mut self, scene: &Scene, crew: &crew::Seen, window: [f64; 2]) {
+        (self.others, self.roles) = (scene.count, crew.roles.len());
+        self.keeps = crew.helpers.iter().map(|h| h.keeps.len()).collect();
+        self.seats = seats::areas(scene, crew.able, window.map(|v| v as f32));
+        let there = match self.open {
+            Some(Open::Crew) => scene.table.is_some(),
+            Some(Open::Helper(i)) => i < crew.helpers.len(),
+            _ => true,
+        };
+        if !there {
+            self.close();
+        }
     }
 
     /// Lists stay: they are used with keys, and to go back and forth.
@@ -522,6 +561,7 @@ impl Controls {
     /// Goes there from wherever one was, done with what was open.
     pub fn show(&mut self, what: Open) {
         (self.open, self.naming, self.leaving) = (Some(what), None, None);
+        self.forget = None;
     }
 
     pub fn toggle(&mut self, what: Open) {
@@ -556,7 +596,7 @@ impl Controls {
         let there = match self.naming {
             Some(Naming::Layer(id)) => doc.layers.iter().any(|l| l.id == id),
             Some(Naming::Mark(i)) => i < doc.marks.len(),
-            Some(Naming::Drawing(_)) | None => true,
+            Some(Naming::Drawing(_) | Naming::Role(_)) | None => true,
         };
         if !there {
             self.naming = None;
@@ -580,7 +620,10 @@ pub struct Seen<'a> {
     pub doc: &'a Doc,
     pub gallery: &'a crate::gallery::Gallery,
     pub name: &'a TextEdit,
+    /// What a new agent does.
+    pub does: &'a TextEdit,
     pub others: &'a Scene,
+    pub crew: &'a crew::Seen,
     pub search: &'a crate::search::Search,
     pub peek: Option<&'a crate::Peek>,
     pub find: &'a TextEdit,
@@ -597,7 +640,10 @@ impl Controls {
         }
         let seen = if self.aside { 0.0 } else { 1.0 };
         let surface = |key: &'static str, area: Rect| skin.surface(key, area).opacity(seen);
-        let mut all = seats::at_the_edge(s.others, s.window, skin);
+        let mut all = seats::at_the_edge(s.others, s.crew, s.window, skin);
+        if self.open.is_none() {
+            all.extend(seats::said(s.others, s.crew, s.window, skin));
+        }
         all.push(surface("bar", bar(s.window)).child(panels::tools(s.look, skin)));
         if let Some(area) = keys::hint_area(s.window).filter(|_| !s.pad) {
             all.push(keys::hint(area, self.lit, self.hint_aside, skin));
@@ -927,7 +973,8 @@ mod tests {
         {
             let mut s = shared.borrow_mut();
             s.pad.window = WINDOW.map(f64::from);
-            s.controls.see_others(&scene, WINDOW.map(f64::from));
+            let crew = crew::Seen::default();
+            s.controls.see_others(&scene, &crew, WINDOW.map(f64::from));
             s.others = scene;
         }
         let state = State(shared.clone(), Fields::default());
@@ -993,6 +1040,30 @@ mod tests {
         assert!(
             matches!(&acts[..], [Act::Type(t, 2, 2)] if t == "axb"),
             "{acts:?}"
+        );
+        // Said to nobody, Return makes a new line. Said to an agent, it sends all that was typed.
+        rt.update(|s, _| assert!(!crate::send(s)));
+        assert!(shared.borrow().acts.is_empty());
+        shared.borrow_mut().others = Scene {
+            table: Some([0.0; 4]),
+            seats: vec![crate::board::Seat {
+                who: 1,
+                name: "scout".into(),
+                color: 1,
+                agent: true,
+                way: None,
+            }],
+            ..Scene::default()
+        };
+        rt.update(|s, _| {
+            s.1.text = rune::TextEdit::new("@scout such");
+            assert!(crate::send(s));
+        });
+        let s = shared.borrow();
+        assert!(
+            matches!(&s.acts[..], [Act::Type(t, ..), Act::EndTyping] if t == "@scout such"),
+            "{:?}",
+            s.acts
         );
     }
 

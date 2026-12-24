@@ -14,7 +14,7 @@ use crate::pull::{self, Grab, Hold};
 use crate::search::{Entry, Kind};
 use crate::select::{self, Done, Select};
 use crate::settings::{LETTERS, MARKER, Nib, Settings};
-use crate::shapes::{self, Shape};
+use crate::shapes::{self, Bend, Shape};
 use crate::smooth::{Filter, Line, STEP, Smoother};
 use crate::soft::{AIM, FADE, Morph, PATIENCE, SHADE, SNAP, SWING, ease, spring, swing};
 use backend_capsule::{Clip, Drawn, Lines, Motion, PaperLook, Pattern, Shot, TileRenderer};
@@ -29,8 +29,11 @@ use std::time::{Duration, Instant};
 
 mod others;
 mod table;
-pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way};
-pub use table::{Answer, Call, New, TEXT, TITLE, Table};
+pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
+pub use table::{
+    ALL, Answer, Call, Doing, Is, Keep, Mark as Marked, New, Shift, Sketch, TEXT, TITLE, Table,
+    Times, color as color_named, is_told,
+};
 
 type P = [f64; 2];
 
@@ -233,10 +236,11 @@ struct Typed {
 /// A stroke that the hand has. It is not in the drawing once it has moved.
 struct Held {
     old: Drawn,
-    /// None: the end of an arrow.
+    /// None: an arrow.
     grab: Option<Grab>,
-    /// For an arrow, which end.
+    /// For an arrow, which end, or the part of the way where it is held to bend it.
     end: usize,
+    bend: Option<f64>,
     /// Where the pointer was, on the canvas.
     from: P,
     new: Option<Stroke>,
@@ -281,6 +285,10 @@ pub struct Look {
     pub pressure: bool,
     /// A table is open.
     pub table: bool,
+    /// See `Settings`.
+    pub auto: bool,
+    pub talk: bool,
+    pub thorough: bool,
     /// Strokes are chosen, in one group, and locked.
     pub chosen: bool,
     pub grouped: bool,
@@ -310,6 +318,9 @@ impl Default for Look {
             parts: false,
             pressure: false,
             table: false,
+            auto: true,
+            talk: true,
+            thorough: false,
             chosen: false,
             grouped: false,
             locked: false,
@@ -454,6 +465,19 @@ pub enum Act {
     CloseTable,
     /// The answer to somebody who wants to sit down at the table.
     LetIn(String, bool),
+    /// The answer to an agent that wants to load an image from this address.
+    MayLoad(String, bool),
+    /// Whether they load images without asking, and whether they go on talking without the person.
+    AgentsAuto(bool),
+    AgentsTalk(bool),
+    /// Whether those that are called next think longer.
+    AgentsThorough(bool),
+    /// The text is finished. In one line with `Type`, so that it does not overtake the last letters.
+    EndTyping,
+    /// Takes away what was said to an agent, by its group, and the arrows to it.
+    CloseWord(Id),
+    /// Takes back the last change of all others.
+    TakeBack,
 }
 
 /// Shows where a find is.
@@ -490,6 +514,14 @@ fn picture(data: Arc<ImageData>, middle: P, half: P) -> Stroke {
     let uv = [0.0, 0.0, 1.0, 1.0];
     s.set_extra(|e| e.image = Some(Image { data, uv }));
     s
+}
+
+/// What of an arrow is held at `p`: which end, or if it is none of them, the part of the way there.
+fn held_arrow(s: &Stroke, p: P) -> (usize, Option<f64>) {
+    let far = |i: usize| (f64::from(s.points[i][0]) - p[0]).hypot(f64::from(s.points[i][1]) - p[1]);
+    let end = usize::from(far(1) < far(0));
+    let between = far(end) > (far(0) + far(1)) * 0.3;
+    (end, between.then(|| shapes::nearest(s, p)))
 }
 
 fn groups_of<'a>(all: impl Iterator<Item = &'a Drawn>) -> HashSet<Id> {
@@ -668,6 +700,8 @@ impl Board {
         l.can_paste = self.clip.is_some();
         l.typing = self.typing.is_some();
         l.table = self.table.is_some();
+        (l.auto, l.talk) = (self.settings.auto, self.settings.talk);
+        l.thorough = self.settings.thorough;
         (l.dark, l.pattern) = (s.dark, self.doc.pattern);
         l.dusk = self.dusk as f32;
     }
@@ -1798,10 +1832,16 @@ impl Board {
                 let b = b.map(|b| if moves { moved(b) } else { b });
                 (map.at(s.points[i].map(f64::from)), b)
             });
-            let points = self.pointed(ends, f64::from(s.width) * map.scale);
+            let bend = Bend::of(s);
+            let (points, handles) = self.pointed(ends, bend, f64::from(s.width) * map.scale);
             let p: Vec<P> = points.iter().map(|p| p.map(f64::from)).collect();
+            let shaft = shapes::shaft(&Stroke {
+                points,
+                handles,
+                ..s.clone()
+            });
             Lines {
-                runs: vec![vec![p[0], p[1]], vec![p[2], p[1], p[4]]],
+                runs: vec![shaft, vec![p[2], p[1], p[4]]],
                 width: f64::from(s.width) * map.scale,
                 color: s.color,
             }
@@ -2053,16 +2093,50 @@ impl Board {
                 continue;
             }
             let here = r.place().clone();
-            let middle = |d: &Drawn| {
-                let (map, p) = (d.place.to(&here), &d.stroke().points);
-                let [a, b] = [0, 1].map(|i| map.at(p[i].map(f64::from)));
-                [0, 1].map(|i| (a[i] + b[i]) / 2.0)
-            };
+            let middle = |d: &Drawn| d.place.to(&here).at(shapes::at(d.stroke(), 0.5));
             let (from, to) = (middle(&old[i]), middle(&new[i]));
             let by = [to[0] - from[0], to[1] - from[1]];
             new.extend(TileRenderer::shifted(&own, by, &here));
             old.extend(own);
         }
+    }
+
+    /// See `Act::CloseWord`. One step of the person.
+    fn close_word(&mut self, group: Id, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let Some(typed) = self.typed.get(&group).filter(|_| !self.drawing()) else {
+            return Ok(());
+        };
+        let own: HashSet<Id> = typed.ids.iter().copied().collect();
+        let all = r.document();
+        let of = |d: &Drawn| d.stroke().extra().group;
+        let mut gone: HashSet<Id> = own.clone();
+        // Nothing points at what is not there, unless something else is in that group.
+        if all
+            .iter()
+            .filter(|d| of(d) == group)
+            .all(|d| own.contains(&d.id()))
+        {
+            for (d, a) in self.arrows_there(r) {
+                if [a.from, a.to].contains(&group) {
+                    gone.insert(d.id());
+                    let word = all.iter().filter(|w| of(&d).is_some() && of(w) == of(&d));
+                    let word = word.filter(|w| w.stroke().extra().text.is_some());
+                    gone.extend(word.map(Drawn::id));
+                }
+            }
+        }
+        let is = |d: &Drawn| gone.contains(&d.id()) && !d.stroke().extra().locked;
+        let before: Vec<Drawn> = all.into_iter().filter(is).collect();
+        if before.is_empty() {
+            return Ok(());
+        }
+        if before.iter().any(|d| self.select.keys.contains(&d.key)) {
+            self.select.set(Vec::new(), r);
+        }
+        let mut step = Step::default();
+        self.put(&mut step, before, Vec::new(), r)?;
+        self.note(step, r);
+        Ok(())
     }
 
     /// All arrows that are shown, bottom first.
@@ -2075,11 +2149,16 @@ impl Board {
         all
     }
 
-    /// The points of an arrow between places, or the boxes around what it holds on to.
-    fn pointed(&self, ends: [(P, Option<[f64; 4]>); 2], width: f64) -> Vec<[f32; 2]> {
+    /// The points and handles of an arrow between places, or the boxes around what it holds on to.
+    fn pointed(
+        &self,
+        ends: [shapes::End; 2],
+        bend: Bend,
+        width: f64,
+    ) -> (Vec<[f32; 2]>, Vec<[f32; 4]>) {
         let pt = self.pt();
-        let ends = shapes::ends(ends[0], ends[1], GAP_PT * pt);
-        shapes::arrow(ends[0], ends[1], width, pt.min(width / 2.0))
+        let ends = bend.ends(ends[0], ends[1], GAP_PT * pt);
+        bend.arrow(ends, width, pt.min(width / 2.0))
     }
 
     /// An arrow between where its things are now.
@@ -2096,8 +2175,10 @@ impl Board {
         };
         let ends = [(from, held(a.from)), (to, held(a.to))];
         let width = f64::from(s.width) * map.scale;
+        let (points, handles) = self.pointed(ends, Bend::of(s), width);
         let new = Stroke {
-            points: self.pointed(ends, width),
+            points,
+            handles,
             width: width as f32,
             ..s.clone()
         };
@@ -2445,6 +2526,18 @@ impl Board {
             Act::OpenTable => self.open_table(r),
             Act::CloseTable => self.close_table(),
             Act::LetIn(name, yes) => self.let_in(&name, yes),
+            Act::MayLoad(address, yes) => self.may_load(&address, yes),
+            Act::AgentsAuto(on) => {
+                self.settings.auto = on;
+                if let (true, Some((_, address))) = (on, self.loading()) {
+                    self.may_load(&address, true);
+                }
+            }
+            Act::AgentsTalk(on) => self.settings.talk = on,
+            Act::AgentsThorough(on) => self.settings.thorough = on,
+            Act::EndTyping => self.end_typing(r)?,
+            Act::CloseWord(group) => self.close_word(group, r)?,
+            Act::TakeBack => self.take_back_others(),
             Act::MoveMark(i, up) => {
                 self.change_doc(Step::default(), r, |d| d.move_mark(i, up));
             }
@@ -3366,7 +3459,7 @@ impl Board {
             return Ok(());
         };
         let s = old.stroke();
-        let mut end = 0;
+        let (mut end, mut bend) = (0, None);
         let grab = match (&hold, s.extra().arrow) {
             (Hold::Whole, _) => {
                 let keys = select::with_group(old.key, r);
@@ -3375,21 +3468,9 @@ impl Board {
                 self.find_along(r);
                 return Ok(());
             }
-            // The line of an arrow and its two ends. Its head is a part of the second one.
+            // The two ends of an arrow, and its line, which gives way. Its head is a part of the second one.
             (_, Some(_)) => {
-                let far = |i: usize| {
-                    let p = s.points[i].map(f64::from);
-                    (p[0] - at[0]).hypot(p[1] - at[1])
-                };
-                end = usize::from(far(1) < far(0));
-                if far(end) > (far(0) + far(1)) * 0.3 {
-                    let keys = select::with_group(old.key, r);
-                    self.select.set(keys, r);
-                    self.select.hold(from);
-                    // Not those of what was moved before.
-                    self.find_along(r);
-                    return Ok(());
-                }
+                (end, bend) = held_arrow(s, at);
                 None
             }
             _ => Some(Grab::new(s.clone(), hold, at, BEND_PT * pt, MAX_POINTS)),
@@ -3398,6 +3479,7 @@ impl Board {
             old,
             grab,
             end,
+            bend,
             from,
             new: None,
             swing: None,
@@ -3437,6 +3519,37 @@ impl Board {
         let link = s.extra().arrow?;
         let map = h.old.place.to(r.place());
         let ends = [0, 1].map(|i| map.at(s.points[i].map(f64::from)));
+        let width = f64::from(s.width) * map.scale;
+        let back = r.place().to(&h.old.place);
+        let drawn = |bend: Bend, ends: [P; 2]| {
+            let (points, handles) = bend.arrow(ends, width, self.pt().min(width / 2.0));
+            // The handles are ways, not places.
+            let handles = handles
+                .iter()
+                .map(|h| h.map(|v| (f64::from(v) * back.scale) as f32));
+            let points = points.iter().map(|p| back.at(p.map(f64::from)));
+            Stroke {
+                points: points.map(|p| p.map(|v| v as f32)).collect(),
+                handles: handles.collect(),
+                ..s.clone()
+            }
+        };
+        let (bend, room) = (Bend::of(s), GAP_PT * self.pt());
+        if let Some(part) = h.bend {
+            let mut held = |g: Id| {
+                g.is_some().then(|| {
+                    let keys = select::members(&HashSet::from([g]), r);
+                    r.bounds(&keys)
+                })?
+            };
+            let (from, to) = ((ends[0], held(link.from)), (ends[1], held(link.to)));
+            // It was not held exactly on its line.
+            let was = map.at(shapes::at(s, part));
+            let now = self.world(self.pointer);
+            let goal = [0, 1].map(|i| was[i] + now[i] - h.from[i]);
+            let bend = bend.pulled(from, to, room, (part, goal), 4.0 * self.pt());
+            return Some((drawn(bend, bend.ends(from, to, room)), None));
+        }
         let other = if h.end == 0 { link.to } else { link.from };
         let there = other
             .is_some()
@@ -3453,16 +3566,7 @@ impl Board {
         if h.end == 1 {
             held.swap(0, 1);
         }
-        let ends = shapes::ends(held[0], held[1], GAP_PT * self.pt());
-        let width = f64::from(s.width) * map.scale;
-        let points = shapes::arrow(ends[0], ends[1], width, self.pt().min(width / 2.0));
-        let back = r.place().to(&h.old.place);
-        let points = points.iter().map(|p| back.at(p.map(f64::from)));
-        let new = Stroke {
-            points: points.map(|p| p.map(|v| v as f32)).collect(),
-            ..s.clone()
-        };
-        Some((new, aim))
+        Some((drawn(bend, bend.ends(held[0], held[1], room)), aim))
     }
 
     /// `keep`: what is held stays as it is now.
@@ -3492,7 +3596,7 @@ impl Board {
         }
         let (mut before, mut after) = (Vec::new(), Vec::new());
         let mut link = None;
-        if h.grab.is_none() {
+        if h.grab.is_none() && h.bend.is_none() {
             let aim = self.turned_arrow(&h, r).and_then(|a| a.1);
             let mut arrow = h.old.stroke().extra().arrow.unwrap_or_default();
             let group = self.group_of(aim, &mut before, &mut after, r);
@@ -3514,8 +3618,16 @@ impl Board {
             }
         });
         r.finish_live_as(&new)?;
-        step.add(vec![h.old], vec![new]);
-        if link.is_none() {
+        if h.grab.is_none() {
+            // The word beside an arrow goes where its middle goes.
+            let (mut before, mut after) = (vec![h.old.clone()], vec![new.clone()]);
+            self.pull_words(&mut before, &mut after, r);
+            step.add(vec![h.old], vec![new]);
+            if before.len() > 1 {
+                self.put(&mut step, before.split_off(1), after.split_off(1), r)?;
+            }
+        } else {
+            step.add(vec![h.old], vec![new]);
             self.pull_along(self.doc.me, &mut step, r)?;
         }
         self.note(step, r);
@@ -3566,14 +3678,22 @@ impl Board {
             r.overlay(None);
             return;
         }
-        let Some((d, hold, _, pt)) = self.found(r).filter(|f| f.1.is_line()) else {
+        let Some((d, hold, at, pt)) = self.found(r).filter(|f| f.1.is_line()) else {
             r.overlay(None);
             return;
         };
         let map = d.place.to(r.place());
         let mut dots = pull::dots(d.stroke(), &hold, HOLD_PT * pt);
         if d.stroke().extra().arrow.is_some() {
-            dots = [0, 1].map(|i| d.stroke().points[i].map(f64::from)).to_vec();
+            // What would be held comes first.
+            let s = d.stroke();
+            let (end, bend) = held_arrow(s, at);
+            let [a, b] = [0, 1].map(|i| s.points[i].map(f64::from));
+            dots = match bend {
+                Some(part) => vec![shapes::at(s, part), a, b],
+                None if end == 1 => vec![b, a, shapes::at(s, 0.5)],
+                None => vec![a, b, shapes::at(s, 0.5)],
+            };
         } else if dots.len() > 60 {
             dots.truncate(1);
         }

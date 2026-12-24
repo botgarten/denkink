@@ -71,6 +71,7 @@ pub const GROUPS: [(&str, &[Key]); 6] = [
             ("New place, new layer", &["⇧K", "⇧L"]),
             ("Fly from place to place", &["←", "→"]),
             ("Table for agents", &["J"]),
+            ("Send what begins with @", &["↩"]),
         ],
     ),
     (
@@ -318,12 +319,12 @@ mod tests {
     use rune::{LogicalKey, Tx};
 
     /// Whatever is promised here does something. (What the clipboard and the search do is left out: the
-    /// first belongs to the person, the second is not a key of its own function.)
+    /// first belongs to the person, the second is not a key of its own function. Return is one only while typing.)
     #[test]
     fn every_key_on_the_page_works() {
         let dir = std::env::temp_dir().join(format!("denkink-keys-{}", std::process::id()));
         for keys in GROUPS.iter().flat_map(|g| g.1).flat_map(|k| k.1) {
-            if ["⌘V", "⌘F"].contains(keys) {
+            if ["⌘V", "⌘F", "↩"].contains(keys) {
                 continue;
             }
             let shared = crate::Link::default();

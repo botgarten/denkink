@@ -153,7 +153,7 @@ impl Skin {
             .on_press(move |s: &mut State| push(s, e))
     }
 
-    fn small(self, key: String, help: [&str; 2], i: &'static Icon) -> El {
+    pub fn small(self, key: String, help: [&str; 2], i: &'static Icon) -> El {
         let e = self.button(key, help, false, icon(i, 17.0).color(self.pale()));
         e.size(26.0, 26.0).radius(7.0)
     }
@@ -276,6 +276,8 @@ pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
         Panel::Layers => layers(s, c.naming.as_ref(), skin),
         Panel::Marks => marks(s, c, skin),
         Panel::Search(_) => search(s, skin),
+        Panel::Crew(_) => crate::seats::crew(s, c, skin),
+        Panel::Helper(_) => crate::seats::helper(s, c, skin),
         Panel::Gallery | Panel::Keys => el(),
     }
 }
