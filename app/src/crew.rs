@@ -173,6 +173,18 @@ pub struct Helper {
     pub fresh: bool,
 }
 
+impl Helper {
+    /// Something calls it from time to time.
+    pub fn looks(&self) -> bool {
+        self.keeps.iter().any(|k| k.every.is_some())
+    }
+
+    /// Lines about that in its panel: there is one also if it does not look.
+    pub fn lines(&self) -> usize {
+        self.keeps.len() + usize::from(!self.looks())
+    }
+}
+
 /// What the window knows of all this.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
@@ -223,6 +235,8 @@ pub enum Order {
     Stop(String),
     /// It does not go on doing this any more, by the number of it.
     EndKeep(String, u32),
+    /// So many seconds from one time to the next.
+    Every(String, u32, f64),
     /// Remembers a role, in the place of the one with this name.
     Keep(Option<String>, Role),
     /// It leaves the table and is not known any more.
@@ -585,6 +599,7 @@ impl Crew {
             Order::Model(model) => self.model = model,
             Order::LookForModels => self.look_for_models(),
             Order::EndKeep(name, number) => b.end_keep(&name, number),
+            Order::Every(name, number, every) => b.set_every(&name, number, every),
             Order::Stop(name) => {
                 if let Some(i) = at(self, &name) {
                     self.members.remove(i);

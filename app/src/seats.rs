@@ -3,7 +3,7 @@
 
 use crate::board::{
     Act, FOOT, Grip, HEAD, Question, SIDE, Scene, Seat, Sign, Tag, Way, Word, handles, is_told,
-    says,
+    says, span, step,
 };
 use crate::brand::{BLUE, PENS, clear, color};
 use crate::controls::{Calls, Controls, Naming, Open, PADDING, Rect, Seen};
@@ -722,10 +722,10 @@ pub fn crew_area(window: [f32; 2], calls: Calls) -> Rect {
 }
 
 /// Of the lines that say what it does again and again.
-const KEEPS: f32 = 52.0;
+const KEEPS: f32 = 32.0;
 
 pub fn helper_area(window: [f32; 2], keeps: usize) -> Rect {
-    let h = 128.0 + keeps as f32 * (KEEPS + 6.0);
+    let h = 116.0 + keeps as f32 * (KEEPS + 6.0);
     [window[0] - EDGE - CREW, BELOW, CREW, h]
 }
 
@@ -1295,6 +1295,68 @@ pub fn helper(s: &Seen, c: &Controls, skin: Skin) -> El {
     let find = who.map(|who| {
         button("helper-find", "Show", false).on_press(move |s: &mut State| act(s, Act::GoTo(who)))
     });
+    // How often it looks: shorter, the time, longer.
+    let often = |number: u32, every: Option<f64>| {
+        let turn = |longer: bool| {
+            let to = step(every, longer);
+            let (key, help, sign) = match longer {
+                true => ("more", "Less often", &icons::THICKER),
+                false => ("less", "More often", &icons::THINNER),
+            };
+            let there = every != Some(to) && (longer || every.is_some());
+            let color = if there { skin.ink() } else { skin.edge() };
+            let e = el()
+                .key(format!("helper-{key}-{number}"))
+                .role("button")
+                .label(help)
+                .size(24.0, 24.0)
+                .center()
+                .radius(12.0)
+                .cursor(Cursor::Default)
+                .child(icon(sign, 14.0).color(color));
+            if !there {
+                return e;
+            }
+            let order = Order::Every(name.clone(), number, to);
+            e.help(if every.is_some() {
+                help
+            } else {
+                "Look from time to time"
+            })
+            .hover(skin.quiet())
+            .on_press(move |s: &mut State| crate::order(s, order.clone()))
+        };
+        let shown = every.map_or("Off".into(), span);
+        row()
+            .items_center()
+            .child(turn(false))
+            .child(
+                row().w(46.0).justify_center().child(
+                    text(shown)
+                        .font(type_::LABEL)
+                        .color(if every.is_some() {
+                            skin.ink()
+                        } else {
+                            skin.pale()
+                        })
+                        .max_lines(1),
+                ),
+            )
+            .child(turn(true))
+    };
+    let off = (!h.looks()).then(|| {
+        row()
+            .w_full()
+            .h(KEEPS)
+            .items_center()
+            .child(
+                text("Looks again on its own")
+                    .font(type_::LABEL)
+                    .color(skin.ink())
+                    .grow(1.0),
+            )
+            .child(often(0, None))
+    });
     let keeps = h.keeps.iter().map(|k| {
         let end = Order::EndKeep(name.clone(), k.number);
         row()
@@ -1306,10 +1368,12 @@ pub fn helper(s: &Seen, c: &Controls, skin: Skin) -> El {
                 text(k.words.clone())
                     .font(type_::LABEL)
                     .color(skin.ink())
-                    .max_lines(3)
+                    .max_lines(2)
                     .min_w(0.0)
-                    .grow(1.0),
+                    .grow(1.0)
+                    .help(k.words.clone()),
             )
+            .children(k.every.map(|e| often(k.number, Some(e))))
             .child(
                 el().key(format!("helper-end-{}", k.number))
                     .role("button")
@@ -1362,6 +1426,7 @@ pub fn helper(s: &Seen, c: &Controls, skin: Skin) -> El {
             ),
         )
         .children(keeps)
+        .children(off)
         .child(
             row()
                 .w_full()

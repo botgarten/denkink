@@ -3288,7 +3288,7 @@ fn a_task_goes_by_the_clock() {
         t.frame();
     };
     let words =
-        |t: &Trial| -> Vec<String> { t.b.keeps_of("scout").into_iter().map(|k| k.words).collect() };
+        |t: &Trial| -> Vec<String> { t.b.keeps_of("scout").iter().map(|k| k.said()).collect() };
     is(&mut t, Is::Free);
     let v = asks(&mut t, "scout", "table_look", "{}").unwrap();
     assert_eq!(v.get("time").unwrap().as_str().unwrap().len(), 5);
@@ -3324,7 +3324,7 @@ fn a_task_goes_by_the_clock() {
         calls += usize::from(t.b.calls_for("scout", &mut t.r).is_some());
     }
     assert_eq!((calls, t.b.watch_in()), (20, None));
-    assert!(words(&t)[0].starts_with("Rests until you do something"));
+    assert!(words(&t)[0].starts_with("Every 30 s: Rests until you do something"));
     t.input(Input::Use(Tool::Brush));
     t.drag(&[[500.0, 300.0], [800.0, 300.0]]);
     assert!(t.b.calls_for("scout", &mut t.r).is_some());
@@ -3338,7 +3338,7 @@ fn a_task_goes_by_the_clock() {
     let e = asks(&mut t, "scout", "schedule", v).unwrap_err();
     assert!(e.contains("3 of them"), "{e}");
     assert!(
-        words(&t)[1].starts_with("Every 20 s, 2 more"),
+        words(&t)[1].starts_with("Every 10 s: 2 more: Zählen"),
         "{:?}",
         words(&t)
     );
@@ -3362,6 +3362,87 @@ fn a_task_goes_by_the_clock() {
     asks(&mut t, "scout", "unschedule", "{}").unwrap();
     assert!(words(&t).is_empty());
     assert!(asks(&mut t, "scout", "unschedule", "{}").is_err());
+}
+
+/// The person says in the panel of an agent how often it looks, without a word to it.
+#[test]
+fn an_agent_looks_as_often_as_the_person_has_set() {
+    use crate::board::{Doing, Is};
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    let is = |t: &mut Trial, state: Is| {
+        let doing = Doing {
+            state,
+            ..Doing::default()
+        };
+        t.b.agent_does("scout", doing);
+    };
+    let later = |t: &mut Trial, seconds: f64| {
+        t.now += Duration::from_secs_f64(seconds);
+        t.frame();
+    };
+    let line = |t: &mut Trial, y: f64| {
+        t.input(Input::Use(Tool::Brush));
+        t.drag(&[[500.0, y], [800.0, y]]);
+        t.frame();
+        assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    };
+    asks(&mut t, "scout", "table_look", "{}").unwrap();
+    is(&mut t, Is::Free);
+    // Nothing is set: what the person draws does not call it.
+    line(&mut t, 300.0);
+    later(&mut t, 60.0);
+    assert_eq!((t.b.watch_in(), t.b.keeps_of("scout").len()), (None, 0));
+    // Ten seconds are the least.
+    t.b.set_every("scout", 0, 1.0);
+    let keeps = t.b.keeps_of("scout");
+    assert_eq!(
+        (keeps.len(), keeps[0].every, keeps[0].words.as_str()),
+        (1, Some(10.0), "Looks at what is new")
+    );
+    later(&mut t, 9.0);
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    later(&mut t, 1.5);
+    let v = t.b.calls_for("scout", &mut t.r).unwrap();
+    // Also what was drawn before that.
+    assert!(
+        v.contains("you_keep_doing") && v.contains("new_drawings"),
+        "{v}"
+    );
+    // If nothing is new, it is not called for nothing.
+    later(&mut t, 60.0);
+    assert_eq!(
+        (t.b.watch_in(), t.b.calls_for("scout", &mut t.r)),
+        (None, None)
+    );
+    // Less often, and it stays like that if the agent takes on another task.
+    t.b.set_every("scout", 0, 60.0);
+    asks(&mut t, "scout", "keep_doing", r#"{"task":"halte Ordnung"}"#).unwrap();
+    line(&mut t, 400.0);
+    later(&mut t, 50.0);
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    later(&mut t, 11.0);
+    assert!(t.b.calls_for("scout", &mut t.r).is_some());
+    let said: Vec<String> = t.b.keeps_of("scout").iter().map(|k| k.said()).collect();
+    assert_eq!(said, ["Every 1 min: halte Ordnung"]);
+    // What goes by the clock has its own time, and begins to count anew.
+    let v = r#"{"task":"Preise","every_seconds":600}"#;
+    asks(&mut t, "scout", "schedule", v).unwrap();
+    later(&mut t, 5.0);
+    t.b.set_every("scout", 1, 20.0);
+    let all: Vec<_> = t.b.keeps_of("scout").iter().map(|k| k.every).collect();
+    assert_eq!(all, [Some(60.0), Some(20.0)]);
+    later(&mut t, 19.0);
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    later(&mut t, 1.5);
+    assert!(t.b.calls_for("scout", &mut t.r).unwrap().contains("Preise"));
+    // Of what is not there nothing changes.
+    t.b.set_every("scout", 7, 20.0);
+    t.b.set_every("nobody", 0, 20.0);
+    t.b.end_keep("scout", 0);
+    t.b.end_keep("scout", 1);
+    assert!(t.b.keeps_of("scout").is_empty() && t.b.watch_in().is_none());
 }
 
 /// A role and a request that go by the clock, in plain words.
@@ -7064,6 +7145,7 @@ fn the_table_is_handed_over() {
     asks(&mut t, "scout", "keep_doing", r#"{"task":"halte Ordnung"}"#).unwrap();
     let job = r#"{"task":"sieh nach","every_seconds":600,"times":7}"#;
     asks(&mut t, "scout", "schedule", job).unwrap();
+    t.b.set_every("scout", 0, 120.0);
     wait(&mut t, 0.1);
     let mut m = Meeting::new(t, "Mia");
     for (name, number) in [("Ben", 7), ("Kim", 8)] {
@@ -7133,11 +7215,11 @@ fn the_table_is_handed_over() {
         .0
         .b
         .keeps_of("scout")
-        .into_iter()
-        .map(|k| k.words)
+        .iter()
+        .map(|k| k.said())
         .collect();
     assert_eq!(keeps.len(), 2, "{keeps:?}");
-    assert!(keeps[0].contains("halte Ordnung"), "{keeps:?}");
+    assert_eq!(keeps[0], "Every 2 min: halte Ordnung");
     assert!(
         keeps[1].contains("sieh nach") && keeps[1].contains("7 more"),
         "{keeps:?}"

@@ -5,7 +5,12 @@ use super::*;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// At least so many seconds from one time to the next, and at most a day.
-const SHORTEST: f64 = 20.0;
+pub(super) const SHORTEST: f64 = 10.0;
+/// What the panel of an agent offers from there on, and with what it begins.
+const STEPS: [f64; 13] = [
+    SHORTEST, 15.0, 20.0, 30.0, 45.0, 60.0, 120.0, 300.0, 600.0, 900.0, 1800.0, 3600.0, 7200.0,
+];
+const BEGINS: f64 = 30.0;
 const LONGEST: f64 = 86_400.0;
 /// So often without the person doing anything in between. Then it rests until they do, so that nothing goes on for a
 /// whole night because somebody has forgotten it.
@@ -71,6 +76,28 @@ impl Job {
 pub struct Keep {
     pub number: u32,
     pub words: String,
+    /// Seconds from one time to the next. None: it is done once.
+    pub every: Option<f64>,
+}
+
+impl Keep {
+    /// For the others at the table.
+    pub fn said(&self) -> String {
+        match self.every {
+            Some(e) => format!("Every {}: {}", span(e), self.words),
+            None => self.words.clone(),
+        }
+    }
+}
+
+/// The next longer or shorter time. The same one, if there is none.
+pub fn step(every: Option<f64>, longer: bool) -> f64 {
+    let Some(e) = every else { return BEGINS };
+    let next = match longer {
+        true => STEPS.into_iter().find(|s| *s > e + 0.5),
+        false => STEPS.into_iter().rev().find(|s| *s < e - 0.5),
+    };
+    next.unwrap_or(e)
 }
 
 /// "20:41", where this computer is.
@@ -96,7 +123,7 @@ pub(super) fn clock_in(seconds: f64) -> String {
     format!("{:02}:{:02}", tm.hour, tm.min)
 }
 
-fn span(seconds: f64) -> String {
+pub fn span(seconds: f64) -> String {
     let s = seconds.round() as u64;
     match s {
         _ if s.is_multiple_of(3600) => format!("{} h", s / 3600),
@@ -122,13 +149,17 @@ impl Board {
         let task = self.task_of(agent);
         let watch = (!task.is_empty()).then(|| Keep {
             number: 0,
-            words: format!("Again and again: {task}"),
+            words: match task {
+                watch::LOOKS => "Looks at what is new".into(),
+                _ => task.into(),
+            },
+            every: Some(self.apart_of(agent)),
         });
         let one = |j: &Job| {
             let when = match (j.every, j.left) {
-                (None, _) => format!("At {}", j.shown),
-                (Some(e), None) => format!("Every {}", span(e)),
-                (Some(e), Some(n)) => format!("Every {}, {n} more", span(e)),
+                (None, _) => format!("At {}: ", j.shown),
+                (Some(_), None) => String::new(),
+                (Some(_), Some(n)) => format!("{n} more: "),
             };
             let rests = if self.job_rests(j) {
                 "Rests until you do something. "
@@ -137,7 +168,8 @@ impl Board {
             };
             Keep {
                 number: j.number,
-                words: format!("{rests}{when}: {}", j.task),
+                words: format!("{rests}{when}{}", j.task),
+                every: j.every,
             }
         };
         let jobs = self.jobs_of(agent).iter().map(one);
@@ -149,6 +181,24 @@ impl Board {
             self.end_task(agent);
         } else if let Some(s) = self.table.as_mut().and_then(|t| t.seats.get_mut(agent)) {
             s.jobs.retain(|j| j.number != number);
+        }
+    }
+
+    /// The person sets how often it looks. With number 0 and without a task it begins with that.
+    pub fn set_every(&mut self, agent: &str, number: u32, every: f64) {
+        let every = every.clamp(SHORTEST, LONGEST);
+        if number == 0 {
+            return self.look_every(agent, every);
+        }
+        let now = self.now;
+        let Some(s) = self.table.as_mut().and_then(|t| t.seats.get_mut(agent)) else {
+            return;
+        };
+        let all = s.jobs.iter_mut();
+        for j in all.filter(|j| j.number == number && j.every.is_some()) {
+            (j.every, j.next, j.shown) = (Some(every), now + every, clock_in(every));
+            // If it was resting, it goes on.
+            j.runs = 0;
         }
     }
 
@@ -280,5 +330,25 @@ mod tests {
         assert!(a[..2] != b[..2] && (a[3..] == b[3..] || clock_in(0.0) != a));
         let all = [30.0, 90.0, 600.0, 7200.0].map(span);
         assert_eq!(all, ["30 s", "90 s", "10 min", "2 h"]);
+    }
+
+    #[test]
+    fn one_step_after_the_other() {
+        assert_eq!(step(None, true), BEGINS);
+        let (mut e, mut all) = (7200.0, Vec::new());
+        while step(Some(e), false) != e {
+            e = step(Some(e), false);
+            all.push(e);
+        }
+        assert_eq!((e, all.len()), (SHORTEST, STEPS.len() - 1));
+        // What was said in words lies in between, or is longer than all of them.
+        assert_eq!(
+            [step(Some(25.0), true), step(Some(25.0), false)],
+            [30.0, 20.0]
+        );
+        assert_eq!(
+            [step(Some(9e4), true), step(Some(9e4), false)],
+            [9e4, 7200.0]
+        );
     }
 }

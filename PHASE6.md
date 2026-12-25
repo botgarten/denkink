@@ -409,7 +409,7 @@ hand.
   started does the same with `table_wait`.
 - **A task that goes on** is said like anything else: "@designer from now on, make everything green that I draw". The agent takes it
   on with `keep_doing` and is called when others, people or agents, have changed something and it has been quiet for 4 seconds, at
-  most every 15 seconds. It ends with "stop", or with the `×` in its panel, where the task stands. Several agents can each have
+  most every 15 seconds, or as often as the person has set in its panel. It ends with "stop", or with the `×` in its panel, where the task stands. Several agents can each have
   one, and they know of each other's. Without the person doing anything in between, each is called at most six times, so that two
   of them do not keep each other busy forever. With the switch that lets agents go on alone it is a hundred times.
 - **Both switches are on at first:** images are loaded without asking, and agents go on after five cards. Whoever has set them
@@ -424,9 +424,13 @@ hand.
   things a new drawing lies across. Only if it is their task to keep things in order may they take away a scribble of the
   person. What the hand holds at that moment is not gone for them.
 - **By the clock** works in words as well: "every 30 seconds", "every ten minutes, three times", "at 8 pm". The agent makes numbers of
-  it with `schedule`, and Denkink calls it when it is time. At most three for one agent, not more often than every 20 seconds.
+  it with `schedule`, and Denkink calls it when it is time. At most three for one agent, not more often than every 10 seconds.
   What is missed while it works or is paused is done once. After 20 times without the person doing anything it rests until
   they do. The panel shows each one with a `×`. All of it ends with the table.
+- **How often an agent looks** is set in its panel, above Pause and Stop: `−` and `+` beside everything that it goes on doing, from
+  10 seconds to 2 hours. An agent without such a task has the line "Looks again on its own", which is off. With `+` it begins
+  to look, first at what has come since it was called last. It is only called if there is something new, and not while
+  somebody still draws. "Regularly" in words does the same as before, and the time it takes can be changed there.
 - **Whoever does nothing says why.** An agent that ends its turn without having changed anything writes one sentence, such as "there is
   no budget on the table that I could compare it with". It stands below the seats for 12 seconds, and in the panel of the
   agent until it is called again. Before, that looked as if it did not work.

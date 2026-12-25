@@ -39,7 +39,8 @@ for it, change nothing, and say why in that one sentence. If the person wants it
 /// How something is done by the clock.
 const BY_THE_CLOCK: &str = "Something can also hold for a time: every 30 seconds, every ten minutes, in an hour, at 8 pm, \
 three times in a row. If the person says that, or what you are there for says it, call schedule, with the time in numbers and the \
-task in your own words, and answer with one short card if the person has asked for it at the table. The time of the day \
+task in your own words, and answer with one short card if the person has asked for it at the table. If they want it regularly and name no time, \
+take 60 seconds and do not ask: how often it is stands in your panel, where they can change it. The time of the day \
 stands in time. Then you are called with it_is_time_for: do that once, and end your turn, without a card about it unless the \
 task is to write one. If the person wants it to end or to be different, call unschedule, and schedule again if needed. Use \
 schedule for what goes by the clock, and keep_doing for what others do, not both for the same. ";
@@ -142,7 +143,7 @@ pub fn tools(hired: bool) -> Value {
         },
         {
             "name": "keep_doing",
-            "description": "For what holds for later as well: the person wants it again and again, or it is about everything at the table or about what the others do, in what they ask or in what you are there for. You are called whenever others, the person or agents, have changed something and it has become quiet. There is one such task: a new one takes the place of the old one, so put everything into it. Empty: it ends.",
+            "description": "For what holds for later as well: the person wants it again and again, or it is about everything at the table or about what the others do, in what they ask or in what you are there for. You are called whenever others, the person or agents, have changed something and it has become quiet. How often at most, the person sets in your panel. There is one such task: a new one takes the place of the old one, so put everything into it. Empty: it ends.",
             "inputSchema": (object(
                 json!({ "task": { "type": "string", "description": "What to do, with what, and with what not, as the person has said it. At most 600 letters" } }),
                 json!(["task"]),
@@ -150,7 +151,7 @@ pub fn tools(hired: bool) -> Value {
         },
         {
             "name": "schedule",
-            "description": "For what the person wants by the clock: every so often, or once at a time. You are called when it is time. At most 3 at once, not more often than every 20 seconds. After 20 times without the person doing anything at the table it rests until they do. It ends when the table is closed.",
+            "description": "For what the person wants by the clock: every so often, or once at a time. You are called when it is time. At most 3 at once, not more often than every 10 seconds. After 20 times without the person doing anything at the table it rests until they do. It ends when the table is closed.",
             "inputSchema": (object(
                 json!({
                     "task": { "type": "string", "description": "What to do each time, with everything that you have to know for it. At most 600 letters" },

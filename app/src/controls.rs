@@ -511,7 +511,7 @@ impl Controls {
     ) {
         (self.others, self.roles) = (scene.count, crew.roles.len());
         self.programs.clone_from(&crew.found);
-        self.keeps = crew.helpers.iter().map(|h| h.keeps.len()).collect();
+        self.keeps = crew.helpers.iter().map(crew::Helper::lines).collect();
         self.people = people::height(people);
         let with = seats::With {
             able: crew.able(),
@@ -1195,6 +1195,109 @@ mod tests {
         rt.update(|s, _| assert!(!crate::invited(s, "just a text")));
         // There is no store in this test, and without one there is nothing to join from.
         rt.update(|s, _| assert!(!crate::invited(s, &link)));
+    }
+
+    /// How often an agent looks stands beside Pause and Stop, and nothing of it lies outside of the panel.
+    #[test]
+    fn how_often_an_agent_looks_is_set_in_its_panel() {
+        use crate::board::Keep;
+        use rune::{Env, Runtime};
+        let shared = crate::Link::default();
+        let helper = |keeps: Vec<Keep>| crew::Helper {
+            name: "scout".into(),
+            state: crew::State::Waits,
+            doing: String::new(),
+            again: false,
+            since: 0,
+            beat: 0,
+            thorough: false,
+            model: "Sonnet".into(),
+            keeps,
+            said: String::new(),
+            fresh: false,
+        };
+        let show = |keeps: Vec<Keep>| {
+            let s = &mut *shared.borrow_mut();
+            s.pad.window = WINDOW.map(f64::from);
+            s.helpers.helpers = vec![helper(keeps)];
+            crate::see_people(s);
+            s.controls.open = Some(Open::Helper(0));
+        };
+        let keep = |number: u32, words: &str, every: Option<f64>| Keep {
+            number,
+            words: words.into(),
+            every,
+        };
+        show(Vec::new());
+        let state = State(shared.clone(), Fields::default());
+        let env = Env::new(true, 2.0);
+        let mut rt = Runtime::new(state, crate::view, (WINDOW[0], WINDOW[1]), env);
+        let time = std::cell::Cell::new(0.0);
+        let again = |rt: &mut Runtime<State>| {
+            time.set(time.get() + 1.0);
+            rt.update(|_, _| {});
+            rt.frame(time.get());
+        };
+        let press = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+            {
+                let s = shared.borrow();
+                let areas = s.controls.areas(WINDOW, s.look, &s.doc);
+                assert!(areas.iter().any(|&r| holds(r, [x, y], 0.0)), "{key}");
+            }
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            again(rt);
+            format!("{:?}", std::mem::take(&mut shared.borrow_mut().orders))
+        };
+        again(&mut rt);
+        // Off: there is only one way to go.
+        assert_eq!(press(&mut rt, "helper-less-0"), "[]");
+        assert_eq!(
+            press(&mut rt, "helper-more-0"),
+            r#"[Every("scout", 0, 30.0)]"#
+        );
+        assert!(rt.find("helper-end-0").is_none());
+        // Three of them at once and something that is done once. Ten seconds are the least.
+        show(vec![
+            keep(0, "Looks at what is new", Some(10.0)),
+            keep(1, &"sieht nach den Preisen ".repeat(20), Some(60.0)),
+            keep(2, "At 20:00: sagt Bescheid", None),
+            keep(3, "zählt", Some(86_400.0)),
+        ]);
+        again(&mut rt);
+        assert_eq!(press(&mut rt, "helper-less-0"), "[]");
+        assert_eq!(
+            press(&mut rt, "helper-more-0"),
+            r#"[Every("scout", 0, 15.0)]"#
+        );
+        assert_eq!(
+            press(&mut rt, "helper-less-1"),
+            r#"[Every("scout", 1, 45.0)]"#
+        );
+        assert_eq!(
+            press(&mut rt, "helper-more-1"),
+            r#"[Every("scout", 1, 120.0)]"#
+        );
+        assert!(rt.find("helper-more-2").is_none());
+        assert_eq!(press(&mut rt, "helper-more-3"), "[]");
+        assert_eq!(
+            press(&mut rt, "helper-less-3"),
+            r#"[Every("scout", 3, 7200.0)]"#
+        );
+        assert_eq!(press(&mut rt, "helper-end-0"), r#"[EndKeep("scout", 0)]"#);
+        assert_eq!(press(&mut rt, "helper-pause"), r#"[Pause("scout")]"#);
+        assert_eq!(press(&mut rt, "helper-stop"), r#"[Stop("scout")]"#);
+        // Only something that is done once: it can still begin to look.
+        show(vec![keep(2, "At 20:00: sagt Bescheid", None)]);
+        again(&mut rt);
+        assert_eq!(
+            press(&mut rt, "helper-more-0"),
+            r#"[Every("scout", 0, 30.0)]"#
+        );
+        assert_eq!(press(&mut rt, "helper-end-2"), r#"[EndKeep("scout", 2)]"#);
+        assert_eq!(press(&mut rt, "helper-stop"), r#"[Stop("scout")]"#);
     }
 
     /// What is typed goes into a field that nobody sees, and from there to the canvas.

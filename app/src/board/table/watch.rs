@@ -7,13 +7,16 @@ use super::*;
 const STILL: f64 = 4.0;
 /// The same while another agent still works: it is probably not done yet.
 const STILL_AT_WORK: f64 = 10.0;
-/// From one call to the next at least so many.
+/// From one call to the next at least so many, unless the person has set something else.
 const APART: f64 = 15.0;
 /// So often without the person doing anything in between. Otherwise two of them could keep each other busy forever.
 const TIMES: usize = 6;
 /// The same if the person lets them go on alone.
 const TIMES_ALONE: usize = 100;
 const LONGEST: usize = 600;
+/// The task if the person has only said how often.
+pub(super) const LOOKS: &str = "See what is new on the table. If there is something in it for what you are there for, or for \
+what you were asked, do that. Otherwise change nothing.";
 /// Something has moved if its middle is so far away from where it was, in points.
 const MOVED: f64 = 16.0;
 /// So many of them are told one by one.
@@ -23,6 +26,8 @@ const MOST_MOVED: usize = 40;
 pub(super) struct Watch {
     /// In its own words. Empty: nothing.
     task: String,
+    /// So many seconds from one call to the next. It stays if the task becomes another one.
+    pub(super) apart: Option<f64>,
     /// Since the person has done something last.
     pub(super) times: usize,
     called: f64,
@@ -122,6 +127,24 @@ impl Board {
     /// What it does again and again.
     pub fn task_of(&self, agent: &str) -> &str {
         self.watch_of(agent).map_or("", |w| &w.task)
+    }
+
+    pub(super) fn apart_of(&self, agent: &str) -> f64 {
+        self.watch_of(agent).and_then(|w| w.apart).unwrap_or(APART)
+    }
+
+    /// Whoever does nothing again and again yet begins to look at what is new.
+    pub(super) fn look_every(&mut self, agent: &str, every: f64) {
+        let now = self.now;
+        let Some(s) = self.table.as_mut().and_then(|t| t.seats.get_mut(agent)) else {
+            return;
+        };
+        (s.watch.apart, s.watch.times) = (Some(every), 0);
+        if s.watch.task.is_empty() {
+            s.watch.begin(LOOKS, now);
+            // What it was not called for until now is new to it as well.
+            s.seen = 0;
+        }
     }
 
     pub fn end_task(&mut self, agent: &str) {
@@ -273,7 +296,7 @@ impl Board {
             true => STILL_AT_WORK,
             false => STILL,
         };
-        let left = (since + still).max(w.called + APART) - self.now;
+        let left = (since + still).max(w.called + self.apart_of(agent)) - self.now;
         // Whoever writes or draws has not finished.
         Some(if self.drawing() { left.max(1.0) } else { left })
     }

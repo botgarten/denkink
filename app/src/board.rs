@@ -38,7 +38,7 @@ pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
 pub use table::{
     Answer, Call, Colleague, Doing, Grip, Handed, Is, Keep, Mark as Marked, New, Shift, Sketch,
     TEXT, TITLE, Tab, Table, Times, color as color_named, handles, is_told, says, signed,
-    signed_again,
+    signed_again, span, step,
 };
 use writing::Typing;
 

@@ -211,7 +211,7 @@ impl Board {
                 v.push(("is_there_for".into(), d.role.as_str().into()));
             }
             v.push(("does".into(), does.into()));
-            let keeps = self.keeps_of(name).into_iter().map(|k| k.words.into());
+            let keeps = self.keeps_of(name).into_iter().map(|k| k.said().into());
             let keeps: Vec<Value> = keeps.collect();
             if !keeps.is_empty() {
                 v.push(("keeps_doing".into(), Value::Array(keeps)));

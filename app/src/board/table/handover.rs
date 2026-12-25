@@ -29,6 +29,8 @@ pub struct Handed {
     /// What, every so many seconds, the first time in so many, and how often.
     jobs: Vec<(String, Option<f64>, f64, Option<usize>)>,
     heard: Vec<Id>,
+    /// So many seconds from one look to the next, if the person has set that.
+    apart: Option<f64>,
 }
 
 impl Board {
@@ -46,7 +48,7 @@ impl Board {
             .filter_map(|c| Some((c, t.seats.get(&c.name)?)))
             .collect();
         put(&mut out, all.len() as u64);
-        for (c, s) in all {
+        for (c, s) in &all {
             list(&mut out, c.name.as_bytes());
             list(&mut out, c.does.as_bytes());
             out.extend([u8::from(c.thorough), u8::from(c.paused)]);
@@ -69,6 +71,9 @@ impl Board {
             heard.truncate(HEARD as usize);
             put(&mut out, heard.len() as u64);
             heard.iter().for_each(|g| self.put_id(&mut out, *g));
+        }
+        for (_, s) in all {
+            out.extend(s.watch.apart.unwrap_or(0.0).to_le_bytes());
         }
         self.close_table();
         Some(out)
@@ -115,7 +120,12 @@ impl Board {
                 task,
                 jobs,
                 heard,
+                apart: None,
             });
+        }
+        for h in &mut all {
+            let apart = r.f64()?;
+            h.apart = (apart > 0.0).then_some(apart.max(clock::SHORTEST));
         }
         self.visit = None;
         self.table = Some(Table {
@@ -140,6 +150,7 @@ impl Board {
         };
         s.heard.extend(heard);
         s.watch.begin(&h.task, now);
+        s.watch.apart = h.apart;
         let jobs = h.jobs.iter().take(clock::MOST).zip(1..);
         let job = |(j, n)| Job::again(n, j, now, round);
         s.jobs = jobs.map(job).collect();

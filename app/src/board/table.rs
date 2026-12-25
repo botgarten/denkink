@@ -32,7 +32,7 @@ mod shift;
 mod sketch;
 mod together;
 mod watch;
-pub use clock::{Keep, Plan as Times};
+pub use clock::{Keep, Plan as Times, span, step};
 pub(super) use common::Visit;
 pub use common::{signed, signed_again};
 pub use edge::{Grip, Tab, handles};
