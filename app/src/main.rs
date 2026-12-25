@@ -1113,6 +1113,14 @@ fn see_people(s: &mut Shared) {
     show_again(s);
 }
 
+/// The window has this size now, in points. What stands at its edges takes a press where it is drawn.
+fn fit(s: &mut Shared, window: [f64; 2]) {
+    if s.pad.window != window {
+        s.pad.window = window;
+        see_people(s);
+    }
+}
+
 /// The system has opened a link of this app.
 fn on_open_url(state: &mut State, url: &str, _: &mut Tx) {
     invited(state, url);
@@ -2832,7 +2840,7 @@ impl Canvas {
         let mut shared = shared.borrow_mut();
         shared.pad.scale = self.board.scale;
         self.board.pad = shared.pad.on;
-        shared.pad.window = size.map(|v| v / self.board.scale);
+        fit(&mut shared, size.map(|v| v / self.board.scale));
         for (i, clock) in self.steps.iter().flatten().enumerate() {
             for (k, at) in clock.finished() {
                 if let Some(row) = (k as usize - 1).checked_sub(self.gone) {

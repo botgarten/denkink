@@ -1024,6 +1024,39 @@ mod tests {
         assert!(rt.find("bar").is_none());
     }
 
+    /// What stands at the right edge goes with it, and so does the place where it takes a press.
+    #[test]
+    fn the_buttons_at_the_edge_take_a_press_after_the_window_was_resized() {
+        use rune::{Env, Runtime};
+        let shared = crate::Link::default();
+        {
+            let s = &mut *shared.borrow_mut();
+            s.controls.shares = true;
+            crate::fit(s, WINDOW.map(f64::from));
+            crate::see_people(s);
+        }
+        for more in [0.0, 277.0, -118.0] {
+            let window = [WINDOW[0] + more, WINDOW[1] - 83.0];
+            crate::fit(&mut shared.borrow_mut(), window.map(f64::from));
+            let state = State(shared.clone(), Fields::default());
+            let env = Env::new(true, 2.0);
+            let mut rt = Runtime::new(state, crate::view, (window[0], window[1]), env);
+            rt.frame(0.0);
+            let (x, y) = rt.find("people").unwrap();
+            assert!((window[0] - 40.0..window[0]).contains(&x), "{x}");
+            let s = &mut *shared.borrow_mut();
+            for (e, goes) in [
+                (Input::Move([x, y].map(f64::from)), Goes::Controls),
+                (Input::Primary(true), Goes::Controls),
+                (Input::Primary(false), Goes::Controls),
+                (Input::Move([200.0, 200.0]), Goes::Controls),
+                (Input::Move([210.0, 200.0]), Goes::Canvas),
+            ] {
+                assert_eq!(s.controls.route(e, window, s.look, &s.doc).0, goes, "{e:?}");
+            }
+        }
+    }
+
     #[test]
     fn the_seats_of_others_take_a_press_and_one_key_hides_them() {
         use crate::board::{Seat, Sign, Way};
