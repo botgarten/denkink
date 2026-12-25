@@ -22,10 +22,12 @@ pub enum Tool {
     Hand,
     /// Writes a card.
     Card,
+    /// Asks agents at the table.
+    Ask,
 }
 
 impl Tool {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Brush,
         Self::Select,
         Self::Eraser,
@@ -34,6 +36,7 @@ impl Tool {
         Self::Pipette,
         Self::Hand,
         Self::Card,
+        Self::Ask,
     ];
 }
 

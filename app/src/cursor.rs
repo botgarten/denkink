@@ -1,6 +1,6 @@
 //! The pointer over the canvas: a small ring whose middle is where a stroke begins.
 
-use crate::board::Look;
+use crate::board::{Grip, Look};
 use crate::brand;
 use crate::input::Tool;
 use rune::{Cursor, CursorImage, El};
@@ -102,9 +102,19 @@ fn pixels(width_pt: f64, color: [u8; 4]) -> Vec<u8> {
 
 /// The ring in the size and color of what the brush draws, a gray one for the eraser, or a cross.
 pub fn of(look: Look) -> Cursor {
+    if let Some((grip, held)) = look.grip {
+        return match grip {
+            Grip::Move if held => Cursor::Grabbing,
+            Grip::Move => Cursor::Grab,
+            Grip::Pull([0, _]) => Cursor::ResizeNs,
+            Grip::Pull([_, 0]) => Cursor::ResizeEw,
+            Grip::Pull([a, b]) if a == b => Cursor::ResizeNwse,
+            Grip::Pull(_) => Cursor::ResizeNesw,
+        };
+    }
     let (width, color) = match look.tool {
         Tool::Select | Tool::Arrow | Tool::Pipette => return Cursor::Crosshair,
-        Tool::Text | Tool::Card => return Cursor::Text,
+        Tool::Text | Tool::Card | Tool::Ask => return Cursor::Text,
         Tool::Hand if look.holding => return Cursor::Grabbing,
         Tool::Hand => return Cursor::Grab,
         Tool::Eraser => (ERASERS_PT[look.eraser], ERASER),

@@ -130,6 +130,16 @@ pub struct Step {
     pub docs: Option<Box<[Doc; 2]>>,
     /// When an arrow key did it, in seconds. Several soon after each other are one step.
     pub nudged: Option<f64>,
+    pub table: Option<Moved>,
+}
+
+/// The table for agents has another place or size. It is not in the drawing, but what lies on it goes along.
+#[derive(Clone, Copy)]
+pub struct Moved {
+    /// Before and after.
+    pub areas: [[f64; 4]; 2],
+    /// With what lies on it.
+    pub along: bool,
 }
 
 impl Step {

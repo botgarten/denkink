@@ -258,6 +258,8 @@ pub enum Panel {
     Eraser,
     /// With the choice between a text and a card, and with sizes.
     Letters(bool, bool),
+    /// Only the choice between a text, a card and a question.
+    Question,
     Chosen,
     /// What is inside of it, and in which color if there is something.
     Fill(bool),
@@ -285,7 +287,7 @@ impl Panel {
         match self {
             Self::Brush => "brush-panel",
             Self::Eraser => "eraser-panel",
-            Self::Letters(..) => "letters-panel",
+            Self::Letters(..) | Self::Question => "letters-panel",
             Self::Chosen => "chosen-panel",
             Self::Fill(_) => "fill-panel",
             Self::Locked => "locked-panel",
@@ -314,6 +316,7 @@ impl Panel {
                 length(6),
                 length(1 + usize::from(choice) + usize::from(sizes)),
             ],
+            Self::Question => [length(3), length(1)],
             Self::Eraser => [length(5), length(1)],
             Self::Fill(false) => [length(3), length(1)],
             Self::Fill(true) => [length(6), length(2)],
@@ -376,10 +379,12 @@ impl Controls {
                 look.fill.map(|f| Panel::Fill(f.is_some()))
             }
             _ if of_choice.is_some() => of_choice,
+            _ if look.asks => None,
             _ if look.typing => Some(Panel::Letters(false, !look.card)),
             Some(Open::Tool) => match look.tool {
                 Tool::Brush | Tool::Arrow => Some(Panel::Brush),
                 Tool::Eraser => Some(Panel::Eraser),
+                Tool::Ask => Some(Panel::Question),
                 Tool::Text | Tool::Card => Some(Panel::Letters(true, look.tool == Tool::Text)),
                 Tool::Select | Tool::Pipette | Tool::Hand => None,
             },
@@ -1182,6 +1187,143 @@ mod tests {
             "{:?}",
             s.acts
         );
+    }
+
+    /// With the window's own keys and field, and the canvas behind them: Tab and the arrows choose who is asked, and Return
+    /// asks. Until then nobody hears it.
+    #[test]
+    fn agents_are_chosen_with_keys_and_asked() {
+        use crate::trial::Trial;
+        use rune::{Env, Key, KeyEvent, LogicalKey, Mods, Runtime};
+        let shared = crate::Link::default();
+        shared.borrow_mut().pad.window = WINDOW.map(f64::from);
+        let state = State(shared.clone(), Fields::default());
+        let mut rt = Runtime::new(
+            state,
+            crate::view,
+            (WINDOW[0], WINDOW[1]),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let mut t = Trial::new();
+        // Without a table there is nobody to ask.
+        t.input(Input::Use(Tool::Ask));
+        assert_eq!(t.b.look.tool, Tool::Text);
+        t.act(Act::OpenTable);
+        for name in ["scout", "skeptic", "orderer"] {
+            t.b.hire(name);
+        }
+        t.input(Input::Use(Tool::Ask));
+        t.tap([300.0, 300.0]);
+        assert!(t.b.look.asks);
+        let mut now = 0.0;
+        let mut frame = |rt: &mut Runtime<State>, t: &mut Trial| {
+            for _ in 0..3 {
+                now += 0.1;
+                let acts = std::mem::take(&mut shared.borrow_mut().acts);
+                acts.into_iter().for_each(|a| t.act(a));
+                {
+                    let s = &mut *shared.borrow_mut();
+                    s.look = t.b.look;
+                    s.caret = t.b.caret_pt();
+                    s.others = t.b.scene(&t.r);
+                    s.opened = t.b.opened.take().or(s.opened.take());
+                }
+                rt.update(|s, tx| {
+                    crate::poll(s, 0.0, tx);
+                });
+                rt.frame(now);
+            }
+        };
+        let press = |rt: &mut Runtime<State>, keys: &[&str]| {
+            for k in keys {
+                let one = k.chars().count() == 1;
+                let key = if one {
+                    LogicalKey::Character((*k).into())
+                } else {
+                    LogicalKey::Named((*k).into())
+                };
+                let e = rune::RawKeyEvent::from_parts(
+                    rune::PhysicalKey::Unidentified(rune::NativeKeyCode::Unidentified),
+                    key,
+                    None,
+                    rune::KeyLocation::Standard,
+                    true,
+                    false,
+                    None,
+                    Mods::default(),
+                    Mods::default(),
+                );
+                let mut done = false;
+                rt.update(|s, tx| done = crate::on_event(s, &rune::WindowEvent::Key(e), tx));
+                assert!(done || one, "{k}");
+                if !done {
+                    let key = Key::Text((*k).into());
+                    let mods = Mods::default();
+                    rt.key(KeyEvent { key, mods });
+                }
+            }
+        };
+        let typed = |rt: &mut Runtime<State>| {
+            let mut text = String::new();
+            rt.update(|s, _| text.clone_from(&s.1.text.text));
+            text
+        };
+        frame(&mut rt, &mut t);
+        press(&mut rt, &["Tab"]);
+        frame(&mut rt, &mut t);
+        assert_eq!(
+            shared.borrow().names,
+            ["scout", "skeptic", "orderer", "all"]
+        );
+        press(&mut rt, &["ArrowDown", "Tab"]);
+        frame(&mut rt, &mut t);
+        assert_eq!(typed(&mut rt), "@skeptic ");
+        // The next one, whoever is left, and round the end of the list. Quicker than the pictures.
+        press(&mut rt, &["Tab", "ArrowUp", "ArrowUp", "Enter"]);
+        assert_eq!(typed(&mut rt), "@skeptic @orderer ");
+        frame(&mut rt, &mut t);
+        // Escape only closes the list.
+        press(&mut rt, &["Tab", "Escape"]);
+        frame(&mut rt, &mut t);
+        assert_eq!(typed(&mut rt), "@skeptic @orderer ");
+        assert!(t.b.look.asks);
+        // Names alone ask nothing.
+        press(&mut rt, &["Enter", "Escape"]);
+        frame(&mut rt, &mut t);
+        assert!(t.b.look.asks);
+        press(&mut rt, &["w", "a", "s", "?"]);
+        frame(&mut rt, &mut t);
+        let to = |t: &mut Trial| -> Vec<String> {
+            let q = t.b.scene(&t.r).questions;
+            assert_eq!(q.len(), 1);
+            q[0].to.iter().map(|a| a.0.clone()).collect()
+        };
+        assert_eq!(to(&mut t), ["skeptic", "orderer"]);
+        assert_eq!(t.b.calls_for("skeptic", &mut t.r), None);
+        press(&mut rt, &["Enter"]);
+        frame(&mut rt, &mut t);
+        assert!(!t.b.look.asks && t.b.scene(&t.r).questions[0].sent);
+        assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+        for name in ["skeptic", "orderer"] {
+            let said = t.b.calls_for(name, &mut t.r).expect(name);
+            assert!(said.contains("@skeptic @orderer was?"), "{said}");
+        }
+        assert!(t.b.scene(&t.r).questions[0].heard);
+        // Whom, if nobody is named: the list comes by itself.
+        t.tap([300.0, 600.0]);
+        frame(&mut rt, &mut t);
+        press(&mut rt, &["u", "n", "d", "?"]);
+        frame(&mut rt, &mut t);
+        press(&mut rt, &["Enter"]);
+        frame(&mut rt, &mut t);
+        assert_eq!(shared.borrow().names.len(), 4);
+        press(&mut rt, &["Enter"]);
+        frame(&mut rt, &mut t);
+        assert_eq!(typed(&mut rt), "und? @scout ");
+        press(&mut rt, &["Enter"]);
+        frame(&mut rt, &mut t);
+        assert!(t.b.calls_for("scout", &mut t.r).is_some());
     }
 
     fn place(name: &str) -> crate::doc::Mark {

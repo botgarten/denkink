@@ -5,7 +5,7 @@
 //! them is not a part of the drawing, and it is neither saved nor taken back.
 
 use super::writing::{Block, Typing};
-use super::{Board, P, ROOM_PT, groups_of, keys_of, picture, with, words_beside};
+use super::{Board, P, Question, ROOM_PT, Tab, groups_of, keys_of, picture, with, words_beside};
 use crate::change::{SHAPE, Step, THERE};
 use crate::font::Layout;
 use backend_capsule::{Drawn, Motion, Shot, TileRenderer, around};
@@ -187,10 +187,12 @@ pub struct Scene {
     pub signs: Vec<Sign>,
     /// Below what was said to agents: whether they have heard it.
     pub words: Vec<Word>,
+    pub questions: Vec<Question>,
     /// Somebody else has changed something, see `Act::TakeBack`.
     pub can_take_back: bool,
-    /// Where the table is, and who wants to sit down there.
+    /// Where the table is with its name, and who wants to sit down there.
     pub table: Option<[f32; 4]>,
+    pub tab: Option<Tab>,
     pub knocking: Vec<String>,
     /// Who wants to load an image, and from where.
     pub loading: Option<(String, String)>,
@@ -862,7 +864,8 @@ impl Board {
     /// What the window shows of others in this frame.
     pub fn scene(&mut self, r: &TileRenderer) -> Scene {
         let table = self.table_on_screen(r);
-        let words = self.words(r);
+        let tab = self.table_tab(r);
+        let (words, questions) = (self.words(r), self.questions(r));
         let loading = self.loading();
         let knocking = self.table.as_ref().map(|t| t.knocking.clone());
         let eye = self.eye(r.place());
@@ -874,8 +877,10 @@ impl Board {
             count: o.all.len(),
             loading,
             words,
+            questions,
             can_take_back: !o.did.is_empty(),
             table,
+            tab,
             knocking: knocking.unwrap_or_default(),
             ..Scene::default()
         };

@@ -26,15 +26,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod asking;
 mod cards;
 mod others;
 mod share;
 mod table;
 mod writing;
+pub use asking::{FOOT, HEAD, Question, SIDE};
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
 pub use table::{
-    ALL, Answer, Call, Doing, Is, Keep, Mark as Marked, New, Shift, Sketch, TEXT, TITLE, Table,
-    Times, color as color_named, is_told,
+    Answer, Call, Doing, Grip, Is, Keep, Mark as Marked, New, Shift, Sketch, TEXT, TITLE, Tab,
+    Table, Times, color as color_named, handles, is_told, says,
 };
 use writing::Typing;
 
@@ -161,10 +163,14 @@ pub struct Board {
     pub as_number: Option<u64>,
     /// Where agents may work.
     pub table: Option<Table>,
+    /// Where the pointer could take it, or has taken it.
+    grip: Option<Grip>,
     /// Texts that were typed here since the drawing was opened, by their group. What was pasted is not one: it can
     /// be from anywhere.
     typed: HashMap<Id, Typed>,
     pasting: bool,
+    /// What is typed is sent with the end of it.
+    sends: bool,
     last_tap: Option<(Instant, P)>,
     /// The tool before the pipette.
     before: Tool,
@@ -225,6 +231,7 @@ struct Typed {
     text: String,
     /// It is on a card of somebody else, which is not taken away with it.
     stays: bool,
+    question: Option<asking::Asked>,
 }
 
 /// A stroke that the hand has. It is not in the drawing once it has moved.
@@ -279,6 +286,8 @@ pub struct Look {
     pub pressure: bool,
     /// A table is open.
     pub table: bool,
+    /// The pointer is where it could take the table, or has done that.
+    pub grip: Option<(Grip, bool)>,
     /// See `Settings`.
     pub auto: bool,
     pub talk: bool,
@@ -295,8 +304,9 @@ pub struct Look {
     pub can_redo: bool,
     pub can_paste: bool,
     pub typing: bool,
-    /// What is typed is a card.
+    /// What is typed is a card, or a question to agents.
     pub card: bool,
+    pub asks: bool,
     /// There is a text among what is chosen that is no card.
     pub words: bool,
     pub dark: bool,
@@ -316,6 +326,7 @@ impl Default for Look {
             parts: false,
             pressure: false,
             table: false,
+            grip: None,
             auto: true,
             talk: true,
             thorough: false,
@@ -329,6 +340,7 @@ impl Default for Look {
             can_paste: false,
             typing: false,
             card: false,
+            asks: false,
             words: false,
             dark: false,
             dusk: 0.0,
@@ -375,7 +387,7 @@ impl Look {
     /// Which of the pens is in use.
     pub fn pen(&self) -> usize {
         match self.tool {
-            Tool::Text => LETTERS,
+            Tool::Text | Tool::Ask => LETTERS,
             Tool::Card => CARDS,
             Tool::Arrow => 0,
             _ => self.nib.pen(),
@@ -471,6 +483,8 @@ pub enum Act {
     AgentsThorough(bool),
     /// The text is finished. In one line with `Type`, so that it does not overtake the last letters.
     EndTyping,
+    /// Sends the question that is being typed.
+    Ask,
     /// Ends the card that is being typed and begins one below it.
     NextCard,
     /// Makes cards of the texts that are chosen.
@@ -605,8 +619,10 @@ impl Board {
             shared: None,
             as_number: None,
             table: None,
+            grip: None,
             typed: HashMap::new(),
             pasting: false,
+            sends: false,
             last_tap: None,
             before: Tool::Brush,
             blank: None,
@@ -698,12 +714,13 @@ impl Board {
 
     /// What the window shows of all this.
     fn refresh(&mut self) {
+        let held = self.holds_table();
         let s = &self.settings;
         let l = &mut self.look;
         (l.nib, l.pressure, l.eraser, l.parts) = (s.nib, s.pressure, s.eraser, s.parts);
         let pen = s.pens[l.pen()];
         (l.width, l.color) = (pen.width, pen.color);
-        l.chosen = !self.select.keys.is_empty() && l.tool != Tool::Hand;
+        l.chosen = !self.select.keys.is_empty() && l.tool != Tool::Hand && !held;
         l.holding =
             l.tool == Tool::Hand && (self.held.is_some() || self.select.dragging() || self.panning);
         l.grouped = self.select.grouped;
@@ -714,8 +731,14 @@ impl Board {
         l.can_paste = self.clip.is_some();
         l.typing = self.typing.is_some();
         l.card = self.typing.as_ref().is_some_and(Typing::is_card);
+        l.asks = self.typing.as_ref().is_some_and(|t| t.question);
+        if l.tool == Tool::Ask && self.table.is_none() && !l.typing {
+            // There is nobody to ask.
+            l.tool = Tool::Text;
+        }
         l.words = l.chosen && !l.locked && self.select.words;
         l.table = self.table.is_some();
+        l.grip = self.grip.filter(|_| l.table).map(|g| (g, held));
         (l.auto, l.talk) = (self.settings.auto, self.settings.talk);
         l.thorough = self.settings.thorough;
         (l.dark, l.pattern) = (s.dark, self.doc.pattern);
@@ -898,7 +921,8 @@ impl Board {
                 self.sync_for(own, r);
             }
         }
-        Ok(some || self.doc != old)
+        let moved = own && step.table.is_some_and(|m| self.put_table(m, to));
+        Ok(some || moved || self.doc != old)
     }
 
     /// The strokes of a step as they are now, one for each piece. `from`: whether it is undone (0) or done (1).
@@ -1054,7 +1078,8 @@ impl Board {
     /// Something is being drawn, moved or erased with a press.
     pub fn pressed(&self) -> bool {
         let live = self.live.is_some() || self.arrow.is_some();
-        live || self.select.dragging() || self.erasing.is_some() || self.held.is_some()
+        let holds = self.held.is_some() || self.holds_table();
+        live || self.select.dragging() || self.erasing.is_some() || holds
     }
 
     /// The coordinates have to stay as they are.
@@ -1333,6 +1358,7 @@ impl Board {
 
     fn use_tool(&mut self, tool: Tool, r: &mut TileRenderer) -> anyhow::Result<()> {
         self.land_change(r)?;
+        self.let_go_table(true, r)?;
         self.end_typing(r)?;
         self.end_erasing(true, r)?;
         self.let_go(true, r)?;
@@ -2242,7 +2268,7 @@ impl Board {
 
     pub fn act(&mut self, a: Act, r: &mut TileRenderer) -> anyhow::Result<()> {
         self.land_change(r)?;
-        if !matches!(a, Act::Type(..) | Act::NextCard) {
+        if !matches!(a, Act::Type(..) | Act::NextCard | Act::Ask) {
             self.end_typing(r)?;
         }
         if self.pressed() {
@@ -2348,6 +2374,7 @@ impl Board {
             Act::AgentsTalk(on) => self.settings.talk = on,
             Act::AgentsThorough(on) => self.settings.thorough = on,
             Act::EndTyping => self.end_typing(r)?,
+            Act::Ask => self.send_question(r)?,
             Act::NextCard => self.next_card(r)?,
             Act::IntoCards => self.into_cards(r)?,
             Act::CloseWord(group) => self.close_word(group, r)?,
@@ -2502,6 +2529,7 @@ impl Board {
                 }
             }
             Input::Cancel => {
+                self.let_go_table(false, r)?;
                 self.end_erasing(false, r)?;
                 self.let_go(false, r)?;
                 self.smoother = None;
@@ -2555,6 +2583,10 @@ impl Board {
             self.pan_by([p[0] - from[0], p[1] - from[1]]);
         }
         self.pull(p, r)?;
+        self.pull_table();
+        if !self.pressed() {
+            self.grip = self.grip_here(r);
+        }
         if self.select.dragging() {
             let (at, pt) = (self.world(p), self.pt());
             self.select.drag(at, pt, r);
@@ -2582,6 +2614,13 @@ impl Board {
             r.overlay(None);
         }
         self.still = (at, self.pointer);
+        self.grip = self.grip_here(r);
+        if let Some(grip) = self.grip {
+            self.end_typing(r)?;
+            self.travel(r);
+            self.take_table(grip, r);
+            return Ok(());
+        }
         if self.typing.is_some() {
             // In the text, it moves the caret, elsewhere it ends the typing.
             if self.point_caret() {
@@ -2610,7 +2649,7 @@ impl Board {
                     filled: None,
                 });
             }
-            Tool::Text | Tool::Card => self.begin_typing(r)?,
+            Tool::Text | Tool::Card | Tool::Ask => self.begin_typing(r)?,
             Tool::Pipette => self.pick_color(r)?,
             Tool::Arrow => {
                 self.show_active(r);
@@ -2661,6 +2700,9 @@ impl Board {
     }
 
     fn release(&mut self, at: Instant, r: &mut TileRenderer) -> anyhow::Result<()> {
+        if self.holds_table() {
+            return self.let_go_table(true, r);
+        }
         if self.erasing.is_some() {
             return self.end_erasing(true, r);
         }
@@ -2982,7 +3024,9 @@ impl Board {
 
     /// Shows the frame around what is chosen, the line that chooses, or the caret.
     pub fn show_choice(&self, r: &mut TileRenderer) {
-        if self.typing.is_some() {
+        if self.holds_table() {
+            r.above_with(&[], &[], &self.arrows_along(r));
+        } else if self.typing.is_some() {
             r.overlay(self.caret().as_ref());
         } else if self.look.tool == Tool::Select {
             let (faces, lines) = self.select.shape(self.pt());
@@ -3437,7 +3481,7 @@ impl Board {
 
     /// Shows what the hand holds, or where it could take hold.
     pub fn show_hand(&self, r: &mut TileRenderer) {
-        if self.look.tool != Tool::Hand {
+        if self.look.tool != Tool::Hand || self.holds_table() {
             return;
         }
         if let Some(h) = &self.held {

@@ -2,7 +2,7 @@
 //! below it. So a card is written like any other text, and grows with it.
 
 use super::cards::{self, Form, LARGE, ROOM, SMALL, Sizes, TINY, WIDE};
-use super::{Board, P, Typed, with};
+use super::{Board, P, Typed, asking::Asked, with};
 use crate::change::Step;
 use crate::cursor::{COLORS, LETTERS_PT};
 use crate::font::{self, Layout};
@@ -36,12 +36,14 @@ pub struct Block {
 
 /// A text or a card that is being typed.
 pub struct Typing {
-    blocks: Vec<Block>,
+    pub(super) blocks: Vec<Block>,
     group: Id,
     pub text: String,
     /// Bytes in the text: the other end of what is marked, and the caret.
     pub marks: [usize; 2],
     card: Option<OnCard>,
+    /// It is a question to agents, see `asking`.
+    pub question: bool,
     /// Its strokes before, and now.
     old: Vec<Drawn>,
     now: Vec<Now>,
@@ -455,6 +457,7 @@ impl Board {
             text,
             marks: [0; 2],
             card: Some(on),
+            question: false,
             old,
             now,
             was,
@@ -496,12 +499,13 @@ impl Board {
             text,
             marks: [0; 2],
             card: None,
+            question: self.is_question(e.group),
             now: old.iter().map(one).collect(),
             old,
         })
     }
 
-    fn new_text(&mut self, at: P) -> Typing {
+    pub(super) fn new_text(&mut self, at: P) -> Typing {
         let pen = self.settings.pens[LETTERS];
         let em = LETTERS_PT[pen.width] * self.pt();
         let right = (self.size[0] / self.scale - 24.0) * self.pt();
@@ -524,6 +528,7 @@ impl Board {
             text: String::new(),
             marks: [0; 2],
             card: None,
+            question: false,
             old: Vec::new(),
             now: Vec::new(),
         }
@@ -545,6 +550,7 @@ impl Board {
             text: String::new(),
             marks: [0; 2],
             card: Some(card),
+            question: false,
             old: Vec::new(),
             now: Vec::new(),
         }
@@ -554,9 +560,17 @@ impl Board {
     pub(super) fn begin_typing(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
         self.show_active(r);
         let at = self.world(self.pointer);
-        let found = self.text_at(at, r);
+        let asks = self.look.tool == Tool::Ask;
+        let found = if asks {
+            // Beside other questions there is always a new one, also on a card.
+            let group = self.question_at(r);
+            let first = group.and_then(|g| self.typed.get(&g)?.ids.first().copied());
+            first.and_then(|i| self.find_shown(i, r))
+        } else {
+            self.text_at(at, r)
+        };
         let group = found.as_ref().map(|d| d.stroke().extra().group);
-        let group = group.or_else(|| self.card_at(at, r));
+        let group = group.or_else(|| self.card_at(at, r).filter(|_| !asks));
         let card = group.filter(|g| g.is_some());
         let card = card.and_then(|g| self.open_card(g, r));
         let text = found.filter(|_| card.is_none());
@@ -569,18 +583,21 @@ impl Board {
                 let corner = [at[0] - ROOM * pt, at[1] - (ROOM + 0.5 * LARGE) * pt];
                 self.new_card(Form::flat(corner, pt))
             }
+            None if asks => self.new_question(at),
             None => self.new_text(at),
         };
-        self.look.tool = if typing.is_card() {
-            Tool::Card
-        } else {
-            Tool::Text
+        self.look.tool = match () {
+            () if typing.is_card() => Tool::Card,
+            () if typing.question => Tool::Ask,
+            () => Tool::Text,
         };
+        let begun = typing.old.is_empty();
         self.select.set(Vec::new(), r);
         self.typing = Some(typing);
         self.lay(true, r)?;
         let t = self.typing.as_mut().expect("just set");
-        let caret = t.byte_at(at);
+        // What is there already of a new one is for whom it is.
+        let caret = if begun { t.text.len() } else { t.byte_at(at) };
         t.marks = [caret; 2];
         self.opened = Some((t.text.clone(), caret));
         Ok(())
@@ -677,6 +694,11 @@ impl Board {
         self.opened = None;
         let t = self.typing.as_mut().expect("just seen");
         let same = !t.old.is_empty() && t.was == (t.text.clone(), t.style());
+        if !same && t.question {
+            self.tidy_question();
+            self.lay(false, r)?;
+        }
+        let t = self.typing.as_mut().expect("just seen");
         if !same && t.is_card() {
             // Without empty lines around it, so there is always a title if there is a text.
             t.text = t.text.trim().into();
@@ -689,6 +711,10 @@ impl Board {
         let mut now: Vec<Drawn> = t.now.iter().filter_map(|n| r.drawn(n.key)).collect();
         let keys = super::keys_of(&now);
         if same {
+            let asked = self.typed.get_mut(&t.group);
+            if let Some(q) = asked.and_then(|t| t.question.as_mut()) {
+                q.sent |= self.sends;
+            }
             return r.replace(&keys, &t.old);
         }
         say(&mut now, &t.texts());
@@ -764,6 +790,11 @@ impl Board {
         down
     }
 
+    fn is_question(&self, group: Id) -> bool {
+        let typed = self.typed.get(&group);
+        typed.is_some_and(|t| t.question.is_some())
+    }
+
     /// Remembers what the person has typed, for those who are named in it.
     fn said(&mut self, t: &Typing, after: &[Drawn]) {
         // What came from elsewhere may name somebody as well, and nobody here has said that.
@@ -784,6 +815,7 @@ impl Board {
             text: t.text.trim_end().into(),
             // A card that somebody else has written is more than what was said on it.
             stays: t.card.as_ref().is_some_and(|c| !c.card.author.is_empty()),
+            question: t.question.then(|| Asked::new(&t.blocks[0], self.sends)),
         };
         self.typed.insert(t.group, typed);
     }
@@ -957,7 +989,7 @@ impl Board {
     /// Moves the caret to the pointer. False: that is not in what is typed.
     pub(super) fn point_caret(&mut self) -> bool {
         let p = self.world(self.pointer);
-        let own = matches!(self.look.tool, Tool::Text | Tool::Card);
+        let own = matches!(self.look.tool, Tool::Text | Tool::Card | Tool::Ask);
         let Some(t) = self.typing.as_mut().filter(|t| own && t.holds(p)) else {
             return false;
         };
@@ -969,6 +1001,10 @@ impl Board {
 
     /// Another color or size for what is typed, and for what will be.
     pub(super) fn restyle(&mut self, e: Input, r: &mut TileRenderer) -> anyhow::Result<()> {
+        // All questions look the same.
+        if self.typing.as_ref().is_some_and(|t| t.question) {
+            return Ok(());
+        }
         let on_card = self.typing.as_ref().is_some_and(Typing::is_card);
         let pen = &mut self.settings.pens[if on_card { CARDS } else { LETTERS }];
         let was = pen.width;

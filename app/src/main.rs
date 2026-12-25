@@ -322,6 +322,8 @@ struct Shared {
     others: Scene,
     /// Names that fit to what is being typed after an @, the best one first.
     names: Vec<String>,
+    /// Which of them is taken next.
+    name_at: usize,
     /// What Return does with what is typed, where that is not known by itself.
     hint: Option<&'static str>,
     /// What agents ask for, and the way in for them while a table is open.
@@ -638,12 +640,22 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     let over = matches!(shared.controls.open, Some(Open::Gallery | Open::Keys));
     if !over {
-        page = page.children(seats::on_paper(&shared.others, skin));
+        page = page.children(seats::on_paper(
+            &shared.others,
+            look.grip.map(|g| g.0),
+            skin,
+        ));
     }
     page = page.children(controls);
     if let (false, Some(caret)) = (shared.names.is_empty(), shared.caret) {
         let window = cx.window_size().into();
-        page = page.children(seats::names(&shared.names, caret, window, skin));
+        page = page.children(seats::names(
+            &shared.names,
+            shared.name_at,
+            caret,
+            window,
+            skin,
+        ));
     } else if let (Some(words), Some(caret)) = (shared.hint, shared.caret) {
         page = page.child(seats::hint(words, caret, cx.window_size().into(), skin));
     }
@@ -694,13 +706,17 @@ fn tell_text(state: &State) {
         *state.1.told.borrow_mut() = now;
     }
     let s = &mut *state.0.borrow_mut();
-    s.names = if typing {
-        seats::fitting(edit, &s.others)
+    let names = if typing {
+        seats::fitting(edit, &s.others, s.look.asks)
     } else {
         Vec::new()
     };
+    if names != s.names {
+        (s.names, s.name_at) = (names, 0);
+    }
     s.hint = match () {
-        () if !typing || !s.names.is_empty() => None,
+        // A question says it in its own box.
+        () if !typing || s.look.asks || !s.names.is_empty() => None,
         () if seats::is_said(&edit.text, &s.others) => Some(seats::SENDS),
         // A card that has just begun.
         () if s.look.card && edit.text.is_empty() => Some(seats::WRITES),
@@ -715,6 +731,44 @@ fn tell_text(state: &State) {
 fn write_name(state: &mut State, name: &str, tx: &mut Tx) {
     seats::complete(&mut state.1.text, name);
     state.0.borrow_mut().names.clear();
+    tx.focus_when_shown("typing", false);
+}
+
+/// Keys of a question: Tab opens the list of agents, the arrows choose one, and Tab or Return takes it. Without the list,
+/// Return asks. True if the key is done with.
+fn on_question(state: &mut State, key: &str, shift: bool, tx: &mut Tx) -> bool {
+    match key {
+        "Tab" => begin_name(state, tx),
+        // Another line.
+        "Enter" if shift => return false,
+        "Enter" if seats::is_said(&state.1.text.text, &state.0.borrow().others) => {
+            tell_text(state);
+            act(state, Act::Ask);
+        }
+        // Whom?
+        "Enter" => begin_name(state, tx),
+        "Escape" if !state.0.borrow().names.is_empty() => {
+            seats::drop_name(&mut state.1.text);
+            tell_text(state);
+            tx.focus_when_shown("typing", false);
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// Lets somebody who asks choose an agent, if there is one who is not named yet.
+fn begin_name(state: &mut State, tx: &mut Tx) {
+    let mut edit = state.1.text.clone();
+    if state.0.borrow().names.is_empty() {
+        seats::begin_name(&mut edit);
+    }
+    if seats::fitting(&edit, &state.0.borrow().others, true).is_empty() {
+        return;
+    }
+    state.1.text = edit;
+    // At once: the next key can come before the next picture.
+    tell_text(state);
     tx.focus_when_shown("typing", false);
 }
 
@@ -1567,6 +1621,8 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
             "c" => Some(Input::Fill(Inside::Next)),
             // Once more: a card.
             "w" if look.tool == Tool::Text => Some(Input::Use(Tool::Card)),
+            // And once more, with a table: a question to agents.
+            "w" if look.tool == Tool::Card && look.table => Some(Input::Use(Tool::Ask)),
             "w" => Some(Input::Use(Tool::Text)),
             "a" => Some(Input::Use(Tool::Arrow)),
             "d" => Some(Input::Use(Tool::Hand)),
@@ -1631,6 +1687,9 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
         // The answer to the question.
         LogicalKey::Named(n) if leaving && (n == "Escape" || n == "Enter") => {
             gallery::answer(state, n == "Enter");
+        }
+        LogicalKey::Named(n) if n == "Escape" && look.grip.is_some_and(|g| g.1) => {
+            push(state, Input::Cancel);
         }
         LogicalKey::Named(n) if n == "Escape" && open => {
             state.0.borrow_mut().controls.close();
@@ -1717,6 +1776,15 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
                 end_naming(state);
                 return on_list(state, key, false, false, tx);
             }
+            let asks = state.0.borrow().look.asks && !naming && !m.cmd && !m.alt && !m.ctrl;
+            if let (true, LogicalKey::Named(n)) = (k.pressed && asks, key) {
+                // Tab and Return take a name first, if there is a list.
+                let list = !state.0.borrow().names.is_empty();
+                let takes = list && (n == "Tab" || n == "Enter" && !m.shift);
+                if !takes && on_question(state, n.as_str(), m.shift, tx) {
+                    return true;
+                }
+            }
             if k.pressed && escape {
                 tell_text(state);
                 act(state, Act::EndTyping);
@@ -1731,9 +1799,18 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
             let plain = k.pressed && !m.shift && !m.alt && !m.ctrl;
             let tab = matches!(key, LogicalKey::Named(n) if n == "Tab");
             let enter = plain && return_key;
-            let first = state.0.borrow().names.first().cloned();
-            if let (true, Some(name)) = (k.pressed && tab || enter, first) {
-                write_name(state, &name, tx);
+            let (name, count) = {
+                let s = state.0.borrow();
+                (s.names.get(s.name_at).cloned(), s.names.len())
+            };
+            if let (true, Some(name)) = (k.pressed && tab || enter, &name) {
+                write_name(state, name, tx);
+                return true;
+            }
+            if let (true, Some([0, y])) = (plain && !m.cmd && count > 0, way(key)) {
+                let s = &mut *state.0.borrow_mut();
+                s.name_at = (s.name_at + count).saturating_add_signed(y as isize) % count;
+                show_again(s);
                 return true;
             }
             if enter && typing && !naming && send(state) {

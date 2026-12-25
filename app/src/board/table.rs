@@ -11,6 +11,7 @@ use super::others::{Deed, Word};
 use super::{Board, P, Typed, groups_of, with, writing};
 use crate::brand::PENS;
 use crate::font::Layout;
+use crate::input::Tool;
 use crate::shapes::{self, Bend, Shape};
 use crate::soft::FADE;
 use backend_capsule::{Drawn, Motion, Shot, TileRenderer};
@@ -24,11 +25,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 mod clock;
+mod edge;
 mod shift;
 mod sketch;
 mod together;
 mod watch;
 pub use clock::{Keep, Plan as Times};
+pub use edge::{Grip, Tab, handles};
 pub use shift::Shift;
 pub use sketch::{Mark, Sketch, color};
 pub use together::{Doing, Is};
@@ -72,6 +75,8 @@ pub struct Table {
     refused: HashSet<String>,
     /// `Board::changes` and since when that has been so, in seconds.
     still: (u64, f64),
+    /// The person moves it, or pulls at its edge.
+    held: Option<edge::Grasp>,
 }
 
 /// Of an agent at the table.
@@ -438,6 +443,7 @@ impl Board {
             knocking: Vec::new(),
             refused: HashSet::new(),
             still: (0, 0.0),
+            held: None,
         });
     }
 
@@ -445,6 +451,7 @@ impl Board {
         for s in self.table.take().into_iter().flat_map(|t| t.seats) {
             self.leave(s.1.who);
         }
+        self.grip = None;
     }
 
     pub(super) fn let_in(&mut self, name: &str, yes: bool) {
@@ -590,22 +597,6 @@ impl Board {
         s.hired && !on_their_own && s.cards >= ROUND
     }
 
-    /// Where the table is on the screen, in points, and its topic.
-    pub fn table_on_screen(&self, r: &TileRenderer) -> Option<[f32; 4]> {
-        let t = self.table.as_ref()?;
-        let map = t.place.to(r.place());
-        let px = |p: P| {
-            let p = map.at(p);
-            [0, 1].map(|i| {
-                let v = (p[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0;
-                // Far outside it makes no difference how far.
-                ((v / self.scale).clamp(-1e5, 1e5) * 2.0).round() as f32 / 2.0
-            })
-        };
-        let ([x, y], [right, bottom]) = (px([t.area[0], t.area[1]]), px([t.area[2], t.area[3]]));
-        Some([x, y, right - x, bottom - y])
-    }
-
     // --- Agents ---
 
     /// Does what an agent asks for. None: not yet, so it has to be asked again with one of the next frames.
@@ -654,7 +645,8 @@ impl Board {
                 | Call::Here
                 | Call::MayLoad(_)
         );
-        if changes && r.gathers() {
+        // And what is put on a table in the hand would be left behind.
+        if changes && (r.gathers() || self.holds_table()) {
             return Ok(None);
         }
         let mine = changes;
@@ -880,6 +872,7 @@ impl Board {
         for (group, typed) in &self.typed {
             let known = seat.heard.get(group) == Some(&typed.text);
             if known
+                || typed.question.is_some_and(|q| !q.sent)
                 || !told(&typed.text).any(|n| is_name(n, agent))
                 || self.on_table(typed, r).is_none()
             {
@@ -898,9 +891,37 @@ impl Board {
         let same = d.stroke().extra().text.as_ref()?.content.as_ref() == typed.begins;
         let b = self.box_at(&typed.ids, &t.place, r).filter(|_| same)?;
         let p = middle_of(&b);
-        (0..2)
-            .all(|i| p[i] >= t.area[i] && p[i] <= t.area[i + 2])
-            .then_some(b)
+        // A question is meant for them, wherever it stands.
+        let inside = (0..2).all(|i| p[i] >= t.area[i] && p[i] <= t.area[i + 2]);
+        (inside || typed.question.is_some()).then_some(b)
+    }
+
+    /// Who sits at the table.
+    pub(super) fn table_names(&self) -> Vec<String> {
+        self.table.as_ref().map(Table::names).unwrap_or_default()
+    }
+
+    /// One of `brand::PENS`.
+    pub(super) fn color_at_table(&self, name: &str) -> usize {
+        let seat = self.table.as_ref().and_then(|t| t.seats.get(name));
+        seat.map_or(1, |s| self.others.color(s.who))
+    }
+
+    /// Who of those that a text names has heard it, in words, and whether that is everybody.
+    pub(super) fn heard_by(&self, group: Id, typed: &Typed) -> (String, bool) {
+        let seats = self.table.iter().flat_map(|t| &t.seats);
+        let to = seats.filter(|s| told(&typed.text).any(|said| is_name(said, s.0)));
+        let mut to: Vec<(&String, &Sitting)> = to.collect();
+        to.sort_by_key(|s| s.0);
+        let heard = |s: &Sitting| s.heard.get(&group) == Some(&typed.text);
+        let deaf = |s: &Sitting| self.now > s.waits && self.now - s.asked > LISTENS;
+        let one = |(n, s): &(&String, &Sitting)| match () {
+            () if heard(s) => format!("✓ {n}"),
+            () if deaf(s) => format!("{n} is not listening"),
+            () => format!("{n} is busy"),
+        };
+        let words = to.iter().map(one).collect::<Vec<_>>().join(", ");
+        (words, to.iter().all(|s| heard(s.1)))
     }
 
     /// Below what was said to agents: who has heard it.
@@ -910,38 +931,20 @@ impl Board {
         };
         let mut all = Vec::new();
         for (group, typed) in &self.typed {
-            let to: Vec<&String> = t
-                .seats
-                .keys()
-                .filter(|n| told(&typed.text).any(|said| is_name(said, n)))
-                .collect();
-            if to.is_empty() {
+            // A question has all of this in its box.
+            let (text, heard) = self.heard_by(*group, typed);
+            if typed.question.is_some() || text.is_empty() {
                 continue;
             }
             let Some(b) = self.on_table(typed, r) else {
                 continue;
             };
-            let mut to: Vec<(&String, &Sitting)> =
-                to.into_iter().map(|n| (n, &t.seats[n])).collect();
-            to.sort_by_key(|s| s.0);
-            let heard = |s: &Sitting| s.heard.get(group) == Some(&typed.text);
-            let deaf = |s: &Sitting| self.now > s.waits && self.now - s.asked > LISTENS;
-            let one = |(n, s): &(&String, &Sitting)| match () {
-                () if heard(s) => format!("✓ {n}"),
-                () if deaf(s) => format!("{n} is not listening"),
-                () => format!("{n} is busy"),
-            };
-            let map = t.place.to(r.place());
-            let p = map.at([b[0], b[3]]);
-            let at = [0, 1].map(|i| {
-                let v = (p[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0;
-                (v / self.scale * 2.0).round().clamp(-1e5, 1e5) as f32 / 2.0
-            });
+            let ([x, y, _, h], by) = (self.on_screen(&b, &t.place, r), self.gone_along());
             all.push(Word {
-                at,
-                heard: to.iter().all(|s| heard(s.1)),
+                at: [x + by[0], y + h + by[1]],
+                heard,
                 group: *group,
-                text: to.iter().map(one).collect::<Vec<_>>().join(", "),
+                text,
             });
         }
         all.sort_by(|a, b| {
@@ -1398,6 +1401,15 @@ impl Board {
                 }
                 continue;
             }
+            if let Some(room) = self.room_of_question(thing) {
+                all.push([
+                    b[0] - room[0],
+                    b[1] - room[1],
+                    b[2] + room[0],
+                    b[3] + room[1],
+                ]);
+                continue;
+            }
             // A line around nearly everything leaves room inside of it.
             let huge = (0..2).all(|i| b[i + 2] - b[i] > sides[i] * 0.6);
             if !huge || thing.image().is_some() {
@@ -1405,6 +1417,16 @@ impl Board {
             }
         }
         all
+    }
+
+    /// How far the box of a question reaches beyond its letters, as it was when it was written.
+    fn room_of_question(&self, thing: &Thing) -> Option<P> {
+        let group = groups_of(thing.strokes.iter()).into_iter().next()?;
+        self.typed.get(&group)?.question?;
+        let d = thing.strokes.first()?;
+        let em = d.stroke().extra().text.as_ref()?.em;
+        let em = f64::from(em[0].hypot(em[1])) * d.place.to(&self.table.as_ref()?.place).scale;
+        Some([1.1 * em, 2.5 * em])
     }
 
     /// The upper left corner of a free place of this size, in points of `pt`, closest to `to`.
@@ -1987,6 +2009,24 @@ fn told(text: &str) -> impl Iterator<Item = &str> {
 /// Whether a text is said to one of these agents.
 pub fn is_told(text: &str, names: &[String]) -> bool {
     told(text).any(|said| names.iter().any(|n| is_name(said, n)))
+}
+
+/// What a text says besides the names after an @.
+pub(super) fn without_names(text: &str, names: &[String]) -> String {
+    let mut names: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+    names.extend(ALL.map(String::from));
+    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
+    let mut rest = text.to_lowercase();
+    for n in names {
+        rest = rest.replace(&format!("@{n}"), "");
+    }
+    rest.trim().into()
+}
+
+/// Whether a text says something to one of these agents. A name alone says nothing yet.
+pub fn says(text: &str, names: &[String]) -> bool {
+    let words = |c: char| c.is_alphanumeric() || c == '?';
+    is_told(text, names) && without_names(text, names).contains(words)
 }
 
 /// Words that mean everybody.

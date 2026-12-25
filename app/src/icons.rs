@@ -50,6 +50,11 @@ pub static CARD: Icon = Icon::svg(
     "denkink-card",
     r#"<svg viewBox="0 0 20 20"><path d="M3.500 4.500H16.500V15.500H3.500ZM6.500 8.200H11.500M6.500 11.800H13.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
+/// A balloon with a question.
+pub static ASK: Icon = Icon::svg(
+    "denkink-ask",
+    r#"<svg viewBox="0 0 20 20"><path d="M5.500 4H14.500A2 2 0 0 1 16.500 6V12A2 2 0 0 1 14.500 14H9.500L6 17V14H5.500A2 2 0 0 1 3.500 12V6A2 2 0 0 1 5.500 4ZM8.300 7.600C8.300 5.700 11.700 5.700 11.700 7.700C11.700 8.900 10 8.900 10 10M10 11.700h.01" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
 pub static ARROW: Icon = Icon::svg(
     "denkink-arrow",
     r#"<svg viewBox="0 0 20 20"><path d="M4 16L16 4M8.500 4H16V11.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,

@@ -2,7 +2,7 @@
 
 use crate::board::{Act, Answer, Board, Call, Deed, New, Way};
 use crate::crowd::{Crowd, Dice};
-use crate::input::{Input, Inside, Tool, View};
+use crate::input::{Also, Input, Inside, Tool, View};
 use crate::library::Spot;
 use crate::search::Kind;
 use crate::settings::Nib;
@@ -1082,7 +1082,45 @@ impl Dice {
 
 fn anything(t: &mut Trial, d: &mut Dice) {
     let (a, b, c) = (d.place(), d.place(), d.place());
-    match d.next(62) {
+    match d.next(66) {
+        62 => t.act(match d.next(3) {
+            0 => Act::CloseTable,
+            _ => Act::OpenTable,
+        }),
+        63..=64 => {
+            // The table is taken by its name or at its edge, if there is one.
+            let Some(area) = t.b.table_on_screen(&t.r) else {
+                return;
+            };
+            let mut all: Vec<[f32; 4]> = crate::board::handles(area).iter().map(|h| h.1).collect();
+            all.extend(t.b.table_tab(&t.r).map(|t| t.area));
+            let Some([x, y, w, h]) = all.get(d.next(9) as usize) else {
+                return;
+            };
+            let from = [x + w / 2.0, y + h / 2.0].map(|v| f64::from(v) * 2.0);
+            let alone = d.next(3) == 0;
+            t.input(Input::Also(if alone { Also::Remove } else { Also::No }));
+            t.input(Input::Move(from));
+            t.input(Input::Primary(true));
+            t.input(Input::Move(b));
+            match d.next(4) {
+                0 => t.input(Input::Cancel),
+                1 => t.input(Input::Use(Tool::Hand)),
+                _ => {}
+            }
+            t.input(Input::Primary(false));
+            t.input(Input::Also(Also::No));
+        }
+        65 => {
+            t.input(Input::Use(Tool::Ask));
+            t.tap(a);
+            let say = ["@scout wo?", "", "Hallo\n@all"][d.next(3) as usize];
+            t.act(Act::Type(say.into(), 0, say.len()));
+            if d.next(2) == 0 {
+                t.tap(b);
+            }
+            t.act(Act::EndTyping);
+        }
         0..=3 => {
             t.input(Input::Nib(Nib::ALL[d.next(6).saturating_sub(3) as usize]));
             t.drag(&[a, b, c]);
@@ -6424,4 +6462,277 @@ fn time_to_join() {
             late[10]
         );
     }
+}
+
+/// The table with its cards is moved while others see the same drawing, and one of them changes a card that is on the
+/// way. Questions to agents come along as well.
+#[test]
+fn a_shared_table_is_moved() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    for title in ["Eins", "Zwei"] {
+        let v = format!(r#"{{"title":"{title}"}}"#);
+        asks(&mut t, "scout", "card_add", &v).unwrap();
+    }
+    wait(&mut t, 0.1);
+    let mut g = Together::new(t, 3);
+    g.check(0);
+    let start = cards(&mut g.all[0]);
+    let t = &mut g.all[0];
+    let tab = t.b.table_tab(&t.r).unwrap().area;
+    let from = [tab[0] + 20.0, tab[1] + 10.0].map(|v| f64::from(v) * 2.0);
+    t.input(Input::Move(from));
+    t.input(Input::Primary(true));
+    t.input(Input::Move([from[0] + 200.0, from[1] + 100.0]));
+    // Meanwhile somebody else gives a card another color, and draws a line.
+    let (frame, _) = card_with(&mut g.all[1], "Eins");
+    let color = frame.stroke().color;
+    let o = &mut g.all[1];
+    let look = Deed::Color(vec![frame.id()], [200, 30, 40, 255]);
+    let me = o.b.doc.me;
+    o.b.ask(me, look);
+    o.input(Input::Use(Tool::Brush));
+    o.drag(&[[100.0, 100.0], [300.0, 180.0]]);
+    for _ in 0..5 {
+        g.all.iter_mut().for_each(|t| {
+            t.frame();
+        });
+        g.send();
+        while (0..2).any(|l| g.deliver(l, true) || g.deliver(l, false)) {}
+    }
+    g.all[0].input(Input::Primary(false));
+    g.settle();
+    g.check(0);
+    for t in &mut g.all {
+        let now = cards(t);
+        assert_eq!(now.len(), 2);
+        for (a, b) in start.iter().zip(&now) {
+            assert!(
+                b.1[0] - a.1[0] > 1.0 && b.1[1] - a.1[1] > 1.0,
+                "{a:?} {b:?}"
+            );
+        }
+        assert_ne!(card_with(t, "Eins").0.stroke().color, color);
+    }
+    // The way back is only that of the table. What somebody else did stays.
+    g.all[0].input(Input::Undo);
+    g.settle();
+    g.check(0);
+    for t in &mut g.all {
+        for (a, b) in start.iter().zip(&cards(t)) {
+            assert!((0..4).all(|i| (a.1[i] - b.1[i]).abs() < 0.1), "{a:?} {b:?}");
+        }
+        assert_ne!(card_with(t, "Eins").0.stroke().color, color);
+    }
+    let t = &mut g.all[0];
+    t.input(Input::Use(Tool::Ask));
+    t.tap([1500.0, 900.0]);
+    typed(t, "@scout was fehlt hier?");
+    t.act(Act::Ask);
+    assert!(t.b.calls_for("scout", &mut t.r).unwrap().contains("fehlt"));
+    g.settle();
+    g.check(0);
+    let group = {
+        let t = &mut g.all[0];
+        t.b.scene(&t.r).questions[0].group
+    };
+    g.all[0].act(Act::CloseWord(group));
+    g.settle();
+    g.check(0);
+}
+
+/// The person takes the table by its name: what lies on it goes along, and one undo brings back both. At its edge it gets
+/// larger, and with the option key it goes alone.
+#[test]
+fn the_table_is_moved_and_pulled_larger() {
+    use crate::board::{Grip, handles};
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    for title in ["Eins", "Zwei"] {
+        let v = format!(r#"{{"title":"{title}"}}"#);
+        asks(&mut t, "scout", "card_add", &v).unwrap();
+    }
+    let area = |t: &Trial| t.b.table_on_screen(&t.r).unwrap();
+    // The middle of something in points, in pixels.
+    let px = |[x, y, w, h]: [f32; 4]| [x + w / 2.0, y + h / 2.0].map(|v| f64::from(v) * 2.0);
+    let handle = |t: &Trial, way: [i8; 2]| {
+        let all = handles(area(t));
+        px(all.into_iter().find(|h| h.0 == Grip::Pull(way)).unwrap().1)
+    };
+    // Smaller first, with every tool, so that there is somewhere to go. The cards stay.
+    let (old, there) = (area(&t), cards(&mut t));
+    let from = handle(&t, [1, 1]);
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[from, [from[0] - 500.0, from[1] - 300.0]]);
+    let small = area(&t);
+    assert_eq!(small[..2], old[..2]);
+    assert_eq!([old[2] - small[2], old[3] - small[3]], [250.0, 150.0]);
+    assert_eq!(cards(&mut t), there);
+    // By its name, with what is on it.
+    let tab = |t: &Trial| px(t.b.table_tab(&t.r).unwrap().area);
+    let from = tab(&t);
+    t.input(Input::Move(from));
+    assert_eq!(t.b.look.grip, Some((Grip::Move, false)));
+    t.input(Input::Primary(true));
+    t.input(Input::Move([from[0] + 200.0, from[1] + 100.0]));
+    assert!(t.b.look.grip.unwrap().1 && !t.b.look.chosen);
+    let part = area(&t);
+    assert_eq!([part[0] - small[0], part[1] - small[1]], [100.0, 50.0]);
+    // Nothing is put on it while it is in the hand.
+    let v = rune_json::parse_owned(r#"{"title":"Drei"}"#).unwrap();
+    let add = crate::agents::read("card_add", &v).unwrap();
+    assert!(t.b.call("scout", &add, &mut t.r).unwrap().is_none());
+    t.input(Input::Move([from[0] + 400.0, from[1] + 200.0]));
+    t.input(Input::Primary(false));
+    let far = area(&t);
+    assert_eq!(
+        far,
+        [small[0] + 200.0, small[1] + 100.0, small[2], small[3]]
+    );
+    let by = |a: &[(Id, [f64; 4])], b: &[(Id, [f64; 4])], x: f64, y: f64| {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(a, b)| {
+                let off = [b.1[0] - a.1[0] - x, b.1[1] - a.1[1] - y];
+                a.0 == b.0 && off.iter().all(|v| v.abs() < 0.1)
+            })
+    };
+    let moved = cards(&mut t);
+    assert!(by(&there, &moved, 400.0, 200.0), "{there:?} {moved:?}");
+    assert!(!t.b.look.chosen && t.b.select.keys.is_empty());
+    // For the agent nothing is new, and it goes on where the table is now.
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    call(&mut t, "scout", add).unwrap();
+    wait(&mut t, 0.1);
+    t.check();
+    assert_eq!(cards(&mut t).len(), 3);
+    // One undo for the table with its cards, and one for its size.
+    t.input(Input::Undo);
+    assert_eq!(area(&t), small);
+    assert!(by(&there, &cards(&mut t)[..2], 0.0, 0.0));
+    t.input(Input::Redo);
+    assert_eq!(area(&t), far);
+    assert!(by(&moved, &cards(&mut t)[..2], 0.0, 0.0));
+    t.input(Input::Undo);
+    t.input(Input::Undo);
+    assert_eq!(area(&t), old);
+    t.input(Input::Redo);
+    // Alone, and back in the middle of it.
+    let now = cards(&mut t);
+    let from = tab(&t);
+    t.input(Input::Also(Also::Remove));
+    t.drag(&[from, [from[0] + 300.0, from[1] + 100.0]]);
+    t.input(Input::Also(Also::No));
+    assert_eq!(area(&t)[0], small[0] + 150.0);
+    assert_eq!(cards(&mut t), now);
+    let (at, from) = (area(&t), tab(&t));
+    t.input(Input::Move(from));
+    t.input(Input::Primary(true));
+    t.input(Input::Move([from[0] + 90.0, from[1] + 90.0]));
+    t.input(Input::Cancel);
+    t.input(Input::Primary(false));
+    assert_eq!((area(&t), cards(&mut t)), (at, now));
+    // It never gets too small, and a line can still begin anywhere on it.
+    let from = handle(&t, [-1, 0]);
+    t.drag(&[from, [from[0] + 5000.0, from[1]]]);
+    assert_eq!(area(&t)[2], 280.0);
+    let strokes = t.all().len();
+    let mid = px(area(&t));
+    t.drag(&[mid, [mid[0] + 80.0, mid[1] + 10.0]]);
+    assert_eq!(t.all().len(), strokes + 1);
+    t.check();
+}
+
+/// A question to agents is heard once it is sent, wherever it stands, and one press takes it away. What was only begun
+/// waits as a draft, and the cards of agents leave room for its box.
+#[test]
+fn a_question_is_sent_and_closed() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    let asked = |t: &mut Trial| t.b.scene(&t.r).questions;
+    t.input(Input::Use(Tool::Ask));
+    t.tap([600.0, 500.0]);
+    // There is only one who could be meant.
+    assert_eq!(t.b.opened.take(), Some(("@scout ".into(), 7)));
+    assert!(t.b.look.asks && asked(&mut t)[0].typing);
+    // Without words nothing is left of it, and nothing to take back.
+    t.tap([1800.0, 1100.0]);
+    assert!(asked(&mut t).is_empty() && t.all().is_empty() && !t.b.look.can_undo);
+    t.tap([600.0, 500.0]);
+    typed(&mut t, "@scout was kostet das?");
+    t.act(Act::EndTyping);
+    let q = asked(&mut t)[0].clone();
+    assert_eq!((q.sent, &*q.state), (false, "Not sent yet"));
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    // A press on it opens it again, and it is sent as it is.
+    t.tap([600.0, 500.0]);
+    assert!(t.b.look.asks);
+    t.act(Act::Ask);
+    assert!(asked(&mut t)[0].sent && !t.b.look.typing);
+    let v = t.b.calls_for("scout", &mut t.r).unwrap();
+    let v = rune_json::parse_owned(&v).unwrap();
+    let said = v.pointer("/from_the_person_to_you/0").unwrap();
+    assert_eq!(
+        said.get("text").and_then(rune_json::Value::as_str),
+        Some("@scout was kostet das?")
+    );
+    assert_eq!(asked(&mut t)[0].state, "✓ scout");
+    let id = id_of(said);
+    let v = format!(r#"{{"title":"Zehn Euro","on":"{id}"}}"#);
+    asks(&mut t, "scout", "card_add", &v).unwrap();
+    wait(&mut t, 0.1);
+    let [x, y, w, h] = q.area.map(|v| f64::from(v) * 2.0);
+    let (_, card) = cards(&mut t)[0];
+    let px = |p: P| [0, 1].map(|i| (p[i] - t.b.cam.center[i]) * t.b.cam.zoom + t.b.size[i] / 2.0);
+    let ([a, b], [c, d]) = (px([card[0], card[1]]), px([card[2], card[3]]));
+    let box_ = [x, y, x + w, y + h];
+    assert!(apart(&[box_, [a, b, c, d]]), "{box_:?} {:?}", [a, b, c, d]);
+    // It goes where the table goes, and stays a question.
+    let tab = t.b.table_tab(&t.r).unwrap().area;
+    let from = [tab[0] + 20.0, tab[1] + 10.0].map(|v| f64::from(v) * 2.0);
+    t.input(Input::Move(from));
+    t.input(Input::Primary(true));
+    t.input(Input::Move([from[0] + 80.0, from[1] + 40.0]));
+    let held = asked(&mut t)[0].area;
+    t.input(Input::Primary(false));
+    let now = asked(&mut t)[0].area;
+    assert_eq!([now[0] - q.area[0], now[1] - q.area[1]], [40.0, 20.0]);
+    assert!((0..4).all(|i| (held[i] - now[i]).abs() <= 0.5));
+    // Another text is another question, but not before it is sent.
+    t.tap([680.0, 540.0]);
+    typed(&mut t, "@scout was kostet das hier?");
+    t.act(Act::EndTyping);
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    t.tap([680.0, 540.0]);
+    t.act(Act::Ask);
+    assert!(t.b.calls_for("scout", &mut t.r).unwrap().contains("hier"));
+    t.check();
+    // Taken away with its arrow, and back with one undo.
+    let all = t.all().len();
+    let group = asked(&mut t)[0].group;
+    t.act(Act::CloseWord(group));
+    assert!(asked(&mut t).is_empty() && cards(&mut t).len() == 1);
+    t.input(Input::Undo);
+    assert_eq!((asked(&mut t).len(), t.all().len()), (1, all));
+    assert_eq!(t.b.calls_for("scout", &mut t.r), None);
+    // Far away from the table it is heard as well.
+    let corner = crate::board::handles(t.b.table_on_screen(&t.r).unwrap());
+    let last = corner.last().unwrap().1;
+    let from = [last[0] + 11.0, last[1] + 11.0].map(|v| f64::from(v) * 2.0);
+    t.drag(&[from, [from[0] - 1200.0, from[1] - 200.0]]);
+    t.tap([1900.0, 500.0]);
+    typed(&mut t, "@scout und hier drüben?");
+    t.act(Act::Ask);
+    assert!(t.b.calls_for("scout", &mut t.r).unwrap().contains("drüben"));
+    // With the table goes the one who could answer, but one can still take the question away.
+    t.act(Act::CloseTable);
+    assert_eq!(t.b.look.tool, Tool::Text);
+    assert!(
+        asked(&mut t)
+            .iter()
+            .all(|q| q.state == "The table is closed")
+    );
+    t.check();
 }

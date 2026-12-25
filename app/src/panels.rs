@@ -207,7 +207,7 @@ pub fn tools(look: Look, skin: Skin) -> El {
             })
     };
     let brush = match look.tool {
-        Tool::Text | Tool::Card | Tool::Arrow => dot(9.0, skin.ink()),
+        Tool::Text | Tool::Card | Tool::Ask | Tool::Arrow => dot(9.0, skin.ink()),
         _ => brush,
     };
     let sign = |tool, i| skin.sign_if(look.tool == tool, i);
@@ -226,6 +226,12 @@ pub fn tools(look: Look, skin: Skin) -> El {
                 ["Card", "W"],
                 Tool::Card,
                 sign(Tool::Card, &icons::CARD),
+            ),
+            Tool::Ask => tool(
+                "text",
+                ["Question to agents", "W"],
+                Tool::Ask,
+                sign(Tool::Ask, &icons::ASK),
             ),
             _ => tool(
                 "text",
@@ -270,6 +276,7 @@ pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
             .children(choice.then(|| kinds(s.look, skin)))
             .child(colors(s.look, skin))
             .children(sizes.then(|| widths(s.look, skin))),
+        Panel::Question => kinds(s.look, skin),
         Panel::Eraser => eraser(s.look, skin),
         Panel::Chosen => chosen(s.look, skin),
         Panel::Fill(_) => fill(s.look, skin),
@@ -325,7 +332,7 @@ fn colors(look: Look, skin: Skin) -> El {
     cells().children(palette.iter().enumerate().map(swatch))
 }
 
-/// A text or a card.
+/// A text or a card, or a question if there is a table with somebody to ask.
 fn kinds(look: Look, skin: Skin) -> El {
     let kind = |key, name, tool, i| {
         let on = look.tool == tool;
@@ -335,6 +342,10 @@ fn kinds(look: Look, skin: Skin) -> El {
     cells()
         .child(kind("a-text", "Text", Tool::Text, &icons::TEXT))
         .child(kind("a-card", "Card", Tool::Card, &icons::CARD))
+        .children(
+            look.table
+                .then(|| kind("a-question", "Question to agents", Tool::Ask, &icons::ASK)),
+        )
 }
 
 fn widths(look: Look, skin: Skin) -> El {

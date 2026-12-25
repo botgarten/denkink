@@ -1,7 +1,10 @@
 //! What is seen of others: who is there, where they point, what is new from them, and where something is new that
 //! is not in view. None of it is in the way: only the seats and the signs at the edge take a press.
 
-use crate::board::{Act, Scene, Seat, Sign, Tag, Way, Word, is_told};
+use crate::board::{
+    Act, FOOT, Grip, HEAD, Question, SIDE, Scene, Seat, Sign, Tag, Way, Word, handles, is_told,
+    says,
+};
 use crate::brand::{BLUE, PENS, clear, color};
 use crate::controls::{Controls, Naming, Open, PADDING, Rect, Seen};
 use crate::crew::{Helper, Order, Role, Seen as Crew, State as Is};
@@ -79,6 +82,7 @@ pub fn areas(scene: &Scene, with: With, asked: bool, window: [f32; 2]) -> Vec<Re
     let asks = scene.knocking.first().is_some() || scene.loading.is_some() || asked;
     let knock = asks.then(|| knock_area(window));
     let close = scene.words.iter().map(close_area);
+    let close = close.chain(scene.questions.iter().map(end_area));
     let back = takes_back(scene).then(|| back_area(window, count, with));
     let people = with.shares.then(|| people_area(window));
     let edge = seats.chain(signs).chain(knock).chain(more).chain(back);
@@ -90,6 +94,12 @@ pub fn areas(scene: &Scene, with: With, asked: bool, window: [f32; 2]) -> Vec<Re
 const CLOSE: f32 = 18.0;
 fn close_area(w: &Word) -> Rect {
     [w.at[0] - 3.0, w.at[1] + 3.0, CLOSE, CLOSE]
+}
+
+/// The same for a question: in the upper right corner of its box.
+fn end_area(q: &Question) -> Rect {
+    let [x, y, w, _] = q.area;
+    [x + w - CLOSE - 9.0, y + 9.0, CLOSE, CLOSE]
 }
 
 /// Of the button that calls somebody to the table, left of all seats.
@@ -165,7 +175,7 @@ pub fn said(scene: &Scene, crew: &Crew, window: [f32; 2], skin: Skin) -> Vec<El>
 }
 
 /// Pointers and what shines, in the colors of who made it. Presses go through them.
-pub fn on_paper(scene: &Scene, skin: Skin) -> Vec<El> {
+pub fn on_paper(scene: &Scene, grip: Option<Grip>, skin: Skin) -> Vec<El> {
     let shine = |([x, y, w, h], c, left): &(Rect, usize, f32)| {
         el().absolute(x - ROOM, y - ROOM)
             .size(w + 2.0 * ROOM, h + 2.0 * ROOM)
@@ -176,7 +186,7 @@ pub fn on_paper(scene: &Scene, skin: Skin) -> Vec<El> {
             .inert()
     };
     let shines = scene.shines.iter().map(shine);
-    let table = scene.table.map(|area| table(area, scene, skin));
+    let table = scene.table.map(|area| table(area, scene, grip, skin));
     let words = scene.words.iter().map(|w| {
         let color = if w.heard { skin.pale() } else { skin.accent() };
         text(w.text.clone())
@@ -186,12 +196,13 @@ pub fn on_paper(scene: &Scene, skin: Skin) -> Vec<El> {
             .absolute(w.at[0] + CLOSE + 2.0, w.at[1] + 5.0)
             .inert()
     });
-    let close = scene.words.iter().map(|w| {
-        let ([x, y, width, height], group) = (close_area(w), w.group);
+    let own = scene.words.iter().map(|w| (close_area(w), w.group));
+    let asked = scene.questions.iter().map(|q| (end_area(q), q.group));
+    let close = own.chain(asked).map(|([x, y, width, height], group)| {
         el().key(format!("close-{group}"))
             .role("button")
             .label("Close")
-            .help("Close this message")
+            .help("Take this away")
             .absolute(x, y)
             .size(width, height)
             .center()
@@ -204,6 +215,8 @@ pub fn on_paper(scene: &Scene, skin: Skin) -> Vec<El> {
     });
     table
         .into_iter()
+        .flatten()
+        .chain(scene.questions.iter().map(|q| question(q, scene, skin)))
         .chain(words)
         .chain(close)
         .chain(shines)
@@ -211,31 +224,121 @@ pub fn on_paper(scene: &Scene, skin: Skin) -> Vec<El> {
         .collect()
 }
 
-/// The edge of the table, and who sits there.
-fn table([x, y, w, h]: Rect, scene: &Scene, skin: Skin) -> El {
-    let names: Vec<&str> = scene
-        .seats
-        .iter()
-        .filter(|s| s.agent)
-        .map(|s| s.name.as_str())
-        .collect();
-    let name = if names.is_empty() {
-        "Table, no agent here yet".to_string()
-    } else {
-        format!("Table with {}", names.join(", "))
-    };
-    el().key("table")
+/// The edge of the table with its handles, and its name with who sits there. `grip`: what of it the pointer is on. The
+/// canvas takes the presses, see `Board::take_table`.
+fn table(area: Rect, scene: &Scene, grip: Option<Grip>, skin: Skin) -> Vec<El> {
+    let [x, y, w, h] = area;
+    let line = el()
+        .key("table")
         .absolute(x, y)
         .size(w, h)
         .radius(14.0)
-        .border(1.5, clear(BLUE, 0.35))
+        .border(1.5, clear(BLUE, if grip.is_some() { 0.7 } else { 0.35 }))
+        .inert();
+    let handle = |(g, [x, y, w, h]): (Grip, Rect)| {
+        let on = grip == Some(g);
+        let size = match g {
+            Grip::Pull([0, _]) => [28.0, 6.0],
+            Grip::Pull([_, 0]) => [6.0, 28.0],
+            _ => [10.0, 10.0],
+        };
+        let [wide, high] = size;
+        el().absolute(x + (w - wide) / 2.0, y + (h - high) / 2.0)
+            .size(wide, high)
+            .radius(5.0f32.min(wide / 2.0).min(high / 2.0))
+            .fill(if on { skin.accent() } else { skin.fill() })
+            .border(1.5, clear(BLUE, if on { 1.0 } else { 0.55 }))
+            .inert()
+    };
+    let tab = scene.tab.as_ref().map(|t| {
+        let ([x, y, w, h], on) = (t.area, grip == Some(Grip::Move));
+        let color = if on { Color::WHITE } else { skin.accent() };
+        let dot = |i: usize| {
+            let (a, b) = ((i % 2) as f32 * 4.5, (i / 2) as f32 * 4.5);
+            el().absolute(a, b).size(2.5, 2.5).radius(1.25).fill(color)
+        };
+        row()
+            .key("table-name")
+            .absolute(x, y)
+            .size(w, h)
+            .px(9.0)
+            .gap(7.0)
+            .items_center()
+            .radius(h / 2.0)
+            .fill(if on { skin.accent() } else { skin.fill() })
+            .border(1.0, clear(BLUE, 0.35))
+            .inert()
+            .child(el().size(7.0, 11.5).children((0..6).map(dot)))
+            .child(
+                text(t.name.clone())
+                    .font(type_::LABEL)
+                    .color(color)
+                    .max_lines(1)
+                    .min_w(0.0)
+                    .grow(1.0),
+            )
+    });
+    let handles = handles(area).into_iter().map(handle);
+    std::iter::once(line).chain(handles).chain(tab).collect()
+}
+
+/// The box around a question to agents: whom it is for above the letters, and below what the keys do or who has heard
+/// it. The letters themselves are on the canvas.
+fn question(q: &Question, scene: &Scene, skin: Skin) -> El {
+    let [x, y, w, h] = q.area;
+    let small = |s: String, c: Color| text(s).font(type_::LABEL).color(c).max_lines(1);
+    let name = |(name, c): &(String, usize)| {
+        row()
+            .h(20.0)
+            .px(8.0)
+            .items_center()
+            .radius(6.0)
+            .fill(pen(*c, skin))
+            .child(small(name.clone(), Color::WHITE))
+    };
+    let agents = scene.seats.iter().any(|s| s.agent);
+    let head = match () {
+        () if !q.to.is_empty() => "Question to",
+        () if q.typing && agents => "Question to … ⇥",
+        () => "Question",
+    };
+    let foot = match () {
+        () if !q.typing => q.state.clone(),
+        () if !agents => "Nobody to ask yet: + calls an agent".into(),
+        () => "⇥ ↑↓ agent    ↩ ask    ⇧↩ new line".into(),
+    };
+    let waits = !q.typing && !q.heard;
+    let color = if waits { skin.accent() } else { skin.pale() };
+    let line = |y: f32, h: f32| {
+        row()
+            .absolute(SIDE, y)
+            .size((w - 2.0 * SIDE).max(0.0), h)
+            .items_center()
+            .gap(5.0)
+    };
+    let tail = VectorShape::svg("M0 0H16L2 13Z").fill(rune::VectorFill::new(clear(BLUE, 0.5)));
+    let tail = VectorScene::new(16.0, 13.0).shape(tail);
+    el().key(format!("question-{}", q.group))
+        .absolute(x, y)
+        .size(w, h)
+        .radius(16.0)
+        .fill(clear(BLUE, 0.08))
+        .border(
+            if q.typing { 2.0 } else { 1.5 },
+            clear(BLUE, if q.typing { 0.9 } else { 0.5 }),
+        )
         .inert()
         .child(
-            text(name)
-                .font(type_::LABEL)
-                .color(skin.accent())
-                .max_lines(1)
-                .absolute(12.0, -18.0),
+            line(4.0, HEAD - 10.0)
+                .pr(CLOSE)
+                .child(small(head.into(), skin.accent()))
+                .children(q.to.iter().map(name)),
+        )
+        .child(line(h - FOOT + 4.0, FOOT - 8.0).child(small(foot, color)))
+        .child(
+            canvas_vector(&tail, 0.0)
+                .absolute(26.0, h - 1.0)
+                .size(16.0, 13.0),
         )
 }
 
@@ -546,13 +649,13 @@ const LINE: f32 = 34.0;
 /// Of what somebody does, while it is typed.
 const FIELD: f32 = 92.0;
 /// Above the rows, and the last line below them.
-const HEAD: f32 = 36.0;
-const FOOT: f32 = 26.0;
+const FIRST: f32 = 36.0;
+const LAST: f32 = 26.0;
 
 /// None: with the fields for one role.
 pub fn crew_area(window: [f32; 2], roles: Option<usize>) -> Rect {
-    let list = |n: usize| HEAD + n as f32 * ROLE + 3.0 * LINE + 9.0 + FOOT;
-    let h = roles.map_or(HEAD + LINE + FIELD + 2.0 * LINE + 18.0, list) + 2.0 * PADDING;
+    let list = |n: usize| FIRST + n as f32 * ROLE + 3.0 * LINE + 9.0 + LAST;
+    let h = roles.map_or(FIRST + LINE + FIELD + 2.0 * LINE + 18.0, list) + 2.0 * PADDING;
     let y = BELOW;
     let h = h.min(window[1] - y - 90.0);
     [window[0] - EDGE - CREW, y, CREW, h]
@@ -737,10 +840,10 @@ pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
         .child(
             row()
                 .w_full()
-                .h(HEAD)
+                .h(FIRST)
                 .pr(6.0)
                 .items_center()
-                .child(label("Who shall sit down?", HEAD).grow(1.0))
+                .child(label("Who shall sit down?", FIRST).grow(1.0))
                 .child(pace),
         )
         .children(s.crew.roles.iter().map(role))
@@ -758,7 +861,7 @@ pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
             s.look.talk,
             Act::AgentsTalk,
         ))
-        .child(label(foot, FOOT))
+        .child(label(foot, LAST))
 }
 
 fn quiet_button(key: &'static str, shown: &'static str, color: Color, skin: Skin) -> El {
@@ -822,7 +925,7 @@ fn role_fields(s: &Seen, c: &Controls, old: Option<&str>, skin: Skin) -> El {
         .px(6.0)
         .gap(6.0)
         .child(
-            row().h(HEAD - 6.0).items_center().child(
+            row().h(FIRST - 6.0).items_center().child(
                 text(head)
                     .font(type_::LABEL)
                     .color(skin.pale())
@@ -1015,7 +1118,7 @@ pub fn helper(s: &Seen, c: &Controls, skin: Skin) -> El {
 // --- Names after an @ ---
 
 const NAME: [f32; 2] = [132.0, 28.0];
-const NAMES: usize = 5;
+const NAMES: usize = 9;
 
 /// The word after an @ that ends at the caret: where it begins, and what is there of it.
 fn begun(edit: &TextEdit) -> Option<(usize, &str)> {
@@ -1031,15 +1134,19 @@ fn begun(edit: &TextEdit) -> Option<(usize, &str)> {
     (free && !word.contains(char::is_whitespace)).then_some((at, word))
 }
 
-/// The names of agents at the table that begin like that.
-pub fn fitting(edit: &TextEdit, scene: &Scene) -> Vec<String> {
-    let Some((_, word)) = begun(edit) else {
+/// The names of agents at the table that begin like that. `once`: without those that are named already.
+pub fn fitting(edit: &TextEdit, scene: &Scene, once: bool) -> Vec<String> {
+    let Some((at, word)) = begun(edit) else {
         return Vec::new();
     };
     let agents = scene.seats.iter().filter(|s| s.agent);
     let mut all: Vec<String> = agents.map(|s| s.name.clone()).collect();
     if scene.table.is_none() || all.is_empty() {
         return Vec::new();
+    }
+    if once {
+        let rest = format!("{} {}", &edit.text[..at], &edit.text[edit.focus..]);
+        all.retain(|n| !is_told(&rest, std::slice::from_ref(n)));
     }
     if all.len() > 1 {
         all.push("all".into());
@@ -1050,21 +1157,32 @@ pub fn fitting(edit: &TextEdit, scene: &Scene) -> Vec<String> {
     all
 }
 
+/// Writes an @ at the caret, so that names can be chosen.
+pub fn begin_name(edit: &mut TextEdit) {
+    let (from, to) = (edit.anchor.min(edit.focus), edit.anchor.max(edit.focus));
+    let before = edit.text[..from].chars().next_back();
+    let at = if before.is_none_or(char::is_whitespace) {
+        "@"
+    } else {
+        " @"
+    };
+    edit.text.replace_range(from..to, at);
+    (edit.anchor, edit.focus) = (from + at.len(), from + at.len());
+}
+
+/// Takes away the name that has begun at the caret.
+pub fn drop_name(edit: &mut TextEdit) {
+    if let Some((at, _)) = begun(edit) {
+        edit.text.replace_range(at..edit.focus, "");
+        (edit.anchor, edit.focus) = (at, at);
+    }
+}
+
 /// Whether a text says something to an agent at the table, so that Return sends it.
 pub fn is_said(text: &str, scene: &Scene) -> bool {
     let agents = scene.seats.iter().filter(|s| s.agent);
-    let mut names: Vec<String> = agents.map(|s| s.name.to_lowercase()).collect();
-    if scene.table.is_none() || names.is_empty() || !is_told(text, &names) {
-        return false;
-    }
-    names.extend(crate::board::ALL.map(String::from));
-    names.sort_by_key(|n| std::cmp::Reverse(n.len()));
-    // A name alone says nothing yet.
-    let mut rest = text.to_lowercase();
-    for n in names {
-        rest = rest.replace(&format!("@{n}"), "");
-    }
-    rest.chars().any(|c| c.is_alphanumeric() || c == '?')
+    let names: Vec<String> = agents.map(|s| s.name.clone()).collect();
+    scene.table.is_some() && says(text, &names)
 }
 
 pub const SENDS: &str = "↩ send   ⇧↩ new line";
@@ -1107,12 +1225,19 @@ pub fn name_areas(count: usize, [x, y]: [f64; 2], window: [f32; 2]) -> Vec<Rect>
     (0..count).map(one).collect()
 }
 
-pub fn names(all: &[String], caret: [f64; 2], window: [f32; 2], skin: Skin) -> Option<El> {
+/// `at`: the one that Return and Tab take.
+pub fn names(
+    all: &[String],
+    at: usize,
+    caret: [f64; 2],
+    window: [f32; 2],
+    skin: Skin,
+) -> Option<El> {
     let areas = name_areas(all.len(), caret, window);
     let [x, y, w, h] = *areas.first()?;
     let one = |(i, name): (usize, &String)| {
         let who = name.clone();
-        let hint = if i == 0 { "↩" } else { "" };
+        let hint = if i == at { "⇥" } else { "" };
         let e = row()
             .key(format!("name-{name}"))
             .role("button")
@@ -1132,7 +1257,7 @@ pub fn names(all: &[String], caret: [f64; 2], window: [f32; 2], skin: Skin) -> O
                     .grow(1.0),
             )
             .child(text(hint).font(type_::LABEL).color(skin.pale()));
-        if i == 0 { e.fill(skin.quiet()) } else { e }
+        if i == at { e.fill(skin.quiet()) } else { e }
     };
     Some(
         col()
@@ -1173,7 +1298,7 @@ mod tests {
         let fits = |text: &str, at: usize| {
             let mut e = TextEdit::new(text);
             (e.anchor, e.focus) = (at, at);
-            fitting(&e, &scene).join(" ")
+            fitting(&e, &scene, false).join(" ")
         };
         assert_eq!(fits("@", 1), "scout skeptic all");
         assert_eq!(fits("Äh, @S und", 7), "scout skeptic");
