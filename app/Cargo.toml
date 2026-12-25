@@ -32,6 +32,7 @@ objc2-metal = "0.3"
 iroh = { version = "1.7", default-features = false, features = ["fast-apple-datapath", "portmapper", "tls-ring-ml-kem"] }
 png = "0.18"
 rune = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2", features = ["native-file-dialog"] }
+rune-audio = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 rune-base64 = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 rune-json = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 rune-objc = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }

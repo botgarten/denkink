@@ -14,6 +14,14 @@ pub static PEOPLE: Icon = Icon::svg(
     "denkink-people",
     r#"<svg viewBox="0 0 20 20"><path d="M7.500 4A2.700 2.700 0 1 1 7.500 9.400A2.700 2.700 0 1 1 7.500 4M2.500 16C2.500 13.300 4.700 11.800 7.500 11.800S12.500 13.300 12.500 16M13 4.300A2.500 2.500 0 0 1 13 9.100M14.600 12.200C16.400 12.800 17.500 14.100 17.500 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
+pub static MIC: Icon = Icon::svg(
+    "denkink-mic",
+    r#"<svg viewBox="0 0 20 20"><path d="M10 3A2.500 2.500 0 0 1 12.500 5.500V9.500A2.500 2.500 0 0 1 7.500 9.500V5.500A2.500 2.500 0 0 1 10 3M5 9.500A5 5 0 0 0 15 9.500M10 14.500V17" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static MIC_OFF: Icon = Icon::svg(
+    "denkink-mic-off",
+    r#"<svg viewBox="0 0 20 20"><path d="M12.500 8V5.500A2.500 2.500 0 0 0 7.700 4.500M7.500 8V9.500A2.500 2.500 0 0 0 11.300 11.600M5 9.500A5 5 0 0 0 13.300 13.300M15 9.500A5 5 0 0 1 14.600 11.400M10 14.500V17M4 3.500L16.500 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
 pub static ERASER: Icon = Icon::svg(
     "denkink-eraser",
     r#"<svg viewBox="0 0 20 20"><path d="M8 16L3.800 11.800A1.400 1.400 0 0 1 3.800 9.800L9.800 3.800A1.400 1.400 0 0 1 11.800 3.800L16.200 8.200A1.400 1.400 0 0 1 16.200 10.200L10.400 16H8M7 6.600L13.400 13M10.400 16H16.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,

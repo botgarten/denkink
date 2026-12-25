@@ -25,6 +25,8 @@ pub enum Order {
     AskTable,
     /// The answer to somebody who wants that, by their number.
     HandOver(u64, bool),
+    /// The microphone on or off.
+    Speak(bool),
 }
 
 /// What the window knows of all this.
@@ -49,6 +51,11 @@ impl Seen {
     /// Who wants to have the table that is here.
     pub fn table_asked(&self) -> Option<&(u64, String)> {
         self.session.as_ref()?.table_asked.first()
+    }
+
+    /// None: there is nobody to talk with.
+    pub fn voices(&self) -> Option<&session::Voices> {
+        self.session.as_ref()?.talk.as_ref()
     }
 
     pub fn wants_table(&self) -> bool {
@@ -353,6 +360,46 @@ pub fn button(s: &Seen, [x, y, w, h]: Rect, skin: Skin) -> El {
         .on_press(|s: &mut State| s.0.borrow_mut().controls.toggle(Open::People));
     let e = if on { e } else { e.hover(skin.quiet()) };
     e.child(rune::icon(&icons::PEOPLE, 18.0).color(ink))
+}
+
+/// Around somebody who speaks, as wide as they are loud.
+pub fn ring(level: u8, [w, h]: [f32; 2], radius: f32, color: Color) -> Option<El> {
+    let out = 1.0 + f32::from(level);
+    (level > 0).then(|| {
+        el().absolute(-out, -out)
+            .size(w + 2.0 * out, h + 2.0 * out)
+            .radius(radius + out)
+            .border(out.min(3.0), color)
+            .inert()
+    })
+}
+
+/// The own microphone, left of that button as long as somebody else is there.
+pub fn mic(v: &session::Voices, [x, y, w, h]: Rect, skin: Skin) -> El {
+    let (help, sign) = match v.on {
+        true => ("Turn your microphone off (⇧M)", &icons::MIC),
+        false => ("Turn your microphone on (⇧M)", &icons::MIC_OFF),
+    };
+    let e = el()
+        .key("mic")
+        .role("button")
+        .label(help)
+        .help(help)
+        .absolute(x, y)
+        .size(w, h)
+        .center()
+        .radius(h / 2.0)
+        .cursor(Cursor::Default)
+        .keyboard_focus_only()
+        .on_press(|s: &mut State| crate::turn_mic(s));
+    let (e, ink) = if v.on {
+        (e.fill(skin.accent()), Color::WHITE)
+    } else {
+        let e = e.fill(skin.fill()).border(1.0, skin.edge());
+        (e.hover(skin.quiet()), skin.pale())
+    };
+    e.children(ring(v.own, [w, h], h / 2.0, skin.accent().alpha(0.55)))
+        .child(rune::icon(sign, 18.0).color(ink))
 }
 
 #[cfg(test)]

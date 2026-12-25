@@ -11,7 +11,7 @@ use backend_capsule::{Drawn, PaperLook, Pattern, TileRenderer};
 use bench_core::{Id, ImageData, Stroke, camera::Camera, deep::Place};
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash as _, Hasher as _};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 type P = [f64; 2];
@@ -6266,6 +6266,7 @@ impl Meeting {
                     Event::Over(why) => t.said.push(format!("over {why:?}")),
                     Event::Failed(e) => panic!("{e}"),
                     Event::Asks => t.said.push("somebody asks".into()),
+                    Event::Mute(why) => t.said.push(format!("mute: {why}")),
                     Event::Table(name) => t.said.push(format!("table of {name}")),
                     Event::Keeps(name) => t.said.push(format!("{name} keeps it")),
                     Event::Handed(all) => {
@@ -6390,6 +6391,186 @@ fn people_meet_at_one_drawing() {
         m.all[0].0.said.contains(&"over Over".to_string())
     });
     drop(t);
+}
+
+/// People talk while they draw. The host passes on what guests say, but nothing of somebody who is not in.
+#[test]
+fn people_talk_with_each_other() {
+    use crate::link::Sound;
+    use crate::talk::tests::Head;
+    let tones = [400.0, 700.0, 1100.0, 1700.0];
+    let mut heads = Vec::new();
+    let mut sound = |m: &mut Meeting, i: usize| {
+        let (head, open) = Head::new(tones[i]);
+        heads.push(head);
+        let (t, s) = m.all.remove(i);
+        m.all.insert(i, (t, s.with_sound(open)));
+    };
+    let mut m = Meeting::new(Trial::new(), "Mia");
+    sound(&mut m, 0);
+    for (i, name) in ["Ben", "Kim"].into_iter().enumerate() {
+        m.come(name, 7 + i as u64);
+        sound(&mut m, i + 1);
+        // As long as nobody is there, there is nobody to talk with.
+        if i == 0 {
+            assert!(m.all[0].1.seen().talk.is_none());
+        }
+        m.let_in(name);
+    }
+    m.come("Eve", 9);
+    sound(&mut m, 3);
+    m.until("question", |m| !m.all[0].1.seen().asking.is_empty());
+    m.until("others", |m| {
+        let others = |s: &crate::session::Session| s.seen().talk.map_or(0, |t| t.others.len());
+        m.all[..3].iter().all(|a| others(&a.1) == 2)
+    });
+    // Nobody speaks before they want to, and nothing is opened for that.
+    let wait = |m: &mut Meeting, ms: u128| {
+        let start = Instant::now();
+        while start.elapsed().as_millis() < ms {
+            m.frame();
+        }
+    };
+    wait(&mut m, 300);
+    for h in &heads {
+        assert_eq!(h.fake.start_count(), 0);
+        assert!(tones.iter().all(|t| h.hears(*t) < 0.001));
+    }
+    // Ben speaks, and both others hear that and see it.
+    m.all[1].1.speak(true);
+    let level = |m: &Meeting, at: usize, of: &str| {
+        let (t, s) = &m.all[at];
+        let who = t.b.seated().find(|s| s.2 == of).map(|s| s.0);
+        let all = s.seen().talk.unwrap().others;
+        let one = all.into_iter().find(|o| Some(o.0) == who).unwrap();
+        (one.1, one.2)
+    };
+    m.until("Ben", |m| {
+        [0, 2].iter().all(|i| {
+            let (on, loud) = level(m, *i, "Ben");
+            on && loud > 1 && heads[*i].hears(tones[1]) > 0.08
+        })
+    });
+    assert!(m.all[1].1.seen().talk.unwrap().own > 1);
+    assert_eq!(level(&m, 2, "Mia"), (false, 0));
+    // All three at once, and nobody hears themself.
+    m.all[0].1.speak(true);
+    m.all[2].1.speak(true);
+    m.until("all", |m| {
+        m.frame();
+        (0..3).all(|i| (0..3).all(|j| (heads[i].hears(tones[j]) > 0.08) == (i != j)))
+    });
+    // Off means that nothing goes out, however loud it is.
+    m.all[1].1.speak(false);
+    heads[1]
+        .loud
+        .store(900, std::sync::atomic::Ordering::Relaxed);
+    m.until("silence of Ben", |m| {
+        level(m, 0, "Ben") == (false, 0) && level(m, 2, "Ben") == (false, 0)
+    });
+    wait(&mut m, 500);
+    for i in [0, 2] {
+        assert!(
+            heads[i].hears(tones[1]) < 0.001,
+            "{}",
+            heads[i].hears(tones[1])
+        );
+        assert!(heads[i].hears(tones[2 - i]) > 0.08);
+    }
+    // Whoever is not in is not heard and hears nothing, also if they do not ask for it.
+    let air = m.all[3].1.air();
+    for at in 0..50 {
+        let speech = vec![0xf8; 60];
+        air.say(&Sound {
+            from: 7,
+            at,
+            speech,
+        });
+        m.frame();
+    }
+    assert_eq!(heads[3].fake.start_count(), 0);
+    assert!(m.all[3].1.seen().talk.is_none());
+    // And nobody speaks for somebody else.
+    let air = m.all[1].1.air();
+    let mia = m.all[0].0.b.number();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let h = heard.clone();
+    m.all[0]
+        .1
+        .air()
+        .listen(move |s| h.lock().unwrap().push(s.from));
+    let speech = vec![1; 60];
+    air.say(&Sound {
+        from: mia,
+        at: 1,
+        speech,
+    });
+    let ben = m.all[1].0.b.number();
+    m.until("Ben again", |_| heard.lock().unwrap().contains(&ben));
+    assert!(!heard.lock().unwrap().contains(&mia));
+    // The line breaks and comes back, and they go on.
+    m.all[2].1.pull_the_plug();
+    m.until("cut", |m| {
+        m.all[2].1.seen().state == crate::session::State::Away
+    });
+    m.until("line", |m| {
+        m.all[2].1.seen().state == crate::session::State::Joined
+    });
+    wait(&mut m, 700);
+    m.until("Mia again", |m| {
+        level(m, 2, "Mia").0 && heads[2].hears(tones[0]) > 0.08
+    });
+    // The last one leaves, and the microphone here is turned off.
+    m.all.truncate(1);
+    m.until("alone", |m| m.all[0].1.seen().talk.is_none());
+    m.come("Lea", 12);
+    m.let_in("Lea");
+    m.until("off", |m| m.all[0].1.seen().talk.is_some_and(|t| !t.on));
+}
+
+/// Comes with `DENKINK_INVITATION` into a real window, listens there for `DENKINK_SECONDS`, and says how much came.
+/// `DENKINK_TONE`: how loud it whistles in the second half, in thousandths. That tells whether its echo is taken away.
+#[test]
+#[ignore = "needs a window that shares a drawing"]
+fn somebody_comes_and_listens() {
+    use crate::talk::tests::Head;
+    let of = |key: &str| std::env::var(key).ok();
+    let number = |key: &str, or: u32| of(key).and_then(|v| v.parse().ok()).unwrap_or(or);
+    let text = of("DENKINK_INVITATION").expect("an invitation");
+    let to = crate::link::Invitation::find(&text).unwrap().unwrap();
+    let mut t = Trial::new();
+    (t.b.settings.me, t.online) = (4711, true);
+    let (head, open) = Head::new(600.0);
+    head.loud.store(0, std::sync::atomic::Ordering::Relaxed);
+    let s = crate::session::Session::join(crate::link::Reach::World, to, "Ben", 4711, || {});
+    let mut m = Meeting {
+        all: vec![(t, s.with_sound(open))],
+        start: Instant::now(),
+    };
+    let (seconds, tone) = (number("DENKINK_SECONDS", 20), number("DENKINK_TONE", 0));
+    let (mut told, mut whistles) = (0, false);
+    while m.start.elapsed().as_secs() < seconds.into() {
+        m.frame();
+        let now = m.start.elapsed().as_secs();
+        if !whistles && tone > 0 && now * 2 >= seconds.into() {
+            whistles = true;
+            head.loud.store(tone, std::sync::atomic::Ordering::Relaxed);
+            m.all[0].1.speak(true);
+        }
+        if now > told {
+            told = now;
+            let seen = m.all[0].1.seen();
+            let out = head.out.lock().unwrap();
+            let last = &out[out.len().saturating_sub(48_000)..];
+            let strength = (last.iter().map(|v| v * v).sum::<f32>() / 48_000.0).sqrt();
+            drop(out);
+            let tone = head.hears(600.0);
+            println!(
+                "{now} s: {:?}, {:?}, heard {strength:.4}, of that the tone {tone:.4}",
+                seen.state, seen.talk
+            );
+        }
+    }
 }
 
 /// Whoever loses the line draws on, and gets the rest once it is back. Whoever is sent away stays away.

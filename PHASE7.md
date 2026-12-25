@@ -47,6 +47,22 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
 - What agents can do is not more than before: the canvas, and searching the web. Whether an image may be loaded is
   asked where the table was opened.
 
+## Talking
+
+- **As soon as somebody else is in, a microphone stands beside the seats.** A click or ⇧M turns it on and off. It is always
+  off at the beginning, and it goes off when the last one has left. macOS asks once whether Denkink may use it.
+- **One hears the others without doing anything.** For that the own microphone is not opened.
+- **Who speaks has a ring around their seat,** as wide as they are loud. The own ring is around the microphone. As soon as
+  anybody has it on, those who have not carry a small sign.
+- **Off means that nothing is sent.** The microphone itself is given back half a minute later, so that it is there at
+  once if one goes on. Until then macOS shows that it is in use.
+- Echo and steady noise are taken away by macOS, all are made about as loud, and several at once do not break the sound.
+- Speech goes as Opus with about 32 kbit/s, in pieces of 20 ms that may be lost, and only while somebody speaks. The one
+  who shares passes it on, and nobody can speak for somebody else. It does not go through the window, so it goes on while
+  that is covered.
+- A piece that is missing is guessed from the last wave of the voice. How much is gathered before it is played, from 60 ms
+  on, depends on the line.
+
 ## Who sees what
 
 Everything is encrypted from one computer to the other. To find each other, and where no direct way is found, iroh uses
@@ -74,6 +90,7 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 | The table and what is said to agents, for everybody | [common.rs](app/src/board/table/common.rs) |
 | Handing it over | [handover.rs](app/src/session/handover.rs), [handover.rs](app/src/board/table/handover.rs) |
 | iroh, invitations, limits | [link.rs](app/src/link.rs) |
+| Microphone, loudspeaker, mixing | [talk.rs](app/src/talk.rs) |
 | Panel and questions | [people.rs](app/src/people.rs) |
 
 ## Tests
@@ -90,6 +107,12 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 - The table handed over from the host to a guest, to another guest, and back, with a no in between, two who want it, and
   an answer of somebody who has no table. Also to somebody who starts agents with opencode.
 - Two windows of the app over the real network, with the relay of iroh.
+- Three people who talk, each with a tone of their own: everybody hears both others and never themself. Off is silent,
+  whoever is not in is not heard and hears nothing, nobody speaks for somebody else, and after a cut line it goes on.
+- Speech over a line that loses every 20th piece and mixes up the others: no gap. After a line has stood still, what is
+  late is made up for.
+- A real window with a real microphone and loudspeaker, and a guest that only measures. A tone that came out of the
+  loudspeaker came back about 200 times weaker. It has not been checked how loud the Mac was set at that time.
 
 ## Measured
 
@@ -110,4 +133,5 @@ Over the internet the way between the computers comes on top. That has not been 
 - Only looking, without changing.
 - Going on with the same shared drawing after the app was quit. A guest who comes again gets a new copy.
 - Going on while the one who shares is away.
-- Two Macs in two networks have not been tried yet.
+- Two Macs in two networks have not been tried yet. How a conversation sounds to people has not been judged either.
+- Faces: talking is without pictures so far.

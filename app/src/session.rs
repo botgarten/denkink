@@ -6,6 +6,7 @@ use crate::board::{Board, Handed, signed, signed_again};
 use crate::link::{End, Guest, Hello, Invitation, Kind, Link, News, Reach};
 use crate::merge::{Merge, Name, Parcel, Reader, list, put, put_place};
 use crate::photo;
+use crate::talk::{self, Talk};
 use anyhow::Context as _;
 use backend_capsule::TileRenderer;
 use bench_core::{ImageData, Stroke, camera::Camera, deep::Place};
@@ -27,6 +28,10 @@ const MOST: usize = 24;
 const WAITING: usize = 20;
 /// An image that did not come is asked for again.
 const ASK_AGAIN: f64 = 30.0;
+
+/// How an agent is told to others, and a person whose microphone is on.
+const AGENT: u8 = 1;
+const SPEAKS: u8 = 2;
 
 /// How it stands, for the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -60,6 +65,18 @@ pub struct Seen {
     /// Who wants to have the table that is here, by their number, and whether one has asked for that of somebody else.
     pub table_asked: Vec<(u64, String)>,
     pub wants_table: bool,
+    /// None: nobody else is there, or this computer has no way to do it.
+    pub talk: Option<Voices>,
+}
+
+/// Who can be heard.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Voices {
+    /// The microphone here is on, and how loud one speaks, up to `talk::STEPS`.
+    pub on: bool,
+    pub own: u8,
+    /// The same of the others, by their places in the list of participants.
+    pub others: Vec<(u16, bool, u8)>,
 }
 
 /// What the window has to do.
@@ -77,6 +94,8 @@ pub enum Event {
     Handed(Vec<Handed>),
     /// They do not give it away.
     Keeps(String),
+    /// Nobody can be heard, or not the one here. Why.
+    Mute(String),
 }
 
 pub struct Drawing {
@@ -95,6 +114,8 @@ struct Person {
     name: String,
     agent: bool,
     color: usize,
+    /// The microphone there is on.
+    mic: bool,
 }
 
 struct Peer {
@@ -161,6 +182,10 @@ pub struct Session {
     last_point: Option<(Place, [f64; 2], f64)>,
     agents_point: HashMap<u16, f64>,
     tries: u32,
+    /// How to open what sounds here, until somebody is there to talk with.
+    sound: Option<talk::Open>,
+    talk: Option<Talk>,
+    floor: Vec<(Guest, u64)>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -259,6 +284,9 @@ impl Session {
             last_point: None,
             agents_point: HashMap::new(),
             tries: 0,
+            sound: None,
+            talk: None,
+            floor: Vec::new(),
             wake,
         }
     }
@@ -294,13 +322,74 @@ impl Session {
             inside: of(true),
             table_asked: self.table_asked(),
             wants_table: self.wants_table(),
+            talk: self.voices(),
         }
+    }
+
+    /// Lets people talk. Without that they can only draw.
+    pub fn with_sound(mut self, open: talk::Open) -> Self {
+        self.sound = Some(open);
+        self
+    }
+
+    fn voices(&self) -> Option<Voices> {
+        let talk = self.talk.as_ref().filter(|_| !self.floor.is_empty())?;
+        let heard = talk.heard();
+        let people = self.peers.iter().flat_map(|p| &p.people);
+        let mut others: Vec<_> = people
+            .filter(|p| !p.agent)
+            .filter_map(|p| {
+                let level = heard.others.get(&p.number).copied().unwrap_or(0);
+                Some((*self.seated.get(&p.number)?, p.mic, level))
+            })
+            .collect();
+        others.sort_unstable();
+        Some(Voices {
+            on: talk.is_on(),
+            own: heard.own,
+            others,
+        })
+    }
+
+    /// Turns the microphone here on or off.
+    pub fn speak(&mut self, on: bool) {
+        if let Some(t) = &mut self.talk {
+            t.turn(on);
+        }
+    }
+
+    /// Whoever is in can be heard and hears the others, as long as the line is there.
+    fn talk(&mut self, events: &mut Vec<Event>) {
+        let mut floor = Vec::new();
+        if self.is_ready() {
+            let inside = self.peers.iter().filter(|p| p.inside);
+            floor.extend(inside.map(|p| (p.guest, p.number)));
+        }
+        if floor != self.floor {
+            self.link.set_floor(floor.clone());
+            self.floor = floor;
+        }
+        // Only now a guest has the number that they keep.
+        if !self.floor.is_empty()
+            && let Some(open) = self.sound.take()
+        {
+            let talk = Talk::new(self.number, self.link.air(), open, self.wake.clone());
+            self.talk = Some(talk);
+        }
+        let Some(talk) = &mut self.talk else { return };
+        // Nobody goes on speaking without knowing when the next one comes in.
+        if self.floor.is_empty() && self.host && talk.is_on() {
+            talk.turn(false);
+        }
+        events.extend(talk.trouble().map(Event::Mute));
     }
 
     /// There is something to do, also if the window shows nothing at the moment.
     pub fn has_news(&self) -> bool {
         let ready = !self.drawing.lock().expect("a drawing").is_empty();
-        ready || !self.images.lock().expect("images").is_empty() || self.link.has_news()
+        let heard = self.talk.as_ref().is_some_and(Talk::has_news);
+        let images = !self.images.lock().expect("images").is_empty();
+        ready || heard || images || self.link.has_news()
     }
 
     /// Somebody who does not keep to the rules: says things before being let in.
@@ -314,6 +403,11 @@ impl Session {
             people.extend([3, b'E', b'v', b'e', 0, 1]);
             self.link.send(&[guest], Kind::Seats, people);
         }
+    }
+
+    #[cfg(test)]
+    pub fn air(&self) -> crate::link::Air {
+        self.link.air()
     }
 
     #[cfg(test)]
@@ -355,6 +449,7 @@ impl Session {
                 s.merge.bring(name, &data);
             }
         }
+        self.talk(&mut events);
         self.tell_changes(b, r);
         self.ask_for_images(now, b);
         self.sit_together(b, &mut events);
@@ -531,6 +626,7 @@ impl Session {
             name,
             agent: false,
             color: 0,
+            mic: false,
         }];
         let (at, cam) = (r.place().clone(), b.cam);
         let Some(s) = &mut b.shared else { return };
@@ -800,8 +896,9 @@ impl Session {
             people.push(Person {
                 number,
                 name,
-                agent: agent != 0,
+                agent: agent == AGENT,
                 color: color.into(),
+                mic: agent == SPEAKS,
             });
         }
         let host = self.host;
@@ -826,13 +923,19 @@ impl Session {
             name: self.name.clone(),
             agent: false,
             color: 1,
+            mic: self.talk.as_ref().is_some_and(Talk::is_on),
         };
+        let speaks: HashSet<u64> = (self.peers.iter().flat_map(|p| &p.people))
+            .filter(|p| p.mic)
+            .map(|p| p.number)
+            .collect();
         let here = b.seated().map(|(who, number, name, agent, color)| {
             let person = Person {
                 number,
                 name: name.into(),
                 agent,
                 color,
+                mic: speaks.contains(&number),
             };
             (who, person)
         });
@@ -858,7 +961,12 @@ impl Session {
             for q in &all {
                 m.extend(q.number.to_le_bytes());
                 list(&mut m, q.name.as_bytes());
-                m.extend([u8::from(q.agent), q.color as u8]);
+                let what = match (q.agent, q.mic) {
+                    (true, _) => AGENT,
+                    (_, true) => SPEAKS,
+                    _ => 0,
+                };
+                m.extend([what, q.color as u8]);
             }
             self.link.send(&[p.guest], Kind::Seats, m);
             self.told.insert(p.guest, all);

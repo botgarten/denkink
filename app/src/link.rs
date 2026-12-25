@@ -6,6 +6,7 @@
 //!
 //! On one stream in each direction, each message begins with its length as u32 and its kind. Images have streams
 //! of their own, so that nothing waits for them. Where somebody points goes in single packets that may be lost.
+//! What somebody says out loud as well, and that never waits for the window, see `Air`.
 
 use crate::merge::{Name, Reader, list, put};
 use anyhow::{Context as _, bail, ensure};
@@ -176,6 +177,71 @@ pub type Guest = u64;
 /// It counts as waiting until it is dropped.
 pub struct Held(#[allow(dead_code)] Option<OwnedSemaphorePermit>);
 
+/// What is said out loud, a fiftieth of a second of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sound {
+    /// The number of whoever says it.
+    pub from: u64,
+    /// Which piece it is, counted by whoever says it.
+    pub at: u32,
+    pub speech: Vec<u8>,
+}
+
+impl Sound {
+    /// Points begin with the number of who points. Nobody has this one, so versions that hear nothing yet take it
+    /// for nobody.
+    const MARK: [u8; 8] = [0; 8];
+    /// Speech never needs that much.
+    const LARGEST: usize = 600;
+
+    fn encode(&self) -> Vec<u8> {
+        let mut b = Self::MARK.to_vec();
+        b.extend(self.from.to_le_bytes());
+        b.extend(self.at.to_le_bytes());
+        b.extend(&self.speech);
+        b
+    }
+
+    /// None: it is about something else.
+    fn decode(b: &[u8]) -> Option<Self> {
+        let b = b.strip_prefix(&Self::MARK)?;
+        let (from, b) = b.split_first_chunk()?;
+        let (at, speech) = b.split_first_chunk()?;
+        (speech.len() <= Self::LARGEST).then(|| Self {
+            from: u64::from_le_bytes(*from),
+            at: u32::from_le_bytes(*at),
+            speech: speech.to_vec(),
+        })
+    }
+}
+
+type Ear = Box<dyn Fn(Sound) + Send>;
+
+/// Who hears each other. It is asked on every packet, so it does not go through the window, which may be covered.
+#[derive(Default)]
+struct Floor {
+    /// For the host the guests that are in, with their numbers. For a guest only the host.
+    who: Vec<(Guest, u64)>,
+    ear: Option<Ear>,
+}
+
+/// The way for what is said out loud.
+#[derive(Clone)]
+pub struct Air(Arc<Net>);
+
+impl Air {
+    /// To all others. It may get lost.
+    pub fn say(&self, s: &Sound) {
+        let floor = self.0.floor.lock().expect("the floor");
+        self.0.send_sound(&floor, None, s);
+    }
+
+    /// `ear` hears what others say from now on.
+    pub fn listen(&self, ear: impl Fn(Sound) + Send + 'static) {
+        self.0.floor.lock().expect("the floor").ear = Some(Box::new(ear));
+    }
+}
+
 /// What came from the network.
 pub enum News {
     /// Others can come from here on.
@@ -231,12 +297,40 @@ struct Net {
     room: Arc<Semaphore>,
     peers: Mutex<HashMap<Guest, Peer>>,
     next: AtomicUsize,
+    is_host: bool,
+    floor: Mutex<Floor>,
 }
 
 impl Net {
     fn tell(&self, n: News) {
         self.news.lock().expect("news").push(n);
         (self.wake)();
+    }
+
+    /// To everybody on the floor but one.
+    fn send_sound(&self, floor: &Floor, but: Option<Guest>, s: &Sound) {
+        let b = bytes::Bytes::from(s.encode());
+        let peers = self.peers.lock().expect("peers");
+        let to = floor.who.iter().filter(|w| Some(w.0) != but);
+        for p in to.filter_map(|w| peers.get(&w.0)) {
+            let _ = p.connection.send_datagram(b.clone());
+        }
+    }
+
+    /// Somebody says something. The host passes it on.
+    fn hear(&self, guest: Guest, mut s: Sound) {
+        let floor = self.floor.lock().expect("the floor");
+        let Some((_, number)) = floor.who.iter().find(|w| w.0 == guest) else {
+            return;
+        };
+        if self.is_host {
+            // Nobody speaks for somebody else.
+            s.from = *number;
+            self.send_sound(&floor, Some(guest), &s);
+        }
+        if let Some(ear) = &floor.ear {
+            ear(s);
+        }
     }
 
     /// Waits as long as too much of what came before is not done yet.
@@ -292,6 +386,8 @@ impl Link {
             room: Arc::new(Semaphore::new(WAITS)),
             peers: Mutex::default(),
             next: AtomicUsize::new(1),
+            is_host: to.is_none(),
+            floor: Mutex::default(),
         });
         let own = net.clone();
         let is_host = to.is_none();
@@ -353,6 +449,15 @@ impl Link {
 
     pub fn send_image(&self, to: Guest, name: Name, file: Vec<u8>) {
         self.order(Order::Send(to, Out::Image(name, Arc::new(file))));
+    }
+
+    /// Only these hear what is said out loud, and are heard.
+    pub fn set_floor(&self, who: Vec<(Guest, u64)>) {
+        self.net.floor.lock().expect("the floor").who = who;
+    }
+
+    pub fn air(&self) -> Air {
+        Air(self.net.clone())
     }
 
     /// It may get lost.
@@ -603,6 +708,10 @@ async fn listen(net: &Arc<Net>, guest: Guest, c: &Connection, mut recv: RecvStre
     let points = async {
         loop {
             let b = c.read_datagram().await?;
+            if let Some(s) = Sound::decode(&b) {
+                net.hear(guest, s);
+                continue;
+            }
             // The next one says where they are by then.
             if net.room.available_permits() > 0 {
                 net.tell(News::Point(guest, b.to_vec()));

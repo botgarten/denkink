@@ -84,6 +84,7 @@ mod shapes;
 mod smooth;
 mod soft;
 mod store;
+mod talk;
 #[cfg(test)]
 mod trial;
 mod vector;
@@ -337,6 +338,8 @@ struct Shared {
     session: Option<session::Session>,
     people: people::Seen,
     people_orders: Vec<people::Order>,
+    /// What the system says to the microphone, once it has said it.
+    may_speak: Arc<Mutex<Option<bool>>>,
     /// The app says hello on paper with nothing on it: since when, until somebody begins.
     hello: Option<Instant>,
 }
@@ -1026,6 +1029,40 @@ fn copy_invitation(state: &State) {
     show_again(s);
 }
 
+#[cfg(not(test))]
+fn may_speak(done: impl FnOnce(bool) + Send + 'static) {
+    use rune::privacy::{Permission, PermissionStatus as Is, request};
+    request(Permission::Microphone, move |status| {
+        done(!matches!(status, Is::Denied | Is::Restricted));
+    });
+}
+
+/// Tests ask nobody.
+#[cfg(test)]
+fn may_speak(done: impl FnOnce(bool) + Send + 'static) {
+    done(true);
+}
+
+/// Turns the microphone on or off. The system asks the person the first time.
+fn turn_mic(state: &State) {
+    let link = &state.0;
+    let voices = link.borrow().people.voices().cloned();
+    let Some(v) = voices else { return };
+    if v.on {
+        return order_people(state, people::Order::Speak(false));
+    }
+    let (answer, due) = {
+        let s = link.borrow();
+        (s.may_speak.clone(), s.due.clone())
+    };
+    let waker = link.borrow().waker.clone();
+    may_speak(move |yes| {
+        *answer.lock().expect("an answer") = Some(yes);
+        due.store(true, Ordering::Relaxed);
+        waker.iter().for_each(|w| w());
+    });
+}
+
 /// If there is an invitation on the clipboard, asks whether to go there.
 fn paste_invitation(state: &State) {
     #[cfg(target_os = "macos")]
@@ -1637,6 +1674,7 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
     if let (LogicalKey::Character(c), false) = (key, gallery) {
         let c = c.to_lowercase();
         let input = match c.as_str() {
+            "m" if shift => None,
             "v" => Some(Input::Use(Tool::Select)),
             "e" => Some(Input::Use(Tool::Eraser)),
             "b" => Some(Input::Nib(Nib::Pen)),
@@ -1686,6 +1724,10 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
         }
         if c == "n" {
             act(state, Act::Dark(!look.dark));
+            return true;
+        }
+        if c == "m" && shift {
+            turn_mic(state);
             return true;
         }
         if c == "j" && shift {
@@ -2387,6 +2429,17 @@ impl Canvas {
         if shared.session.is_some() && shared.controls.open != Some(Open::People) {
             shared.people.note = None;
         }
+        // The answer of the system can come long after the press.
+        let answer = shared.may_speak.lock().expect("an answer").take();
+        match answer {
+            Some(true) => shared.people_orders.push(people::Order::Speak(true)),
+            Some(false) => {
+                let note = "The system does not let Denkink use the microphone. You can change that in the System Settings, below Privacy & Security, Microphone.";
+                shared.people.note = Some(note.into());
+                show_people(shared);
+            }
+            None => {}
+        }
         for o in std::mem::take(&mut shared.people_orders) {
             let (due, waker) = (shared.due.clone(), shared.waker.clone());
             let wake = move || {
@@ -2401,7 +2454,8 @@ impl Canvas {
                     match self.board.share(r) {
                         Ok(()) => {
                             let number = self.board.number();
-                            *session = Some(session::Session::host(reach, &name, number, wake));
+                            let new = session::Session::host(reach, &name, number, wake);
+                            *session = Some(new.with_sound(Box::new(talk::device)));
                         }
                         Err(e) => shared.title = format!("Not shared: {e:#}"),
                     }
@@ -2413,7 +2467,8 @@ impl Canvas {
                     };
                     end_session(session, &mut self.board);
                     let me = shared.settings.me;
-                    *session = Some(session::Session::join(reach, to, &name, me, wake));
+                    let new = session::Session::join(reach, to, &name, me, wake);
+                    *session = Some(new.with_sound(Box::new(talk::device)));
                     shared.people.note = None;
                 }
                 people::Order::Forget => {
@@ -2435,6 +2490,11 @@ impl Canvas {
                     let crew = crew.map(crew::Crew::colleagues);
                     let table = crew.and_then(|c| self.board.hand_over(&c));
                     s.answer_table(number, table);
+                }
+                people::Order::Speak(on) => {
+                    if let Some(s) = session {
+                        s.speak(on);
+                    }
                 }
                 people::Order::LetIn(guest, yes) => {
                     if let Some(s) = session {
@@ -2464,6 +2524,10 @@ impl Canvas {
                 }
                 session::Event::Keeps(name) => {
                     shared.people.note = Some(format!("{name} keeps the table for now."));
+                    show = true;
+                }
+                session::Event::Mute(why) => {
+                    shared.people.note = Some(format!("You cannot be heard: {why}"));
                     show = true;
                 }
                 session::Event::Asks => {

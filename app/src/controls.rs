@@ -535,6 +535,7 @@ impl Controls {
         let with = seats::With {
             able: crew.able(),
             shares: self.shares,
+            talks: people.voices().is_some(),
         };
         let asked = people.asks().is_some() || people.table_asked().is_some();
         self.seats = seats::areas(scene, with, asked, window.map(|v| v as f32));
@@ -1141,6 +1142,7 @@ mod tests {
             inside: vec![(3, "Kim".into())],
             table_asked: Vec::new(),
             wants_table: false,
+            talk: None,
         };
         show(&|p| p.session = Some(session.clone()));
         rt.update(|_, _| {});
@@ -1193,6 +1195,45 @@ mod tests {
                 let asked = press(&mut rt, "take-over");
                 assert_eq!(asked, if wants { "[]" } else { "[AskTable]" });
             }
+        }
+        // The microphone is only there with somebody to talk with, beside the seats and not over them.
+        assert!(rt.find("mic").is_none());
+        let seat = |who: u16| crate::board::Seat {
+            who,
+            name: format!("Guest {who}"),
+            color: usize::from(who),
+            agent: false,
+            here: false,
+            way: None,
+        };
+        for (on, others) in [
+            (false, vec![(1, false, 0), (2, false, 0)]),
+            (true, vec![(1, true, 4), (2, false, 0)]),
+        ] {
+            shared.borrow_mut().others = Scene {
+                count: 2,
+                seats: vec![seat(1), seat(2)],
+                ..Scene::default()
+            };
+            let voices = session::Voices { on, own: 0, others };
+            show(&|p| {
+                p.session = Some(session::Seen {
+                    asking: Vec::new(),
+                    talk: Some(voices.clone()),
+                    ..session.clone()
+                });
+            });
+            rt.update(|_, _| {});
+            rt.frame(130.0);
+            // The system has to agree first.
+            let said = press(&mut rt, "mic");
+            assert_eq!(said, if on { "[Speak(false)]" } else { "[]" });
+            let answer = shared.borrow().may_speak.lock().unwrap().take();
+            assert_eq!(answer, (!on).then_some(true));
+            let places = ["seat-1", "seat-2", "mic", "people"];
+            let at = places.map(|k| rt.find(k).expect(k).0);
+            assert!(at.is_sorted_by(|a, b| b - a >= 28.0), "{at:?}");
+            assert_eq!(press(&mut rt, "seat-2"), "[]");
         }
         shared.borrow_mut().others = Scene::default();
         for state in [Is::Calls, Is::Asks, Is::Comes, Is::Joined, Is::Away] {

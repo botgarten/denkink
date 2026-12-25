@@ -36,14 +36,28 @@ pub struct With {
     pub able: bool,
     /// Drawings can be shared. That button is at the very right.
     pub shares: bool,
+    /// Somebody is there to talk with. The microphone is beside that button.
+    pub talks: bool,
+}
+
+impl With {
+    /// So many buttons are right of the seats.
+    fn right(self) -> usize {
+        usize::from(self.shares) + usize::from(self.talks)
+    }
 }
 
 fn people_area(window: [f32; 2]) -> Rect {
     [window[0] - EDGE - SEAT, TOP, SEAT, SEAT]
 }
 
+fn mic_area(window: [f32; 2]) -> Rect {
+    let [x, y, w, h] = people_area(window);
+    [x - SEAT - APART, y, w, h]
+}
+
 fn seat_area(window: [f32; 2], i: usize, count: usize, with: With) -> Rect {
-    let count = count.min(MOST) + usize::from(with.shares);
+    let count = count.min(MOST) + with.right();
     let from_right = (count - i) as f32 * (SEAT + APART) - APART;
     [window[0] - EDGE - from_right, TOP, SEAT, SEAT]
 }
@@ -60,9 +74,9 @@ fn sign_area(window: [f32; 2], s: &Sign) -> Rect {
     let [x, y] = match s.way {
         Way::Left => [EDGE, y],
         Way::Right => [right, y],
-        // Left of the first few seats, and of the button beside them.
+        // Left of the first few seats, and of the buttons beside them.
         Way::Up => {
-            let seats = EDGE + 5.0 * (SEAT + APART);
+            let seats = EDGE + 6.0 * (SEAT + APART);
             let free = (window[0] - seats - w).min(window[0] * 0.6);
             [x.min(free.max(EDGE)), TOP]
         }
@@ -87,7 +101,8 @@ pub fn areas(scene: &Scene, with: With, asked: bool, window: [f32; 2]) -> Vec<Re
     let people = with.shares.then(|| people_area(window));
     let edge = seats.chain(signs).chain(knock).chain(more).chain(back);
     let take = with.able.then(|| take_area(scene)).flatten();
-    let edge = edge.chain(people).chain(take);
+    let mic = with.talks.then(|| mic_area(window));
+    let edge = edge.chain(people).chain(mic).chain(take);
     edge.chain(close).collect()
 }
 
@@ -115,9 +130,9 @@ fn more_area(window: [f32; 2], count: usize, with: With) -> Rect {
     beside(window, count.min(MOST) + 1, with)
 }
 
-/// The place `n` places from the right, without the button that is always there.
+/// The place `n` places from the right, without the buttons that are there.
 fn beside(window: [f32; 2], n: usize, with: With) -> Rect {
-    let n = n + usize::from(with.shares);
+    let n = n + with.right();
     let from_right = n as f32 * (SEAT + APART) - APART;
     [window[0] - EDGE - from_right, TOP, SEAT, SEAT]
 }
@@ -454,15 +469,21 @@ fn tag(t: &Tag, skin: Skin) -> El {
 /// Who is there, and signs for what is new elsewhere.
 pub fn at_the_edge(s: &Seen, shares: bool, skin: Skin) -> Vec<El> {
     let (scene, crew, window) = (s.others, s.crew, s.window);
+    let voices = s.people.voices();
     let with = With {
         able: crew.able(),
         shares,
+        talks: voices.is_some(),
     };
     let count = scene.seats.len();
     let seats = scene.seats.iter().take(MOST).enumerate();
     let seats = seats.map(|(i, s)| {
         let area = seat_area(window, i, count, with);
-        seat(s, scene.from.as_deref(), crew, area, skin)
+        let voice = voices.and_then(|v| v.others.iter().find(|o| o.0 == s.who));
+        // That somebody cannot be heard only matters once anybody can.
+        let talks = voices.is_some_and(|v| v.on || v.others.iter().any(|o| o.1));
+        let voice = voice.filter(|_| talks).map(|o| (o.1, o.2));
+        seat(s, scene.from.as_deref(), crew, voice, area, skin)
     });
     let more = crew.able() && scene.has_table();
     let round = |key: &'static str, help: &'static str, i: &'static Icon, [x, y, w, h]: Rect| {
@@ -529,7 +550,8 @@ pub fn at_the_edge(s: &Seen, shares: bool, skin: Skin) -> Vec<El> {
     let take = take.map(|area| take_button(area, s.people.wants_table(), skin));
     let edge = seats.chain(signs).chain(more).chain(back).chain(take);
     let people = shares.then(|| crate::people::button(s.people, people_area(window), skin));
-    edge.chain(people).chain(asks).collect()
+    let mic = voices.map(|v| crate::people::mic(v, mic_area(window), skin));
+    edge.chain(people).chain(mic).chain(asks).collect()
 }
 
 /// Asks whoever has the table whether its agents may run here.
@@ -560,7 +582,15 @@ fn take_button([x, y, w, h]: Rect, asked: bool, skin: Skin) -> El {
         .on_press(|s: &mut State| crate::order_people(s, crate::people::Order::AskTable))
 }
 
-fn seat(s: &Seat, from: Option<&str>, crew: &Crew, [x, y, w, h]: Rect, skin: Skin) -> El {
+/// `voice`: whether their microphone is on, and how loud they speak.
+fn seat(
+    s: &Seat,
+    from: Option<&str>,
+    crew: &Crew,
+    voice: Option<(bool, u8)>,
+    [x, y, w, h]: Rect,
+    skin: Skin,
+) -> El {
     let first: String = s
         .name
         .chars()
@@ -619,6 +649,24 @@ fn seat(s: &Seat, from: Option<&str>, crew: &Crew, [x, y, w, h]: Rect, skin: Ski
                 .border(1.0, skin.edge())
                 .child(icon(i, 13.0).color(skin.ink())),
         );
+    }
+    match voice {
+        Some((true, level)) => {
+            let c = pen(s.color, skin).alpha(0.55);
+            e = e.children(crate::people::ring(level, [w, h], SEAT / 2.0, c));
+        }
+        Some((false, _)) => {
+            e = e.child(
+                el().absolute(w - 10.0, -5.0)
+                    .size(15.0, 15.0)
+                    .center()
+                    .radius(7.5)
+                    .fill(skin.fill())
+                    .border(1.0, skin.edge())
+                    .child(icon(&icons::MIC_OFF, 11.0).color(skin.pale())),
+            );
+        }
+        None => {}
     }
     // Below it: three dots that go on while it works, or one that needs somebody to look.
     let dot = |x: f32, c: Color| {
@@ -1675,6 +1723,7 @@ mod tests {
                 let with = With {
                     able: true,
                     shares: true,
+                    talks: true,
                 };
                 let s = Sign {
                     way,
