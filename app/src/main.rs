@@ -579,6 +579,29 @@ fn setup(state: &mut State, waker: Waker) {
     state.0.borrow_mut().waker = Some(waker);
 }
 
+/// The most that tiles of the drawing may take, by the memory of the computer. It is enough for the view and what is
+/// around it in two zooms, and some more.
+fn tile_memory((w, h): (u32, u32)) -> u64 {
+    let view = u64::from(w + 1024) * u64::from(h + 1024) * 4;
+    (memory() / 64).max(3 * view).min(512 << 20)
+}
+
+/// Of the computer, in bytes.
+#[cfg(target_os = "macos")]
+fn memory() -> u64 {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    // SAFETY: as in NSProcessInfo.h.
+    unsafe {
+        let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
+        msg_send![&info, physicalMemory]
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn memory() -> u64 {
+    8 << 30
+}
+
 /// Wakes a resting window at each recorded event, like the real pointer does.
 fn wake_at(times: Vec<Instant>, waker: Waker, due: Arc<AtomicBool>) {
     std::thread::spawn(move || {
@@ -2101,6 +2124,7 @@ struct Canvas {
     resting: Flag,
     /// The same for agents that work.
     beating: Flag,
+    tidying: Flag,
     /// The same for telling others where one points.
     pointing: Flag,
     /// Whose drawing one was at last.
@@ -2180,6 +2204,7 @@ impl Canvas {
             ticking: Flag::default(),
             resting: Flag::default(),
             beating: Flag::default(),
+            tidying: Flag::default(),
             pointing: Flag::default(),
             host: None,
             watching: Arc::default(),
@@ -2191,7 +2216,7 @@ impl Canvas {
     fn renderer(&mut self, f: &Frame<'_, State>) -> anyhow::Result<TileRenderer> {
         rune::gpu::register_wgsl_compiler();
         let ms = Duration::from_millis;
-        let mut r = TileRenderer::new(512, [ms(4), ms(7)], 512 << 20);
+        let mut r = TileRenderer::new(512, [ms(4), ms(7)], tile_memory(f.size));
         let texture = texture(f.device, f.format, f.size);
         r.init_on(wgpu_target::Target {
             device: f.device.clone(),
@@ -2788,6 +2813,10 @@ impl Canvas {
         if let Some(beat) = shared.crew.as_ref().and_then(crew::Crew::beats) {
             look_again(&self.beating, beat);
         }
+        // Memory that is not needed any more goes back, also if nothing else happens until then.
+        if let Some(left) = r.tidies_in() {
+            look_again(&self.tidying, left);
+        }
     }
 
     /// Plays the script's next step. Returns the events that are due.
@@ -2874,6 +2903,7 @@ impl Canvas {
         let size = [f.size.0, f.size.1].map(f64::from);
         if self.board.size != size {
             r.resize(f.size.0, f.size.1);
+            r.limit_tiles(tile_memory(f.size));
             self.board.size = size;
         }
         let scale = f.rt.env().scale.into();

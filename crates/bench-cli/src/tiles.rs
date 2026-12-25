@@ -208,6 +208,7 @@ pub fn tiles(args: &TilesArgs) -> anyhow::Result<()> {
     for run in 1..=args.runs {
         for &tile in &args.tile {
             let mut r = renderer(tile, args.budget)?;
+            r.limit_tiles(args.cache_mb << 20);
             for scenario in &args.scenario {
                 for &n in &args.strokes {
                     let mut strokes = workload::generate(n, args.seed, args.alpha);
@@ -239,8 +240,8 @@ pub fn tiles(args: &TilesArgs) -> anyhow::Result<()> {
                         }
                         "pan" => {
                             warm(&mut r, cams.at(Scenario::Pan, 0))?;
-                            let (mut t, mut done, mut missing, mut held) =
-                                (Vec::new(), Vec::new(), 0, 0);
+                            let (mut t, mut done, mut missing) = (Vec::new(), Vec::new(), 0);
+                            let (mut held, mut tiles) = (0, 0);
                             for f in 0..Scenario::Pan.frames() {
                                 let (ms, info) =
                                     step(&mut r, &mut pace, cams.at(Scenario::Pan, f))?;
@@ -248,11 +249,12 @@ pub fn tiles(args: &TilesArgs) -> anyhow::Result<()> {
                                 done.push(f64::from(info.tiles_rendered));
                                 missing += usize::from(info.missing > 0);
                                 held = info.held_bytes;
+                                tiles = tiles.max(info.tile_bytes);
                             }
                             out(
                                 json!({"frame_ms": quantiles(&t), "tiles_rendered": done.iter().sum::<f64>(),
                                 "tiles_per_frame_max": summarize(&done).max,
-                                "missing_share": missing as f64 / t.len() as f64, "held_mb": held as f64 / 1e6}),
+                                "missing_share": missing as f64 / t.len() as f64, "held_mb": held as f64 / 1e6, "tiles_mb": tiles as f64 / 1e6}),
                             )?;
                         }
                         // The cached picture at rest: hardly any work, so long frames come from the system.
@@ -286,12 +288,13 @@ pub fn tiles(args: &TilesArgs) -> anyhow::Result<()> {
                         }
                         "zoom" => {
                             warm(&mut r, cams.at(Scenario::Zoom, 0))?;
-                            let (mut t, mut missing) = (Vec::new(), 0);
+                            let (mut t, mut missing, mut tiles) = (Vec::new(), 0, 0);
                             for f in 0..Scenario::Zoom.frames() {
                                 let cam = cams.at(Scenario::Zoom, f);
                                 let (ms, info) = step(&mut r, &mut pace, cam)?;
                                 t.push(ms);
                                 missing += usize::from(info.missing > 0);
+                                tiles = tiles.max(info.tile_bytes);
                                 // Stops in the middle of an octave, on the way in and out.
                                 if f % 60 == 30 {
                                     let (s, total, _) =
@@ -303,7 +306,7 @@ pub fn tiles(args: &TilesArgs) -> anyhow::Result<()> {
                                 }
                             }
                             out(
-                                json!({"part": "move", "frame_ms": quantiles(&t), "missing_share": missing as f64 / t.len() as f64}),
+                                json!({"part": "move", "frame_ms": quantiles(&t), "missing_share": missing as f64 / t.len() as f64, "tiles_mb": tiles as f64 / 1e6}),
                             )?;
                         }
                         "invalidate" => {

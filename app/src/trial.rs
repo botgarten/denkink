@@ -66,6 +66,8 @@ impl Trial {
         let time = time.map(|t| t * number("TRIAL_SLOWER", 1) as u32);
         rune::gpu::register_wgsl_compiler();
         let mut r = TileRenderer::new(512, time, 128 << 20);
+        // What nobody looks at is given back while the tests run, and not after a minute.
+        r.haste = 200;
         r.init(size[0], size[1]).unwrap();
         r.load(&[]);
         let mut b = Board::new(Camera {

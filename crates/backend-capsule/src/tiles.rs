@@ -28,7 +28,20 @@ use std::{
 };
 use wgpu_target::{Target, gpu_time, gpu_time::Span, trace};
 
-const PAGE_LAYERS: u32 = 256;
+/// Tiles whose memory comes and goes together.
+const PAGE_LAYERS: u32 = 16;
+/// Tiles nobody has looked at for so long may go: those of the zoom that is shown, some coarser ones, which stand in when
+/// one zooms out, and all others.
+const KEEP: Duration = Duration::from_secs(60);
+const KEEP_COARSER: Duration = Duration::from_secs(300);
+const KEEP_OTHERS: Duration = Duration::from_secs(10);
+/// Time between two looks for such tiles.
+const SWEEP_EVERY: Duration = Duration::from_secs(1);
+/// So many places stay free when memory is given back, and so many tiles are moved for that in a frame at most.
+const SPARE_SLOTS: usize = 4;
+const MOVES: usize = 16;
+/// Tiles without anything on them cost no memory, but time to look through.
+const MOST_EMPTY: usize = 2048;
 /// Frames between two uses of everything large, see `Resident`. 0.13 s at 120 Hz.
 const TOUCH_EVERY: u64 = 16;
 /// Fixed cost of starting a render pass on a tile.
@@ -123,12 +136,39 @@ struct Key {
 }
 
 struct Tile {
-    slot: u32,
+    /// None: only paper.
+    slot: Option<u32>,
     /// Shows strokes that have changed since. Still better than nothing.
     dirty: bool,
     used: u64,
+    /// The same as a time, also while it waits just beside the view.
+    seen: Instant,
     /// The frame in which it was rendered.
     made: u64,
+}
+
+/// Which tiles are kept for how long.
+struct Terms {
+    now: Instant,
+    /// World and scale of what is shown, and of what stands in for others.
+    shown: (u32, u64),
+    coarser: Vec<(u32, u64)>,
+    haste: u32,
+}
+
+impl Terms {
+    /// How long a tile may still stay without being seen.
+    fn left(&self, k: &Key, t: &Tile) -> Duration {
+        let of = (k.world, k.scale);
+        let keep = if of == self.shown {
+            KEEP
+        } else if self.coarser.contains(&of) {
+            KEEP_COARSER
+        } else {
+            KEEP_OTHERS
+        };
+        (keep / self.haste).saturating_sub(self.now.saturating_duration_since(t.seen))
+    }
 }
 
 /// A tile being rendered, possibly over several frames.
@@ -172,6 +212,7 @@ impl Page {
             format: target.texture.format(),
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
@@ -290,6 +331,8 @@ pub struct FrameInfo {
     /// Every visible tile is at exactly the current zoom and up to date.
     pub sharp: bool,
     pub held_bytes: u64,
+    /// The memory of all tiles, also of those that are free.
+    pub tile_bytes: u64,
     /// CPU time until the submit.
     pub cpu: Duration,
 }
@@ -461,13 +504,22 @@ pub struct TileRenderer {
     pub cached: bool,
     /// Render tiles around the screen while there is time left.
     pub prefetch: bool,
+    /// Tiles get old so many times faster. For tests.
+    pub haste: u32,
     pages: Vec<Page>,
     composite: Option<(wgpu::RenderPipeline, wgpu::BindGroupLayout, wgpu::Buffer)>,
     quads: Option<Growing>,
     sink: Option<wgpu::Buffer>,
     quad_bind: Option<wgpu::BindGroup>,
     tiles: HashMap<Key, Tile>,
-    free: Vec<u32>,
+    /// Places in the pages that are there. The first ones are taken first, so that the last pages can go.
+    free: BTreeSet<u32>,
+    /// When the current frame began.
+    now: Instant,
+    /// Those of this frame, once they were needed.
+    terms: Option<Terms>,
+    /// When old tiles were looked for.
+    swept: Instant,
     work: Option<Work>,
     raster: f64,
     last_zoom: f64,
@@ -556,13 +608,17 @@ impl TileRenderer {
             budget,
             cached: true,
             prefetch: true,
+            haste: 1,
             pages: Vec::new(),
             composite: None,
             quads: None,
             sink: None,
             quad_bind: None,
             tiles: HashMap::new(),
-            free: Vec::new(),
+            free: BTreeSet::new(),
+            now: Instant::now(),
+            terms: None,
+            swept: Instant::now(),
             work: None,
             raster: 0.0,
             last_zoom: 0.0,
@@ -695,21 +751,6 @@ impl TileRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let mut left = self.slots;
-        while left > 0 {
-            let n = left.min(PAGE_LAYERS);
-            left -= n;
-            let size = [self.tile, self.tile, n];
-            self.pages
-                .push(Page::new(target, &layouts[0], &sampler, size));
-        }
-        // wgpu fills a texture with zeros when it is first used, 256 MB at once. Now is better
-        // than in the middle of a zoom.
-        let mut encoder = d.create_command_encoder(&Default::default());
-        for view in self.pages.iter().flat_map(|p| &p.layers) {
-            drop(crate::begin(&mut encoder, view, 0.0, None));
-        }
-        target.queue.submit([encoder.finish()]);
         let [size, plain] = [(), ()].map(|()| {
             d.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("screen"),
@@ -732,7 +773,144 @@ impl TileRenderer {
         self.fader = Some(Fader::new(target, &layouts[0]));
         self.wiper = Some(Wiper::new(target));
         self.page_layout = Some((layouts[0].clone(), sampler));
+        self.grow();
         Ok(())
+    }
+
+    /// How many bytes tiles may take from now on. They only take what they need.
+    pub fn limit_tiles(&mut self, bytes: u64) {
+        self.slots = (bytes / self.tile_bytes()) as u32;
+    }
+
+    fn tile_bytes(&self) -> u64 {
+        u64::from(self.tile).pow(2) * 4
+    }
+
+    /// Memory for some more tiles. False if there may be no more.
+    fn grow(&mut self) -> bool {
+        let first = self.pages.len() as u32 * PAGE_LAYERS;
+        let count = self.slots.saturating_sub(first).min(PAGE_LAYERS);
+        let (Some(gpu), Some((layout, sampler))) = (&self.lod.gpu, &self.page_layout) else {
+            return false;
+        };
+        if count == 0 {
+            return false;
+        }
+        let target = &gpu.target;
+        let page = Page::new(target, layout, sampler, [self.tile, self.tile, count]);
+        self.pages.push(page);
+        self.free.extend(first..first + count);
+        true
+    }
+
+    /// How long which tiles are kept. Of the coarser scales, the last one that was seen in each factor of four stands
+    /// in for the others.
+    fn terms(&self) -> Terms {
+        let mut last: HashMap<(u32, u64), Instant> = HashMap::new();
+        for (k, t) in &self.tiles {
+            let seen = last.entry((k.world, k.scale)).or_insert(t.seen);
+            *seen = t.seen.max(*seen);
+        }
+        let mut best: HashMap<i64, (Instant, (u32, u64))> = HashMap::new();
+        for (of, seen) in last {
+            let scale = f64::from_bits(of.1) / self.worlds.to_here(of.0 as usize).scale;
+            if scale < self.raster {
+                let step = ((self.raster / scale).log2() / 2.0) as i64;
+                let one = best.entry(step).or_insert((seen, of));
+                *one = (*one).max((seen, of));
+            }
+        }
+        Terms {
+            now: self.now,
+            shown: (self.worlds.here as u32, self.raster.to_bits()),
+            coarser: best.into_values().map(|b| b.1).collect(),
+            haste: self.haste,
+        }
+    }
+
+    /// Forgets tiles nobody has looked at for long.
+    fn sweep(&mut self) {
+        self.swept = self.now;
+        let (terms, frame) = (self.terms(), self.frame);
+        let old = |k: &Key, t: &Tile| t.used < frame && terms.left(k, t).is_zero();
+        let mut gone: Vec<Key> = (self.tiles.iter())
+            .filter(|(k, t)| old(k, t))
+            .map(|(k, _)| *k)
+            .collect();
+        let empty = self.tiles.iter().filter(|(_, t)| t.slot.is_none());
+        let mut empty: Vec<(u64, Key)> = empty.map(|(k, t)| (t.used, *k)).collect();
+        if empty.len() > MOST_EMPTY {
+            empty.sort_unstable_by_key(|e| e.0);
+            empty.truncate(empty.len() - MOST_EMPTY / 2);
+            gone.extend(empty.iter().filter(|e| e.0 < frame).map(|e| e.1));
+        }
+        gone.iter().for_each(|k| self.forget(k));
+    }
+
+    fn forget(&mut self, k: &Key) {
+        if let Some(t) = self.tiles.remove(k) {
+            self.free.extend(t.slot);
+        }
+    }
+
+    /// The last page can go: there is room for its tiles in the others.
+    fn has_page_too_many(&self) -> bool {
+        let last = self.pages.last().filter(|_| self.pages.len() > 1);
+        last.is_some_and(|p| self.free.len() >= p.layers.len() + SPARE_SLOTS)
+    }
+
+    /// Gives pages back that are not needed.
+    fn shrink(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let mut moves = 0;
+        while moves < MOVES && self.has_page_too_many() {
+            let first = (self.pages.len() as u32 - 1) * PAGE_LAYERS;
+            self.free.split_off(&first);
+            let held = self.held.iter_mut().flat_map(HashMap::values_mut);
+            let slots = self.tiles.values_mut().chain(held);
+            let slots = slots.filter_map(|t| t.slot.as_mut());
+            let slots = slots.chain(self.work.as_mut().map(|w| &mut w.slot));
+            for slot in slots.filter(|s| **s >= first) {
+                let to = self.free.pop_first().expect("there is room");
+                let place = |slot: u32| wgpu::TexelCopyTextureInfo {
+                    texture: &self.pages[(slot / PAGE_LAYERS) as usize].texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: slot % PAGE_LAYERS,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                };
+                let size = wgpu::Extent3d {
+                    width: self.tile,
+                    height: self.tile,
+                    depth_or_array_layers: 1,
+                };
+                encoder.copy_texture_to_texture(place(*slot), place(to), size);
+                *slot = to;
+                moves += 1;
+            }
+            self.pages.pop();
+        }
+    }
+
+    /// After so long without a frame, one more would give memory back. None: there is nothing to give back.
+    pub fn tidies_in(&self) -> Option<Duration> {
+        if self.has_page_too_many() {
+            return Some(Duration::from_millis(50));
+        }
+        if self.pages.len() < 2 {
+            return None;
+        }
+        // What is seen stays, and what waits around it.
+        let near: HashSet<Key> = self.covering(self.shown_center, 1).into_iter().collect();
+        let terms = self.terms();
+        (self.tiles.iter())
+            .filter(|(k, t)| t.slot.is_some() && !near.contains(k))
+            .map(|(k, t)| terms.left(k, t))
+            .min()
+            // Some more come with it.
+            .map(|d| d + SWEEP_EVERY * 5)
     }
 
     pub fn load(&mut self, strokes: &[Stroke]) {
@@ -753,7 +931,7 @@ impl TileRenderer {
         self.held = None;
         self.frozen = None;
         self.work = None;
-        self.free = (0..self.slots).rev().collect();
+        self.free = (0..self.held_slots()).collect();
         self.raster = 0.0;
         self.last_zoom = 0.0;
         self.asked.clear();
@@ -809,16 +987,29 @@ impl TileRenderer {
         (around, strokes)
     }
 
+    fn held_slots(&self) -> u32 {
+        self.pages.iter().map(|p| p.layers.len() as u32).sum()
+    }
+
+    /// A place that is free, or that of a tile nobody needs any more, or one in new memory, or else that of the
+    /// tile that was not used for the longest time.
     fn take_slot(&mut self) -> Option<u32> {
-        if let Some(s) = self.free.pop() {
+        if let Some(s) = self.free.pop_first() {
             return Some(s);
         }
-        let (&key, _) = self
-            .tiles
-            .iter()
-            .filter(|(_, t)| t.used < self.frame)
-            .min_by_key(|(_, t)| t.used)?;
-        self.tiles.remove(&key).map(|t| t.slot)
+        let terms = match self.terms.take() {
+            Some(t) if t.now == self.now => t,
+            _ => self.terms(),
+        };
+        let victim = (self.tiles.iter())
+            .filter(|(_, t)| t.slot.is_some() && t.used < self.frame)
+            .map(|(k, t)| (!terms.left(k, t).is_zero(), t.used, *k))
+            .min_by_key(|v| (v.0, v.1));
+        self.terms = Some(terms);
+        if victim.is_none_or(|v| v.0) && self.grow() {
+            return self.free.pop_first();
+        }
+        self.tiles.remove(&victim?.2)?.slot
     }
 
     /// Calls `f` for the places of tiles that a box touches, at each scale, once each. Where there
@@ -880,17 +1071,17 @@ impl TileRenderer {
         }
         for k in keys {
             if let Some(w) = self.work.take_if(|w| w.key == k) {
-                self.free.push(w.slot);
+                self.free.insert(w.slot);
             }
             if let Some(t) = self.held.as_mut().and_then(|h| h.remove(&k)) {
-                self.free.push(t.slot);
+                self.free.extend(t.slot);
             }
             if k.scale == self.raster.to_bits() {
                 if let Some(t) = self.tiles.get_mut(&k) {
                     t.dirty = true;
                 }
             } else if let Some(t) = self.tiles.remove(&k) {
-                self.free.push(t.slot);
+                self.free.extend(t.slot);
             }
         }
     }
@@ -1878,7 +2069,7 @@ impl TileRenderer {
     fn release(&mut self) {
         for (k, t) in self.held.take().into_iter().flatten() {
             if let Some(old) = self.tiles.insert(k, t) {
-                self.free.push(old.slot);
+                self.free.extend(old.slot);
             }
         }
         self.show_selection();
@@ -2015,7 +2206,7 @@ impl TileRenderer {
             if wanted != self.raster {
                 self.asked.clear();
                 if let Some(w) = self.work.take() {
-                    self.free.push(w.slot);
+                    self.free.insert(w.slot);
                 }
             }
             self.raster = wanted;
@@ -2087,7 +2278,7 @@ impl TileRenderer {
             .collect();
         self.invalidate(&baked);
         if let Some(w) = self.work.take() {
-            self.free.push(w.slot);
+            self.free.insert(w.slot);
         }
         let map = self.worlds.here().place.to(place);
         let news = self.worlds.enter(place, &mut self.lod);
@@ -2163,6 +2354,7 @@ impl TileRenderer {
     ) -> anyhow::Result<FrameInfo> {
         let start = Instant::now();
         self.frame += 1;
+        self.now = start;
         if self.frame.is_multiple_of(TOUCH_EVERY)
             && let Some(r) = self.resident()
         {
@@ -2219,14 +2411,14 @@ impl TileRenderer {
         let mut runs: Vec<(u32, std::ops::Range<u32>)> = Vec::new();
         let mut direct: Option<Vec<Group>> = None;
         if self.cached {
-            self.bake_finished(encoder, &mut camera, level)?;
-            trace::phase("bake");
             let visible = self.covering(center, 0);
             for k in &visible {
                 if let Some(t) = self.tiles.get_mut(k) {
-                    t.used = self.frame;
+                    (t.used, t.seen) = (self.frame, start);
                 }
             }
+            self.bake_finished(encoder, &mut camera, level)?;
+            trace::phase("bake");
             let mut todo = visible.clone();
             if self.prefetch && !moving {
                 todo.extend(
@@ -2234,6 +2426,17 @@ impl TileRenderer {
                         .into_iter()
                         .filter(|k| !visible.contains(k)),
                 );
+            }
+            for k in &todo[visible.len()..] {
+                if let Some(t) = self.tiles.get_mut(k) {
+                    t.seen = start;
+                }
+            }
+            if start.saturating_duration_since(self.swept) > SWEEP_EVERY / self.haste {
+                self.sweep();
+            }
+            if self.rest > 0 {
+                self.shrink(encoder);
             }
             // The first frame with the new picture has enough to do, so it renders no more of it.
             if self.held.is_some() && self.can_show(&visible, cam.zoom) {
@@ -2323,7 +2526,8 @@ impl TileRenderer {
             selected,
         };
         info.held_bytes =
-            (u64::from(self.slots) - self.free.len() as u64) * u64::from(self.tile).pow(2) * 4;
+            (u64::from(self.held_slots()) - self.free.len() as u64) * self.tile_bytes();
+        info.tile_bytes = u64::from(self.held_slots()) * self.tile_bytes();
         Ok(info)
     }
 
@@ -2443,9 +2647,9 @@ impl TileRenderer {
                 ids.retain(|i| landed.contains(i));
                 old = old.filter(|_| !ids.is_empty());
             }
-            let new = self.held.as_ref().and_then(|h| h.get(&k));
-            let slots: Vec<u32> = old.into_iter().chain(new).map(|t| t.slot).collect();
-            if slots.is_empty() {
+            let old = old.is_some();
+            let new = self.held.as_ref().is_some_and(|h| h.contains_key(&k));
+            if !old && !new {
                 continue;
             }
             // More cameras than a frame has: leave the rest to the normal way.
@@ -2453,6 +2657,20 @@ impl TileRenderer {
                 stale.push(k);
                 continue;
             }
+            let slots = [(old, false), (new, true)].map(|(there, held)| match there {
+                true => self.slot_to_draw(&k, held),
+                false => Some((u32::MAX, false)),
+            });
+            let [Some(a), Some(b)] = slots else {
+                // Nothing was drawn there yet.
+                if let (Some((slot, true)), Some(t)) = (slots[0], self.tiles.get_mut(&k)) {
+                    t.slot = None;
+                    self.free.insert(slot);
+                }
+                stale.push(k);
+                continue;
+            };
+            let slots = [a, b].into_iter().filter(|s| s.0 != u32::MAX);
             let rect = self.rect(k);
             let (groups, coarse) = self.lod.groups(level, self.raster, &ids, &rect);
             self.coarse_in_tiles += coarse;
@@ -2466,8 +2684,8 @@ impl TileRenderer {
             let ink = self
                 .lod
                 .ink(level, self.raster, &self.lod.pale(&there), &around);
-            for slot in slots {
-                let mut pass = self.tile_pass(encoder, slot, false);
+            for (slot, new) in slots {
+                let mut pass = self.tile_pass(encoder, slot, new);
                 if mixes && let Some(w) = &self.wiper {
                     w.draw(&mut pass);
                 }
@@ -2478,7 +2696,7 @@ impl TileRenderer {
         }
         for k in stale {
             if let Some(t) = self.held.as_mut().and_then(|h| h.remove(&k)) {
-                self.free.push(t.slot);
+                self.free.extend(t.slot);
             }
             if !self.tiles.contains_key(&k) {
                 continue;
@@ -2486,10 +2704,29 @@ impl TileRenderer {
             if k.scale == raster {
                 self.tiles.get_mut(&k).expect("tile").dirty = true;
             } else if let Some(t) = self.tiles.remove(&k) {
-                self.free.push(t.slot);
+                self.free.extend(t.slot);
             }
         }
         Ok(())
+    }
+
+    /// The place of a tile that something is drawn onto, and whether it was only paper until now. None: there is no
+    /// place left.
+    fn slot_to_draw(&mut self, k: &Key, held: bool) -> Option<(u32, bool)> {
+        let frame = self.frame;
+        let tile = |r: &mut Self, slot: Option<u32>| {
+            let all = if held { r.held.as_mut()? } else { &mut r.tiles };
+            let t = all.get_mut(k)?;
+            t.used = frame;
+            t.slot = t.slot.or(slot);
+            Some(t.slot)
+        };
+        if let Some(slot) = tile(self, None)? {
+            return Some((slot, false));
+        }
+        let slot = self.take_slot()?;
+        tile(self, Some(slot));
+        Some((slot, true))
     }
 
     /// The tile and one pixel around it.
@@ -2558,7 +2795,7 @@ impl TileRenderer {
         }
         trace::phase("ask");
         if let Some(w) = self.work.take_if(|w| !todo.contains(&w.key)) {
-            self.free.push(w.slot);
+            self.free.insert(w.slot);
         }
         // Also keeps what the rest of the tile needs from being dropped in between.
         if let Some(w) = &self.work {
@@ -2590,8 +2827,19 @@ impl TileRenderer {
                     waiting += 1;
                     continue;
                 }
-                let Some(slot) = self.take_slot() else { break };
+                let slot = match strokes.is_empty() && !self.pages.is_empty() {
+                    true => None,
+                    false => match self.take_slot() {
+                        None => break,
+                        some => some,
+                    },
+                };
                 let (_, strokes) = self.asked.remove(&key).expect("just found");
+                let Some(slot) = slot else {
+                    self.finish_tile(key, None, false);
+                    done += 1;
+                    continue;
+                };
                 self.work = Some(Work {
                     key,
                     slot,
@@ -2646,19 +2894,24 @@ impl TileRenderer {
                 self.work = Some(w);
                 break;
             }
-            let tile = Tile {
-                slot: w.slot,
-                dirty: w.outdated,
-                used: self.frame,
-                made: self.frame,
-            };
-            let into = self.held.as_mut().unwrap_or(&mut self.tiles);
-            if let Some(old) = into.insert(w.key, tile) {
-                self.free.push(old.slot);
-            }
+            self.finish_tile(w.key, Some(w.slot), w.outdated);
             done += 1;
         }
         Ok(done)
+    }
+
+    fn finish_tile(&mut self, k: Key, slot: Option<u32>, dirty: bool) {
+        let tile = Tile {
+            slot,
+            dirty,
+            used: self.frame,
+            seen: self.now,
+            made: self.frame,
+        };
+        let into = self.held.as_mut().unwrap_or(&mut self.tiles);
+        if let Some(old) = into.insert(k, tile) {
+            self.free.extend(old.slot);
+        }
     }
 
     /// Whether a tile has to be rendered.
@@ -2787,7 +3040,7 @@ impl TileRenderer {
             layer.sort_by_key(|k| self.tiles[k].slot);
             for k in layer {
                 let tile = self.tiles.get_mut(&k).expect("tile");
-                tile.used = self.frame;
+                (tile.used, tile.seen) = (self.frame, self.now);
                 let slot = tile.slot;
                 let m = maps[&k.world];
                 let s = zoom * m.scale / f64::from_bits(k.scale);
@@ -2799,15 +3052,21 @@ impl TileRenderer {
                 };
                 let (x, y) = (at(k.x, 0), at(k.y, 1));
                 let (w, h) = (at(k.x + 1, 0) - x, at(k.y + 1, 1) - y);
-                let page = slot / PAGE_LAYERS;
+                // Paper needs no page, so it goes with whatever comes before.
+                let last = runs.last().map_or(0, |r| r.0);
+                let page = slot.map_or(last, |s| s / PAGE_LAYERS);
+                let (layer, kind) = match slot {
+                    Some(s) => (s % PAGE_LAYERS, u32::from(exact)),
+                    None => (0, 2),
+                };
                 let i = quads.len() as u32;
                 quads.push([
                     (x as f32).to_bits(),
                     (y as f32).to_bits(),
                     (w as f32).to_bits(),
                     (h as f32).to_bits(),
-                    slot % PAGE_LAYERS,
-                    u32::from(exact),
+                    layer,
+                    kind,
                     0,
                     0,
                 ]);
@@ -2967,5 +3226,109 @@ mod tests {
         #[allow(clippy::reversed_empty_ranges)]
         let none = 1..=0;
         assert_eq!(places([&none, &every]), 0);
+    }
+
+    #[test]
+    fn tiles_take_only_what_they_need() {
+        const TILE: u64 = 1 << 20;
+        const PAGE: u64 = PAGE_LAYERS as u64 * TILE;
+        let new = |mb: u64| {
+            let mut r = TileRenderer::new(512, [Duration::from_millis(4); 2], mb * TILE);
+            r.init(1024, 768).unwrap();
+            r
+        };
+        let cam = |x: f64, y: f64, zoom: f64| Camera {
+            center: [x, y],
+            zoom,
+        };
+        let settle = |r: &mut TileRenderer, c: Camera| loop {
+            let info = r.frame(c).unwrap();
+            r.finish();
+            assert_eq!(r.coarse_in_tiles, 0);
+            if info.sharp {
+                break info;
+            }
+        };
+        // What is seen must be what somebody sees who has just come, however the tiles got there.
+        let check = |r: &mut TileRenderer, c: Camera| {
+            settle(r, c);
+            let px = r.read_pixels().unwrap();
+            let mut fresh = new(64);
+            let all = r.document().into_iter();
+            let all = all.map(|d| (d.place.clone(), d.stroke().clone()));
+            fresh.open(all.collect(), &r.place()).unwrap();
+            settle(&mut fresh, c);
+            let other = fresh.read_pixels().unwrap();
+            let far = |(a, b): (&u8, &u8)| a.abs_diff(*b) > 8;
+            assert_eq!(px.iter().zip(&other).filter(|&p| far(p)).count(), 0);
+        };
+        // Paper costs nothing, wherever one goes.
+        let mut r = new(512);
+        for i in 0..40 {
+            let info = settle(&mut r, cam(f64::from(i) * 700.0, 400.0, 1.0));
+            assert_eq!((info.held_bytes, info.tile_bytes), (0, PAGE));
+        }
+        assert_eq!(r.tidies_in(), None);
+        // What is drawn there appears at once, and only takes the tiles below it.
+        let line = |a: [f32; 2], b: [f32; 2]| Stroke {
+            points: vec![a, b],
+            width: 6.0,
+            color: [200, 30, 30, 255],
+            pressure: Vec::new(),
+            curve: false,
+            handles: Vec::new(),
+            id: Id::NONE,
+            extra: None,
+        };
+        let here = cam(27_300.0, 400.0, 1.0);
+        r.finish_live(line([27_000.0, 300.0], [27_600.0, 500.0]))
+            .unwrap();
+        let info = r.frame(here).unwrap();
+        assert!(info.sharp);
+        assert!((1..=4).contains(&(info.held_bytes / TILE)));
+        check(&mut r, here);
+
+        // Much is seen one after the other. It is all kept at first, and given back after a while.
+        let strokes = bench_core::workload::generate(4000, 3, false);
+        let mut r = new(512);
+        r.load(&strokes);
+        let ways: Vec<Camera> = (0..24)
+            .map(|i| {
+                cam(
+                    400.0 + f64::from(i % 6) * 350.0,
+                    300.0 + f64::from(i / 6) * 300.0,
+                    1.0 + f64::from(i % 4),
+                )
+            })
+            .collect();
+        let most = ways.iter().map(|c| settle(&mut r, *c).tile_bytes).max();
+        assert!(most.unwrap() > 6 * PAGE, "{most:?}");
+        let last = *ways.last().unwrap();
+        r.haste = 1000;
+        let start = Instant::now();
+        while let Some(wait) = r.tidies_in() {
+            assert!(start.elapsed().as_secs() < 5, "{:?}", r.tidies_in());
+            std::thread::sleep(wait / 1000);
+            let info = r.frame(last).unwrap();
+            r.finish();
+            // Nothing that is seen goes with it.
+            assert!(info.sharp);
+        }
+        let info = r.frame(last).unwrap();
+        assert!(info.tile_bytes <= 3 * PAGE, "{info:?}");
+        check(&mut r, last);
+        ways.iter().for_each(|c| check(&mut r, *c));
+
+        // The limit holds, and all of it is still shown.
+        let mut r = new(40);
+        r.load(&strokes);
+        for c in &ways {
+            assert!(settle(&mut r, *c).tile_bytes <= 40 * TILE);
+        }
+        check(&mut r, last);
+        r.limit_tiles(60 * TILE);
+        let all = ways.iter().map(|c| settle(&mut r, *c).tile_bytes);
+        let most = all.max().unwrap();
+        assert!((40 * TILE + 1..=60 * TILE).contains(&most), "{most}");
     }
 }

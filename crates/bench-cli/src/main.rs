@@ -188,6 +188,9 @@ pub struct TilesArgs {
     /// Time for rendering tiles per frame, in ms.
     #[arg(long, default_value_t = 4.0)]
     pub budget: f64,
+    /// The most that tiles may take.
+    #[arg(long, default_value_t = 512)]
+    pub cache_mb: u64,
     #[arg(long, default_value_t = 42)]
     pub seed: u64,
     #[arg(long)]

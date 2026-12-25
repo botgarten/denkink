@@ -60,7 +60,25 @@ the small sketch from the tasks below, three times 8 s at rest.
 | Memory, empty | 218 to 231 MB | 582 MB |
 | Memory, with a drawing | 282 MB | 644 MB |
 
-Up to 512 MB of ours is the tile cache.
+Up to 512 MB of ours was the tile cache, which was there as a whole from the start. Since December 25, 2026 tiles
+only take what they need:
+
+- Paper without anything on it takes no memory.
+- Memory comes in blocks of 16 MB when tiles need it, and goes back once nobody has looked at them for a while: 10 seconds
+  for other zooms, a minute for places beside the view, five minutes for some coarser zooms that stand in when one zooms out.
+  A window that rests does that as well.
+- The most is a 64th of the memory of the computer, but enough for three times the view, and never more than 512 MB.
+
+| Window of 1280 x 800 points, memory | Before | Now |
+|---|---:|---:|
+| Empty | 609 MB | 99 MB |
+| 1,000 strokes | 618 MB | 130 MB |
+| 100,000 strokes, close together | 1,290 MB | 695 MB |
+
+With 100,000 strokes, three runs each in turns: panning takes 3.4 ms for a frame at the median and 6.4 to 7.5 ms at the 99th
+percentile before and after, zooming 2.1 to 2.5 ms and 8.3 to 8.6 ms. After zooming the picture is sharp after 93 ms before
+and 95 ms after. With 128 MB, as a Mac with 8 GB would have, frames take as long, and it is sharp after 122 ms. That was
+measured on the same M1 Max, not on a small Mac. While one zooms a lot in such a drawing, tiles still take up to the most.
 
 ## Size of the files
 
