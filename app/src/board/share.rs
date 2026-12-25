@@ -265,12 +265,13 @@ impl Board {
             let gone: HashSet<Id> = before.iter().map(Drawn::id).collect();
             self.hidden.retain(|d| !gone.contains(&d.id()));
         }
+        // First what was there goes: a stroke that only gets into a hidden layer can keep its key.
+        self.take_in(before, &shown, r)?;
         if !hidden.is_empty() {
             // As in `do_deed`: their keys are taken only once the renderer has had them.
             r.take_in(&[], &hidden)?;
             r.take_in(&keys_of(&hidden), &[])?;
         }
-        self.take_in(before, &shown, r)?;
         self.know(shown.iter().chain(&hidden));
         self.others
             .forget(before.iter(), shown.iter().chain(&hidden));

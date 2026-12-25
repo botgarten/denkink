@@ -6470,6 +6470,34 @@ fn time_to_join() {
     }
 }
 
+/// Somebody deletes a layer while another one puts a stroke into it, so it goes to the lowest one. That is hidden here,
+/// and the stroke is there once.
+#[test]
+fn a_stroke_of_a_deleted_layer_is_there_once() {
+    let mut t = Trial::new();
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[300.0, 300.0], [500.0, 340.0]]);
+    t.act(Act::AddLayer);
+    let low = t.b.doc.layers[0].id;
+    let mut g = Together::new(t, 3);
+    g.check(0);
+    g.all[0].act(Act::ShowLayer(low, false));
+    let ben = &mut g.all[1];
+    let high = ben.b.doc.layers[1].id;
+    ben.input(Input::Use(Tool::Select));
+    ben.input(Input::All);
+    ben.act(Act::IntoLayer(high));
+    let kim = &mut g.all[2];
+    let high = kim.b.doc.layers[1].id;
+    kim.act(Act::RemoveLayer(high));
+    g.settle();
+    g.check(0);
+    for t in &mut g.all {
+        assert_eq!(t.b.rest().picture(&mut t.r).strokes.len(), 1);
+        t.check();
+    }
+}
+
 /// The table with its cards is moved while others see the same drawing, and one of them changes a card that is on the
 /// way. Questions to agents come along as well.
 #[test]
