@@ -5,6 +5,7 @@
 //!     promo still 12.5 …        pictures at these seconds, target/still-*.png
 //!     promo sheet FROM TO N     one picture with many small ones, target/sheet.png
 
+mod carol;
 mod draw;
 mod film;
 #[path = "../../app/src/font.rs"]
@@ -88,6 +89,14 @@ fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
     let wav = target.join("music.wav");
+    if let [what, events, out] = &args[..]
+        && what == "carol"
+    {
+        return music::save(
+            &carol::make(&std::fs::read_to_string(events)?)?,
+            Path::new(out),
+        );
+    }
     let what = args.first().map_or("film", String::as_str);
     let start = std::time::Instant::now();
     if matches!(what, "film" | "music") {

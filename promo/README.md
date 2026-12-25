@@ -29,3 +29,18 @@ are there from the start, `designer` is a role that one adds.
 For looking at details: `cargo run --release -- still 28.4 40.3` and `-- sheet 20 38 35`. `check.sh` has
 the numbers of the music. `cargo test` also follows every light
 and card through the single shot, so that nothing jumps.
+
+## The Christmas demo
+
+`denkink-christmas.mp4`, 67 seconds, is a film of the app itself: the real canvas, used through the same tools and inputs that agents and a person use. What the
+agents say is scripted, and waiting is cut out. Names, pointers and seats are painted over it as the app shows them. The
+plot is in `../app/src/demo/plot.rs`, the music in `src/carol.rs`, the photos in `food/`.
+
+```bash
+mkdir -p target/demo
+(cd ../app && DEMO_OUT=$PWD/../promo/target/demo DEMO_FOOD=$PWD/../promo/food cargo test --profile quick demo::demo -- --ignored)
+cargo run --release -- carol target/demo/events.txt target/demo/carol.wav
+ffmpeg -i target/demo/picture.mp4 -i target/demo/carol.wav -crf 19 -c:a aac -b:a 256k denkink-christmas.mp4
+```
+
+With `DEMO_STILLS=12.5,30` it takes only pictures of these seconds.

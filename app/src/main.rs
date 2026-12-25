@@ -52,6 +52,8 @@ mod crew;
 mod crowd;
 mod cursor;
 mod cut;
+#[cfg(test)]
+mod demo;
 mod doc;
 mod file;
 mod font;

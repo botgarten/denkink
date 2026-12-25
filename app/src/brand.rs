@@ -51,11 +51,11 @@ const WAVE: [P; 10] = [
     [0.243, -0.015],
     [0.292, -0.167],
 ];
-const LINE: f64 = 0.089;
-const RING: [f64; 2] = [0.107, 0.021];
-const CORNER: f64 = 0.243;
+pub const LINE: f64 = 0.089;
+pub const RING: [f64; 2] = [0.107, 0.021];
+pub const CORNER: f64 = 0.243;
 
-fn wave() -> Vec<[P; 4]> {
+pub fn wave() -> Vec<[P; 4]> {
     let at = |i: usize| [0, 1, 2, 3].map(|k| WAVE[i + k]);
     [0, 3, 6].map(at).to_vec()
 }
@@ -67,7 +67,7 @@ fn on(c: &[P; 4], t: f64) -> P {
 }
 
 /// Where the line is after this share of its length.
-fn tip(line: &[[P; 4]], share: f64) -> P {
+pub fn tip(line: &[[P; 4]], share: f64) -> P {
     const STEPS: usize = 24;
     let mut all = vec![line[0][0]];
     for c in line {
