@@ -67,6 +67,11 @@ struct OnCard {
     image: Option<(Id, Arc<ImageData>)>,
 }
 
+/// How many strokes a text has.
+pub(super) fn letters_in(t: &Text) -> usize {
+    Layout::new(&t.content, f64::from(t.wrap)).lines.len()
+}
+
 impl Block {
     /// Down, as long as the letters are high.
     fn down(&self) -> P {

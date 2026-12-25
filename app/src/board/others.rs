@@ -5,8 +5,8 @@
 //! them is not a part of the drawing, and it is neither saved nor taken back.
 
 use super::writing::{Block, Typing};
-use super::{Board, P, ROOM_PT, groups_of, keys_of, picture, with};
-use crate::change::{SHAPE, Step};
+use super::{Board, P, ROOM_PT, groups_of, keys_of, picture, with, words_beside};
+use crate::change::{SHAPE, Step, THERE};
 use crate::font::Layout;
 use backend_capsule::{Drawn, Motion, Shot, TileRenderer, around};
 use bench_core::{
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// So much time of a frame goes to what others change.
-const TIME: Duration = Duration::from_micros(1200);
+pub(super) const TIME: Duration = Duration::from_micros(1200);
 /// Seconds: how fast a pointer follows, how long it stays when it rests, and how it goes away.
 const FOLLOW: f64 = 0.07;
 const REST: f64 = 6.0;
@@ -99,7 +99,7 @@ pub struct Others {
     pub acted: HashMap<u16, u64>,
     waiting: Vec<(u16, Deed)>,
     /// Some of them could not come only because there was no time.
-    late: bool,
+    pub(super) late: bool,
     new: Vec<New>,
     /// The time of the last frame, and whether something changes on its own.
     now: f64,
@@ -348,6 +348,29 @@ impl Board {
         who
     }
 
+    /// Somebody at another computer sits down, in the color that they have there.
+    pub fn sit_as(&mut self, name: &str, agent: bool, number: u64, color: Option<usize>) -> u16 {
+        let who = self.sit(name, agent, number);
+        let s = self.others.all.last_mut().expect("just came");
+        s.color = color.map_or(s.color, |c| c % crate::brand::PENS.len());
+        who
+    }
+
+    /// Everybody at the board but the person here, with the number, the name, whether it is an agent, and the color.
+    pub fn seated(&self) -> impl Iterator<Item = (u16, u64, &str, bool, usize)> {
+        self.others.all.iter().map(|s| {
+            let number = self.doc.people[usize::from(s.who)].number;
+            (s.who, number, &s.name[..], s.agent, s.color)
+        })
+    }
+
+    /// Where somebody points, how much they see there, and since when, in seconds.
+    pub fn points_at(&self, who: u16) -> Option<(&Place, P, f64, f64)> {
+        let s = self.others.all.iter().find(|s| s.who == who)?;
+        let p = s.pointer.as_ref()?;
+        Some((&p.place, p.to, p.reach, p.since))
+    }
+
     /// What they did stays, and so does what they still wanted to do.
     pub fn leave(&mut self, who: u16) {
         self.others.all.retain(|s| s.who != who);
@@ -485,6 +508,9 @@ impl Board {
             if d.stroke().extra().arrow.is_some() {
                 self.arrows.insert(d.id());
             }
+            if let Some(s) = &mut self.shared {
+                s.changed.entry(d.id()).or_insert(self.doc.me);
+            }
         }
     }
 
@@ -524,7 +550,7 @@ impl Board {
     }
 
     /// The same for one of several strokes, or an arrow that would follow them.
-    fn any_in_hand(&mut self, all: &[Drawn], r: &mut TileRenderer) -> bool {
+    pub(super) fn any_in_hand(&mut self, all: &[Drawn], r: &mut TileRenderer) -> bool {
         if !self.drawing() {
             return false;
         }
@@ -563,6 +589,11 @@ impl Board {
         r: &mut TileRenderer,
     ) -> anyhow::Result<()> {
         r.take_in(&keys_of(old), new)?;
+        if let Some(s) = &mut self.shared {
+            for d in old.iter().chain(new) {
+                s.changed.entry(d.id()).or_insert(self.doc.me);
+            }
+        }
         // Its style lies behind those of all strokes, where new ones have come.
         self.drawn = 0;
         if !self.select.keys.is_empty() {
@@ -576,6 +607,9 @@ impl Board {
     /// Lets the changes of others come, as many as there is time for. Before every frame.
     pub fn let_others(&mut self, r: &mut TileRenderer) {
         self.others.late = false;
+        if let Err(e) = self.bring_in(r) {
+            eprintln!("what others did: {e:#}");
+        }
         if self.others.waiting.is_empty() {
             return;
         }
@@ -681,7 +715,7 @@ impl Board {
     }
 
     /// Some of these are not found only because they are in the hand.
-    fn is_away(&self, ids: &[Id]) -> bool {
+    pub(super) fn is_away(&self, ids: &[Id]) -> bool {
         let gone = self.erasing.iter().flat_map(|e| &e.gone);
         let held = self.held.iter().map(|h| &h.old);
         let old = self.typing.iter().flat_map(Typing::before);
@@ -718,7 +752,7 @@ impl Board {
 
     /// The arrows that hold on to one of these groups, as they are and as they have to be. Without those in `own`,
     /// and only where that can be seen.
-    fn pointing(
+    pub(super) fn pointing(
         &mut self,
         groups: &HashSet<Id>,
         own: &HashSet<Id>,
@@ -760,12 +794,51 @@ impl Board {
     ) -> anyhow::Result<()> {
         let groups = groups_of(old.iter().chain(new));
         let own: HashSet<Id> = new.iter().map(Drawn::id).collect();
-        let (before, after) = self.pointing(&groups, &own, r);
-        if before.is_empty() {
-            return Ok(());
+        let (mut before, mut after) = self.pointing(&groups, &own, r);
+        // An arrow came back, and somebody has moved or deleted in the meantime what it holds on to. Or that went.
+        let back = new.iter().filter_map(|d| d.stroke().extra().arrow);
+        let ends: HashSet<Id> = back.flat_map(|a| [a.from, a.to]).collect();
+        let near = |a: &Arrow| {
+            [a.from, a.to]
+                .iter()
+                .any(|g| ends.contains(g) || groups.contains(g))
+        };
+        let mut arrows = self.arrows_there(r);
+        arrows.retain(|(_, a)| near(a));
+        if !arrows.is_empty() {
+            let all = r.document();
+            let there = groups_of(all.iter().chain(&self.hidden));
+            let lost = |a: &Arrow| {
+                [a.from, a.to]
+                    .iter()
+                    .any(|g| g.is_some() && !there.contains(g))
+            };
+            for (d, _) in arrows.iter().filter(|(_, a)| lost(a)) {
+                let gone = words_beside(d, &all).into_iter().chain([d.clone()]);
+                for d in gone {
+                    self.history.touched(who, d.id(), THERE);
+                    before.retain(|b| b.id() != d.id());
+                    after.retain(|a| a.id() != d.id());
+                    before.push(d);
+                }
+            }
         }
         for d in &after {
             self.history.touched(who, d.id(), SHAPE);
+        }
+        let (all, right) = self.pointing(&ends, &HashSet::new(), r);
+        for (d, n) in all.into_iter().zip(right) {
+            let stays = before.iter().all(|b| b.id() != d.id());
+            if stays && own.contains(&d.id()) && self.is_off(&d, &n) {
+                before.push(d);
+                after.push(n);
+            }
+        }
+        if before.is_empty() {
+            return Ok(());
+        }
+        if let Some(s) = &mut self.shared {
+            s.changed.extend(before.iter().map(|d| (d.id(), who)));
         }
         self.know(&after);
         if who == self.doc.me {

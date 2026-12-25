@@ -514,13 +514,26 @@ impl<'a> Reader<'a> {
     }
 }
 
-pub fn decode(b: &[u8]) -> anyhow::Result<Document> {
-    decode_with(b, true)
+/// What to make of images.
+#[derive(Clone, Copy, PartialEq)]
+enum See {
+    Whole,
+    /// Grey, which is much faster.
+    Grey,
+    /// Instead of each there is only its name, see `merge`.
+    Names,
 }
 
-/// `images`: false leaves them grey, which is much faster.
-fn decode_with(b: &[u8], images: bool) -> anyhow::Result<Document> {
-    let see = images;
+pub fn decode(b: &[u8]) -> anyhow::Result<Document> {
+    decode_with(b, See::Whole)
+}
+
+/// Strokes that came from another computer.
+pub fn decode_names(b: &[u8]) -> anyhow::Result<Document> {
+    decode_with(b, See::Names)
+}
+
+fn decode_with(b: &[u8], see: See) -> anyhow::Result<Document> {
     ensure!(b.starts_with(MAGIC), "this is not a drawing");
     let mut r = Reader(&b[MAGIC.len()..]);
     let version = r.u32()?;
@@ -537,12 +550,14 @@ fn decode_with(b: &[u8], images: bool) -> anyhow::Result<Document> {
         for _ in 0..r.u32()? {
             let n = u64::from_le_bytes(r.array()?);
             let file = r.bytes(usize::try_from(n)?)?;
-            if !see {
-                images.push(photo::unreadable(Vec::new()));
-                continue;
-            }
-            let file = file.to_vec();
-            images.push(photo::read(file.clone()).unwrap_or_else(|_| photo::unreadable(file)));
+            images.push(match see {
+                See::Grey => photo::unreadable(Vec::new()),
+                See::Names => crate::merge::unknown(file.try_into()?),
+                See::Whole => {
+                    let file = file.to_vec();
+                    photo::read(file.clone()).unwrap_or_else(|_| photo::unreadable(file))
+                }
+            });
         }
     }
     if version > 1 {
@@ -738,7 +753,7 @@ pub fn read(path: &Path) -> anyhow::Result<Document> {
 
 /// For what is written in a drawing. Its images are missing.
 pub fn read_texts(path: &Path) -> anyhow::Result<Document> {
-    decode_with(&std::fs::read(path)?, false)
+    decode_with(&std::fs::read(path)?, See::Grey)
 }
 
 #[cfg(test)]
@@ -1105,7 +1120,7 @@ pub mod tests {
             let sum = checksum(&bad[..end]);
             bad[end..].copy_from_slice(&sum.to_le_bytes());
             let _ = decode(&bad);
-            let _ = decode_with(&bad, false);
+            let _ = decode_with(&bad, See::Grey);
         }
     }
 

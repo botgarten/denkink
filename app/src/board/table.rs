@@ -298,12 +298,13 @@ impl Thing {
     }
 }
 
-/// A number that is the same for an agent of this name in every drawing.
-fn number_of(name: &str) -> u64 {
+/// A number that is the same for an agent of this name in every drawing. Other people have others of that name.
+fn number_of(me: u64, name: &str) -> u64 {
     let step = |h: u64, b: u8| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
     "agent:"
         .bytes()
         .chain(name.bytes())
+        .chain(me.to_le_bytes())
         .fold(0xcbf2_9ce4_8422_2325, step)
 }
 
@@ -453,7 +454,7 @@ impl Board {
             t.refused.insert(name.into());
             return;
         }
-        let who = self.sit(name, true, number_of(name));
+        let who = self.sit(name, true, number_of(self.number(), name));
         let seat = Sitting {
             who,
             seen: 0,

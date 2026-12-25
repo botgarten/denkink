@@ -1,0 +1,878 @@
+//! People who draw on one canvas from several computers. One has the drawing and lets the others in, and what a
+//! guest changes goes through that computer to all others. If a line breaks, everybody goes on, and gets what they
+//! have missed once it is there again. How that becomes one drawing is in `merge`, how it travels in `link`.
+
+use crate::board::Board;
+use crate::link::{End, Guest, Hello, Invitation, Kind, Link, News, Reach};
+use crate::merge::{Merge, Name, Parcel, Reader, list, put, put_place};
+use crate::photo;
+use anyhow::Context as _;
+use backend_capsule::TileRenderer;
+use bench_core::{ImageData, Stroke, camera::Camera, deep::Place};
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+/// Seconds between two times that one tells where one points.
+const POINT: f64 = 0.04;
+/// After so many tries, a line that is cut stays so. The last ones come every 15 seconds.
+const TRIES: u32 = 45;
+/// So many if one was never in.
+const CALLS: u32 = 5;
+/// Somebody brings along so many agents at most.
+const MOST: usize = 24;
+/// So many can wait to be let in.
+const WAITING: usize = 20;
+/// An image that did not come is asked for again.
+const ASK_AGAIN: f64 = 30.0;
+
+/// How it stands, for the window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    /// The host has no invitation yet.
+    Opening,
+    /// Others can come.
+    Open,
+    /// The guest looks for the other computer.
+    Calls,
+    /// The guest waits to be let in.
+    Asks,
+    /// The drawing is on its way.
+    Comes,
+    Joined,
+    /// The line is cut. What is drawn is sent later.
+    Away,
+    Over(End),
+}
+
+/// All that the window shows of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Seen {
+    pub host: bool,
+    pub state: State,
+    pub invitation: Option<String>,
+    /// Who wants to come in, by their name.
+    pub asking: Vec<(Guest, String)>,
+    /// Who is in. Only the host can send them away.
+    pub inside: Vec<(Guest, String)>,
+}
+
+/// What the window has to do.
+pub enum Event {
+    /// A drawing of somebody else has come. It is to be opened as a new one.
+    Opened(Box<Drawing>),
+    /// The session is over.
+    Over(End),
+    Failed(String),
+    /// Somebody wants to come in.
+    Asks,
+}
+
+pub struct Drawing {
+    pub title: String,
+    pub merge: Merge,
+    pub doc: crate::doc::Doc,
+    pub strokes: Vec<(Place, Stroke)>,
+    pub at: Place,
+    pub cam: Camera,
+    pub number: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Person {
+    number: u64,
+    name: String,
+    agent: bool,
+    color: usize,
+}
+
+struct Peer {
+    guest: Guest,
+    key: [u8; 32],
+    name: String,
+    /// What they had when they came.
+    version: Vec<(u64, u32)>,
+    number: u64,
+    inside: bool,
+    people: Vec<Person>,
+}
+
+/// What a guest hears first.
+struct Welcome {
+    number: u64,
+    count: usize,
+    title: String,
+    name: String,
+    version: Vec<(u64, u32)>,
+    at: Place,
+    cam: Camera,
+}
+
+type Ready<T> = Arc<Mutex<Vec<T>>>;
+
+pub struct Session {
+    link: Link,
+    host: bool,
+    name: String,
+    /// The one here, as the others know them.
+    number: u64,
+    state: State,
+    invitation: Option<Invitation>,
+    /// For the host the guests, for a guest only the host.
+    peers: Vec<Peer>,
+    /// Whoever was let in once comes back without asking, and with the same number.
+    known: HashMap<[u8; 32], u64>,
+    refused: HashSet<[u8; 32]>,
+    /// Who is there from elsewhere: their numbers and places in the list of participants.
+    seated: HashMap<u64, u16>,
+    /// What was said last about who is there.
+    told: HashMap<Guest, Vec<Person>>,
+    /// The drawing while it comes, and what comes after it.
+    welcome: Option<Welcome>,
+    coming: Vec<Vec<u8>>,
+    later: Vec<Vec<u8>>,
+    drawing: Ready<anyhow::Result<Drawing>>,
+    /// Images that were asked for, and when. And those that others want as soon as they are here.
+    asked: HashMap<Name, f64>,
+    wanted: Vec<(Guest, Name)>,
+    images: Ready<(Name, Arc<ImageData>)>,
+    pointed: f64,
+    last_point: Option<(Place, [f64; 2], f64)>,
+    agents_point: HashMap<u16, f64>,
+    tries: u32,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+/// A name is shown to others, so it is short.
+pub fn clean_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| !c.is_control()).take(24).collect();
+    let name = name.trim();
+    if name.is_empty() { "Somebody" } else { name }.into()
+}
+
+fn put_version(out: &mut Vec<u8>, v: &[(u64, u32)]) {
+    put(out, v.len() as u64);
+    for (number, time) in v {
+        out.extend(number.to_le_bytes());
+        put(out, (*time).into());
+    }
+}
+
+fn version(r: &mut Reader) -> anyhow::Result<Vec<(u64, u32)>> {
+    let mut all = Vec::new();
+    for _ in 0..r.whole()? {
+        all.push((u64::from_le_bytes(r.array()?), u32::try_from(r.whole()?)?));
+    }
+    Ok(all)
+}
+
+fn hello(name: &str, number: u64, v: &[(u64, u32)]) -> Hello {
+    let mut b = number.to_le_bytes().to_vec();
+    list(&mut b, name.as_bytes());
+    put_version(&mut b, v);
+    Hello(b)
+}
+
+impl Session {
+    /// Shares the drawing on the board, which `Board::share` was called for.
+    pub fn host(
+        reach: Reach,
+        name: &str,
+        number: u64,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let w = wake.clone();
+        let link = Link::host(reach, move || w());
+        Self::new(link, true, name, number, wake)
+    }
+
+    /// Asks somebody to be let in. The drawing on the board stays until theirs has come.
+    pub fn join(
+        reach: Reach,
+        to: Invitation,
+        name: &str,
+        number: u64,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        let w = wake.clone();
+        let name = clean_name(name);
+        let link = Link::join(reach, to.clone(), hello(&name, number, &[]), move || w());
+        let mut s = Self::new(link, false, &name, number, wake);
+        s.invitation = Some(to);
+        s
+    }
+
+    fn new(
+        link: Link,
+        host: bool,
+        name: &str,
+        number: u64,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self {
+            link,
+            host,
+            name: clean_name(name),
+            number,
+            state: if host { State::Opening } else { State::Calls },
+            invitation: None,
+            peers: Vec::new(),
+            known: HashMap::new(),
+            refused: HashSet::new(),
+            seated: HashMap::new(),
+            told: HashMap::new(),
+            welcome: None,
+            coming: Vec::new(),
+            later: Vec::new(),
+            drawing: Ready::default(),
+            asked: HashMap::new(),
+            wanted: Vec::new(),
+            images: Ready::default(),
+            pointed: 0.0,
+            last_point: None,
+            agents_point: HashMap::new(),
+            tries: 0,
+            wake,
+        }
+    }
+
+    /// Nobody from elsewhere sits at the board any more.
+    pub fn leave(&mut self, b: &mut Board) {
+        self.peers.clear();
+        self.sit(b);
+    }
+
+    pub fn invitation(&self) -> Option<&Invitation> {
+        self.invitation.as_ref()
+    }
+
+    /// Something has to be told a moment later, also if nothing else happens until then.
+    pub fn waits(&self, b: &Board, r: &TileRenderer) -> Option<Duration> {
+        let moved = || self.last_point.as_ref() != Some(&b.pointed_at(r));
+        let waits = b.shared.is_some() && self.peers.iter().any(|p| p.inside) && moved();
+        waits.then_some(Duration::from_secs_f64(POINT))
+    }
+
+    pub fn seen(&self) -> Seen {
+        let of = |inside: bool| {
+            let all = self.peers.iter().filter(move |p| p.inside == inside);
+            all.map(|p| (p.guest, p.name.clone())).collect()
+        };
+        Seen {
+            host: self.host,
+            state: self.state.clone(),
+            invitation: (self.invitation.as_ref().filter(|_| self.host)).map(Invitation::text),
+            asking: of(false),
+            inside: of(true),
+        }
+    }
+
+    /// There is something to do, also if the window shows nothing at the moment.
+    pub fn has_news(&self) -> bool {
+        let ready = !self.drawing.lock().expect("a drawing").is_empty();
+        ready || !self.images.lock().expect("images").is_empty() || self.link.has_news()
+    }
+
+    /// Somebody who does not keep to the rules: says things before being let in.
+    #[cfg(test)]
+    pub fn push_in(&self, image: Name) {
+        for guest in 1..9 {
+            self.link.send(&[guest], Kind::Want, image.to_vec());
+            self.link.send(&[guest], Kind::Parcel, vec![1, 2, 3]);
+            let mut people = vec![1];
+            people.extend(9u64.to_le_bytes());
+            people.extend([3, b'E', b'v', b'e', 0, 1]);
+            self.link.send(&[guest], Kind::Seats, people);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn pull_the_plug(&self) {
+        self.link.cut();
+    }
+
+    fn inside(&self) -> Vec<Guest> {
+        let all = self.peers.iter().filter(|p| p.inside);
+        all.map(|p| p.guest).collect()
+    }
+
+    /// All that there is to do before a frame. `now` in seconds. Somebody else's drawing is only on the board once
+    /// the window has opened it after `Event::Opened`.
+    pub fn step(
+        &mut self,
+        title: &str,
+        now: f64,
+        b: &mut Board,
+        r: &mut TileRenderer,
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        for n in self.link.news() {
+            if let Err(e) = self.hear(n, title, b, r, &mut events) {
+                eprintln!("what came from somebody: {e:#}");
+            }
+        }
+        for d in std::mem::take(&mut *self.drawing.lock().expect("a drawing")) {
+            match d {
+                Ok(d) => events.push(Event::Opened(Box::new(d))),
+                Err(e) => events.push(Event::Failed(format!("{e:#}"))),
+            }
+        }
+        if b.shared.is_none() {
+            return events;
+        }
+        for (name, data) in std::mem::take(&mut *self.images.lock().expect("images")) {
+            if let Some(s) = &mut b.shared {
+                s.merge.bring(name, &data);
+            }
+        }
+        self.tell_changes(b, r);
+        self.ask_for_images(now, b);
+        self.tell_seats(b);
+        self.tell_points(now, b, r);
+        events
+    }
+
+    /// The drawing from `Event::Opened` is on the board.
+    pub fn opened(&mut self, b: &mut Board) {
+        self.state = State::Joined;
+        self.tries = 0;
+        for m in std::mem::take(&mut self.later) {
+            take(b, &m);
+        }
+        self.seated.clear();
+        self.sit(b);
+    }
+
+    fn hear(
+        &mut self,
+        n: News,
+        title: &str,
+        b: &mut Board,
+        r: &mut TileRenderer,
+        events: &mut Vec<Event>,
+    ) -> anyhow::Result<()> {
+        // Whoever has not been let in is only heard when they ask, and when they go.
+        if let News::Message(g, ..) | News::Point(g, _) | News::Image(g, ..) = &n
+            && self.host
+            && !self.peers.iter().any(|p| p.guest == *g && p.inside)
+        {
+            return Ok(());
+        }
+        match n {
+            News::Open(i) => {
+                self.invitation = Some(i);
+                self.state = State::Open;
+            }
+            News::Reached if self.state == State::Calls => self.state = State::Asks,
+            News::Reached => {}
+            News::Failed(e) => events.push(Event::Failed(e)),
+            News::Asks { guest, key, hello } => {
+                let mut r2 = Reader(&hello);
+                let number = u64::from_le_bytes(r2.array()?);
+                let name = clean_name(&r2.text(24)?);
+                let version = version(&mut r2)?;
+                let waiting = self.peers.iter().filter(|p| !p.inside).count();
+                if self.refused.contains(&key) || waiting >= WAITING {
+                    self.link.close(guest, End::Refused);
+                    return Ok(());
+                }
+                // The old line of somebody who comes again may not be known to be cut yet.
+                let old = self.peers.iter().find(|p| p.key == key).map(|p| p.guest);
+                if let Some(old) = old {
+                    self.link.close(old, End::Lost);
+                    self.gone(old, b);
+                }
+                let known = self.known.get(&key).copied();
+                self.peers.push(Peer {
+                    guest,
+                    key,
+                    name,
+                    version,
+                    number: known.unwrap_or(number),
+                    inside: false,
+                    people: Vec::new(),
+                });
+                if known.is_some() {
+                    self.let_in(guest, true, title, b, r);
+                } else {
+                    events.push(Event::Asks);
+                }
+            }
+            News::Welcome(guest, m) => self.welcomed(guest, &m, b, r)?,
+            News::Message(guest, Kind::Parcel, m, _held) => self.parcel(guest, m, b, events),
+            News::Message(guest, Kind::Seats, m, _) => self.seats(guest, &m, b)?,
+            News::Message(guest, Kind::Want, m, _) => {
+                let (names, _) = m.as_chunks::<32>();
+                self.wanted.extend(names.iter().map(|n| (guest, *n)));
+                self.give_images(b);
+            }
+            News::Message(..) => {}
+            News::Point(guest, m) => {
+                self.point(guest, &m, b)?;
+                if self.host {
+                    let mut others = self.inside();
+                    others.retain(|g| *g != guest);
+                    self.link.point(others, m);
+                }
+            }
+            News::Image(_, name, file, held) => {
+                // To make a picture of a photo takes longer than a frame.
+                let (images, wake) = (self.images.clone(), self.wake.clone());
+                std::thread::spawn(move || {
+                    let _held = held;
+                    let data =
+                        photo::read(file.clone()).unwrap_or_else(|_| photo::unreadable(file));
+                    images.lock().expect("images").push((name, data));
+                    wake();
+                });
+            }
+            News::Left(guest, why) => {
+                self.gone(guest, b);
+                if !self.host {
+                    self.cut(why, b, events);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // --- The host ---
+
+    /// The answer to somebody who asks to come in, or sends away somebody who is in.
+    pub fn let_in(
+        &mut self,
+        guest: Guest,
+        yes: bool,
+        title: &str,
+        b: &mut Board,
+        r: &mut TileRenderer,
+    ) {
+        let Some(at) = self.peers.iter().position(|p| p.guest == guest) else {
+            return;
+        };
+        if !yes {
+            let key = self.peers[at].key;
+            self.refused.insert(key);
+            self.known.remove(&key);
+            self.link.close(guest, End::Refused);
+            self.gone(guest, b);
+            return;
+        }
+        // What is new here goes to those who are in already.
+        self.tell_changes(b, r);
+        let taken = |n: u64, s: &Self| {
+            let other = |(i, p): (usize, &Peer)| i != at && p.number == n;
+            n == 0 || n == s.number || s.peers.iter().enumerate().any(other)
+        };
+        // One person with two computers, one of which was made from the other, is there twice.
+        let mut number = self.peers[at].number;
+        while taken(number, self) {
+            let mut new = crate::settings::Settings::default();
+            new.introduce();
+            number = new.me;
+        }
+        let p = &mut self.peers[at];
+        (p.number, p.inside) = (number, true);
+        self.known.insert(p.key, number);
+        let (name, version) = (p.name.clone(), std::mem::take(&mut p.version));
+        p.people = vec![Person {
+            number,
+            name,
+            agent: false,
+            color: 0,
+        }];
+        let (at, cam) = (r.place().clone(), b.cam);
+        let Some(s) = &mut b.shared else { return };
+        let mine = s.merge.version();
+        let parcels = s.merge.since(&b.doc, &version);
+        let mut m = number.to_le_bytes().to_vec();
+        put(&mut m, parcels.len() as u64);
+        list(&mut m, title.as_bytes());
+        list(&mut m, self.name.as_bytes());
+        put_version(&mut m, &mine);
+        put_place(&mut m, &at);
+        for v in [cam.center[0], cam.center[1], cam.zoom] {
+            m.extend(v.to_le_bytes());
+        }
+        self.link.send(&[guest], Kind::Welcome, m);
+        self.link.send_made(guest, Kind::Parcel, move || {
+            parcels.into_iter().map(Parcel::encode).collect()
+        });
+        self.sit(b);
+    }
+
+    fn gone(&mut self, guest: Guest, b: &mut Board) {
+        self.peers.retain(|p| p.guest != guest);
+        self.told.remove(&guest);
+        self.wanted.retain(|w| w.0 != guest);
+        self.asked.clear();
+        self.sit(b);
+    }
+
+    // --- The guest ---
+
+    fn welcomed(
+        &mut self,
+        guest: Guest,
+        m: &[u8],
+        b: &mut Board,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        let mut m = Reader(m);
+        let w = Welcome {
+            number: u64::from_le_bytes(m.array()?),
+            count: usize::try_from(m.whole()?)?,
+            title: m.text(120)?,
+            name: clean_name(&m.text(24)?),
+            version: version(&mut m)?,
+            at: m.place()?,
+            cam: m.camera()?,
+        };
+        // On a way there is only the other end.
+        self.peers = vec![Peer {
+            guest,
+            key: [0; 32],
+            name: w.name.clone(),
+            version: Vec::new(),
+            number: 0,
+            inside: true,
+            people: Vec::new(),
+        }];
+        self.tries = 0;
+        if self.state == State::Away {
+            // What was drawn in the meantime.
+            self.tell_changes(b, r);
+            self.state = State::Joined;
+            if let Some(s) = &mut b.shared {
+                let parcels = s.merge.since(&b.doc, &w.version);
+                self.link.send_made(guest, Kind::Parcel, move || {
+                    parcels.into_iter().map(Parcel::encode).collect()
+                });
+            }
+            return Ok(());
+        }
+        self.number = w.number;
+        self.state = State::Comes;
+        self.welcome = Some(w);
+        Ok(())
+    }
+
+    fn cut(&mut self, why: End, b: &Board, events: &mut Vec<Event>) {
+        if matches!(self.state, State::Over(_)) {
+            return;
+        }
+        let inside = matches!(self.state, State::Joined | State::Away);
+        let most = if inside { TRIES } else { CALLS };
+        let again = why == End::Lost && self.tries < most;
+        let Some(to) = self.invitation.clone().filter(|_| again) else {
+            self.state = State::Over(why);
+            events.push(Event::Over(why));
+            return;
+        };
+        let version = match (&self.state, &b.shared) {
+            (State::Joined | State::Away, Some(s)) => {
+                self.state = State::Away;
+                s.merge.version()
+            }
+            // The drawing was still on its way.
+            _ => {
+                (self.welcome, self.state) = (None, State::Calls);
+                self.coming.clear();
+                self.later.clear();
+                Vec::new()
+            }
+        };
+        let pause = Duration::from_millis(400) * (1 << self.tries.min(5));
+        self.tries += 1;
+        let hello = hello(&self.name, self.number, &version);
+        self.link
+            .again(to, hello, pause.min(Duration::from_secs(15)));
+    }
+
+    // --- The drawing ---
+
+    fn parcel(&mut self, guest: Guest, m: Vec<u8>, b: &mut Board, events: &mut Vec<Event>) {
+        if let Some(w) = self
+            .welcome
+            .as_ref()
+            .filter(|w| self.coming.len() < w.count)
+        {
+            let count = w.count;
+            self.coming.push(m);
+            if self.coming.len() == count {
+                self.make_drawing();
+            }
+            return;
+        }
+        if self.state == State::Comes {
+            self.later.push(m);
+            return;
+        }
+        if !take(b, &m) {
+            self.link.close(guest, End::Version);
+            if !self.host {
+                self.gone(guest, b);
+                self.state = State::Over(End::Version);
+                events.push(Event::Over(End::Version));
+            }
+            return;
+        }
+        if self.host {
+            let mut others = self.inside();
+            others.retain(|g| *g != guest);
+            self.link.send(&others, Kind::Parcel, m);
+        }
+    }
+
+    /// Everything has come. To read a large drawing takes longer than a frame.
+    fn make_drawing(&mut self) {
+        let Some(w) = self.welcome.take() else { return };
+        let messages = std::mem::take(&mut self.coming);
+        let (out, wake) = (self.drawing.clone(), self.wake.clone());
+        std::thread::spawn(move || {
+            let done = Merge::join(w.number, &messages).map(|(merge, doc)| {
+                let strokes = merge.strokes(&doc).into_iter();
+                Drawing {
+                    title: w.title,
+                    strokes: strokes
+                        .map(|d| (d.place.clone(), d.stroke().clone()))
+                        .collect(),
+                    merge,
+                    doc,
+                    at: w.at,
+                    cam: w.cam,
+                    number: w.number,
+                }
+            });
+            out.lock().expect("a drawing").push(done);
+            wake();
+        });
+    }
+
+    /// What was changed here goes to all others.
+    fn tell_changes(&mut self, b: &mut Board, r: &TileRenderer) {
+        let Some(parcel) = b.gather(r) else { return };
+        let to = match self.state {
+            State::Joined | State::Open | State::Opening => self.inside(),
+            // It is found again by its time once the line is there.
+            _ => return,
+        };
+        if to.is_empty() {
+            return;
+        }
+        // Written down once for all, and not by the thread that draws.
+        let parcel = Mutex::new(Some(parcel));
+        let all = Arc::new((parcel, OnceLock::<Vec<u8>>::new()));
+        for guest in to {
+            let all = all.clone();
+            self.link.send_made(guest, Kind::Parcel, move || {
+                let make = || {
+                    let parcel = all.0.lock().expect("a parcel").take();
+                    parcel.map(Parcel::encode).unwrap_or_default()
+                };
+                vec![all.1.get_or_init(make).clone()]
+            });
+        }
+    }
+
+    // --- Images ---
+
+    fn ask_for_images(&mut self, now: f64, b: &Board) {
+        let Some(s) = &b.shared else { return };
+        let late = |n: &Name| self.asked.get(n).is_none_or(|t| now - t > ASK_AGAIN);
+        let names: Vec<Name> = s.merge.lacking().filter(|n| late(n)).copied().collect();
+        let to = self.inside();
+        if !names.is_empty() && !to.is_empty() {
+            self.asked.extend(names.iter().map(|n| (*n, now)));
+            self.link.send(&to, Kind::Want, names.concat());
+        }
+        self.give_images(b);
+    }
+
+    fn give_images(&mut self, b: &Board) {
+        let link = &self.link;
+        self.wanted
+            .retain(|(guest, name)| match b.shared_image(name) {
+                Some(i) => {
+                    link.send_image(*guest, *name, i.file.clone());
+                    false
+                }
+                None => true,
+            });
+    }
+
+    // --- Who is there, and where ---
+
+    /// Those from elsewhere sit at the board, and nobody else.
+    fn sit(&mut self, b: &mut Board) {
+        // Not at the drawing that is left soon.
+        if b.shared.is_none() {
+            return;
+        }
+        let all: Vec<Person> = (self.peers.iter())
+            .flat_map(|p| p.people.iter())
+            .filter(|p| p.number != self.number && p.number != 0)
+            .cloned()
+            .collect();
+        let there: HashSet<u64> = all.iter().map(|p| p.number).collect();
+        self.seated.retain(|number, who| {
+            let stays = there.contains(number);
+            if !stays {
+                b.leave(*who);
+            }
+            stays
+        });
+        for p in &all {
+            let who = self.seated.get(&p.number);
+            let same = |s: (u16, u64, &str, bool, usize)| (s.2, s.3) == (&p.name[..], p.agent);
+            if who.is_some_and(|w| b.seated().filter(|s| s.0 == *w).any(same)) {
+                continue;
+            }
+            // The host gives the colors, so that everybody means the same one by "the blue one".
+            let color = (!self.host).then_some(p.color);
+            let who = b.sit_as(&p.name, p.agent, p.number, color);
+            self.seated.insert(p.number, who);
+        }
+    }
+
+    fn seats(&mut self, guest: Guest, m: &[u8], b: &mut Board) -> anyhow::Result<()> {
+        let mut r = Reader(m);
+        let mut people = Vec::new();
+        for _ in 0..r.whole()?.min(500) {
+            let number = u64::from_le_bytes(r.array()?);
+            let name = clean_name(&r.text(24)?);
+            let [agent, color] = r.array()?;
+            people.push(Person {
+                number,
+                name,
+                agent: agent != 0,
+                color: color.into(),
+            });
+        }
+        let host = self.host;
+        // A guest has only one other end, whatever number it has there.
+        let mut peers = self.peers.iter_mut();
+        let Some(p) = peers.find(|p| !host || p.guest == guest && p.inside) else {
+            return Ok(());
+        };
+        if host {
+            // Nobody speaks for somebody else.
+            people.retain(|q| q.agent || q.number == p.number);
+            people.truncate(MOST);
+        }
+        p.people = people;
+        self.sit(b);
+        Ok(())
+    }
+
+    fn tell_seats(&mut self, b: &Board) {
+        let me = Person {
+            number: self.number,
+            name: self.name.clone(),
+            agent: false,
+            color: 1,
+        };
+        let here = b.seated().map(|(who, number, name, agent, color)| {
+            let person = Person {
+                number,
+                name: name.into(),
+                agent,
+                color,
+            };
+            (who, person)
+        });
+        let from_elsewhere: HashSet<u16> = self.seated.values().copied().collect();
+        let (others, own): (Vec<_>, Vec<_>) = here.partition(|p| from_elsewhere.contains(&p.0));
+        let own: Vec<Person> = [me]
+            .into_iter()
+            .chain(own.into_iter().map(|p| p.1))
+            .collect();
+        let ready = matches!(self.state, State::Joined | State::Open | State::Opening);
+        for p in self.peers.iter().filter(|p| p.inside && ready) {
+            let mut all = own.clone();
+            if self.host {
+                let theirs: HashSet<u64> = p.people.iter().map(|q| q.number).collect();
+                let others = others.iter().map(|o| &o.1);
+                all.extend(others.filter(|o| !theirs.contains(&o.number)).cloned());
+            }
+            if self.told.get(&p.guest) == Some(&all) {
+                continue;
+            }
+            let mut m = Vec::new();
+            put(&mut m, all.len() as u64);
+            for q in &all {
+                m.extend(q.number.to_le_bytes());
+                list(&mut m, q.name.as_bytes());
+                m.extend([u8::from(q.agent), q.color as u8]);
+            }
+            self.link.send(&[p.guest], Kind::Seats, m);
+            self.told.insert(p.guest, all);
+        }
+    }
+
+    /// Where the person here and their agents point.
+    fn tell_points(&mut self, now: f64, b: &Board, r: &TileRenderer) {
+        let to = self.inside();
+        if to.is_empty() || now - self.pointed < POINT {
+            return;
+        }
+        let say = |number: u64, place: &Place, at: [f64; 2], reach: f64| {
+            let mut m = number.to_le_bytes().to_vec();
+            put_place(&mut m, place);
+            [at[0], at[1], reach]
+                .iter()
+                .for_each(|v| m.extend(v.to_le_bytes()));
+            m
+        };
+        let here = b.pointed_at(r);
+        if self.last_point.as_ref() != Some(&here) {
+            let (place, at, reach) = &here;
+            self.link
+                .point(to.clone(), say(self.number, place, *at, *reach));
+            self.last_point = Some(here);
+            self.pointed = now;
+        }
+        let from_elsewhere: HashSet<u16> = self.seated.values().copied().collect();
+        for (who, number, ..) in b.seated().filter(|s| !from_elsewhere.contains(&s.0)) {
+            let Some((place, at, reach, since)) = b.points_at(who) else {
+                continue;
+            };
+            if self.agents_point.insert(who, since) != Some(since) {
+                self.link.point(to.clone(), say(number, place, at, reach));
+                self.pointed = now;
+            }
+        }
+    }
+
+    fn point(&mut self, guest: Guest, m: &[u8], b: &mut Board) -> anyhow::Result<()> {
+        let mut r = Reader(m);
+        let number = u64::from_le_bytes(r.array()?);
+        let place = r.place()?;
+        let at = [r.f64()?, r.f64()?];
+        let reach = r.f64()?;
+        let host = self.host;
+        let mut peers = self.peers.iter();
+        let from = peers
+            .find(|p| !host || p.guest == guest)
+            .context("nobody")?;
+        let own = from.people.iter().any(|p| p.number == number);
+        if let Some(&who) = self.seated.get(&number).filter(|_| own && reach > 0.0) {
+            b.point(who, &place, at, reach);
+        }
+        Ok(())
+    }
+}
+
+/// False if it cannot be read.
+fn take(b: &mut Board, m: &[u8]) -> bool {
+    let Some(s) = &mut b.shared else { return true };
+    match s.merge.take(&mut b.doc, m) {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("a change of somebody else: {e:#}");
+            false
+        }
+    }
+}

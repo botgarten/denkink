@@ -197,6 +197,29 @@ impl Store {
         (1..).map(name).find(|p| !p.exists()).expect("a free name")
     }
 
+    /// A file that is not there yet, called `title` if that can be.
+    pub fn unused_like(&self, title: &str) -> PathBuf {
+        let name: String = (title.chars())
+            .map(|c| {
+                if matches!(c, '/' | ':' | '\\') || c.is_control() {
+                    '-'
+                } else {
+                    c
+                }
+            })
+            .take(60)
+            .collect();
+        // A file whose name begins with a dot is not seen.
+        let name = name.trim().trim_start_matches('.').trim();
+        if name.is_empty() {
+            return self.unused();
+        }
+        let file = |name: String| self.folder.join(format!("{name}.{EXTENSION}"));
+        let more = (2..).map(|i| file(format!("{name} {i}")));
+        let mut all = std::iter::once(file(name.into())).chain(more);
+        all.find(|p| !p.exists()).expect("a free name")
+    }
+
     pub fn folder(&self) -> &Path {
         &self.folder
     }

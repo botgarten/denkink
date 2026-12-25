@@ -16,16 +16,32 @@ use rune::{
 /// In the upper right corner.
 const SEAT: f32 = 28.0;
 const APART: f32 = 6.0;
-const EDGE: f32 = 16.0;
+pub const EDGE: f32 = 16.0;
 const TOP: f32 = 40.0;
+/// Where panels begin.
+pub const BELOW: f32 = TOP + SEAT + 12.0;
 /// Of so many, the others are left out.
 const MOST: usize = 12;
 const SIGN: [f32; 2] = [54.0, 26.0];
 /// Around something new.
 const ROOM: f32 = 6.0;
 
-fn seat_area(window: [f32; 2], i: usize, count: usize) -> Rect {
-    let from_right = (count.min(MOST) - i) as f32 * (SEAT + APART) - APART;
+/// Which buttons there are beside the seats.
+#[derive(Clone, Copy)]
+pub struct With {
+    /// Agents can be called.
+    pub able: bool,
+    /// Drawings can be shared. That button is at the very right.
+    pub shares: bool,
+}
+
+fn people_area(window: [f32; 2]) -> Rect {
+    [window[0] - EDGE - SEAT, TOP, SEAT, SEAT]
+}
+
+fn seat_area(window: [f32; 2], i: usize, count: usize, with: With) -> Rect {
+    let count = count.min(MOST) + usize::from(with.shares);
+    let from_right = (count - i) as f32 * (SEAT + APART) - APART;
     [window[0] - EDGE - from_right, TOP, SEAT, SEAT]
 }
 
@@ -41,7 +57,12 @@ fn sign_area(window: [f32; 2], s: &Sign) -> Rect {
     let [x, y] = match s.way {
         Way::Left => [EDGE, y],
         Way::Right => [right, y],
-        Way::Up => [x.min(window[0] * 0.6), TOP],
+        // Left of the first few seats, and of the button beside them.
+        Way::Up => {
+            let seats = EDGE + 5.0 * (SEAT + APART);
+            let free = (window[0] - seats - w).min(window[0] * 0.6);
+            [x.min(free.max(EDGE)), TOP]
+        }
         Way::Down => [x, bottom],
         Way::In | Way::Here => [x, y],
         Way::Out => [EDGE, window[1] - EDGE - h],
@@ -50,16 +71,18 @@ fn sign_area(window: [f32; 2], s: &Sign) -> Rect {
 }
 
 /// All that takes a press.
-pub fn areas(scene: &Scene, able: bool, window: [f32; 2]) -> Vec<Rect> {
+pub fn areas(scene: &Scene, with: With, asked: bool, window: [f32; 2]) -> Vec<Rect> {
     let count = scene.seats.len();
-    let more = (able && scene.table.is_some()).then(|| more_area(window, count));
-    let seats = (0..count.min(MOST)).map(|i| seat_area(window, i, count));
+    let more = (with.able && scene.table.is_some()).then(|| more_area(window, count, with));
+    let seats = (0..count.min(MOST)).map(|i| seat_area(window, i, count, with));
     let signs = scene.signs.iter().map(|s| sign_area(window, s));
-    let asks = scene.knocking.first().is_some() || scene.loading.is_some();
+    let asks = scene.knocking.first().is_some() || scene.loading.is_some() || asked;
     let knock = asks.then(|| knock_area(window));
     let close = scene.words.iter().map(close_area);
-    let back = takes_back(scene).then(|| back_area(window, count, able));
+    let back = takes_back(scene).then(|| back_area(window, count, with));
+    let people = with.shares.then(|| people_area(window));
     let edge = seats.chain(signs).chain(knock).chain(more).chain(back);
+    let edge = edge.chain(people);
     edge.chain(close).collect()
 }
 
@@ -70,9 +93,15 @@ fn close_area(w: &Word) -> Rect {
 }
 
 /// Of the button that calls somebody to the table, left of all seats.
-fn more_area(window: [f32; 2], count: usize) -> Rect {
-    let [x, y, w, h] = seat_area(window, 0, count.min(MOST) + 1);
-    [x, y, w, h]
+fn more_area(window: [f32; 2], count: usize, with: With) -> Rect {
+    beside(window, count.min(MOST) + 1, with)
+}
+
+/// The place `n` places from the right, without the button that is always there.
+fn beside(window: [f32; 2], n: usize, with: With) -> Rect {
+    let n = n + usize::from(with.shares);
+    let from_right = n as f32 * (SEAT + APART) - APART;
+    [window[0] - EDGE - from_right, TOP, SEAT, SEAT]
 }
 
 fn takes_back(scene: &Scene) -> bool {
@@ -80,8 +109,8 @@ fn takes_back(scene: &Scene) -> bool {
 }
 
 /// Of the button that takes back what agents have done, left of that one.
-fn back_area(window: [f32; 2], count: usize, able: bool) -> Rect {
-    seat_area(window, 0, count.min(MOST) + 1 + usize::from(able))
+fn back_area(window: [f32; 2], count: usize, with: With) -> Rect {
+    beside(window, count.min(MOST) + 1 + usize::from(with.able), with)
 }
 
 /// Of a question.
@@ -116,7 +145,7 @@ pub fn said(scene: &Scene, crew: &Crew, window: [f32; 2], skin: Skin) -> Vec<El>
     let fresh = crew.helpers.iter().filter(|h| h.fresh);
     let one = |(i, h): (usize, &Helper)| {
         row()
-            .absolute(window[0] - EDGE - CREW, TOP + SEAT + 12.0 + i as f32 * 66.0)
+            .absolute(window[0] - EDGE - CREW, BELOW + i as f32 * 66.0)
             .size(CREW, 60.0)
             .padding(8.0)
             .radius(8.0)
@@ -214,12 +243,12 @@ fn table([x, y, w, h]: Rect, scene: &Scene, skin: Skin) -> El {
 fn asks(
     question: String,
     [no, yes]: [&'static str; 2],
-    answer: impl Fn(bool) -> Act,
+    answer: impl Fn(&State, bool) + Clone + 'static,
     area: Rect,
     skin: Skin,
 ) -> El {
     let button = |key: &'static str, shown: &'static str, is: bool| {
-        let says = answer(is);
+        let answer = answer.clone();
         let e = el()
             .key(key)
             .role("button")
@@ -230,7 +259,7 @@ fn asks(
             .radius(8.0)
             .cursor(Cursor::Default)
             .keyboard_focus_only()
-            .on_press(move |s: &mut State| act(s, says.clone()));
+            .on_press(move |s: &mut State| answer(s, is));
         let style = text(shown).font(type_::BODY);
         if is {
             e.fill(skin.accent()).child(style.color(Color::WHITE))
@@ -309,10 +338,15 @@ fn tag(t: &Tag, skin: Skin) -> El {
 }
 
 /// Who is there, and signs for what is new elsewhere.
-pub fn at_the_edge(scene: &Scene, crew: &Crew, window: [f32; 2], skin: Skin) -> Vec<El> {
+pub fn at_the_edge(s: &Seen, shares: bool, skin: Skin) -> Vec<El> {
+    let (scene, crew, window) = (s.others, s.crew, s.window);
+    let with = With {
+        able: crew.able,
+        shares,
+    };
     let count = scene.seats.len();
     let seats = scene.seats.iter().take(MOST).enumerate();
-    let seats = seats.map(|(i, s)| seat(s, crew, seat_area(window, i, count), skin));
+    let seats = seats.map(|(i, s)| seat(s, crew, seat_area(window, i, count, with), skin));
     let more = crew.able && scene.table.is_some();
     let round = |key: &'static str, help: &'static str, i: &'static Icon, [x, y, w, h]: Rect| {
         el().key(key)
@@ -331,7 +365,7 @@ pub fn at_the_edge(scene: &Scene, crew: &Crew, window: [f32; 2], skin: Skin) -> 
             .child(icon(i, 18.0).color(skin.ink()))
     };
     let more = more.then(|| {
-        let area = more_area(window, count);
+        let area = more_area(window, count, with);
         round(
             "call-agent",
             "Call an agent to the table",
@@ -341,7 +375,7 @@ pub fn at_the_edge(scene: &Scene, crew: &Crew, window: [f32; 2], skin: Skin) -> 
         .on_press(|s: &mut State| s.0.borrow_mut().controls.toggle(Open::Crew))
     });
     let back = takes_back(scene).then(|| {
-        let area = back_area(window, count, crew.able);
+        let area = back_area(window, count, with);
         let help = "Take back the last change of an agent";
         round("take-back", help, &icons::UNDO, area).on_press(|s: &mut State| act(s, Act::TakeBack))
     });
@@ -349,19 +383,27 @@ pub fn at_the_edge(scene: &Scene, crew: &Crew, window: [f32; 2], skin: Skin) -> 
     let area = knock_area(window);
     let asks = if let Some(name) = scene.knocking.first() {
         let who = name.clone();
-        let answer = move |yes| Act::LetIn(who.clone(), yes);
+        let answer = move |s: &State, yes| act(s, Act::LetIn(who.clone(), yes));
         let question = format!("{name} wants to sit down");
+        Some(asks(question, ["Not now", "Let in"], answer, area, skin))
+    } else if let Some((guest, name)) = s.people.asks() {
+        let guest = *guest;
+        let answer = move |s: &State, yes| {
+            crate::order_people(s, crate::people::Order::LetIn(guest, yes));
+        };
+        let question = format!("{name} wants to draw with you");
         Some(asks(question, ["Not now", "Let in"], answer, area, skin))
     } else if let Some((name, address)) = &scene.loading {
         let from = address.clone();
-        let answer = move |yes| Act::MayLoad(from.clone(), yes);
+        let answer = move |s: &State, yes| act(s, Act::MayLoad(from.clone(), yes));
         let question = format!("{name} wants to load {}", shown_address(address));
         Some(asks(question, ["No", "Load"], answer, area, skin))
     } else {
         None
     };
     let edge = seats.chain(signs).chain(more).chain(back);
-    edge.chain(asks).collect()
+    let people = shares.then(|| crate::people::button(s.people, people_area(window), skin));
+    edge.chain(people).chain(asks).collect()
 }
 
 fn seat(s: &Seat, crew: &Crew, [x, y, w, h]: Rect, skin: Skin) -> El {
@@ -511,7 +553,7 @@ const FOOT: f32 = 26.0;
 pub fn crew_area(window: [f32; 2], roles: Option<usize>) -> Rect {
     let list = |n: usize| HEAD + n as f32 * ROLE + 3.0 * LINE + 9.0 + FOOT;
     let h = roles.map_or(HEAD + LINE + FIELD + 2.0 * LINE + 18.0, list) + 2.0 * PADDING;
-    let y = TOP + SEAT + 12.0;
+    let y = BELOW;
     let h = h.min(window[1] - y - 90.0);
     [window[0] - EDGE - CREW, y, CREW, h]
 }
@@ -521,7 +563,7 @@ const KEEPS: f32 = 52.0;
 
 pub fn helper_area(window: [f32; 2], keeps: usize) -> Rect {
     let h = 128.0 + keeps as f32 * (KEEPS + 6.0);
-    [window[0] - EDGE - CREW, TOP + SEAT + 12.0, CREW, h]
+    [window[0] - EDGE - CREW, BELOW, CREW, h]
 }
 
 /// Who may be called, a field for somebody else, and what they may do on their own.
@@ -1182,6 +1224,10 @@ mod tests {
             let all = Way::AWAY.into_iter();
             let all = all.flat_map(|w| far.iter().map(move |x| (w, *x)));
             for (way, x) in all.flat_map(|(w, x)| far.map(|y| (w, [x, y]))) {
+                let with = With {
+                    able: true,
+                    shares: true,
+                };
                 let s = Sign {
                     way,
                     count: 3,
@@ -1192,7 +1238,7 @@ mod tests {
                 assert!(x >= 0.0 && y >= 0.0, "{s:?}");
                 assert!(x + w <= window[0] && y + h <= window[1], "{s:?}");
                 for i in 0..4 {
-                    let [a, b, c, d] = seat_area(window, i, 4);
+                    let [a, b, c, d] = seat_area(window, i, 4, with);
                     let apart = x + w <= a || a + c <= x || y + h <= b || b + d <= y;
                     assert!(apart, "{s:?}");
                 }

@@ -388,6 +388,32 @@ pub mod mac {
         })
     }
 
+    /// Puts a text on the clipboard.
+    pub fn copy_text(text: &str) {
+        // SAFETY: the types match NSPasteboard.h. This is the main thread.
+        unsafe {
+            let text = string(text);
+            let p: Option<Retained<AnyObject>> = msg_send![class!(NSPasteboard), generalPasteboard];
+            let Some(p) = p else { return };
+            let _: isize = msg_send![&p, clearContents];
+            let _: bool =
+                msg_send![&p, setString: &*text, forType: &*string("public.utf8-plain-text")];
+        }
+    }
+
+    /// The icon in the Dock jumps once if another app is in front.
+    pub fn call() {
+        const INFORMATIONAL: usize = 10;
+        // SAFETY: the types match NSApplication.h. This is the main thread.
+        unsafe {
+            let app: Option<Retained<AnyObject>> =
+                msg_send![class!(NSApplication), sharedApplication];
+            if let Some(app) = app {
+                let _: isize = msg_send![&app, requestUserAttention: INFORMATIONAL];
+            }
+        }
+    }
+
     /// Moves a file to the trash, where it can be taken back.
     pub fn trash(path: &std::path::Path) -> anyhow::Result<()> {
         // SAFETY: the types match NSFileManager.h. The two results are not asked for.

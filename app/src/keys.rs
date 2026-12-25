@@ -72,6 +72,7 @@ pub const GROUPS: [(&str, &[Key]); 6] = [
             ("New place, new layer", &["⇧K", "⇧L"]),
             ("Fly from place to place", &["←", "→"]),
             ("Table for agents", &["J"]),
+            ("Draw together", &["⇧J"]),
             ("Send what begins with @", &["↩"]),
             ("Write the next card", &["⌘↩"]),
         ],

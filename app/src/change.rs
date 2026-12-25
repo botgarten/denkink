@@ -39,8 +39,8 @@ pub struct Piece {
     stamps: [Stamps; 2],
     /// One bit for each part that changed.
     parts: u8,
-    /// Pieces with the same one are only taken back together: the letters of a text, and what is left of a
-    /// stroke that was cut.
+    /// Pieces with the same one are only taken back together: the letters of a text and the card that it is on,
+    /// and what is left of a stroke that was cut.
     whole: Id,
 }
 
@@ -67,7 +67,7 @@ impl Piece {
 }
 
 /// The parts of a stroke that are not the same.
-fn differs(a: &Drawn, b: &Drawn) -> u8 {
+pub fn differs(a: &Drawn, b: &Drawn) -> u8 {
     let (s, t) = (a.stroke(), b.stroke());
     let (e, f) = (s.extra(), t.extra());
     let same = std::ptr::eq(s, t);
@@ -82,7 +82,7 @@ fn differs(a: &Drawn, b: &Drawn) -> u8 {
 }
 
 /// `now` with some parts of `to`.
-fn mixed(now: &Drawn, to: &Drawn, parts: u8) -> Drawn {
+pub fn mixed(now: &Drawn, to: &Drawn, parts: u8) -> Drawn {
     let has = |part: usize| parts >> part & 1 != 0;
     let (t, f) = (to.stroke(), to.stroke().extra());
     let mut new = now.changed(|s| {
@@ -263,7 +263,10 @@ impl History {
             };
             p.stamps = [old, new];
             if p.whole.is_none() {
-                let text = |d: &&Drawn| d.stroke().extra().text.is_some();
+                let text = |d: &&Drawn| {
+                    let e = d.stroke().extra();
+                    e.text.is_some() || e.card.is_some()
+                };
                 let text = p.was.iter().flatten().find(text);
                 p.whole = text.map_or(p.id(), |d| d.stroke().extra().group);
             }

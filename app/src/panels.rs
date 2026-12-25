@@ -287,6 +287,7 @@ pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
         Panel::Search(_) => search(s, skin),
         Panel::Crew(_) => crate::seats::crew(s, c, skin),
         Panel::Helper(_) => crate::seats::helper(s, c, skin),
+        Panel::People(_) => crate::people::panel(s.people, c, s.name, skin),
         Panel::Gallery | Panel::Keys => el(),
     }
 }
@@ -600,7 +601,7 @@ fn open(s: &mut State, what: Open) {
 }
 
 /// Name, keys, whether it needs a file, and what it does. None: a line between groups.
-pub const ITEMS: [Option<(&str, &str, bool, Action)>; 19] = [
+pub const ITEMS: [Option<(&str, &str, bool, Action)>; 20] = [
     Some(("Search…", "⌘F", false, crate::open_search)),
     Some(("Show everything", "F", false, |s, _| {
         push(s, Input::Go(View::All))
@@ -612,6 +613,9 @@ pub const ITEMS: [Option<(&str, &str, bool, Action)>; 19] = [
     Some(("Layers", "L", false, |s, _| open(s, Open::Layers))),
     Some(("Paper", "P", false, |s, _| open(s, Open::Paper))),
     Some((TABLE, "J", false, |s, _| crate::turn_table(s))),
+    Some(("Draw together…", "⇧J", true, |s, _| {
+        open(s, Open::People)
+    })),
     None,
     Some(("All drawings", "G", true, |s, _| crate::gallery::open(s))),
     Some(("New drawing", "⌘N", true, |s, _| {
@@ -754,7 +758,7 @@ fn head(skin: Skin, name: &'static str, key: &'static str, help: [&str; 2], list
 }
 
 /// A name, or the field for another one.
-fn name_or_field(shown: &str, naming: bool, edit: &TextEdit, on: bool, skin: Skin) -> El {
+pub fn name_or_field(shown: &str, naming: bool, edit: &TextEdit, on: bool, skin: Skin) -> El {
     let style = type_::BODY;
     if naming {
         return el()

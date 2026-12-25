@@ -38,6 +38,9 @@
 //!   --frames N        length of `--run`
 //!   --queue N         pictures that may wait for the display, 1 or 2
 //!   --try             paper of its own in a temporary folder, and no drawing is touched
+//!   --share           shares the drawing at once, and writes the invitation here
+//!   --join LINK       asks there to come in
+//!   --name NAME       how others see the person here, this time
 //!   --others N        so many simulated others work at the same board, on paper as with --try
 //!   --pictures FOLDER they bring the images in there and order them by the folders inside of it
 //!   --rate R          how many changes each of them makes in a second, 0.5 by default
@@ -62,16 +65,20 @@ mod icons;
 mod input;
 mod keys;
 mod library;
+mod link;
 mod log;
 mod mcp;
+mod merge;
 mod pad;
 mod panels;
+mod people;
 mod photo;
 mod picture;
 mod pull;
 mod search;
 mod seats;
 mod select;
+mod session;
 mod settings;
 mod shapes;
 mod smooth;
@@ -160,6 +167,9 @@ struct Args {
     pad: bool,
     pad_size: Option<f64>,
     trying: bool,
+    share: bool,
+    join: Option<String>,
+    name: Option<String>,
     others: usize,
     rate: Option<f64>,
     pictures: Option<PathBuf>,
@@ -201,6 +211,9 @@ impl Args {
                 "--taper" => a.taper = true,
                 "--check" => a.check = true,
                 "--try" => a.trying = true,
+                "--share" => a.share = true,
+                "--join" => a.join = Some(value()?),
+                "--name" => a.name = Some(value()?),
                 "--others" => a.others = value()?.parse()?,
                 "--pictures" => a.pictures = Some(value()?.into()),
                 "--rate" => {
@@ -247,6 +260,8 @@ enum Command {
     Rename(PathBuf, String),
     /// Opens a drawing where something with this name was found.
     Visit(PathBuf, String, Spot),
+    /// The drawing of somebody else has come.
+    Joined(Box<session::Drawing>),
 }
 
 /// What was found in another drawing, as it looks there.
@@ -316,6 +331,10 @@ struct Shared {
     helpers: crew::Seen,
     orders: Vec<crew::Order>,
     door: Option<agents::Door>,
+    /// Others at other computers, what the window shows of that, and what the person wants of it.
+    session: Option<session::Session>,
+    people: people::Seen,
+    people_orders: Vec<people::Order>,
     /// The app says hello on paper with nothing on it: since when, until somebody begins.
     hello: Option<Instant>,
 }
@@ -498,6 +517,8 @@ fn save_at_the_end(state: &mut State, _: &mut Tx) {
     if let Some(c) = &mut s.crew {
         c.stop_all();
     }
+    // The others hear that it ends.
+    s.session = None;
     if let Some(p) = &mut s.painter
         && let Err(e) = p.finish()
     {
@@ -583,6 +604,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         does: &state.1.does,
         others: &shared.others,
         crew: &shared.helpers,
+        people: &shared.people,
         search: &shared.search,
         peek: shared.peek.as_ref(),
         find: &state.1.find,
@@ -705,6 +727,7 @@ fn tell_name(state: &State) {
     let name = |what: &Naming, name: String| match *what {
         Naming::Layer(id) => act(state, Act::NameLayer(id, name)),
         Naming::Mark(i) => act(state, Act::NameMark(i, name)),
+        Naming::Me => state.0.borrow_mut().people.name = session::clean_name(&name),
         Naming::Drawing(_) | Naming::Role(_) => {}
     };
     if let Some(n) = named.as_mut().filter(|n| Some(&n.what) == now.as_ref()) {
@@ -728,6 +751,14 @@ fn tell_name(state: &State) {
         }
         // Nothing is left of the name but its last letter.
         what if n.text.trim().is_empty() => name(&what, n.old),
+        Naming::Me => {
+            let s = state.0.borrow();
+            if let Some(store) = &s.store
+                && let Err(e) = people::keep_name(store.folder(), &s.people.name)
+            {
+                eprintln!("could not save the name: {e:#}");
+            }
+        }
         _ => {}
     }
 }
@@ -910,6 +941,79 @@ fn act(state: &State, a: Act) {
     }
 }
 
+fn order_people(state: &State, o: people::Order) {
+    let s = &mut *state.0.borrow_mut();
+    s.people_orders.push(o);
+    show_again(s);
+}
+
+fn copy_invitation(state: &State) {
+    let s = &mut *state.0.borrow_mut();
+    let Some(i) = s.people.session.as_ref().and_then(|n| n.invitation.clone()) else {
+        return;
+    };
+    #[cfg(target_os = "macos")]
+    photo::mac::copy_text(&i);
+    let _ = i;
+    s.people.copied = true;
+    show_again(s);
+}
+
+/// If there is an invitation on the clipboard, asks whether to go there.
+fn paste_invitation(state: &State) {
+    #[cfg(target_os = "macos")]
+    let text = match photo::mac::clipboard() {
+        photo::mac::Found::Text(t) => t,
+        _ => String::new(),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let text = String::new();
+    if !invited(state, &text) {
+        let s = &mut *state.0.borrow_mut();
+        let note =
+            "There is no invitation on the clipboard. Copy the whole link that was sent to you.";
+        s.people.note = Some(note.into());
+        show_people(s);
+    }
+}
+
+/// Shows the question whether to join. False: this is no invitation.
+fn invited(state: &State, text: &str) -> bool {
+    let Some(found) = link::Invitation::find(text) else {
+        return false;
+    };
+    let s = &mut *state.0.borrow_mut();
+    if s.store.is_none() {
+        return false;
+    }
+    match found {
+        // The own one, or that of the session one is in.
+        Ok(i) if s.session.as_ref().and_then(|s| s.invitation()) == Some(&i) => {}
+        Ok(i) => (s.people.invited, s.people.note) = (Some(i), None),
+        Err(e) => s.people.note = Some(format!("That did not work: {e:#}.")),
+    }
+    show_people(s);
+    true
+}
+
+fn show_people(s: &mut Shared) {
+    s.controls.show(Open::People);
+    s.controls.hidden = false;
+    see_people(s);
+}
+
+/// The controls know what the panel shows, and how high it is.
+fn see_people(s: &mut Shared) {
+    s.controls
+        .see_others(&s.others, &s.helpers, &s.people, s.pad.window);
+    show_again(s);
+}
+
+/// The system has opened a link of this app.
+fn on_open_url(state: &mut State, url: &str, _: &mut Tx) {
+    invited(state, url);
+}
+
 fn order(state: &State, o: crew::Order) {
     let s = &mut *state.0.borrow_mut();
     s.orders.push(o);
@@ -1066,6 +1170,7 @@ fn paste(state: &mut State, at_pointer: bool) {
                     read_images(&state.0, images.map(Source::File).collect(), at_pointer);
                     return;
                 }
+                Found::Text(t) if invited(state, &t) => return,
                 Found::Text(t) => {
                     act(state, Act::PasteText(t, at_pointer));
                     return;
@@ -1501,6 +1606,12 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
             act(state, Act::Dark(!look.dark));
             return true;
         }
+        if c == "j" && shift {
+            if !on && state.0.borrow().store.is_some() {
+                state.0.borrow_mut().controls.toggle(Open::People);
+            }
+            return true;
+        }
         if c == "j" {
             turn_table(state);
             return true;
@@ -1760,6 +1871,15 @@ enum Script {
     },
 }
 
+/// The others hear of it, and everybody goes on alone.
+fn end_session(s: &mut Option<session::Session>, b: &mut Board) {
+    let Some(mut s) = s.take() else { return };
+    s.leave(b);
+    b.unshare();
+    // To say goodbye takes a moment.
+    std::thread::spawn(move || drop(s));
+}
+
 struct Canvas {
     args: Args,
     shared: Link,
@@ -1793,6 +1913,10 @@ struct Canvas {
     resting: Flag,
     /// The same for agents that work.
     beating: Flag,
+    /// The same for telling others where one points.
+    pointing: Flag,
+    /// Whose drawing one was at last.
+    host: Option<String>,
     /// When an agent has to be called next.
     watching: Arc<Mutex<Option<Instant>>>,
     last_frame: Instant,
@@ -1868,6 +1992,8 @@ impl Canvas {
             ticking: Flag::default(),
             resting: Flag::default(),
             beating: Flag::default(),
+            pointing: Flag::default(),
+            host: None,
             watching: Arc::default(),
             last_frame: Instant::now(),
             crowd: None,
@@ -1926,6 +2052,7 @@ impl Canvas {
     }
 
     fn start_new(&mut self, store: &mut Store, r: &mut TileRenderer) {
+        self.board.as_number = None;
         store.use_file(store.unused());
         r.load(&[]);
         let pattern = self.board.doc.pattern;
@@ -1952,6 +2079,7 @@ impl Canvas {
         let d = file::read(path)?;
         let doc = d.doc;
         r.open_layers(d.strokes, &d.at, |s| doc.rank(s.extra().layer))?;
+        self.board.as_number = None;
         self.board.reset(d.cam, doc, r);
         Ok(())
     }
@@ -2006,7 +2134,17 @@ impl Canvas {
             if let Err(e) = ended.and_then(|()| self.board.end_typing(r)) {
                 eprintln!("the text: {e:#}");
             }
-            if matches!(c, Command::New | Command::Open(_) | Command::Visit(..)) {
+            let leaves = match &c {
+                Command::New | Command::Joined(_) => true,
+                Command::Open(p) | Command::Visit(p, ..) => *p != store.path,
+                Command::Trash(p) => *p == store.path,
+                _ => false,
+            };
+            // What is shared is this drawing, not whatever is looked at here.
+            if leaves && !matches!(c, Command::Joined(_)) {
+                end_session(&mut shared.session, &mut self.board);
+            }
+            if leaves {
                 // Not left in the middle of a flight.
                 self.board.land(r);
             }
@@ -2042,6 +2180,21 @@ impl Canvas {
                     self.change_to(path, store, r)?;
                     shared.controls.mark = None;
                     Ok(())
+                }
+                Command::Joined(d) => {
+                    let d = *d;
+                    r.open_layers(d.strokes, &d.at, |s| d.doc.rank(s.extra().layer))?;
+                    store.use_file(store.unused_like(&d.title));
+                    self.board.as_number = Some(d.number);
+                    self.board.reset(d.cam, d.doc, r);
+                    self.board.joined(d.merge, r);
+                    if let Some(s) = &mut shared.session {
+                        s.opened(&mut self.board);
+                    }
+                    shared.controls.mark = None;
+                    // It is kept from the beginning.
+                    store.note_change();
+                    store.remember()
                 }
                 Command::Visit(path, name, spot) => {
                     if path != store.path {
@@ -2120,6 +2273,104 @@ impl Canvas {
         }
     }
 
+    /// Tells others at other computers what is new here, and hears what is new there.
+    fn meet(&mut self, shared: &mut Shared, r: &mut TileRenderer) {
+        let Some(store) = &shared.store else { return };
+        let title = title_of(&store.path);
+        for o in std::mem::take(&mut shared.people_orders) {
+            let (due, waker) = (shared.due.clone(), shared.waker.clone());
+            let wake = move || {
+                due.store(true, Ordering::Relaxed);
+                waker.iter().for_each(|w| w());
+            };
+            let (reach, name) = (link::Reach::World, shared.people.name.clone());
+            let session = &mut shared.session;
+            match o {
+                people::Order::Share => {
+                    end_session(session, &mut self.board);
+                    match self.board.share(r) {
+                        Ok(()) => {
+                            let number = self.board.number();
+                            *session = Some(session::Session::host(reach, &name, number, wake));
+                        }
+                        Err(e) => shared.title = format!("Not shared: {e:#}"),
+                    }
+                    (shared.people.note, shared.people.copied) = (None, false);
+                }
+                people::Order::Join => {
+                    let Some(to) = shared.people.invited.take() else {
+                        continue;
+                    };
+                    end_session(session, &mut self.board);
+                    let me = shared.settings.me;
+                    *session = Some(session::Session::join(reach, to, &name, me, wake));
+                    shared.people.note = None;
+                }
+                people::Order::Forget => {
+                    shared.people.invited = None;
+                    shared.controls.close();
+                }
+                people::Order::End => {
+                    end_session(session, &mut self.board);
+                    shared.controls.close();
+                }
+                people::Order::LetIn(guest, yes) => {
+                    if let Some(s) = session {
+                        s.let_in(guest, yes, &title, &mut self.board, r);
+                    }
+                }
+            }
+        }
+        let mut events = Vec::new();
+        if let Some(s) = &mut shared.session {
+            events = s.step(&title, self.board.time(), &mut self.board, r);
+        }
+        let mut show = false;
+        for e in events {
+            match e {
+                session::Event::Opened(d) => {
+                    shared.commands.push(Command::Joined(d));
+                    shared.controls.close();
+                }
+                session::Event::Asks => {
+                    #[cfg(target_os = "macos")]
+                    photo::mac::call();
+                }
+                session::Event::Over(why) => {
+                    let host = shared.people.session.as_ref();
+                    let host = host.and_then(|s| s.inside.first()).map(|p| &p.1);
+                    let host = host.or(self.host.as_ref());
+                    let host = host.filter(|_| self.board.shared.is_some());
+                    shared.people.note = Some(people::farewell(why, host.map(|h| &h[..])));
+                    end_session(&mut shared.session, &mut self.board);
+                    show = true;
+                }
+                session::Event::Failed(e) => {
+                    shared.people.note = Some(format!("That did not work: {e}"));
+                    end_session(&mut shared.session, &mut self.board);
+                    show = true;
+                }
+            }
+        }
+        let now = shared.session.as_ref().map(session::Session::seen);
+        if now != shared.people.session {
+            if let Some(s) = now.as_ref().filter(|s| !s.host) {
+                self.host = s.inside.first().map(|p| p.1.clone()).or(self.host.take());
+            }
+            let invitation = |s: &Option<session::Seen>| s.as_ref()?.invitation.clone();
+            if let Some(i) = invitation(&now).filter(|_| self.args.share)
+                && invitation(&shared.people.session).is_none()
+            {
+                println!("{i}");
+            }
+            shared.people.session = now;
+            see_people(shared);
+        }
+        if show {
+            show_people(shared);
+        }
+    }
+
     /// Opens and closes the way in for agents, and does what they ask for.
     fn answer(&mut self, shared: &mut Shared, r: &mut TileRenderer) -> bool {
         if self.board.table.is_none() {
@@ -2186,9 +2437,10 @@ impl Canvas {
         };
         let crew = shared.crew.as_ref().is_some_and(|c| !c.is_empty());
         let any = crew || !shared.questions.lock().expect("questions").is_empty();
+        let any = any && self.board.table.is_some();
+        let meets = shared.session.as_ref().is_some_and(|s| s.has_news());
         let slot = self.r.clone();
-        let (true, Ok(mut slot)) = (any && self.board.table.is_some(), slot.try_borrow_mut())
-        else {
+        let (true, Ok(mut slot)) = (any || meets, slot.try_borrow_mut()) else {
             return;
         };
         let Some(r) = slot.as_mut() else { return };
@@ -2197,8 +2449,12 @@ impl Canvas {
         if covered {
             r.show_now();
         }
+        self.meet(&mut shared, r);
         self.board.let_others(r);
-        if !self.answer(&mut shared, r) {
+        if any && self.answer(&mut shared, r) {
+            // What they did goes out as well.
+            self.meet(&mut shared, r);
+        } else if !meets {
             return;
         }
         *self.rest.borrow_mut() = Some(self.board.rest());
@@ -2219,7 +2475,8 @@ impl Canvas {
         if scene != shared.others {
             {
                 let s = &mut *shared;
-                s.controls.see_others(&scene, &s.helpers, s.pad.window);
+                s.controls
+                    .see_others(&scene, &s.helpers, &s.people, s.pad.window);
             }
             shared.others = scene;
             show_again(shared);
@@ -2236,6 +2493,11 @@ impl Canvas {
                 });
             }
         };
+        // Where one points is told a few times a second, and the last time after that.
+        let session = shared.session.as_ref();
+        if let Some(left) = session.and_then(|s| s.waits(&self.board, r)) {
+            look_again(&self.pointing, left);
+        }
         // Pointers that rest go away, also if nothing else happens until then.
         if let Some(left) = self.board.rests_for(r) {
             look_again(&self.resting, Duration::from_secs_f64(left + 0.02));
@@ -2405,6 +2667,25 @@ impl Canvas {
                 state.settings.save_soon(store.folder().to_path_buf());
             }
             self.board.use_settings(state.settings, &mut r);
+            state.people.name = match &self.args.name {
+                Some(n) => session::clean_name(n),
+                None => people::name_in(store.folder()),
+            };
+            if self.args.share {
+                state.people_orders.push(people::Order::Share);
+            }
+            if let Some(link) = &self.args.join {
+                let found = link::Invitation::find(link).context("--join needs an invitation")?;
+                state.people.invited = Some(found?);
+                state.people_orders.push(people::Order::Join);
+            }
+            state.controls.shares = true;
+            state.controls.see_others(
+                &state.others,
+                &state.helpers,
+                &state.people,
+                state.pad.window,
+            );
             if old.is_none() {
                 self.board.blank = Some(self.board.cam);
             }
@@ -2474,6 +2755,7 @@ impl Canvas {
             c.step(since, &mut self.board, &r);
         }
         self.board.tick(row.start, &mut r);
+        self.meet(&mut shared, &mut r);
         self.board.let_others(&mut r);
         self.answer(&mut shared, &mut r);
         self.last_frame = Instant::now();
@@ -2781,6 +3063,7 @@ fn main() -> anyhow::Result<()> {
         .frame_latency(queue)
         .on_window_event(on_event)
         .on_open_files(on_open_files)
+        .on_open_url(on_open_url)
         .on_close(save_at_the_end)
         .on_quit(save_at_the_end)
         .on_frame_encoded(move |f| encoded.borrow_mut().log.encoded(f))

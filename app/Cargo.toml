@@ -22,10 +22,14 @@ anyhow.workspace = true
 backend-capsule = { path = "renderer/backend-capsule" }
 bench-core.workspace = true
 block2 = "0.6"
+bytes = "1"
+data-encoding = "2"
 flate2 = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 unicode-segmentation = "1"
 objc2 = "0.6"
 objc2-metal = "0.3"
+iroh = { version = "1.7", default-features = false, features = ["fast-apple-datapath", "portmapper", "tls-ring-ml-kem"] }
 png = "0.18"
 rune = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2", features = ["native-file-dialog"] }
 rune-base64 = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
@@ -33,6 +37,7 @@ rune-json = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95
 rune-objc = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 wgpu.workspace = true
 wgpu-target.workspace = true
+blake3 = "1.8.9"
 
 [profile.release]
 lto = "thin"

@@ -10,6 +10,10 @@ pub static HAND: Icon = Icon::svg(
     "denkink-hand",
     r#"<svg viewBox="0 0 20 20"><path d="M7 11V5.200A1.150 1.150 0 0 1 9.300 5.200V9.500M9.300 9V3.900A1.150 1.150 0 0 1 11.600 3.900V9.500M11.600 9.200V4.900A1.150 1.150 0 0 1 13.900 4.900V10M13.900 9.500V7A1.100 1.100 0 0 1 16.100 7V11.800C16.100 14.900 14.200 17 11.300 17C9 17 7.700 16.200 6.600 14.400L4 10.700A1.150 1.150 0 0 1 5.900 9.400L7 10.800" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
+pub static PEOPLE: Icon = Icon::svg(
+    "denkink-people",
+    r#"<svg viewBox="0 0 20 20"><path d="M7.500 4A2.700 2.700 0 1 1 7.500 9.400A2.700 2.700 0 1 1 7.500 4M2.500 16C2.500 13.300 4.700 11.800 7.500 11.800S12.500 13.300 12.500 16M13 4.300A2.500 2.500 0 0 1 13 9.100M14.600 12.200C16.400 12.800 17.500 14.100 17.500 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
 pub static ERASER: Icon = Icon::svg(
     "denkink-eraser",
     r#"<svg viewBox="0 0 20 20"><path d="M8 16L3.800 11.800A1.400 1.400 0 0 1 3.800 9.800L9.800 3.800A1.400 1.400 0 0 1 11.800 3.800L16.200 8.200A1.400 1.400 0 0 1 16.200 10.200L10.400 16H8M7 6.600L13.400 13M10.400 16H16.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,

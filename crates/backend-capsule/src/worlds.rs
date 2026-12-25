@@ -291,10 +291,18 @@ impl Worlds {
     pub fn cut(&mut self, key: u64, count: usize) -> impl Iterator<Item = u64> + use<> {
         let stroke = key >> PIECES << PIECES;
         let used = self.pieces.entry(stroke << 8).or_default();
-        let first = *used + 1;
-        *used += count as u64;
+        // It can be between two others itself, if it came from somebody else.
+        let first = (*used).max(key - stroke) + 1;
+        let mut keys = Vec::with_capacity(count);
         // More than fit would only lose their order.
-        (first..first + count as u64).map(move |n| stroke + n)
+        for k in (stroke + first..).filter(|k| !self.current.contains_key(k)) {
+            if keys.len() == count {
+                break;
+            }
+            keys.push(k);
+        }
+        *used = keys.last().map_or(*used, |k| k - stroke);
+        keys.into_iter()
     }
 
     /// What stays the same when a stroke is changed.

@@ -47,6 +47,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>UTTypeTagSpecification</key>
     <dict><key>public.filename-extension</key><array><string>strokes</string></array></dict>
   </dict></array>
+  <key>CFBundleURLTypes</key>
+  <array><dict>
+    <key>CFBundleURLName</key><string>local.denkink.invitation</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>CFBundleURLSchemes</key><array><string>denkink</string></array>
+  </dict></array>
   <key>CFBundleDocumentTypes</key>
   <array><dict>
     <key>CFBundleTypeName</key><string>Denkink Drawing</string>

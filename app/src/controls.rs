@@ -7,7 +7,7 @@ use crate::doc::Doc;
 use crate::input::{Input, Tool};
 use crate::keys;
 use crate::panels::{self, ITEMS, Skin};
-use crate::{crew, seats};
+use crate::{crew, people, seats};
 use bench_core::Id;
 use rune::{El, TextEdit};
 use std::time::{Duration, Instant};
@@ -93,6 +93,8 @@ pub enum Open {
     Crew,
     /// One of them, by its place among the helpers.
     Helper(usize),
+    /// Drawing together with others.
+    People,
     /// All drawings, over the whole window.
     Gallery,
     /// All keys, over everything.
@@ -133,6 +135,8 @@ pub enum Naming {
     Drawing(std::path::PathBuf),
     /// A role for an agent: a new one, or the one with this name.
     Role(Option<String>),
+    /// The person here, as others see them.
+    Me,
 }
 
 #[derive(Clone)]
@@ -153,6 +157,9 @@ pub struct Controls {
     pub others: usize,
     pub others_hidden: bool,
     seats: Vec<Rect>,
+    /// Drawings can be shared from here, and how high the panel for that is.
+    pub shares: bool,
+    people: f32,
     /// How many roles there are for agents.
     pub roles: usize,
     /// How many things each agent goes on doing.
@@ -192,6 +199,8 @@ impl Default for Controls {
             others: 0,
             others_hidden: false,
             seats: Vec::new(),
+            shares: false,
+            people: 0.0,
             roles: 0,
             keeps: Vec::new(),
             wrong: None,
@@ -265,6 +274,8 @@ pub enum Panel {
     Crew(Option<usize>),
     /// How many things it goes on doing.
     Helper(usize),
+    /// So high.
+    People(f32),
     Gallery,
     Keys,
 }
@@ -286,6 +297,7 @@ impl Panel {
             Self::Search(_) => "search-panel",
             Self::Crew(_) => "crew-panel",
             Self::Helper(_) => "helper-panel",
+            Self::People(_) => "people-panel",
             Self::Gallery => "gallery",
             Self::Keys => "keys",
         }
@@ -328,6 +340,7 @@ impl Panel {
             }
             Self::Crew(roles) => return seats::crew_area(window, roles),
             Self::Helper(keeps) => return seats::helper_area(window, keeps),
+            Self::People(h) => return people::area(window, h),
             Self::Gallery | Self::Keys => return [0.0, 0.0, window[0], window[1]],
         };
         above(window, size)
@@ -354,6 +367,7 @@ impl Controls {
                 Some(Panel::Crew((!one).then_some(self.roles)))
             }
             Some(Open::Helper(i)) => Some(Panel::Helper(self.keeps.get(i).copied().unwrap_or(0))),
+            Some(Open::People) => Some(Panel::People(self.people)),
             Some(Open::Menu) => Some(Panel::Menu),
             Some(Open::Paper) => Some(Panel::Paper),
             Some(Open::Gallery) => Some(Panel::Gallery),
@@ -467,10 +481,22 @@ impl Controls {
     }
 
     /// What is there of others now.
-    pub fn see_others(&mut self, scene: &Scene, crew: &crew::Seen, window: [f64; 2]) {
+    pub fn see_others(
+        &mut self,
+        scene: &Scene,
+        crew: &crew::Seen,
+        people: &people::Seen,
+        window: [f64; 2],
+    ) {
         (self.others, self.roles) = (scene.count, crew.roles.len());
         self.keeps = crew.helpers.iter().map(|h| h.keeps.len()).collect();
-        self.seats = seats::areas(scene, crew.able, window.map(|v| v as f32));
+        self.people = people::height(people);
+        let with = seats::With {
+            able: crew.able,
+            shares: self.shares,
+        };
+        let asked = people.asks().is_some();
+        self.seats = seats::areas(scene, with, asked, window.map(|v| v as f32));
         let there = match self.open {
             Some(Open::Crew) => scene.table.is_some(),
             Some(Open::Helper(i)) => i < crew.helpers.len(),
@@ -557,6 +583,8 @@ impl Controls {
             others: self.others,
             others_hidden: self.others_hidden,
             seats: std::mem::take(&mut self.seats),
+            shares: self.shares,
+            people: self.people,
             mark: self.mark,
             ..Self::default()
         };
@@ -600,7 +628,7 @@ impl Controls {
         let there = match self.naming {
             Some(Naming::Layer(id)) => doc.layers.iter().any(|l| l.id == id),
             Some(Naming::Mark(i)) => i < doc.marks.len(),
-            Some(Naming::Drawing(_) | Naming::Role(_)) | None => true,
+            Some(Naming::Drawing(_) | Naming::Role(_) | Naming::Me) | None => true,
         };
         if !there {
             self.naming = None;
@@ -628,6 +656,7 @@ pub struct Seen<'a> {
     pub does: &'a TextEdit,
     pub others: &'a Scene,
     pub crew: &'a crew::Seen,
+    pub people: &'a people::Seen,
     pub search: &'a crate::search::Search,
     pub peek: Option<&'a crate::Peek>,
     pub find: &'a TextEdit,
@@ -644,7 +673,7 @@ impl Controls {
         }
         let seen = if self.aside { 0.0 } else { 1.0 };
         let surface = |key: &'static str, area: Rect| skin.surface(key, area).opacity(seen);
-        let mut all = seats::at_the_edge(s.others, s.crew, s.window, skin);
+        let mut all = seats::at_the_edge(s, self.shares, skin);
         if self.open.is_none() {
             all.extend(seats::said(s.others, s.crew, s.window, skin));
         }
@@ -669,6 +698,7 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session;
 
     /// The layer that a drawing begins with, and the one that comes next.
     const FIRST: Id = Id::NONE;
@@ -978,7 +1008,9 @@ mod tests {
             let mut s = shared.borrow_mut();
             s.pad.window = WINDOW.map(f64::from);
             let crew = crew::Seen::default();
-            s.controls.see_others(&scene, &crew, WINDOW.map(f64::from));
+            let people = people::Seen::default();
+            s.controls
+                .see_others(&scene, &crew, &people, WINDOW.map(f64::from));
             s.others = scene;
         }
         let state = State(shared.clone(), Fields::default());
@@ -1012,6 +1044,87 @@ mod tests {
         let tx = &mut rune::Tx::default();
         let key = rune::LogicalKey::Character("o".into());
         assert!(!crate::on_key(&mut state, &key, false, tx));
+    }
+
+    /// From the first look at the panel to the end of a shared drawing.
+    #[test]
+    fn a_drawing_is_shared_from_the_panel() {
+        use crate::session::State as Is;
+        use rune::{Env, Runtime};
+        let shared = crate::Link::default();
+        let show = |change: &dyn Fn(&mut people::Seen)| {
+            let s = &mut *shared.borrow_mut();
+            s.pad.window = WINDOW.map(f64::from);
+            s.controls.shares = true;
+            change(&mut s.people);
+            crate::see_people(s);
+        };
+        show(&|p| p.name = "Mia".into());
+        let state = State(shared.clone(), Fields::default());
+        let mut rt = Runtime::new(
+            state,
+            crate::view,
+            (WINDOW[0], WINDOW[1]),
+            Env::new(true, 2.0),
+        );
+        let mut time = 0.0;
+        rt.frame(time);
+        let mut press = |rt: &mut Runtime<State>, key: &str| {
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+            {
+                let s = shared.borrow();
+                let areas = s.controls.areas(WINDOW, s.look, &s.doc);
+                assert!(areas.iter().any(|&r| holds(r, [x, y], 0.0)), "{key}");
+            }
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            time += 1.0;
+            rt.frame(time);
+            format!(
+                "{:?}",
+                std::mem::take(&mut shared.borrow_mut().people_orders)
+            )
+        };
+        assert_eq!(press(&mut rt, "people"), "[]");
+        assert_eq!(shared.borrow().controls.open, Some(Open::People));
+        assert_eq!(press(&mut rt, "people-name"), "[]");
+        assert_eq!(shared.borrow().controls.naming, Some(Naming::Me));
+        assert_eq!(press(&mut rt, "people-Share this drawing"), "[Share]");
+        let session = session::Seen {
+            host: true,
+            state: Is::Open,
+            invitation: Some("denkink://join/x".into()),
+            asking: vec![(4, "Ben".into())],
+            inside: vec![(3, "Kim".into())],
+        };
+        show(&|p| p.session = Some(session.clone()));
+        rt.update(|_, _| {});
+        rt.frame(100.0);
+        assert!(rt.find("people-Copy invitation").is_some());
+        assert_eq!(press(&mut rt, "knock-yes"), "[LetIn(4, true)]");
+        assert_eq!(press(&mut rt, "knock-no"), "[LetIn(4, false)]");
+        assert_eq!(press(&mut rt, "send-away-3"), "[LetIn(3, false)]");
+        assert_eq!(press(&mut rt, "people-Stop sharing"), "[End]");
+        for state in [Is::Calls, Is::Asks, Is::Comes, Is::Joined, Is::Away] {
+            show(&|p| {
+                let host = false;
+                let (asking, state) = (Vec::new(), state.clone());
+                p.session = Some(session::Seen {
+                    host,
+                    asking,
+                    state,
+                    ..session.clone()
+                });
+            });
+            rt.update(|_, _| {});
+            rt.frame(200.0);
+            assert_eq!(press(&mut rt, "people-Leave"), "[End]");
+        }
+        let link = format!("{}zzz", crate::link::SCHEME);
+        rt.update(|s, _| assert!(!crate::invited(s, "just a text")));
+        // There is no store in this test, and without one there is nothing to join from.
+        rt.update(|s, _| assert!(!crate::invited(s, &link)));
     }
 
     /// What is typed goes into a field that nobody sees, and from there to the canvas.

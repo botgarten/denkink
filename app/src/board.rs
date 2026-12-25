@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 mod cards;
 mod others;
+mod share;
 mod table;
 mod writing;
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
@@ -154,6 +155,10 @@ pub struct Board {
     keys: HashMap<Id, u64>,
     /// Who else is at the board.
     pub others: Others,
+    /// The drawing is shared with people elsewhere.
+    pub shared: Option<share::Shared>,
+    /// As whom somebody is there, if not as `Settings::me`.
+    pub as_number: Option<u64>,
     /// Where agents may work.
     pub table: Option<Table>,
     /// Texts that were typed here since the drawing was opened, by their group. What was pasted is not one: it can
@@ -597,6 +602,8 @@ impl Board {
             arrows: HashSet::new(),
             keys: HashMap::new(),
             others: Others::default(),
+            shared: None,
+            as_number: None,
             table: None,
             typed: HashMap::new(),
             pasting: false,
@@ -627,9 +634,10 @@ impl Board {
                 ..Look::default()
             },
             doc,
+            as_number: self.as_number,
             ..new
         };
-        self.doc.sit_down(self.settings.me);
+        self.doc.sit_down(self.number());
         let all = r.document();
         self.blank = all.is_empty().then_some(self.cam);
         self.know(&all);
@@ -639,7 +647,7 @@ impl Board {
 
     pub fn use_settings(&mut self, s: Settings, r: &mut TileRenderer) {
         self.settings = s;
-        self.doc.sit_down(s.me);
+        self.doc.sit_down(self.number());
         self.dusk = f64::from(u8::from(s.dark));
         self.refresh();
         self.show_paper(r);
@@ -741,12 +749,21 @@ impl Board {
 
     fn note_of(&mut self, who: u16, step: Step, r: &mut TileRenderer) {
         self.know(step.strokes(1));
+        if let Some(s) = &mut self.shared {
+            let ids = step.pieces.iter().map(Piece::id);
+            s.changed.extend(ids.map(|i| (i, who)));
+        }
         self.others.forget(step.strokes(0), step.strokes(1));
         if self.history.note(who, step) {
             r.drop_images();
         }
         self.changes += 1;
         self.others.acted.insert(who, self.changes);
+    }
+
+    /// The number of the person here.
+    pub fn number(&self) -> u64 {
+        self.as_number.unwrap_or(self.settings.me)
     }
 
     /// Changes layers, places or the paper, after strokes that went with `step`. Names and the paper are no step.
@@ -851,7 +868,11 @@ impl Board {
             }
             let seen = |d: &Drawn| self.doc.is_visible(d.stroke().extra().layer);
             let (new, hidden): (Vec<_>, Vec<_>) = new.into_iter().partition(seen);
-            self.know(&new);
+            self.know(new.iter().chain(&hidden));
+            if let Some(s) = &mut self.shared {
+                let ids = t.old.iter().chain(&new).chain(&hidden).map(Drawn::id);
+                s.changed.extend(ids.map(|i| (i, who)));
+            }
             self.others.forget(t.old.iter(), new.iter().chain(&hidden));
             if own {
                 r.replace(&keys, &new)?;
@@ -861,7 +882,7 @@ impl Board {
                 self.others.tell(who, &new);
             }
             self.hidden.extend(hidden);
-            if self.history.is_shared() {
+            if self.history.is_shared() || self.shared.is_some() {
                 self.point_again(who, &t.old, &new, r)?;
             }
         }

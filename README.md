@@ -103,7 +103,8 @@ python3 trace.py traces/*.csv                              # what a recording co
 
 Drawings are in `~/Library/Application Support/Denkink`, with a copy for each day on which one changed
 in `Backups` (the last 10). Messages of the installed app go to `~/Library/Logs/Denkink.log`.
-[PHASE5.md](PHASE5.md) has the plan for the week of real use.
+[PHASE5.md](PHASE5.md) has the plan for the week of real use, [PHASE6.md](PHASE6.md) is about agents at the canvas,
+and [PHASE7.md](PHASE7.md) about drawing together with people at other computers, over iroh.
 
 `./phase3-2.sh` repeats the offscreen measurement (7 minutes), `./phase3-3.sh` the one in the window
 (4 minutes, opens windows). `scripts/width.py` compares variable with constant width, and

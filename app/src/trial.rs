@@ -38,6 +38,10 @@ pub struct Trial {
     books: Option<Books>,
     /// See `nothing_falls_out_of_the_hand`.
     guests: Option<Guests>,
+    /// What was changed here, for others who have the same drawing.
+    out: Vec<Vec<u8>>,
+    /// A session takes them instead.
+    online: bool,
 }
 
 impl Trial {
@@ -79,6 +83,8 @@ impl Trial {
             given: Vec::new(),
             books: None,
             guests: None,
+            out: Vec::new(),
+            online: false,
         };
         let me = crate::settings::Settings {
             me: 1,
@@ -101,6 +107,10 @@ impl Trial {
     pub fn frame(&mut self) -> bool {
         self.now += Duration::from_millis(8);
         self.b.tick(self.now, &mut self.r);
+        if !self.online {
+            let new = self.b.gather(&self.r);
+            self.out.extend(new.map(crate::merge::Parcel::encode));
+        }
         if let Some(mut g) = self.guests.take() {
             g.disturb(self);
             self.guests = Some(g);
@@ -5598,4 +5608,820 @@ fn a_stroke_is_changed_from_very_close() {
     }
     assert!(from.elapsed() < Duration::from_secs(20));
     assert_eq!(t.all(), before);
+}
+
+/// Several computers with the same drawing. The first one has it from the beginning, and what the others change goes
+/// through it, late, and not at all while a line is cut.
+struct Together {
+    all: Vec<Trial>,
+    /// On the way from and to the first one. None: cut.
+    lines: Vec<Option<[std::collections::VecDeque<Vec<u8>>; 2]>>,
+    /// Images that were sent.
+    images: usize,
+}
+
+impl Together {
+    fn new(mut first: Trial, count: usize) -> Self {
+        first.b.share(&mut first.r).unwrap();
+        let mut all = vec![first];
+        for i in 1..count {
+            let parcels = {
+                let b = &mut all[0].b;
+                b.shared.as_mut().unwrap().merge.since(&b.doc, &[])
+            };
+            let messages: Vec<Vec<u8>> = parcels.into_iter().map(|p| p.encode()).collect();
+            let number = 1 + i as u64;
+            let (m, doc) = crate::merge::Merge::join(number, &messages).unwrap();
+            let mut t = Trial::new();
+            t.b.settings.me = number;
+            let strokes = m.strokes(&doc).into_iter();
+            let strokes = strokes.map(|d| (d.place.clone(), d.stroke().clone()));
+            let rank = |s: &Stroke| doc.rank(s.extra().layer);
+            t.r.open_layers(strokes.collect(), &Place::root(), rank)
+                .unwrap();
+            t.b.reset(all[0].b.cam, doc.clone(), &mut t.r);
+            t.b.joined(m, &mut t.r);
+            t.given.clear();
+            all.push(t);
+        }
+        let lines = (1..count).map(|_| Some(Default::default())).collect();
+        let mut g = Self {
+            all,
+            lines,
+            images: 0,
+        };
+        (1..count).for_each(|i| g.bring(i, 0));
+        g.settle();
+        g
+    }
+
+    /// What was changed at one of them goes on its way.
+    fn send(&mut self) {
+        for i in 0..self.all.len() {
+            for m in std::mem::take(&mut self.all[i].out) {
+                match i {
+                    0 => self.spread(&m, usize::MAX),
+                    _ => {
+                        if let Some(l) = &mut self.lines[i - 1] {
+                            l[1].push_back(m);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn spread(&mut self, m: &[u8], but: usize) {
+        for (k, l) in self.lines.iter_mut().enumerate() {
+            if let Some(l) = l.as_mut().filter(|_| k + 1 != but) {
+                l[0].push_back(m.to_vec());
+            }
+        }
+    }
+
+    /// The next message on one line. False if there is none.
+    fn deliver(&mut self, line: usize, up: bool) -> bool {
+        let Some(l) = &mut self.lines[line] else {
+            return false;
+        };
+        let Some(m) = l[usize::from(up)].pop_front() else {
+            return false;
+        };
+        let to = if up { 0 } else { line + 1 };
+        let b = &mut self.all[to].b;
+        let s = b.shared.as_mut().unwrap();
+        s.merge.take(&mut b.doc, &m).unwrap();
+        if up {
+            self.spread(&m, line + 1);
+        }
+        self.bring(to, if up { line + 1 } else { 0 });
+        true
+    }
+
+    /// Images are asked for by their names.
+    fn bring(&mut self, to: usize, from: usize) {
+        let merge = |t: &Trial| {
+            let s = t.b.shared.as_ref().unwrap();
+            s.merge.lacking().copied().collect::<Vec<_>>()
+        };
+        for name in merge(&self.all[to]) {
+            if let Some(i) = self.all[from].b.shared_image(&name) {
+                let own = crate::photo::read(i.file.clone()).unwrap();
+                let s = self.all[to].b.shared.as_mut().unwrap();
+                assert!(s.merge.bring(name, &own));
+                self.images += 1;
+            }
+        }
+    }
+
+    fn cut(&mut self, line: usize) {
+        self.lines[line] = None;
+    }
+
+    /// Both say what they have seen, and get the rest.
+    fn mend(&mut self, line: usize) {
+        if self.lines[line].is_some() {
+            return;
+        }
+        let mut line_new: [std::collections::VecDeque<Vec<u8>>; 2] = Default::default();
+        for (k, [from, to]) in [[0, line + 1], [line + 1, 0]].into_iter().enumerate() {
+            let version = self.all[to].b.shared.as_ref().unwrap().merge.version();
+            let b = &mut self.all[from].b;
+            let new = b.shared.as_mut().unwrap().merge.since(&b.doc, &version);
+            line_new[k].extend(new.into_iter().map(|p| p.encode()));
+        }
+        self.lines[line] = Some(line_new);
+    }
+
+    /// Everybody has let go of everything, and all messages have come.
+    fn settle(&mut self) {
+        for t in &mut self.all {
+            t.settle();
+        }
+        (0..self.lines.len()).for_each(|l| self.mend(l));
+        for round in 0..400 {
+            self.all.iter_mut().for_each(|t| {
+                t.frame();
+            });
+            self.send();
+            let mut some = false;
+            for l in 0..self.lines.len() {
+                while self.deliver(l, true) || self.deliver(l, false) {
+                    some = true;
+                }
+            }
+            let waits = |t: &Trial| t.b.shared.as_ref().unwrap().is_busy() || t.b.is_waiting();
+            if !some && !self.all.iter().any(waits) && round > 2 {
+                return;
+            }
+        }
+        let said: Vec<_> = self.all.iter().map(|t| &t.said).collect();
+        panic!("never at rest after {said:#?}");
+    }
+
+    /// All see the same.
+    fn check(&mut self, seed: u64) {
+        let all: Vec<[Vec<String>; 2]> = self.all.iter_mut().map(same_everywhere).collect();
+        for (i, one) in all.iter().enumerate().skip(1) {
+            for k in 0..2 {
+                if one[k] == all[0][k] {
+                    continue;
+                }
+                let differ = one[k].iter().zip(&all[0][k]).filter(|(a, b)| a != b);
+                let differ: Vec<_> = differ.take(4).collect();
+                let missing: Vec<_> = (all[0][k].iter())
+                    .filter(|s| !one[k].contains(s))
+                    .take(4)
+                    .collect();
+                let said = |t: &Trial| {
+                    let said = t.said.iter().filter(|s| !s.starts_with("Move"));
+                    said.cloned().collect::<Vec<_>>().join(" ")
+                };
+                let of = |t: &Trial| {
+                    let m = &t.b.shared.as_ref().unwrap().merge;
+                    m.groups().map(|g| m.say(g)).collect::<Vec<_>>().join("\n")
+                };
+                if std::env::var("SAY").is_ok() {
+                    println!("{}\n---\n{}", of(&self.all[0]), of(&self.all[i]));
+                }
+                panic!(
+                    "seed {seed}, number {i}, {} and {}: {differ:#?} missing {missing:#?}\n{}\n{}",
+                    all[0][k].len(),
+                    one[k].len(),
+                    said(&self.all[0]),
+                    said(&self.all[i])
+                );
+            }
+        }
+    }
+}
+
+/// A drawing without anything that is only of one computer: the strokes, bottom first, then the rest.
+fn same_everywhere(t: &mut Trial) -> [Vec<String>; 2] {
+    let p = t.b.rest().picture(&mut t.r);
+    let id = |i: Id| match i.is_none() {
+        true => String::new(),
+        false => format!("{}.{}", p.doc.people[usize::from(i.who)].number, i.n),
+    };
+    let one = |d: &Drawn| {
+        let (s, e) = (d.stroke(), d.stroke().extra());
+        let mut sum = std::hash::DefaultHasher::new();
+        let image = e.image.as_ref().map(|i| (&i.data.file, i.uv));
+        // In a file, there is no zero below zero.
+        let points: Vec<_> = s.points.iter().map(|p| p.map(|v| v + 0.0)).collect();
+        let line = (points, s.width, &s.pressure, s.curve, &s.handles, &d.place);
+        format!("{line:?} {image:?} {:?}", e.text).hash(&mut sum);
+        let arrow = e.arrow.map(|a| (id(a.from), id(a.to)));
+        let card = e.card.as_ref().map(|c| (&c.author, &c.source, id(c.on)));
+        format!(
+            "{} layer {} group {} {} {:?} {:?} {} {arrow:?} {card:?} {:x} {:?}",
+            id(s.id),
+            id(e.layer),
+            id(e.group),
+            e.locked,
+            s.color,
+            e.fill,
+            e.glow,
+            sum.finish(),
+            e.text.as_ref().map(|t| &t.content)
+        )
+    };
+    let layers = p
+        .doc
+        .layers
+        .iter()
+        .map(|l| format!("{} {}", id(l.id), l.name));
+    let marks = p.doc.marks.iter();
+    let marks = marks.map(|m| format!("{} {} {:?} {:?}", id(m.id), m.name, m.at, m.cam));
+    let mut rest: Vec<String> = layers.chain(marks).collect();
+    rest.push(format!("{:?}", p.doc.pattern));
+    [p.strokes.iter().map(one).collect(), rest]
+}
+
+/// Whatever several people do at the same time, whatever is late, and whoever is away for a while: in the end all
+/// have the same drawing, and everybody sees what they have.
+#[test]
+fn all_copies_become_the_same() {
+    let first = number("TRIAL_SEED", 1);
+    let (mut messages, mut images) = (0, 0);
+    for seed in first..first + number("TRIALS", 3) {
+        let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut t = Trial::new();
+        if let Ok(f) = std::env::var("TRIAL_FILE") {
+            t.open(std::path::Path::new(&f));
+        }
+        (0..6).for_each(|_| anything(&mut t, &mut d));
+        t.settle();
+        let mut g = Together::new(t, 3);
+        g.check(seed);
+        for step in 0..number("TRIAL_STEPS", 25) {
+            let i = d.next(3) as usize;
+            g.all[i].said.push(format!("-- step {step}"));
+            if d.next(3) == 0 {
+                anything(&mut g.all[i], &mut d);
+            } else {
+                something_there(&mut g.all[i], &mut d);
+            }
+            g.send();
+            for _ in 0..d.next(6) {
+                messages += usize::from(g.deliver(d.next(2) as usize, d.next(2) == 0));
+                let i = d.next(3) as usize;
+                g.all[i].frame();
+            }
+            match d.next(12) {
+                0 => g.cut(d.next(2) as usize),
+                1 | 2 => g.mend(d.next(2) as usize),
+                _ => {}
+            }
+            if d.next(6) == 0 {
+                g.settle();
+                g.check(seed);
+            }
+        }
+        g.settle();
+        g.check(seed);
+        images += g.images;
+        for t in &mut g.all {
+            t.all();
+            t.check();
+            t.check_file();
+        }
+    }
+    println!("{messages} messages, {images} images");
+}
+
+/// Where something is on the screen, once the view has gone there.
+fn look_at(t: &mut Trial, g: Id) -> Option<P> {
+    let all = t.b.rest().picture(&mut t.r).strokes;
+    let of = |d: &&Drawn| d.stroke().extra().group == g && d.stroke().extra().text.is_some();
+    let ids: Vec<Id> = all.iter().filter(of).map(Drawn::id).collect();
+    let place = t.r.place().clone();
+    let [x, y, right, bottom] = t.b.box_at(&ids, &place, &t.r)?;
+    let middle = [(x + right) / 2.0, (y + bottom) / 2.0];
+    let px = |p: P| [0, 1].map(|i| (p[i] - t.b.cam.center[i]) * t.b.cam.zoom + t.b.size[i] / 2.0);
+    let at = px(middle);
+    let seen = (0..2).all(|i| at[i] > 60.0 && at[i] < t.b.size[i] - 60.0);
+    seen.then_some(at)
+}
+
+/// Three have the same few cards and work on them without seeing what the others do at the moment.
+#[test]
+fn nothing_is_left_of_a_card_that_two_change() {
+    let first = number("TRIAL_SEED", 1);
+    let mut did = [0; 6];
+    for seed in first..first + number("TRIALS", 4) {
+        let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut t = Trial::new();
+        let spots = [
+            [200.0, 200.0],
+            [800.0, 200.0],
+            [200.0, 550.0],
+            [800.0, 550.0],
+        ];
+        for (i, at) in spots.iter().enumerate() {
+            t.input(Input::Use(if i == 3 { Tool::Text } else { Tool::Card }));
+            t.tap(*at);
+            let say = format!("Karte {i}\nmit Text");
+            t.act(Act::Type(say.clone(), 0, say.len()));
+            t.act(Act::EndTyping);
+        }
+        t.settle();
+        let mut g = Together::new(t, 3);
+        g.all.iter_mut().for_each(|t| t.b.look.tool = Tool::Select);
+        for _ in 0..number("TRIAL_STEPS", 8) {
+            // Each of them does one or two things.
+            for i in 0..3 {
+                for _ in 0..1 + d.next(2) {
+                    let t = &mut g.all[i];
+                    let all = t.b.rest().picture(&mut t.r).strokes;
+                    let mut groups: Vec<Id> = Vec::new();
+                    for d in &all {
+                        let e = d.stroke().extra();
+                        if e.text.is_some() && e.group.is_some() && !groups.contains(&e.group) {
+                            groups.push(e.group);
+                        }
+                    }
+                    if groups.is_empty() {
+                        continue;
+                    }
+                    let any = |d: &mut Dice| groups[d.next(groups.len().min(3) as u64) as usize];
+                    let (one, two) = (any(&mut d), any(&mut d));
+                    let (Some(a), Some(b)) = (look_at(t, one), look_at(t, two)) else {
+                        continue;
+                    };
+                    let what = d.next(12);
+                    t.said.push(format!("-- {what} at {one} {two}"));
+                    match what {
+                        0..=3 => {
+                            t.input(Input::Use(Tool::Text));
+                            t.tap(a);
+                            let say = [
+                                "Ja",
+                                "Nein, viel mehr als das\nund noch\neine Zeile",
+                                "x\ny",
+                            ];
+                            let say = say[d.next(3) as usize];
+                            t.act(Act::Type(say.into(), 0, say.len()));
+                            t.act(Act::EndTyping);
+                            did[0] += 1;
+                        }
+                        4..=6 => {
+                            t.input(Input::Use(Tool::Hand));
+                            t.drag(&[a, [a[0] + d.next(300) as f64 - 150.0, a[1] + 40.0]]);
+                            did[1] += 1;
+                        }
+                        7 => {
+                            t.input(Input::Use(Tool::Select));
+                            t.tap(a);
+                            t.input(Input::Delete);
+                            did[2] += 1;
+                        }
+                        8 | 9 if one != two => {
+                            t.input(Input::Use(Tool::Arrow));
+                            t.drag(&[a, b]);
+                            did[3] += 1;
+                        }
+                        10 => {
+                            t.input(Input::Undo);
+                            did[4] += 1;
+                        }
+                        _ => {
+                            t.input(Input::Use(Tool::Select));
+                            t.tap(a);
+                            t.input([Input::Color(3), Input::Front(true)][d.next(2) as usize]);
+                            did[5] += 1;
+                        }
+                    }
+                }
+            }
+            if d.next(3) == 0 {
+                (0..2).for_each(|l| g.cut(l));
+            }
+            g.settle();
+            g.check(seed);
+            fits_together(&mut g.all[0], seed);
+        }
+        g.all[2].check();
+    }
+    println!("{did:?}");
+}
+
+/// No text without some of its letters, no card without its paper, and no arrow that points at nothing.
+fn fits_together(t: &mut Trial, seed: u64) {
+    let all = t.b.rest().picture(&mut t.r).strokes;
+    let mut groups: HashMap<Id, Vec<&Drawn>> = HashMap::new();
+    for d in &all {
+        groups.entry(d.stroke().extra().group).or_default().push(d);
+    }
+    let said = || {
+        let said = t.said.iter().filter(|s| !s.starts_with("Move"));
+        said.cloned().collect::<Vec<_>>().join(" ")
+    };
+    for (g, own) in groups.iter().filter(|g| g.0.is_some()) {
+        let mut texts: Vec<(&bench_core::Text, usize)> = Vec::new();
+        for text in own.iter().filter_map(|d| d.stroke().extra().text.as_ref()) {
+            match texts.iter_mut().find(|t| t.0 == text) {
+                Some(t) => t.1 += 1,
+                None => texts.push((text, 1)),
+            }
+        }
+        for (text, n) in &texts {
+            let all = crate::font::Layout::new(&text.content, f64::from(text.wrap))
+                .lines
+                .len();
+            let known = || t.b.shared.as_ref().unwrap().merge.say(*g);
+            assert!(
+                *n == all,
+                "seed {seed}: {n} of {all} of {text:?} in {g}\n{}",
+                known()
+            );
+        }
+        let cards = own
+            .iter()
+            .filter(|d| d.stroke().extra().card.is_some())
+            .count();
+        let good = if cards > 0 {
+            texts.len() <= 2
+        } else {
+            texts.len() <= 1
+        };
+        assert!(
+            good,
+            "seed {seed}: {texts:?} in {g}\n{}",
+            t.b.shared.as_ref().unwrap().merge.say(*g) + &said()
+        );
+    }
+    for d in &all {
+        let Some(a) = d.stroke().extra().arrow else {
+            continue;
+        };
+        for (g, tip) in [(a.from, 0), (a.to, 1)]
+            .into_iter()
+            .filter(|e| e.0.is_some())
+        {
+            let own = groups.get(&g);
+            assert!(
+                own.is_some(),
+                "seed {seed}: an arrow {} at nothing {g}\n{}\n{}",
+                d.id(),
+                t.b.shared.as_ref().unwrap().merge.say(g),
+                said()
+            );
+            let ids: Vec<Id> = own.unwrap().iter().map(|d| d.id()).collect();
+            let b = t.b.box_at(&ids, &d.place, &t.r).unwrap();
+            let p = d.stroke().points[tip].map(f64::from);
+            let away = (0..2).map(|i| (b[i] - p[i]).max(p[i] - b[i + 2]).max(0.0));
+            let away = away.fold(0.0, f64::max);
+            assert!(
+                away < 60.0,
+                "seed {seed}: {} is {away} away from {g}\n{}",
+                d.id(),
+                said()
+            );
+        }
+    }
+}
+
+/// Two or more computers that are connected through the network of this one.
+struct Meeting {
+    all: Vec<(Trial, crate::session::Session)>,
+    start: Instant,
+}
+
+impl Meeting {
+    fn new(mut first: Trial, name: &str) -> Self {
+        use crate::link::Reach;
+        first.b.share(&mut first.r).unwrap();
+        first.online = true;
+        let number = first.b.number();
+        let s = crate::session::Session::host(Reach::Here, name, number, || {});
+        Self {
+            all: vec![(first, s)],
+            start: Instant::now(),
+        }
+    }
+
+    fn come(&mut self, name: &str, number: u64) {
+        self.until("an invitation", |m| m.all[0].1.seen().invitation.is_some());
+        let text = self.all[0].1.seen().invitation.unwrap();
+        let to = crate::link::Invitation::find(&text).unwrap().unwrap();
+        let mut t = Trial::new();
+        t.b.settings.me = number;
+        t.online = true;
+        let s = crate::session::Session::join(crate::link::Reach::Here, to, name, number, || {});
+        self.all.push((t, s));
+    }
+
+    /// One frame of all windows.
+    fn frame(&mut self) {
+        use crate::session::Event;
+        for (t, s) in &mut self.all {
+            t.now = Instant::now();
+            t.b.clock(t.now);
+            for e in s.step(
+                "Plan",
+                self.start.elapsed().as_secs_f64(),
+                &mut t.b,
+                &mut t.r,
+            ) {
+                match e {
+                    Event::Opened(d) => {
+                        let rank = |s: &Stroke| d.doc.rank(s.extra().layer);
+                        t.r.open_layers(d.strokes, &d.at, rank).unwrap();
+                        t.b.as_number = Some(d.number);
+                        t.b.reset(d.cam, d.doc.clone(), &mut t.r);
+                        t.b.joined(d.merge, &mut t.r);
+                        t.given.clear();
+                        s.opened(&mut t.b);
+                    }
+                    Event::Over(why) => t.said.push(format!("over {why:?}")),
+                    Event::Failed(e) => panic!("{e}"),
+                    Event::Asks => t.said.push("somebody asks".into()),
+                }
+            }
+            t.b.let_others(&mut t.r);
+            t.b.scene(&t.r);
+            t.r.frame(t.b.cam).unwrap();
+            t.r.finish();
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    /// Frames until something is so.
+    fn until(&mut self, what: &str, is: impl Fn(&mut Self) -> bool) {
+        let start = Instant::now();
+        while !is(self) {
+            self.frame();
+            if start.elapsed().as_secs() >= 8 {
+                for (t, s) in &mut self.all {
+                    let shared = t.b.shared.as_ref();
+                    let busy = shared.map(|s| (s.is_busy(), s.merge.lacking().count()));
+                    let n = t.r.document().len();
+                    println!("{n} strokes, busy and lacking {busy:?}, {:?}", s.seen());
+                }
+                panic!("no {what}");
+            }
+        }
+    }
+
+    fn let_in(&mut self, name: &str) {
+        self.until("question", |m| {
+            m.all[0].1.seen().asking.iter().any(|a| a.1 == name)
+        });
+        let guest = self.all[0].1.seen().asking[0].0;
+        let (t, s) = &mut self.all[0];
+        s.let_in(guest, true, "Plan", &mut t.b, &mut t.r);
+        self.until("drawing", |m| {
+            let all = m.all.iter().skip(1);
+            all.map(|a| a.1.seen().state)
+                .all(|s| s == crate::session::State::Joined)
+        });
+    }
+
+    fn same(&mut self) -> bool {
+        let busy = |t: &Trial| t.b.shared.as_ref().is_some_and(|s| s.is_busy());
+        if self.all.iter().any(|a| busy(&a.0)) {
+            return false;
+        }
+        let all: Vec<_> = self
+            .all
+            .iter_mut()
+            .map(|a| same_everywhere(&mut a.0))
+            .collect();
+        all.iter().all(|a| *a == all[0])
+    }
+}
+
+/// Over a real line: come in, draw at both ends, an image, another guest, and going away.
+#[test]
+fn people_meet_at_one_drawing() {
+    let mut t = Trial::new();
+    text(&mut t, [200.0, 200.0], "Hallo 🎄");
+    t.drag(&[[300.0, 500.0], [600.0, 520.0], [500.0, 700.0]]);
+    let mut m = Meeting::new(t, "Mia");
+    m.come("Ben", 7);
+    m.let_in("Ben");
+    m.until("same drawing", Meeting::same);
+    let strokes = |m: &mut Meeting, i: usize| m.all[i].0.r.document().len();
+    assert_eq!(strokes(&mut m, 0), strokes(&mut m, 1));
+    // Each sees the other sitting there.
+    m.until("seats", |m| {
+        let names = |t: &Trial| t.b.seated().map(|s| s.2.to_string()).collect::<Vec<_>>();
+        names(&m.all[0].0) == ["Ben"] && names(&m.all[1].0) == ["Mia"]
+    });
+    let before = strokes(&mut m, 0);
+    m.all[1].0.input(Input::Use(Tool::Brush));
+    m.all[1].0.drag(&[[100.0, 100.0], [200.0, 400.0]]);
+    m.all[0].0.input(Input::Move([640.0, 300.0]));
+    m.all[0].0.act(Act::Image(screenshot(400, 300), true));
+    m.until("both changes", |m| {
+        m.all
+            .iter_mut()
+            .all(|a| a.0.r.document().len() == before + 2)
+            && m.same()
+    });
+    // Another one, with the number of the first guest: a computer that was copied.
+    m.come("Kim", 7);
+    m.let_in("Kim");
+    m.until("same drawing for all", |m| m.same());
+    let mut numbers: Vec<u64> = m.all.iter().map(|a| a.0.b.number()).collect();
+    numbers.sort_unstable();
+    numbers.dedup();
+    assert_eq!(numbers.len(), 3);
+    m.all[2].0.input(Input::Use(Tool::Brush));
+    m.all[2].0.drag(&[[700.0, 100.0], [900.0, 400.0]]);
+    m.until("what Kim drew", |m| {
+        m.all
+            .iter_mut()
+            .all(|a| a.0.r.document().len() == before + 3)
+            && m.same()
+    });
+    m.until("pointers", |m| {
+        let t = &m.all[1].0;
+        t.b.seated()
+            .filter(|s| t.b.points_at(s.0).is_some())
+            .count()
+            == 2
+    });
+    // One leaves, and then the drawing is not shared any more.
+    drop(m.all.remove(2));
+    m.until("Kim gone", |m| m.all[1].0.b.seated().count() == 1);
+    let (t, s) = m.all.remove(0);
+    drop(s);
+    m.until("end", |m| {
+        m.all[0].0.said.contains(&"over Over".to_string())
+    });
+    drop(t);
+}
+
+/// Whoever loses the line draws on, and gets the rest once it is back. Whoever is sent away stays away.
+#[test]
+fn a_line_that_breaks_is_mended() {
+    use crate::link::End;
+    use crate::session::State;
+    let mut t = Trial::new();
+    text(&mut t, [200.0, 200.0], "One");
+    let mut m = Meeting::new(t, "Mia");
+    m.come("Ben", 7);
+    m.let_in("Ben");
+    m.until("same drawing", Meeting::same);
+    let before = m.all[0].0.r.document().len();
+    for round in 1..=3 {
+        m.all[usize::from(round == 2)].1.pull_the_plug();
+        m.until("cut", |m| m.all[1].1.seen().state == State::Away);
+        for i in [0, 1] {
+            let t = &mut m.all[i].0;
+            t.input(Input::Use(Tool::Brush));
+            let y = 80.0 * round as f64 + 30.0 * i as f64;
+            t.drag(&[[500.0, y], [800.0, y + 10.0]]);
+        }
+        // Nobody has to let them in again.
+        m.until("line", |m| m.all[1].1.seen().state == State::Joined);
+        m.until("both changes", |m| {
+            let all = before + 2 * round;
+            m.all.iter_mut().all(|a| a.0.r.document().len() == all) && m.same()
+        });
+    }
+    m.until("seats", |m| {
+        m.all.iter().all(|a| a.0.b.seated().count() == 1)
+    });
+    // Somebody else is not wanted.
+    m.come("Eve", 9);
+    m.until("question", |m| !m.all[0].1.seen().asking.is_empty());
+    let (eve, name) = m.all[0].1.seen().asking[0].clone();
+    assert_eq!(name, "Eve");
+    // Before that they are not heard, and get nothing.
+    m.all[2].1.push_in([0; 32]);
+    let strokes = m.all[0].0.r.document().len();
+    for _ in 0..100 {
+        m.frame();
+    }
+    assert_eq!(m.all[0].0.b.seated().count(), 1);
+    assert_eq!(m.all[0].0.r.document().len(), strokes);
+    assert_eq!(m.all[2].1.seen().state, State::Asks);
+    assert!(m.all[2].0.r.document().is_empty() && m.all[2].0.b.shared.is_none());
+    let (t, s) = &mut m.all[0];
+    s.let_in(eve, false, "Plan", &mut t.b, &mut t.r);
+    m.until("no", |m| {
+        m.all[2].1.seen().state == State::Over(End::Refused)
+    });
+    m.all.pop();
+    let ben = m.all[0].1.seen().inside[0].0;
+    let (t, s) = &mut m.all[0];
+    s.let_in(ben, false, "Plan", &mut t.b, &mut t.r);
+    m.until("end", |m| {
+        m.all[1].1.seen().state == State::Over(End::Refused)
+    });
+    assert_eq!(m.all[0].0.b.seated().count(), 0);
+}
+
+/// Somebody comes too late: the one who shared is gone, before or after they were asked.
+#[test]
+fn nobody_waits_for_a_computer_that_is_gone() {
+    use crate::link::End;
+    use crate::session::State;
+    let mut m = Meeting::new(Trial::new(), "Mia");
+    m.come("Ben", 7);
+    m.until("question", |m| m.all[1].1.seen().state == State::Asks);
+    m.until("question", |m| !m.all[0].1.seen().asking.is_empty());
+    drop(m.all.remove(0));
+    m.until("end", |m| m.all[0].1.seen().state == State::Over(End::Over));
+}
+
+/// Nobody can bring the app of somebody else down with a message, whatever is in it.
+#[test]
+fn damaged_messages_do_no_harm() {
+    let mut t = Trial::new();
+    text(&mut t, [200.0, 200.0], "Hallo 🎄");
+    t.drag(&[[300.0, 500.0], [600.0, 520.0], [500.0, 700.0]]);
+    t.act(Act::Image(screenshot(40, 30), false));
+    let mut first = Together::new(t, 2);
+    let whole: Vec<Vec<u8>> = {
+        let t = &mut first.all[0];
+        let s = t.b.shared.as_mut().unwrap();
+        let all = s.merge.since(&t.b.doc, &[]);
+        all.into_iter().map(crate::merge::Parcel::encode).collect()
+    };
+    let start = Instant::now();
+    let mut state = 41u64;
+    let mut below = move |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % n
+    };
+    let (mut good, mut bad) = (0, 0);
+    while start.elapsed().as_secs() < 5 {
+        let mut m = whole[below(whole.len())].clone();
+        for _ in 0..=below(4) {
+            let at = below(m.len());
+            match below(4) {
+                0 => m.truncate(at.max(1)),
+                1 => m[at] ^= 1 << below(8),
+                2 => m[at] = below(256) as u8,
+                _ => {
+                    let end = (at + 9).min(m.len());
+                    m[at..end].fill(255);
+                }
+            }
+        }
+        let t = &mut first.all[1];
+        let s = t.b.shared.as_mut().unwrap();
+        match s.merge.take(&mut t.b.doc, &m) {
+            Ok(()) => good += 1,
+            Err(_) => bad += 1,
+        }
+        t.frame();
+        if (good + bad) % 200 == 0 {
+            let _ = same_everywhere(t);
+        }
+    }
+    println!("{good} could be read, {bad} not");
+    assert!(good + bad > 200);
+}
+
+/// How long it takes until a large drawing is there, and for how long the windows stand still.
+#[test]
+#[ignore = "a measurement"]
+fn time_to_join() {
+    for count in [1_000, 20_000, 100_000] {
+        let mut t = Trial::new();
+        let mut all = bench_core::workload::generate(count, 42, false);
+        for (n, s) in (1..).zip(&mut all) {
+            s.id = Id { who: 0, n };
+        }
+        t.r.load(&all);
+        t.b.doc.people[0].count = count as u32;
+        let ms = |t: Instant| t.elapsed().as_secs_f64() * 1e3;
+        let start = Instant::now();
+        let mut m = Meeting::new(t, "Mia");
+        let share = ms(start);
+        m.come("Ben", 7);
+        m.until("question", |m| !m.all[0].1.seen().asking.is_empty());
+        let guest = m.all[0].1.seen().asking[0].0;
+        let start = Instant::now();
+        let (t, s) = &mut m.all[0];
+        s.let_in(guest, true, "Plan", &mut t.b, &mut t.r);
+        let let_in = ms(start);
+        m.until("drawing", |m| {
+            m.all[1].1.seen().state == crate::session::State::Joined
+        });
+        let there = ms(start);
+        // From the end of a stroke here until it is on the board there.
+        let mut late = Vec::new();
+        for i in 0..20 {
+            let n = m.all[1].0.r.document().len();
+            let t = &mut m.all[0].0;
+            t.input(Input::Use(Tool::Brush));
+            t.drag(&[[100.0, 100.0 + f64::from(i) * 9.0], [300.0, 150.0]]);
+            let start = Instant::now();
+            m.until("stroke", |m| m.all[1].0.r.document().len() > n);
+            late.push(ms(start));
+        }
+        late.sort_by(f64::total_cmp);
+        println!(
+            "{count} strokes: share {share:.0} ms, let in {let_in:.0} ms, there after {there:.0} ms, a stroke after {:.1} ms",
+            late[10]
+        );
+    }
 }

@@ -1,0 +1,87 @@
+# Phase 7: people at one canvas
+
+Somebody shares the drawing that is open, sends an invitation, and lets the others in. From then on everybody draws
+on the same canvas, from their own Mac, together with the agents of phase 6. The computers talk to each other
+over [iroh](https://www.iroh.computer), and there is no server of ours.
+
+## How it is used
+
+- The button in the upper right corner, or ⇧J: share this drawing, copy the invitation, see who is there, send somebody
+  away, stop sharing.
+- An invitation is a link, `denkink://join/…`. It can be pasted anywhere on a canvas (⌘V), and the installed app also
+  opens it with a click.
+- Whoever has an invitation can only ask. The one who shares sees "Ben wants to draw with you" and decides. If the app is
+  behind others, its icon in the Dock jumps once.
+- The shared drawing opens as a new one. What one had open is kept.
+- Everybody sees the pointers, names and seats of the others, and of their agents. What is new from others shines for a
+  moment in their color.
+- `--share`, `--join LINK` and `--name NAME` do the same from a terminal. With `--try` two windows on one Mac can be tried
+  without touching a drawing.
+
+## Rules
+
+- **The one who shares is in the middle.** All messages go through that computer, and it ends when they stop, open
+  another drawing, or quit. The guests keep what they have as their own copy.
+- **Everybody who is in can change everything.** There is no "only look" yet.
+- **Layers, places and paper are shared.** Which layers one sees, which one is drawn on, and where one looks are not.
+- **If the line breaks, one draws on.** It is tried again for ten to twenty minutes, and once it is back both sides get what they have
+  missed. Nobody has to be let in twice.
+- **Undo takes back one's own changes only**, as with agents.
+
+## Who sees what
+
+Everything is encrypted from one computer to the other. To find each other, and where no direct way is found, iroh uses
+public servers of its makers (n0). They see which addresses talk to each other, when and how much, but not what. The name
+that others see is the first name of the account until one changes it in the panel. The key of a sharing is
+new each time, so old invitations open nothing.
+
+## How copies become the same
+
+No library, as tried before in [trials/crdt](trials/crdt/README.md). Each stroke has four parts: whether it is there, its
+place in the order, its look, and its shape. Each part has a stamp: a counter that goes on with everything one hears,
+and who made it. The later stamp counts, and with equal counters the higher number. So two people can color and move
+the same stroke at once, and both stay. A text or a card is one unit in this: whoever writes in it says how all of it is.
+
+What the rules cannot see is put right by the one who shares alone: letters of a card that is gone, arrows that point at
+nothing, strokes of a deleted layer.
+
+Images go once, by the hash of their file, on a way of their own, so that no stroke waits for a photo.
+
+| Part | File |
+|---|---|
+| Stamps, messages, merging | [merge.rs](app/src/merge.rs) |
+| What was changed on the board, what comes, putting right | [share.rs](app/src/board/share.rs) |
+| Who is there, welcome, coming back, images, pointers | [session.rs](app/src/session.rs) |
+| iroh, invitations, limits | [link.rs](app/src/link.rs) |
+| Panel and questions | [people.rs](app/src/people.rs) |
+
+## Tests
+
+- Three copies with random changes, late messages, cut lines and undo: in the end all have the same drawing. More than a
+  thousand random runs in the last versions without a difference.
+- Two of them at the same card, as wildly as possible: no letter and no arrow is left over.
+- Real connections on one Mac: coming in, drawing, an image, a third one whose settings were copied from the first, a
+  line that is cut three times, somebody who is not wanted, the end.
+- Whoever was not let in is not heard, whatever they send. About 15,000 damaged messages do no harm: they are refused as a whole, or
+  they can be read and shown.
+- Two windows of the app over the real network, with the relay of iroh.
+
+## Measured
+
+On the Mac of phase 6, both ends in one program, the profile `quick`:
+
+| Strokes | Sharing | The host stands still to let in | The guest has all | A new stroke is there |
+|---:|---:|---:|---:|---:|
+| 1,000 | 1 ms | 0 ms | 0.05 s | 4 ms |
+| 20,000 | 9 ms | 3 ms | 0.7 s | 7 ms |
+| 100,000 | 49 ms | 22 ms | 3.3 s | 12 ms |
+
+Over the internet the way between the computers comes on top. That has not been measured between two places.
+
+## Not yet
+
+- A stroke comes when it is finished, not while it is drawn. One only sees the pointer move until then.
+- Only looking, without changing.
+- Going on with the same shared drawing after the app was quit. A guest who comes again gets a new copy.
+- Going on while the one who shares is away.
+- Two Macs in two networks have not been tried yet.
