@@ -5,8 +5,8 @@
 //! them is not a part of the drawing, and it is neither saved nor taken back.
 
 use super::writing::{Block, Typing};
-use super::{Board, P, Question, ROOM_PT, Tab, groups_of, keys_of, picture, with, words_beside};
-use crate::change::{SHAPE, Step, THERE};
+use super::{Board, P, Question, ROOM_PT, Tab, groups_of, keys_of, picture, with};
+use crate::change::{SHAPE, Step};
 use crate::font::Layout;
 use backend_capsule::{Drawn, Motion, Shot, TileRenderer, around};
 use bench_core::{
@@ -810,18 +810,23 @@ impl Board {
         if !arrows.is_empty() {
             let all = r.document();
             let there = groups_of(all.iter().chain(&self.hidden));
-            let lost = |a: &Arrow| {
-                [a.from, a.to]
-                    .iter()
-                    .any(|g| g.is_some() && !there.contains(g))
-            };
-            for (d, _) in arrows.iter().filter(|(_, a)| lost(a)) {
-                let gone = words_beside(d, &all).into_iter().chain([d.clone()]);
-                for d in gone {
-                    self.history.touched(who, d.id(), THERE);
-                    before.retain(|b| b.id() != d.id());
-                    after.retain(|a| a.id() != d.id());
-                    before.push(d);
+            let gone = |g: Id| g.is_some() && !there.contains(&g);
+            for (d, a) in arrows.iter().filter(|(_, a)| gone(a.from) || gone(a.to)) {
+                // Somebody else may have made it, so it stays and only lets go.
+                let holds = |g: Id| if gone(g) { Id::NONE } else { g };
+                let (from, to) = (holds(a.from), holds(a.to));
+                let lets_go = |d: &Drawn| {
+                    with(d, |e| {
+                        if let Some(a) = &mut e.arrow {
+                            (a.from, a.to) = (from, to);
+                        }
+                    })
+                };
+                if let Some(n) = after.iter_mut().find(|n| n.id() == d.id()) {
+                    *n = lets_go(n);
+                } else {
+                    after.push(lets_go(d));
+                    before.push(d.clone());
                 }
             }
         }

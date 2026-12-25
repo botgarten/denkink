@@ -6542,6 +6542,39 @@ fn a_shared_table_is_moved() {
     g.check(0);
 }
 
+/// Somebody takes back a card that another one has drawn an arrow to. The arrow is not theirs, so it stays, and only
+/// lets go.
+#[test]
+fn an_undo_leaves_the_arrow_of_somebody_else() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    asks(&mut t, "scout", "card_add", r#"{"title":"Eins"}"#).unwrap();
+    wait(&mut t, 0.1);
+    t.input(Input::Use(Tool::Card));
+    t.tap([600.0, 500.0]);
+    typed(&mut t, "Zwei");
+    t.act(Act::EndTyping);
+    let ends = ["Eins", "Zwei"].map(|c| card_with(&mut t, c).0.stroke().extra().group);
+    let ids = ["Eins", "Zwei"].map(|c| card_with(&mut t, c).0.id());
+    let v = format!(r#"{{"from":"{}","to":"{}"}}"#, ids[0], ids[1]);
+    asks(&mut t, "scout", "card_connect", &v).unwrap();
+    wait(&mut t, 0.1);
+    let arrow = |t: &mut Trial| {
+        let all = t.r.document();
+        let mut all = all.iter().filter_map(|d| d.stroke().extra().arrow);
+        (all.next().map(|a| [a.from, a.to]), all.count())
+    };
+    assert_eq!(arrow(&mut t), (Some(ends), 0));
+    t.input(Input::Undo);
+    assert_eq!(arrow(&mut t), (Some([ends[0], Id::NONE]), 0));
+    t.check();
+    t.input(Input::Redo);
+    card_with(&mut t, "Zwei");
+    assert_eq!(arrow(&mut t).0.map(|a| a[0]), Some(ends[0]));
+    t.check();
+}
+
 /// The person takes the table by its name: what lies on it goes along, and one undo brings back both. At its edge it gets
 /// larger, and with the option key it goes alone.
 #[test]
