@@ -520,6 +520,19 @@ fn held_arrow(s: &Stroke, p: P) -> (usize, Option<f64>) {
     (end, between.then(|| shapes::nearest(s, p)))
 }
 
+/// The letters that are in one group with an arrow. None if there is anything else in it.
+fn words_beside(arrow: &Drawn, all: &[Drawn]) -> Vec<Drawn> {
+    let group = |d: &Drawn| d.stroke().extra().group;
+    let g = group(arrow);
+    if g.is_none() {
+        return Vec::new();
+    }
+    let own = all.iter().filter(|d| group(d) == g && d.id() != arrow.id());
+    let own: Vec<Drawn> = own.cloned().collect();
+    let words = own.iter().all(|d| d.stroke().extra().text.is_some());
+    if words { own } else { Vec::new() }
+}
+
 fn groups_of<'a>(all: impl Iterator<Item = &'a Drawn>) -> HashSet<Id> {
     let groups = all.map(|d| d.stroke().extra().group);
     groups.filter(|g| g.is_some()).collect()
@@ -1009,6 +1022,7 @@ impl Board {
         if turn.is_some() {
             self.pull_along(self.doc.me, &mut step, r)?;
         }
+        self.drop_along(self.doc.me, &mut step, r)?;
         let (angle, turn) = (self.select.angle, turn.unwrap_or(0.0));
         self.select.angle += turn;
         step.angles = [angle, angle + turn];
@@ -1175,6 +1189,7 @@ impl Board {
             let mut step = Step::default();
             step.add(e.gone, e.left);
             step.cut(&e.of);
+            self.drop_along(self.doc.me, &mut step, r)?;
             self.note(step, r);
         }
         Ok(())
@@ -2070,21 +2085,15 @@ impl Board {
         Ok(())
     }
 
-    /// A word that is in one group with an arrow, and with nothing else, stays beside its middle.
+    /// The word beside an arrow stays beside its middle.
     fn pull_words(&self, old: &mut Vec<Drawn>, new: &mut Vec<Drawn>, r: &mut TileRenderer) {
-        let group = |d: &Drawn| d.stroke().extra().group;
-        if old.len() != new.len() || old.iter().all(|d| group(d).is_none()) {
+        if old.len() != new.len() || old.iter().all(|d| d.stroke().extra().group.is_none()) {
             return;
         }
         let all = r.document();
         for i in 0..old.len() {
-            let g = group(&old[i]);
-            let own = all
-                .iter()
-                .filter(|d| group(d) == g && d.id() != old[i].id());
-            let own: Vec<Drawn> = own.filter(|_| g.is_some()).cloned().collect();
-            let words = |d: &Drawn| d.stroke().extra().text.is_some();
-            if own.is_empty() || !own.iter().all(words) {
+            let own = words_beside(&old[i], &all);
+            if own.is_empty() {
                 continue;
             }
             let here = r.place().clone();
@@ -2094,6 +2103,45 @@ impl Board {
             new.extend(TileRenderer::shifted(&own, by, &here));
             old.extend(own);
         }
+    }
+
+    /// Arrows that hold on to something of which a step has left nothing go with it, and the word beside each.
+    fn drop_along(
+        &mut self,
+        who: u16,
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        if self.arrows.is_empty() {
+            return Ok(());
+        }
+        // What only gets into another group is still there.
+        let stay: HashSet<Id> = step.strokes(1).map(Drawn::id).collect();
+        let mut gone = groups_of(step.strokes(0).filter(|d| !stay.contains(&d.id())));
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let holds = |a: &Arrow, gone: &HashSet<Id>| gone.contains(&a.from) || gone.contains(&a.to);
+        let mut arrows = self.arrows_there(r);
+        arrows.retain(|(d, a)| holds(a, &gone) && !d.stroke().extra().locked);
+        if arrows.is_empty() {
+            return Ok(());
+        }
+        // There can be more in a group than what was taken away, also in a layer that is not shown.
+        let all = r.document();
+        let left = groups_of(all.iter().chain(&self.hidden));
+        gone.retain(|g| !left.contains(g));
+        arrows.retain(|(_, a)| holds(a, &gone));
+        let mut before = Vec::new();
+        for (d, _) in arrows {
+            before.extend(words_beside(&d, &all));
+            before.push(d);
+        }
+        before.retain(|d| !d.stroke().extra().locked);
+        if !before.is_empty() {
+            self.put_for(who, step, before, Vec::new(), r)?;
+        }
+        Ok(())
     }
 
     /// See `Act::CloseWord`. One step of the person.
@@ -2106,26 +2154,8 @@ impl Board {
             return Ok(());
         }
         let own: HashSet<Id> = typed.ids.iter().copied().collect();
-        let all = r.document();
-        let of = |d: &Drawn| d.stroke().extra().group;
-        let mut gone: HashSet<Id> = own.clone();
-        // Nothing points at what is not there, unless something else is in that group.
-        if all
-            .iter()
-            .filter(|d| of(d) == group)
-            .all(|d| own.contains(&d.id()))
-        {
-            for (d, a) in self.arrows_there(r) {
-                if [a.from, a.to].contains(&group) {
-                    gone.insert(d.id());
-                    let word = all.iter().filter(|w| of(&d).is_some() && of(w) == of(&d));
-                    let word = word.filter(|w| w.stroke().extra().text.is_some());
-                    gone.extend(word.map(Drawn::id));
-                }
-            }
-        }
-        let is = |d: &Drawn| gone.contains(&d.id()) && !d.stroke().extra().locked;
-        let before: Vec<Drawn> = all.into_iter().filter(is).collect();
+        let is = |d: &Drawn| own.contains(&d.id()) && !d.stroke().extra().locked;
+        let before: Vec<Drawn> = r.document().into_iter().filter(is).collect();
         if before.is_empty() {
             return Ok(());
         }
@@ -2134,6 +2164,7 @@ impl Board {
         }
         let mut step = Step::default();
         self.put(&mut step, before, Vec::new(), r)?;
+        self.drop_along(self.doc.me, &mut step, r)?;
         self.note(step, r);
         Ok(())
     }

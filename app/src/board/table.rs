@@ -1363,8 +1363,15 @@ impl Board {
             return Vec::new();
         };
         let sides = [0, 1].map(|i| t.area[i + 2] - t.area[i]);
+        // An arrow between two that are moved goes along with them.
+        let own = things.iter().filter(|t| but.contains(&t.id));
+        let own = groups_of(own.flat_map(|t| &t.strokes));
+        let goes = |t: &Thing| {
+            let ends = t.arrow().map(|a| [a.from, a.to]);
+            ends.is_some_and(|e| e.iter().all(|g| own.contains(g)))
+        };
         let mut all = Vec::new();
-        for thing in things.iter().filter(|t| !but.contains(&t.id)) {
+        for thing in things.iter().filter(|t| !but.contains(&t.id) && !goes(t)) {
             let b = thing.around;
             if thing.is_drawing() && thing.strokes.len() > 1 {
                 // There may be room between its lines.

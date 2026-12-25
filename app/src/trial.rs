@@ -57,7 +57,7 @@ impl Trial {
         Self::with_time([ms(4), ms(7)], [2560, 1600])
     }
 
-    fn with_time(time: [Duration; 2], size: [u32; 2]) -> Self {
+    pub fn with_time(time: [Duration; 2], size: [u32; 2]) -> Self {
         // For a build that is slower because it checks everything.
         let time = time.map(|t| t * number("TRIAL_SLOWER", 1) as u32);
         rune::gpu::register_wgsl_compiler();
@@ -3846,6 +3846,180 @@ fn a_message_is_closed() {
     // It has heard it already.
     assert_eq!(t.b.calls_for("scout", &mut t.r), None);
     t.check();
+}
+
+/// What an arrow points at is taken away, by whomever and with whatever: the arrow and the word beside it go too, and
+/// come back with it.
+#[test]
+fn an_arrow_goes_with_what_it_holds_on_to() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    let card = |t: &mut Trial, more: &str| {
+        let v = format!(r#"{{"title":"Karte"{more}}}"#);
+        id_of(&asks(t, "scout", "card_add", &v).unwrap())
+    };
+    let a = card(&mut t, "");
+    let b = card(&mut t, &format!(r#","on":"{a}""#));
+    let c = card(&mut t, "");
+    let v = format!(r#"{{"from":"{b}","to":"{c}","word":"darum"}}"#);
+    asks(&mut t, "scout", "card_connect", &v).unwrap();
+    wait(&mut t, 0.2);
+    // How many arrows there are, and how many words beside them.
+    let count = |t: &mut Trial| {
+        let all = t.r.document();
+        let arrows = all.iter().filter(|d| d.stroke().extra().arrow.is_some());
+        let own: HashSet<Id> = arrows.clone().map(|d| d.stroke().extra().group).collect();
+        let letters = all.iter().filter(|d| d.stroke().extra().text.is_some());
+        let words = letters.filter(|d| own.contains(&d.stroke().extra().group));
+        (arrows.count(), words.count())
+    };
+    let all = t.all();
+    let word = count(&mut t).1;
+    assert_eq!(count(&mut t).0, 2);
+    assert!(word > 0);
+    // An agent.
+    let gone = |id: Id| format!(r#"{{"ids":["{id}"]}}"#);
+    asks(&mut t, "scout", "card_remove", &gone(a)).unwrap();
+    assert_eq!(count(&mut t), (1, word), "the other one stays");
+    t.act(Act::TakeBack);
+    assert_eq!(t.all(), all);
+    asks(&mut t, "scout", "card_remove", &gone(b)).unwrap();
+    assert_eq!(count(&mut t), (0, 0));
+    t.check();
+    t.act(Act::TakeBack);
+    assert_eq!(t.all(), all);
+    // The person, who chooses it, cuts it out, or erases it.
+    let edge = |t: &mut Trial, id: Id| {
+        let key = t.b.find_shown(id, &t.r).unwrap().key;
+        let b = t.r.bounds(&[key]).unwrap();
+        [b[0], (b[1] + b[3]) / 2.0]
+    };
+    for with in [Input::Delete, Input::Cut] {
+        t.input(Input::Use(Tool::Select));
+        let p = edge(&mut t, c);
+        t.tap([p[0] + 8.0, p[1]]);
+        t.input(with);
+        assert_eq!(count(&mut t), (1, 0), "{with:?}");
+        t.check();
+        t.input(Input::Undo);
+        assert_eq!(t.all(), all);
+        t.input(Input::Leave);
+    }
+    // Only its frame: there is something left to point at.
+    t.input(Input::Use(Tool::Eraser));
+    let p = edge(&mut t, c);
+    t.drag(&[[p[0] - 30.0, p[1]], [p[0] + 4.0, p[1]]]);
+    assert!(t.b.find_shown(c, &t.r).is_none());
+    assert_eq!(count(&mut t), (2, word));
+    t.input(Input::Undo);
+    assert_eq!(t.all(), all);
+    // A locked one stays.
+    t.input(Input::Use(Tool::Select));
+    let line = t.r.document().into_iter().find(|d| {
+        let to = d.stroke().extra().arrow.map(|a| a.to);
+        to == Some(t.b.find_shown(c, &t.r).unwrap().stroke().extra().group)
+    });
+    let line = line.unwrap();
+    let ends = [0, 1].map(|i| line.stroke().points[i].map(f64::from));
+    let p = [0, 1].map(|i| (ends[0][i] + ends[1][i]) / 2.0);
+    t.tap(p);
+    t.input(Input::Lock(true));
+    t.input(Input::Leave);
+    asks(&mut t, "scout", "card_remove", &gone(c)).unwrap();
+    assert_eq!(count(&mut t).0, 2);
+    t.check();
+    t.check_file();
+}
+
+/// The same with a box that is erased, and once more after an undo.
+#[test]
+fn an_arrow_goes_with_an_erased_box() {
+    let mut t = Trial::new();
+    outline(&mut t, &boxed([200.0, 200.0], [160.0, 100.0]));
+    outline(&mut t, &boxed([700.0, 200.0], [160.0, 100.0]));
+    t.input(Input::Use(Tool::Arrow));
+    t.drag(&[[280.0, 250.0], [780.0, 250.0]]);
+    wait(&mut t, 0.5);
+    let all = t.all();
+    assert_eq!(all.len(), 3);
+    t.input(Input::Use(Tool::Eraser));
+    t.drag(&[[780.0, 340.0], [780.0, 280.0]]);
+    assert_eq!(t.all().len(), 1);
+    t.check();
+    t.input(Input::Undo);
+    assert_eq!(t.all(), all);
+    t.input(Input::Redo);
+    assert_eq!(t.all().len(), 1);
+    t.check();
+}
+
+/// Whoever makes a group or takes one apart takes nothing away.
+#[test]
+fn an_arrow_stays_when_a_group_changes() {
+    let mut t = Trial::new();
+    outline(&mut t, &boxed([200.0, 200.0], [160.0, 100.0]));
+    outline(&mut t, &boxed([700.0, 200.0], [160.0, 100.0]));
+    t.input(Input::Use(Tool::Arrow));
+    t.drag(&[[280.0, 250.0], [780.0, 250.0]]);
+    wait(&mut t, 0.5);
+    for on in [true, false] {
+        t.input(Input::Use(Tool::Select));
+        t.tap([700.0, 220.0]);
+        assert!(t.b.look.chosen);
+        t.input(Input::Group(on));
+        assert_eq!(t.all().len(), 3, "group: {on}");
+        t.input(Input::Leave);
+    }
+    t.check();
+}
+
+/// Arrows between things that are moved together are not in their way.
+#[test]
+fn own_arrows_need_no_room() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    let text = "Drei Zeilen Text, damit die Karte so hoch ist wie eine, auf der auch etwas steht.";
+    let mut ids: Vec<Id> = Vec::new();
+    for i in 0..12 {
+        let on = ids.last().filter(|_| i % 3 != 0);
+        let on = on.map_or(String::new(), |id| format!(r#","on":"{id}""#));
+        let v = format!(r#"{{"title":"Karte {i}","text":"{text}"{on}}}"#);
+        ids.push(id_of(&asks(&mut t, "scout", "card_add", &v).unwrap()));
+    }
+    wait(&mut t, 0.2);
+    let wide = |t: &mut Trial| {
+        let b = cards(t)[0].1;
+        b[2] - b[0]
+    };
+    let before = wide(&mut t);
+    let column = |i: usize| {
+        let cards: Vec<String> = ids[i..i + 3].iter().map(|c| format!(r#""{c}""#)).collect();
+        format!(r#"{{"heading":"Teil {i}","cards":[{}]}}"#, cards.join(","))
+    };
+    let groups: Vec<String> = [0, 3, 6, 9].map(column).to_vec();
+    let v = format!(r#"{{"groups":[{}]}}"#, groups.join(","));
+    asks(&mut t, "scout", "card_order", &v).unwrap();
+    wait(&mut t, 0.2);
+    let now = cards(&mut t);
+    assert!(
+        (wide(&mut t) - before).abs() < 0.5,
+        "the table was made smaller"
+    );
+    assert!(apart(&now.iter().map(|c| c.1).collect::<Vec<_>>()));
+    t.check();
+    // All of it a little to the side: exactly there, with nothing in the way but its own arrows.
+    let all: Vec<String> = ids[..3].iter().map(|c| format!(r#""{c}""#)).collect();
+    let alone: Vec<String> = ids[3..].iter().map(|c| format!(r#""{c}""#)).collect();
+    let v = format!(r#"{{"ids":[{}]}}"#, alone.join(","));
+    asks(&mut t, "scout", "card_remove", &v).unwrap();
+    let v = format!(r#"{{"ids":[{}],"to":[50,50]}}"#, all.join(","));
+    asks(&mut t, "scout", "move", &v).unwrap();
+    let v = format!(r#"{{"ids":[{}],"to":[50,52]}}"#, all.join(","));
+    let v = asks(&mut t, "scout", "move", &v).unwrap().to_string();
+    let there = r#""from_left_percent":50,"from_top_percent":52"#;
+    assert!(v.contains(there), "{v}");
 }
 
 /// Agents that Denkink has started write five cards and then wait for the person, are called when somebody talks to them,

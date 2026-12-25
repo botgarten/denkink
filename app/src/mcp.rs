@@ -288,7 +288,7 @@ pub fn tools(hired: bool) -> Value {
         },
         {
             "name": "card_remove",
-            "description": "Takes away cards, sketches, texts, drawings, frames and arrows, whoever made them.",
+            "description": "Takes away cards, sketches, texts, drawings, frames and arrows, whoever made them. Arrows that hold on to them go too.",
             "inputSchema": (object(
                 json!({ "ids": { "type": "array", "items": { "type": "string" } } }),
                 json!(["ids"]),

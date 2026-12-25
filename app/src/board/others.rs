@@ -669,6 +669,7 @@ impl Board {
         if let Deed::Shift(..) | Deed::Change(..) = deed {
             self.pull_along(who, &mut step, r)?;
         }
+        self.drop_along(who, &mut step, r)?;
         let new: Vec<Drawn> = step.strokes(1).cloned().collect();
         self.others.tell(who, &new);
         self.note_of(who, step, r);
