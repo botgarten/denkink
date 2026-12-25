@@ -30,7 +30,7 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
 
 ## One table for all
 
-- **Whoever opens the table brings the agents.** They run on that computer, with that person's Claude Code and its
+- **Whoever opens the table brings the agents.** They run on that computer, with that person's Claude Code or opencode and its
   limits. Everybody sees the table, and its name says whose it is: "Table with scout, designer · from Mia".
 - **Everybody can give them tasks**, with `@name` or as a question. The agents are told who has said it. A question
   looks the same everywhere, with who has heard it.
@@ -40,7 +40,7 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
   one they heard of first. The other one is closed, and its window says so.
 - **If that person leaves or their line breaks**, the agents are gone for the others and the cards stay. Somebody else
   can open a table then. If nobody has, it is there again as soon as the line is back.
-- **The table can be handed over.** Whoever has Claude Code sees "Take over" beside its name. The one who has the table is
+- **The table can be handed over.** Whoever has Claude Code or opencode sees "Take over" beside its name. The one who has the table is
   asked "Ben wants to run the agents" and decides. The agents start anew at the other computer, with their names, what they
   are for, what they go on doing and what they have heard. What one was working on, it is asked again there. Agents of
   one's own go along in words, but they are not added to the list of the other one.
@@ -88,7 +88,7 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 - Three people at one table over real connections: tasks from guests, a table at a guest, two tables at once, a line that
   breaks, and an answer that everybody gets. 9,000 damaged messages about the table do no harm.
 - The table handed over from the host to a guest, to another guest, and back, with a no in between, two who want it, and
-  an answer of somebody who has no table.
+  an answer of somebody who has no table. Also to somebody who starts agents with opencode.
 - Two windows of the app over the real network, with the relay of iroh.
 
 ## Measured

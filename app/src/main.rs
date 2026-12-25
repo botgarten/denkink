@@ -782,7 +782,7 @@ fn tell_name(state: &State) {
         Naming::Layer(id) => act(state, Act::NameLayer(id, name)),
         Naming::Mark(i) => act(state, Act::NameMark(i, name)),
         Naming::Me => state.0.borrow_mut().people.name = session::clean_name(&name),
-        Naming::Drawing(_) | Naming::Role(_) => {}
+        Naming::Drawing(_) | Naming::Role(_) | Naming::Model => {}
     };
     if let Some(n) = named.as_mut().filter(|n| Some(&n.what) == now.as_ref()) {
         if n.text != text {
@@ -1116,6 +1116,17 @@ fn keep_role(state: &mut State) {
     }
     state.0.borrow_mut().controls.close();
     order(state, crew::Order::Start(role));
+}
+
+/// Shows the models of opencode, and asks for them again: there may be others now.
+fn begin_model(state: &mut State, tx: &mut Tx) {
+    order(state, crew::Order::LookForModels);
+    begin_naming(state, Naming::Model, "", tx);
+}
+
+fn choose_model(state: &mut State, model: Option<crew::Model>) {
+    order(state, crew::Order::Model(model));
+    end_naming(state);
 }
 
 /// Opens a table where one looks now, or closes the one that is open. That of somebody else is shown.
@@ -1773,7 +1784,10 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
                 return true;
             }
             // On to the next one.
-            let role = matches!(state.0.borrow().controls.naming, Some(Naming::Role(_)));
+            let role = matches!(
+                state.0.borrow().controls.naming,
+                Some(Naming::Role(_) | Naming::Model)
+            );
             if k.pressed && naming && !role && matches!(way(key), Some([0, _])) {
                 end_naming(state);
                 return on_list(state, key, false, false, tx);
@@ -2511,13 +2525,15 @@ impl Canvas {
             };
             let folder = shared.store.as_ref().map(Store::folder);
             let roles = folder.map_or_else(crew::first_roles, crew::read_roles);
-            shared.crew = Some(crew::Crew::new(roles, Arc::new(wake)));
+            let model = folder.and_then(crew::read_model);
+            shared.crew = Some(crew::Crew::new(roles, model, Arc::new(wake)));
         }
         let Some(crew) = &mut shared.crew else {
             return false;
         };
         for o in std::mem::take(&mut shared.orders) {
             let known = crew.roles().to_vec();
+            let model = crew.model().cloned();
             if let Err(e) = crew.order(o, &mut self.board) {
                 shared.title = format!("No agent: {e:#}");
             }
@@ -2525,6 +2541,11 @@ impl Canvas {
                 && let Err(e) = crew::save_roles(store.folder(), crew.roles())
             {
                 eprintln!("could not save the roles: {e:#}");
+            }
+            if let (true, Some(store)) = (model.as_ref() != crew.model(), &shared.store)
+                && let Err(e) = crew::save_model(store.folder(), crew.model())
+            {
+                eprintln!("could not save the model: {e:#}");
             }
         }
         let new = crew.step(&mut self.board, r);

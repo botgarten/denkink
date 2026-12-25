@@ -137,6 +137,8 @@ pub enum Naming {
     Role(Option<String>),
     /// The person here, as others see them.
     Me,
+    /// None at all: the field looks for a model.
+    Model,
 }
 
 #[derive(Clone)]
@@ -162,6 +164,8 @@ pub struct Controls {
     people: f32,
     /// How many roles there are for agents.
     pub roles: usize,
+    /// What there is to start them with.
+    programs: Vec<crew::By>,
     /// How many things each agent goes on doing.
     keeps: Vec<usize>,
     /// What is wrong with the role that is being typed, and which one may be forgotten once that is confirmed.
@@ -202,6 +206,7 @@ impl Default for Controls {
             shares: false,
             people: 0.0,
             roles: 0,
+            programs: Vec::new(),
             keeps: Vec::new(),
             wrong: None,
             forget: None,
@@ -272,14 +277,24 @@ pub enum Panel {
     Marks,
     /// With so many hits.
     Search(usize),
-    /// With so many roles. None: with the fields for one.
-    Crew(Option<usize>),
+    Crew(Calls),
     /// How many things it goes on doing.
     Helper(usize),
     /// So high.
     People(f32),
     Gallery,
     Keys,
+}
+
+/// What is in the panel where agents are called.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Calls {
+    /// So many roles, and so many lines to choose with what they are started.
+    List(usize, usize),
+    /// The fields for one role.
+    Role,
+    /// The models of opencode.
+    Models,
 }
 
 impl Panel {
@@ -341,7 +356,7 @@ impl Panel {
                 let h = FIND[1] + GAP + rows * HIT + FOOT + 2.0 * PADDING;
                 return [MARGIN, TOP, w, h];
             }
-            Self::Crew(roles) => return seats::crew_area(window, roles),
+            Self::Crew(calls) => return seats::crew_area(window, calls),
             Self::Helper(keeps) => return seats::helper_area(window, keeps),
             Self::People(h) => return people::area(window, h),
             Self::Gallery | Self::Keys => return [0.0, 0.0, window[0], window[1]],
@@ -365,10 +380,11 @@ impl Controls {
             Some(Open::Search) => Some(Panel::Search(self.found)),
             Some(Open::Keys) => Some(Panel::Keys),
             _ if pad => None,
-            Some(Open::Crew) => {
-                let one = matches!(self.naming, Some(Naming::Role(_)));
-                Some(Panel::Crew((!one).then_some(self.roles)))
-            }
+            Some(Open::Crew) => Some(Panel::Crew(match self.naming {
+                Some(Naming::Role(_)) => Calls::Role,
+                Some(Naming::Model) => Calls::Models,
+                _ => Calls::List(self.roles, crew::choices(&self.programs, look.by)),
+            })),
             Some(Open::Helper(i)) => Some(Panel::Helper(self.keeps.get(i).copied().unwrap_or(0))),
             Some(Open::People) => Some(Panel::People(self.people)),
             Some(Open::Menu) => Some(Panel::Menu),
@@ -494,10 +510,11 @@ impl Controls {
         window: [f64; 2],
     ) {
         (self.others, self.roles) = (scene.count, crew.roles.len());
+        self.programs.clone_from(&crew.found);
         self.keeps = crew.helpers.iter().map(|h| h.keeps.len()).collect();
         self.people = people::height(people);
         let with = seats::With {
-            able: crew.able,
+            able: crew.able(),
             shares: self.shares,
         };
         let asked = people.asks().is_some() || people.table_asked().is_some();
@@ -633,7 +650,7 @@ impl Controls {
         let there = match self.naming {
             Some(Naming::Layer(id)) => doc.layers.iter().any(|l| l.id == id),
             Some(Naming::Mark(i)) => i < doc.marks.len(),
-            Some(Naming::Drawing(_) | Naming::Role(_) | Naming::Me) | None => true,
+            Some(Naming::Drawing(_) | Naming::Role(_) | Naming::Me | Naming::Model) | None => true,
         };
         if !there {
             self.naming = None;
@@ -1128,7 +1145,11 @@ mod tests {
         for (able, wants) in [(false, false), (true, false), (true, true)] {
             {
                 let mut s = shared.borrow_mut();
-                s.helpers.able = able;
+                s.helpers.found = if able {
+                    vec![crate::crew::By::OpenCode]
+                } else {
+                    Vec::new()
+                };
                 s.others = Scene {
                     table: Some([100.0, 100.0, 400.0, 300.0]),
                     tab: Some(crate::board::Tab {

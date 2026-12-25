@@ -1,5 +1,6 @@
 //! What the app remembers for itself: how the pens were left and the color of the paper.
 
+use crate::crew::By;
 use crate::cursor::{COLORS, OLD_COLORS};
 use crate::file;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,8 @@ pub struct Settings {
     pub talk: bool,
     /// Agents that are called from now on think longer, with a larger model.
     pub thorough: bool,
+    /// With what they are started, if it is there.
+    pub by: By,
     /// Who draws here: a number that nobody else has. Things that are made here know it. 0: not chosen yet.
     pub me: u64,
 }
@@ -80,6 +83,7 @@ impl Default for Settings {
             auto: true,
             talk: true,
             thorough: false,
+            by: By::Claude,
             me: 0,
         }
     }
@@ -92,7 +96,7 @@ impl Settings {
             format!("{} {} {} {} {}", p.width, c[0], c[1], c[2], c[3])
         });
         format!(
-            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\ncards {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\nagents-auto {}\nagents-talk {}\nagents-thorough {}\nme {}\n",
+            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\ncards {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\nagents-auto {}\nagents-talk {}\nagents-thorough {}\nagents-by {}\nme {}\n",
             u8::from(self.dark),
             pens[0],
             pens[1],
@@ -106,6 +110,7 @@ impl Settings {
             u8::from(self.auto),
             u8::from(self.talk),
             u8::from(self.thorough),
+            self.by as u8,
             self.me
         )
     }
@@ -141,6 +146,10 @@ impl Settings {
                 "agents-auto" => s.auto = on,
                 "agents-talk" => s.talk = on,
                 "agents-thorough" => s.thorough = on,
+                "agents-by" => {
+                    let i = v.first().copied().unwrap_or(0);
+                    s.by = By::ALL.get(i).copied().unwrap_or_default();
+                }
                 "me" => s.me = v.first().map_or(0, |v| *v as u64),
                 _ => {}
             }
@@ -232,6 +241,7 @@ mod tests {
         }
         (s.dark, s.eraser, s.parts) = (true, 2, true);
         (s.auto, s.talk, s.thorough) = (false, false, true);
+        s.by = By::OpenCode;
         s.introduce();
         assert_ne!(s.me, 0);
         // One of the old colors, taken from an old drawing.

@@ -12,7 +12,7 @@ a board that several write to. Agents on the same Mac are its first test, becaus
 without a network. People over iroh are the phase after this one, sketched below so that nothing here
 has to be built twice.
 
-An agent is any program that speaks MCP, such as Claude Code. Denkink has no model of its own, no key
+An agent is any program that speaks MCP, such as Claude Code or opencode. Denkink has no model of its own, no key
 and no account.
 
 **The question this phase answers:** do you arrive at something you would not have found alone or in a
@@ -369,6 +369,13 @@ hand.
   beside the seats calls a scout, a skeptic, an orderer, a stranger or somebody one describes. A press on a seat shows what
   it does at the moment, and pauses, goes on or stops it. When the table or the app is closed, all of them end. At most
   four at once. Denkink still has no model and no key: they use the plan the person has signed in with there.
+- **Or with opencode,** if that is installed. If both are there, `+` has a line "Start them with"; if only one is, that one is
+  used and nothing is asked. `opencode acp` runs with a server of its own, so what Denkink sets holds for its agents only: the search and
+  the table are allowed, all else is denied, and rules, skills and plugins of the person stay out. If opencode does not answer
+  with exactly that agent, it is told nothing. Quick and Thorough choose how long it thinks if the model
+  knows that. "Model" lists all that opencode has, with a field to search, and holds for those that are called afterwards; without a
+  choice it is the one used there last. If a chosen one is gone, the agent says so and no other one takes its place. The talk is deleted from the list in opencode when the agent leaves. MCP servers that the
+  person has set up for opencode are started along, but cannot be used. Tried with version 2.5.1.
 - **One sees that an agent is not stuck:** three dots below its seat go on while it starts, thinks or searches, and its panel
   says what it does and for how many seconds. No dots: it waits. Pale: it is paused. Red: something went wrong, and the panel says what.
 - **Quick or Thorough,** beside the question who shall sit down: Sonnet with low effort, or Opus with high effort. Quick at first.

@@ -2,6 +2,7 @@
 
 use crate::change::{History, ORDER, PLACE_BITS, Piece, Step};
 use crate::controls;
+use crate::crew::By;
 use crate::cursor::{
     COLORS, ERASER, ERASERS_PT, GLOWS, LETTERS_PT, MARKERS, MARKERS_PT, WIDTHS_PT,
 };
@@ -310,6 +311,7 @@ pub struct Look {
     pub auto: bool,
     pub talk: bool,
     pub thorough: bool,
+    pub by: By,
     /// Strokes are chosen, in one group, and locked.
     pub chosen: bool,
     pub grouped: bool,
@@ -349,6 +351,7 @@ impl Default for Look {
             auto: true,
             talk: true,
             thorough: false,
+            by: By::Claude,
             chosen: false,
             grouped: false,
             locked: false,
@@ -500,6 +503,7 @@ pub enum Act {
     AgentsTalk(bool),
     /// Whether those that are called next think longer.
     AgentsThorough(bool),
+    AgentsBy(By),
     /// The text is finished. In one line with `Type`, so that it does not overtake the last letters.
     EndTyping,
     /// Sends the question that is being typed.
@@ -763,7 +767,7 @@ impl Board {
         l.visits = self.visit.is_some();
         l.grip = self.grip.filter(|_| l.table).map(|g| (g, held));
         (l.auto, l.talk) = (self.settings.auto, self.settings.talk);
-        l.thorough = self.settings.thorough;
+        (l.thorough, l.by) = (self.settings.thorough, self.settings.by);
         (l.dark, l.pattern) = (s.dark, self.doc.pattern);
         l.dusk = self.dusk as f32;
     }
@@ -2404,6 +2408,7 @@ impl Board {
             }
             Act::AgentsTalk(on) => self.settings.talk = on,
             Act::AgentsThorough(on) => self.settings.thorough = on,
+            Act::AgentsBy(by) => self.settings.by = by,
             Act::EndTyping => self.end_typing(r)?,
             Act::Ask => self.send_question(r)?,
             Act::NextCard => self.next_card(r)?,

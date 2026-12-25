@@ -2725,7 +2725,8 @@ fn say(t: &mut Trial, at: P, said: &str) {
 
 /// Real agents that Denkink starts itself, until all have nothing to do and `next` has nothing either. It does the next
 /// thing that the person does, and says for how many seconds at least one waits for them then. `DENKINK_ME`: the program that is their way to the
-/// table, and the others as above.
+/// table, and the others as above. `DENKINK_BY=opencode`: not with Claude Code,
+/// and `DENKINK_MODEL`: with which model of it.
 fn real_agents(
     t: &mut Trial,
     roles: &[[&str; 2]],
@@ -2735,8 +2736,17 @@ fn real_agents(
     let path = std::path::PathBuf::from(std::env::var_os("DENKINK_TABLE").expect("a path"));
     let questions = crate::agents::Questions::default();
     let _door = crate::agents::Door::open(path, questions.clone(), || {}).unwrap();
-    let mut crew = Crew::new(Vec::new(), Arc::new(|| {}));
+    // By its name in opencode.
+    let model = std::env::var("DENKINK_MODEL").ok();
+    let model = model.map(|id| crate::crew::Model {
+        name: id.clone(),
+        id,
+    });
+    let mut crew = Crew::new(Vec::new(), model, Arc::new(|| {}));
     crew.by_way_of(std::env::var_os("DENKINK_ME").expect("a program").into());
+    if std::env::var("DENKINK_BY").is_ok_and(|by| by == "opencode") {
+        t.act(Act::AgentsBy(crate::crew::By::OpenCode));
+    }
     for [name, does] in roles {
         let role = Role::new(name, does).unwrap();
         crew.order(Order::Start(role), &mut t.b).unwrap();

@@ -6,8 +6,8 @@ use crate::board::{
     says,
 };
 use crate::brand::{BLUE, PENS, clear, color};
-use crate::controls::{Controls, Naming, Open, PADDING, Rect, Seen};
-use crate::crew::{Helper, Order, Role, Seen as Crew, State as Is};
+use crate::controls::{Calls, Controls, Naming, Open, PADDING, Rect, Seen};
+use crate::crew::{By, Helper, Model, Models, Order, Role, Seen as Crew, State as Is};
 use crate::panels::Skin;
 use crate::{State, act, icons};
 use rune::tok::type_;
@@ -455,7 +455,7 @@ fn tag(t: &Tag, skin: Skin) -> El {
 pub fn at_the_edge(s: &Seen, shares: bool, skin: Skin) -> Vec<El> {
     let (scene, crew, window) = (s.others, s.crew, s.window);
     let with = With {
-        able: crew.able,
+        able: crew.able(),
         shares,
     };
     let count = scene.seats.len();
@@ -464,7 +464,7 @@ pub fn at_the_edge(s: &Seen, shares: bool, skin: Skin) -> Vec<El> {
         let area = seat_area(window, i, count, with);
         seat(s, scene.from.as_deref(), crew, area, skin)
     });
-    let more = crew.able && scene.has_table();
+    let more = crew.able() && scene.has_table();
     let round = |key: &'static str, help: &'static str, i: &'static Icon, [x, y, w, h]: Rect| {
         el().key(key)
             .role("button")
@@ -525,7 +525,7 @@ pub fn at_the_edge(s: &Seen, shares: bool, skin: Skin) -> Vec<El> {
     } else {
         None
     };
-    let take = take_area(scene).filter(|_| crew.able);
+    let take = take_area(scene).filter(|_| crew.able());
     let take = take.map(|area| take_button(area, s.people.wants_table(), skin));
     let edge = seats.chain(signs).chain(more).chain(back).chain(take);
     let people = shares.then(|| crate::people::button(s.people, people_area(window), skin));
@@ -536,7 +536,7 @@ pub fn at_the_edge(s: &Seen, shares: bool, skin: Skin) -> Vec<El> {
 fn take_button([x, y, w, h]: Rect, asked: bool, skin: Skin) -> El {
     let (shown, help) = match asked {
         true => ("Asked …", "Waits for an answer"),
-        false => ("Take over", "Run these agents here, with your Claude Code"),
+        false => ("Take over", "Run these agents here, with your limits"),
     };
     let e = el()
         .key("take-over")
@@ -707,10 +707,15 @@ const FIELD: f32 = 92.0;
 const FIRST: f32 = 36.0;
 const LAST: f32 = 26.0;
 
-/// None: with the fields for one role.
-pub fn crew_area(window: [f32; 2], roles: Option<usize>) -> Rect {
-    let list = |n: usize| FIRST + n as f32 * ROLE + 3.0 * LINE + 9.0 + LAST;
-    let h = roles.map_or(FIRST + LINE + FIELD + 2.0 * LINE + 18.0, list) + 2.0 * PADDING;
+pub fn crew_area(window: [f32; 2], calls: Calls) -> Rect {
+    let h = 2.0 * PADDING
+        + match calls {
+            Calls::List(roles, lines) => {
+                FIRST + roles as f32 * ROLE + (3 + lines) as f32 * LINE + 9.0 + LAST
+            }
+            Calls::Role => FIRST + LINE + FIELD + 2.0 * LINE + 18.0,
+            Calls::Models => FIRST + LINE + 10.0 * LINE + 12.0,
+        };
     let y = BELOW;
     let h = h.min(window[1] - y - 90.0);
     [window[0] - EDGE - CREW, y, CREW, h]
@@ -729,6 +734,10 @@ pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
     if let Some(Naming::Role(old)) = &c.naming {
         return role_fields(s, c, old.as_deref(), skin);
     }
+    if c.naming == Some(Naming::Model) {
+        return models(s, skin);
+    }
+    let by = s.crew.by(s.look.by);
     let role = |r: &Role| {
         let there = (s.others.seats.iter()).any(|seat| seat.here && seat.name == r.name);
         let (start, free) = (r.clone(), !there && !s.crew.full);
@@ -819,6 +828,34 @@ pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
         .hover(skin.quiet())
         .on_press(|s: &mut State, tx: &mut Tx| crate::begin_role(s, None, tx))
         .child(text("Somebody else…").font(type_::BODY).color(skin.ink()));
+    // Which model, if they are started with something that has several.
+    let model = (by == By::OpenCode && s.crew.able()).then(|| {
+        let now = s.crew.model.as_ref();
+        let now = now.map_or("Last used there", |m| m.parts().1);
+        row()
+            .key("agents-model")
+            .role("button")
+            .label("Model")
+            .help("Choose the model that they get")
+            .w_full()
+            .h(LINE)
+            .px(10.0)
+            .gap(6.0)
+            .items_center()
+            .radius(8.0)
+            .cursor(Cursor::Default)
+            .hover(skin.quiet())
+            .on_press(|s: &mut State, tx: &mut Tx| crate::begin_model(s, tx))
+            .child(text("Model").font(type_::BODY).color(skin.ink()).grow(1.0))
+            .child(
+                text(now.to_string())
+                    .font(type_::LABEL)
+                    .color(skin.pale())
+                    .max_lines(1)
+                    .min_w(0.0),
+            )
+            .child(icon(&icons::NEXT, 14.0).color(skin.pale()))
+    });
     let turn = |key: &'static str, shown: &'static str, on: bool, does: fn(bool) -> Act| {
         let knob = el().size(14.0, 14.0).radius(7.0).fill(Color::WHITE);
         let slot = el()
@@ -841,10 +878,8 @@ pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
             .child(text(shown).font(type_::BODY).color(skin.ink()).grow(1.0))
             .child(slot)
     };
-    // How those think that are called next.
-    let way = |key: &'static str, thorough: bool| {
-        let (shown, help) = pace_of(thorough);
-        let on = s.look.thorough == thorough;
+    // One of two that stand side by side.
+    let way = |key: &'static str, [shown, help]: [&'static str; 2], on: bool, does: Act| {
         let e = el()
             .key(key)
             .role("button")
@@ -855,19 +890,44 @@ pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
             .center()
             .radius(6.0)
             .cursor(Cursor::Default)
-            .on_press(move |s: &mut State| act(s, Act::AgentsThorough(thorough)));
+            .on_press(move |s: &mut State| act(s, does.clone()));
         let color = if on { skin.ink() } else { skin.pale() };
         let e = e.child(text(shown).font(type_::LABEL).color(color));
         if on { e.fill(skin.fill()) } else { e }
     };
-    let pace = row()
-        .h(26.0)
-        .px(2.0)
-        .items_center()
-        .radius(8.0)
-        .fill(skin.quiet())
-        .child(way("agents-quick", false))
-        .child(way("agents-thorough", true));
+    let two = |a: El, b: El| {
+        let e = row().h(26.0).px(2.0).items_center().radius(8.0);
+        e.fill(skin.quiet()).child(a).child(b)
+    };
+    // How those think that are called next, and with what they are started.
+    let pace = |key, thorough| {
+        let on = s.look.thorough == thorough;
+        way(
+            key,
+            pace_of(by, thorough),
+            on,
+            Act::AgentsThorough(thorough),
+        )
+    };
+    let pace = two(pace("agents-quick", false), pace("agents-thorough", true));
+    let start = |key, with: By| {
+        let help = match with {
+            By::Claude => "Sonnet or Opus, with the plan you have there",
+            By::OpenCode => "Any model that you have there",
+        };
+        way(key, [with.name(), help], by == with, Act::AgentsBy(with))
+    };
+    let start = s.crew.both().then(|| {
+        let shown = text("Start them with")
+            .font(type_::BODY)
+            .color(skin.ink())
+            .grow(1.0);
+        let e = row().w_full().h(LINE).px(10.0).items_center().child(shown);
+        e.child(two(
+            start("agents-claude", By::Claude),
+            start("agents-opencode", By::OpenCode),
+        ))
+    });
     let line = el()
         .w_full()
         .h(9.0)
@@ -878,7 +938,10 @@ pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
     } else if s.people.session.is_some() {
         "Everybody here can ask them, with your limits"
     } else {
-        "They use your Claude Code and its limits"
+        match by {
+            By::Claude => "They use your Claude Code and its limits",
+            By::OpenCode => "They use your opencode, its model and its limits",
+        }
     };
     let label = |shown: &'static str, h: f32| {
         row()
@@ -906,6 +969,8 @@ pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
         .children(s.crew.roles.iter().map(role))
         .child(own)
         .child(line)
+        .children(start)
+        .children(model)
         .child(turn(
             "agents-auto",
             "Load images without asking",
@@ -933,6 +998,139 @@ fn quiet_button(key: &'static str, shown: &'static str, color: Color, skin: Skin
         .hover(skin.edge())
         .cursor(Cursor::Default)
         .child(text(shown).font(type_::BODY).color(color))
+}
+
+/// The models of opencode, and a field to look for one.
+fn models(s: &Seen, skin: Skin) -> El {
+    let field = text_input(s.name, type_::BODY)
+        .key("name")
+        .color(skin.ink())
+        .caret(skin.accent(), skin.chosen())
+        .placeholder("Search", skin.pale())
+        .w_full()
+        .single_line()
+        .on_edit(|s: &mut State| &mut s.1.name)
+        .on_submit(|s: &mut State, _| {
+            // The first that fits. Without a word nobody has chosen anything.
+            let words = s.1.name.text.trim().to_string();
+            let first = match &s.0.borrow().helpers.models {
+                Models::There(all) => all.iter().find(|m| m.fits(&words)).cloned(),
+                _ => None,
+            };
+            if first.is_some() && !words.is_empty() {
+                crate::choose_model(s, first);
+            }
+        });
+    let words = s.name.text.trim();
+    let one = |model: Option<&Model>| {
+        let (of, name) = model.map_or(("", "Last used in opencode"), Model::parts);
+        let (id, to) = (model.map_or("", |m| &m.id), model.cloned());
+        let e = row()
+            .key(format!("model-{id}"))
+            .role("button")
+            .label(name.to_string())
+            .w_full()
+            .h(LINE)
+            .px(10.0)
+            .gap(8.0)
+            .items_center()
+            .radius(8.0)
+            .cursor(Cursor::Default)
+            .hover(skin.quiet())
+            .on_press(move |s: &mut State| crate::choose_model(s, to.clone()))
+            .child(
+                text(name.to_string())
+                    .font(type_::BODY)
+                    .color(skin.ink())
+                    .max_lines(1)
+                    .min_w(0.0)
+                    .grow(1.0),
+            )
+            .child(
+                text(of.to_string())
+                    .font(type_::LABEL)
+                    .color(skin.pale())
+                    .max_lines(1),
+            );
+        // The one that is chosen now.
+        if s.crew.model.as_ref().map(|m| &m.id) == model.map(|m| &m.id) {
+            e.fill(skin.chosen()).hover(skin.chosen())
+        } else {
+            e
+        }
+    };
+    let says = |shown: String, color: Color| {
+        row().w_full().h(LINE).px(10.0).items_center().child(
+            text(shown)
+                .font(type_::LABEL)
+                .color(color)
+                .max_lines(2)
+                .min_w(0.0)
+                .grow(1.0),
+        )
+    };
+    let mut rows = Vec::new();
+    if words.is_empty() {
+        rows.push(one(None));
+    }
+    match &s.crew.models {
+        Models::Unknown | Models::Looks => {
+            rows.push(says("Asks opencode for its models…".into(), skin.pale()));
+        }
+        Models::Failed(why) => rows.push(says(why.clone(), skin.alarm())),
+        Models::There(all) => {
+            let fit: Vec<El> = all
+                .iter()
+                .filter(|m| m.fits(words))
+                .map(|m| one(Some(m)))
+                .collect();
+            if fit.is_empty() {
+                rows.push(says("No model is called like that".into(), skin.pale()));
+            }
+            rows.extend(fit);
+        }
+    }
+    let back = quiet_button("model-back", "Back", skin.ink(), skin)
+        .h(24.0)
+        .on_press(|s: &mut State| crate::end_naming(s));
+    col()
+        .w_full()
+        .h_full()
+        .gap(6.0)
+        .child(
+            row()
+                .w_full()
+                .h(FIRST - 6.0)
+                .pl(10.0)
+                .pr(6.0)
+                .items_center()
+                .child(
+                    text("Model for new agents")
+                        .font(type_::LABEL)
+                        .color(skin.pale())
+                        .grow(1.0),
+                )
+                .child(back),
+        )
+        .child(
+            el().w_full()
+                .h(LINE)
+                .px(10.0)
+                .py(7.0)
+                .radius(8.0)
+                .border(1.0, skin.edge())
+                .child(field),
+        )
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec {
+                    stick_bottom: false,
+                })
+                .children(rows),
+        )
 }
 
 /// A field for the name and one for what they do.
@@ -1026,14 +1224,15 @@ fn role_fields(s: &Seen, c: &Controls, old: Option<&str>, skin: Skin) -> El {
 }
 
 /// What the two ways to think are called, and what they are.
-fn pace_of(thorough: bool) -> (&'static str, &'static str) {
-    if thorough {
-        (
+fn pace_of(by: By, thorough: bool) -> [&'static str; 2] {
+    match (by, thorough) {
+        (By::Claude, true) => [
             "Thorough",
             "Opus, high effort: to doubt, to order and to sum up",
-        )
-    } else {
-        ("Quick", "Sonnet, low effort: to search and for short cards")
+        ],
+        (By::Claude, false) => ["Quick", "Sonnet, low effort: to search and for short cards"],
+        (By::OpenCode, true) => ["Thorough", "High effort: to doubt, to order and to sum up"],
+        (By::OpenCode, false) => ["Quick", "Low effort: to search and for short cards"],
     }
 }
 
@@ -1143,10 +1342,11 @@ pub fn helper(s: &Seen, c: &Controls, skin: Skin) -> El {
                         .grow(1.0),
                 )
                 .child(
-                    text(match h.thorough {
-                        true => "Thorough · Opus",
-                        false => "Quick · Sonnet",
-                    })
+                    text(format!(
+                        "{} · {}",
+                        if h.thorough { "Thorough" } else { "Quick" },
+                        h.model
+                    ))
                     .font(type_::LABEL)
                     .color(skin.pale()),
                 ),

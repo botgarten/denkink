@@ -1,8 +1,12 @@
-//! Agents that Denkink starts itself: with the Claude Code that is installed on this computer, in the background and for as
-//! long as the table is open. Denkink has no model of its own and no key.
+//! Agents that Denkink starts itself: with the Claude Code or the opencode that is installed on this computer, in the
+//! background and for as long as the table is open. Denkink has no model of its own and no key.
 //!
 //! Such an agent has the table and the search in the internet, and nothing else: no commands, no files, no settings of
 //! other projects. It is not asked for anything in between, it is called when there is something for it.
+
+mod opencode;
+
+pub use opencode::Model;
 
 use crate::agents;
 use crate::board::{Board, Colleague, Doing, Handed, Is, Keep};
@@ -24,8 +28,46 @@ const DOES: usize = 1000;
 const BEAT: Duration = Duration::from_millis(450);
 /// So long the window shows why somebody has done nothing.
 const FRESH: Duration = Duration::from_secs(12);
-/// Claude Code takes some seconds before it says anything.
+/// How long one may take to clear up behind itself when it is sent away. Mostly it is some hundredths of a second.
+const LEAVES: Duration = Duration::from_millis(500);
+/// It takes some seconds before one says anything.
 const STARTS: &str = "is starting";
+
+/// What agents are started with. Each of them is only offered if it is there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum By {
+    #[default]
+    Claude,
+    OpenCode,
+}
+
+impl By {
+    pub const ALL: [Self; 2] = [Self::Claude, Self::OpenCode];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    fn program(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::OpenCode => "opencode",
+        }
+    }
+}
+
+/// What is known of the models that opencode has.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Models {
+    #[default]
+    Unknown,
+    Looks,
+    There(Arc<[Model]>),
+    Failed(String),
+}
 
 /// Who somebody is at the table: a name and what they do there.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,6 +164,8 @@ pub struct Helper {
     pub since: u64,
     pub beat: usize,
     pub thorough: bool,
+    /// Which model it is, and from where if that is not Claude Code.
+    pub model: String,
     /// What it goes on doing, if the person has asked for that.
     pub keeps: Vec<Keep>,
     /// Why it has done nothing the last time it was called, and whether that is new.
@@ -132,11 +176,42 @@ pub struct Helper {
 /// What the window knows of all this.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Seen {
-    /// There is a Claude Code to start them with.
-    pub able: bool,
+    /// What there is to start them with.
+    pub found: Vec<By>,
+    /// The model of opencode that the person has chosen. None: the one that was used there last.
+    pub model: Option<Model>,
+    pub models: Models,
     pub full: bool,
     pub roles: Vec<Role>,
     pub helpers: Vec<Helper>,
+}
+
+impl Seen {
+    pub fn able(&self) -> bool {
+        !self.found.is_empty()
+    }
+
+    /// There is something to choose from.
+    pub fn both(&self) -> bool {
+        self.found.len() > 1
+    }
+
+    /// With what the next one is started, if this is what the person wants.
+    pub fn by(&self, wanted: By) -> By {
+        one_of(self.found.iter().copied(), wanted).unwrap_or(wanted)
+    }
+}
+
+/// How many lines there are to choose with what they are started: one for the program, one for its model.
+pub fn choices(found: &[By], wanted: By) -> usize {
+    let model = one_of(found.iter().copied(), wanted) == Some(By::OpenCode);
+    usize::from(found.len() > 1) + usize::from(model)
+}
+
+/// The one that is wanted, or else what is there.
+fn one_of(mut found: impl Iterator<Item = By> + Clone, wanted: By) -> Option<By> {
+    let first = found.clone().next();
+    found.find(|b| *b == wanted).or(first)
 }
 
 /// What the person wants.
@@ -154,18 +229,28 @@ pub enum Order {
     Forget(String),
     /// Those who sat at the table of somebody else go on here. They are not remembered: they are not from here.
     TakeOver(Vec<Handed>),
+    /// Which model of opencode those get that are called from now on.
+    Model(Option<Model>),
+    /// Asks opencode which ones it has.
+    LookForModels,
 }
 
 enum Event {
     /// Of which one, by its number.
     Line(u64, String),
     Gone(u64, String),
+    /// What opencode takes by itself, and all that it has. With whether nobody sat there with it then.
+    Models(Result<(Model, Vec<Model>), String>, bool),
 }
 
 struct Member {
     number: u64,
     role: Role,
     thorough: bool,
+    /// None: it is Claude Code.
+    talk: Option<opencode::Talk>,
+    /// Nobody else sat there with opencode when it was called.
+    first: bool,
     child: Child,
     /// None: it has been told that nothing more will come.
     to: Option<ChildStdin>,
@@ -182,6 +267,9 @@ struct Member {
     /// When it has begun with what it is doing.
     since: Instant,
     folder: PathBuf,
+    /// Since when it is about to leave, and where one hears that it has cleared up.
+    leaves: Option<Instant>,
+    cleared: Receiver<()>,
 }
 
 impl Member {
@@ -192,11 +280,19 @@ impl Member {
         }
     }
 
+    fn say_all(&mut self, all: Vec<Value>) {
+        all.iter().for_each(|v| self.say(v));
+    }
+
     fn tell(&mut self, text: &str) {
-        self.say(&json!({
-            "type": "user",
-            "message": { "role": "user", "content": (text) }
-        }));
+        let told = match &mut self.talk {
+            Some(talk) => talk.tell(text),
+            None => vec![json!({
+                "type": "user",
+                "message": { "role": "user", "content": (text) }
+            })],
+        };
+        self.say_all(told);
         self.state = State::Works;
         self.does("thinks");
         self.broken_off = false;
@@ -228,7 +324,54 @@ impl Member {
         }
     }
 
+    /// Its turn is over, with these words at the end.
+    fn done(&mut self, said: &str) {
+        self.doing.clear();
+        if !self.acted && !said.trim().is_empty() {
+            self.said = Some((short(&said.replace('\n', " "), 130), Instant::now()));
+        }
+        self.state = State::Waits;
+    }
+
+    fn fail(&mut self, why: &str) {
+        self.doing.clear();
+        self.state = State::Failed(short(why, 160));
+    }
+
+    fn uses(&mut self, tool: &str, input: &Value) {
+        self.acted |= changes(tool);
+        self.does(&doing(tool, input));
+    }
+
+    fn model(&self) -> String {
+        match &self.talk {
+            None if self.thorough => "Opus".into(),
+            None => "Sonnet".into(),
+            Some(t) if t.model().is_empty() => By::OpenCode.name().into(),
+            Some(t) => format!("{} · {}", By::OpenCode.name(), t.model()),
+        }
+    }
+
+    /// Lets it clear up, without waiting for that.
+    fn leave(&mut self) {
+        if self.leaves.is_none()
+            && let Some(talk) = &mut self.talk
+        {
+            let last = talk.end();
+            if last.is_empty() {
+                return;
+            }
+            self.say_all(last);
+            self.leaves = Some(Instant::now());
+        }
+    }
+
     fn end(&mut self) {
+        self.leave();
+        if let Some(since) = self.leaves {
+            let left = LEAVES.saturating_sub(since.elapsed());
+            let _ = self.cleared.recv_timeout(left);
+        }
         self.to = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -243,10 +386,15 @@ impl Drop for Member {
 }
 
 pub struct Crew {
-    claude: Option<PathBuf>,
+    programs: Vec<(By, PathBuf)>,
     /// This program, which is also the way to the table for them.
     me: Option<PathBuf>,
     roles: Vec<Role>,
+    /// The model of opencode that the person has chosen.
+    model: Option<Model>,
+    /// The one that opencode takes by itself. A session of ours changes what it says about that as long as it is there.
+    usual: Option<Model>,
+    models: Models,
     members: Vec<Member>,
     next: u64,
     tell: Sender<Event>,
@@ -255,12 +403,18 @@ pub struct Crew {
 }
 
 impl Crew {
-    pub fn new(roles: Vec<Role>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    pub fn new(roles: Vec<Role>, model: Option<Model>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tell, news) = channel();
         Self {
-            claude: find(),
+            programs: By::ALL
+                .into_iter()
+                .filter_map(|b| Some((b, find(b.program())?)))
+                .collect(),
             me: std::env::current_exe().ok(),
             roles,
+            model,
+            usual: None,
+            models: Models::Unknown,
             members: Vec::new(),
             next: 1,
             tell,
@@ -281,6 +435,7 @@ impl Crew {
             state: m.state.clone(),
             doing: m.doing.clone(),
             thorough: m.thorough,
+            model: m.model(),
             keeps: m.keeps.clone(),
             said: m.said.as_ref().map_or(String::new(), |s| s.0.clone()),
             fresh: m.is_fresh(),
@@ -297,7 +452,9 @@ impl Crew {
             },
         };
         Seen {
-            able: self.claude.is_some(),
+            found: self.programs.iter().map(|p| p.0).collect(),
+            model: self.model.clone(),
+            models: self.models.clone(),
             full: self.members.len() >= MOST,
             roles: self.roles.clone(),
             helpers: self.members.iter().map(one).collect(),
@@ -318,6 +475,36 @@ impl Crew {
             busy: m.state == State::Works || m.broken_off,
         };
         self.members.iter().map(one).collect()
+    }
+
+    pub fn model(&self) -> Option<&Model> {
+        self.model.as_ref()
+    }
+
+    /// Nobody sits there with opencode.
+    fn none_with_opencode(&self) -> bool {
+        self.members.iter().all(|m| m.talk.is_none())
+    }
+
+    fn look_for_models(&mut self) {
+        let program = self.programs.iter().find(|p| p.0 == By::OpenCode);
+        let Some((_, program)) = program.filter(|_| self.models != Models::Looks) else {
+            return;
+        };
+        // Those that are known stay there until the new ones come.
+        if !matches!(self.models, Models::There(_)) {
+            self.models = Models::Looks;
+        }
+        let (program, free) = (program.clone(), self.none_with_opencode());
+        let (tell, wake) = (self.tell.clone(), self.wake.clone());
+        let folder = folder(self.next);
+        self.next += 1;
+        std::thread::spawn(move || {
+            let all =
+                opencode::models(&program, &folder).map_err(|e| short(&format!("{e:#}"), 160));
+            let _ = tell.send(Event::Models(all, free));
+            wake();
+        });
     }
 
     pub fn is_empty(&self) -> bool {
@@ -356,14 +543,19 @@ impl Crew {
                 if let Some(i) = at(self, &name) {
                     let m = &mut self.members[i];
                     if m.state == State::Works {
-                        m.say(&json!({
-                            "type": "control_request",
-                            "request_id": (format!("pause-{}", self.next)),
-                            "request": { "subtype": "interrupt" }
-                        }));
-                        self.next += 1;
+                        if let Some(talk) = &mut m.talk {
+                            let stop = talk.pause();
+                            m.say_all(stop);
+                        } else {
+                            m.say(&json!({
+                                "type": "control_request",
+                                "request_id": (format!("pause-{}", self.next)),
+                                "request": { "subtype": "interrupt" }
+                            }));
+                            self.next += 1;
+                            m.late += 1;
+                        }
                         m.broken_off = true;
-                        m.late += 1;
                     }
                     (m.state, m.doing) = (State::Paused, String::new());
                 }
@@ -390,6 +582,8 @@ impl Crew {
                 self.roles.retain(|r| r.name != name || r.is_first());
                 self.order(Order::Stop(name), b)?;
             }
+            Order::Model(model) => self.model = model,
+            Order::LookForModels => self.look_for_models(),
             Order::EndKeep(name, number) => b.end_keep(&name, number),
             Order::Stop(name) => {
                 if let Some(i) = at(self, &name) {
@@ -408,26 +602,38 @@ impl Crew {
         words: &str,
         b: &mut Board,
     ) -> anyhow::Result<()> {
-        let Some(claude) = &self.claude else {
-            anyhow::bail!("Claude Code was not found");
+        let found = self.programs.iter().map(|p| p.0);
+        let by = one_of(found, b.settings.by);
+        let Some((by, program)) = self.programs.iter().find(|p| Some(p.0) == by) else {
+            anyhow::bail!("neither Claude Code nor opencode was found");
         };
         let number = self.next;
         self.next += 1;
-        // An empty folder, so that it finds nothing of other projects.
-        let folder =
-            std::env::temp_dir().join(format!("denkink-crew-{}-{number}", std::process::id()));
+        let folder = folder(number);
         std::fs::create_dir_all(&folder)?;
         let me = self
             .me
             .clone()
             .context("Denkink does not know where it is")?;
-        let mut child = command(claude, &me, &role, thorough, &folder)
+        let first = self.none_with_opencode();
+        let (talk, mut command) = match by {
+            By::Claude => (None, claude(program, &me, &role, thorough)),
+            By::OpenCode => {
+                let usual = self.usual.clone().filter(|_| !first);
+                let model = self.model.clone().or(usual);
+                let talk = opencode::Talk::new(&me, &role, thorough, model, &folder);
+                (Some(talk), opencode::command(program, &who(&role), &folder))
+            }
+        };
+        let mut child = alone(&mut command, program, &folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()?;
         let (to, from, errors) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
         let (tell, wake) = (self.tell.clone(), self.wake.clone());
+        let (clears, cleared) = channel();
+        let end = format!("\"id\":\"{}\"", opencode::END);
         std::thread::spawn(move || {
             // What it complains about is only read if it ends.
             let said = std::thread::spawn(move || {
@@ -442,6 +648,9 @@ impl Crew {
             });
             for l in from.into_iter().flat_map(|f| BufReader::new(f).lines()) {
                 let Ok(l) = l else { break };
+                if l.contains(&end) {
+                    let _ = clears.send(());
+                }
                 if tell.send(Event::Line(number, l)).is_err() {
                     return;
                 }
@@ -455,6 +664,8 @@ impl Crew {
             number,
             role,
             thorough,
+            talk,
+            first,
             child,
             to,
             state: State::Works,
@@ -466,6 +677,8 @@ impl Crew {
             said: None,
             since: Instant::now(),
             folder,
+            leaves: None,
+            cleared,
         };
         m.tell(words);
         m.does(STARTS);
@@ -479,13 +692,31 @@ impl Crew {
         let mut new = false;
         while let Ok(e) = self.news.try_recv() {
             new = true;
-            let (Event::Line(n, _) | Event::Gone(n, _)) = &e;
-            let Some(m) = self.members.iter_mut().find(|m| m.number == *n) else {
-                continue;
-            };
+            let member = |all: &[Member], n: u64| all.iter().position(|m| m.number == n);
             match e {
-                Event::Line(_, line) => hear(m, &line),
-                Event::Gone(_, why) => {
+                Event::Models(Ok((usual, all)), free) => {
+                    self.models = Models::There(all.into());
+                    if free {
+                        self.usual = Some(usual);
+                    }
+                }
+                Event::Models(Err(why), _) => self.models = Models::Failed(why),
+                Event::Line(n, line) => {
+                    let Some(i) = member(&self.members, n) else {
+                        continue;
+                    };
+                    let m = &mut self.members[i];
+                    hear(m, &line);
+                    let usual = m.talk.as_mut().and_then(|t| t.usual.take());
+                    if let Some(usual) = usual.filter(|_| m.first) {
+                        self.usual = Some(usual);
+                    }
+                }
+                Event::Gone(n, why) => {
+                    let Some(i) = member(&self.members, n) else {
+                        continue;
+                    };
+                    let m = &mut self.members[i];
                     m.to = None;
                     if !matches!(m.state, State::Failed(_)) {
                         let why = if why.trim().is_empty() {
@@ -500,6 +731,8 @@ impl Crew {
         }
         // The table is closed, or it was sent away.
         let before = self.members.len();
+        let gone = self.members.iter_mut().filter(|m| !b.sits(&m.role.name));
+        gone.for_each(Member::leave);
         self.members.retain(|m| b.sits(&m.role.name));
         new |= self.members.len() != before;
         for m in &mut self.members {
@@ -539,6 +772,8 @@ impl Crew {
     }
 
     pub fn stop_all(&mut self) {
+        // All at once, so that the end of the app waits for the slowest only.
+        self.members.iter_mut().for_each(Member::leave);
         self.members.clear();
     }
 }
@@ -557,6 +792,21 @@ fn hear(m: &mut Member, line: &str) {
     let Ok(v) = rune_json::parse_owned(line) else {
         return;
     };
+    if let Some(talk) = &mut m.talk {
+        use opencode::News;
+        let (answers, news) = talk.hear(&v);
+        let opened = talk.opened();
+        m.say_all(answers);
+        match news.filter(|_| m.state == State::Works) {
+            Some(News::Uses(tool, input)) => m.uses(&tool, &input),
+            Some(News::Thinks) => m.does("thinks"),
+            Some(News::Done(said)) => m.done(&said),
+            Some(News::Failed(why)) => m.fail(&why),
+            None if opened && m.doing == STARTS => m.does("thinks"),
+            None => {}
+        }
+        return;
+    }
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     match text(&v, "type").as_str() {
         "assistant" if m.state == State::Works => {
@@ -564,9 +814,7 @@ fn hear(m: &mut Member, line: &str) {
             for part in parts.unwrap_or_default() {
                 if text(part, "type") == "tool_use" {
                     let input = part.get("input").cloned().unwrap_or(Value::Null);
-                    let name = text(part, "name");
-                    m.acted |= changes(&name);
-                    m.does(&doing(&name, &input));
+                    m.uses(&text(part, "name"), &input);
                 }
             }
         }
@@ -579,22 +827,12 @@ fn hear(m: &mut Member, line: &str) {
             if m.state == State::Paused {
                 return;
             }
-            m.doing.clear();
-            m.state = if bad {
-                let why = text(&v, "result");
-                let why = if why.is_empty() {
-                    text(&v, "subtype")
-                } else {
-                    why
-                };
-                State::Failed(short(&why, 160))
-            } else {
-                let said = text(&v, "result");
-                if !m.acted && !said.trim().is_empty() {
-                    m.said = Some((short(&said.replace('\n', " "), 130), Instant::now()));
-                }
-                State::Waits
-            };
+            let said = text(&v, "result");
+            match (bad, said.is_empty()) {
+                (false, _) => m.done(&said),
+                (true, false) => m.fail(&said),
+                (true, true) => m.fail(&text(&v, "subtype")),
+            }
         }
         _ => {}
     }
@@ -633,24 +871,27 @@ fn doing(tool: &str, input: &Value) -> String {
     }
 }
 
-/// Where Claude Code is. The app does not know what a shell knows: started from the Finder, it has a short list of
+/// Where programs are. The app does not know what a shell knows: started from the Finder, it has a short list of
 /// folders only.
-fn find() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
+fn folders() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     let own = [
         ".local/bin",
         ".claude/local",
+        ".opencode/bin",
         ".npm-global/bin",
         ".bun/bin",
         ".volta/bin",
     ];
-    let own = own.map(|p| home.join(p)).into_iter();
+    let own = own.iter().filter_map(|p| Some(home.as_ref()?.join(p)));
     let all = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let path: Vec<PathBuf> = std::env::split_paths(&path)
-        .filter(|p| p.is_absolute())
-        .collect();
-    let mut all = own.chain(all).chain(path).map(|p| p.join("claude"));
+    let path = std::env::split_paths(&path).filter(|p| p.is_absolute());
+    own.chain(all).chain(path).collect()
+}
+
+fn find(program: &str) -> Option<PathBuf> {
+    let mut all = folders().into_iter().map(|p| p.join(program));
     all.find(|p| is_program(p))
 }
 
@@ -660,17 +901,26 @@ fn is_program(p: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-/// How one is started. `me`: this program, which is also the way to the table for it.
-fn command(claude: &Path, me: &Path, role: &Role, thorough: bool, folder: &Path) -> Command {
-    let way = json!({ "mcpServers": { "denkink": {
-        "command": (me.to_string_lossy().into_owned()),
-        "args": ["mcp", "--agent", (role.name.as_str()), "--hired"]
-    } } });
+/// Where one is started. Nothing is in there, so that it finds nothing of other projects.
+fn folder(number: u64) -> PathBuf {
+    std::env::temp_dir().join(format!("denkink-crew-{}-{number}", std::process::id()))
+}
+
+/// What one is told about itself.
+fn who(role: &Role) -> String {
     let mut who = format!("Your name at the table is {}. ", role.name);
     if !role.does.is_empty() {
         who += &format!("What you do there: {} ", role.does);
     }
-    who += "What counts is only what you put on the table. Do not explain in between what you are doing.";
+    who + "What counts is only what you put on the table. Do not explain in between what you are doing."
+}
+
+/// How one is started with Claude Code. `me`: this program, which is also the way to the table for it.
+fn claude(claude: &Path, me: &Path, role: &Role, thorough: bool) -> Command {
+    let way = json!({ "mcpServers": { "denkink": {
+        "command": (me.to_string_lossy().into_owned()),
+        "args": ["mcp", "--agent", (role.name.as_str()), "--hired"]
+    } } });
     // The names stand for the newest model of a kind.
     let (model, effort) = if thorough {
         ("opus", "high")
@@ -695,18 +945,28 @@ fn command(claude: &Path, me: &Path, role: &Role, thorough: bool, folder: &Path)
         .arg("--mcp-config")
         .arg(way.to_string())
         .arg("--append-system-prompt")
-        .arg(who)
-        .current_dir(folder);
-    // It is not a part of what this app was started from, and it uses the plan that the person has signed in with.
+        .arg(who(role))
+        // It uses the plan that the person has signed in with.
+        .env_remove("ANTHROPIC_API_KEY");
+    c
+}
+
+/// It is not a part of what this app was started from.
+fn alone<'a>(c: &'a mut Command, program: &Path, folder: &Path) -> &'a mut Command {
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy().into_owned();
-        if name.starts_with("CLAUDE_CODE_") || name == "CLAUDECODE" || name == "ANTHROPIC_API_KEY" {
+        if name.starts_with("CLAUDE_CODE_") || name == "CLAUDECODE" {
             c.env_remove(name);
         }
     }
-    let own = claude.parent().unwrap_or(Path::new("/usr/bin")).display();
-    c.env("PATH", format!("{own}:/usr/bin:/bin:/usr/sbin:/sbin"));
-    c
+    // It may need others: opencode looks for Claude Code if the person uses a model from there.
+    let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
+    let own = program.parent().map(Path::to_path_buf);
+    let mut all: Vec<PathBuf> = own.into_iter().chain(folders()).chain(system).collect();
+    // What cannot be in such a list is left out.
+    all.retain(|p| std::env::join_paths([p]).is_ok());
+    c.env("PATH", std::env::join_paths(all).unwrap_or_default())
+        .current_dir(folder)
 }
 
 /// Roles are kept as lines of text.
@@ -720,6 +980,17 @@ pub fn save_roles(folder: &Path, all: &[Role]) -> anyhow::Result<()> {
     let line = |r: &Role| format!("{}: {}\n", r.name, r.does.replace('\n', " "));
     let text: String = all.iter().map(line).collect();
     crate::file::write(&folder.join("roles"), text.as_bytes())
+}
+
+pub fn read_model(folder: &Path) -> Option<Model> {
+    let text = std::fs::read_to_string(folder.join("opencode-model")).ok()?;
+    Model::from_line(text.lines().next()?)
+}
+
+/// The one that opencode takes by itself is an empty file.
+pub fn save_model(folder: &Path, model: Option<&Model>) -> anyhow::Result<()> {
+    let text = model.map_or_else(String::new, Model::line);
+    crate::file::write(&folder.join("opencode-model"), text.as_bytes())
 }
 
 #[cfg(test)]
@@ -746,14 +1017,58 @@ while read -r line; do
 done
 "#;
 
-    #[test]
-    fn one_is_started_called_paused_and_stopped() {
+    /// The same for opencode. A turn that is slow goes on until it is broken off.
+    const FAKE_OPENCODE: &str = r#"#!/bin/sh
+printf '%s\n' "$@" "$OPENCODE_CONFIG_CONTENT" "$OPENCODE_CONFIG_DIR" > args
+mode=denkink
+[ -e "$(dirname "$0")/old" ] && mode=build
+update() { echo "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"s1\",\"update\":{$1}}}"; }
+result() { echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{$1}}"; }
+while read -r line; do
+  printf '%s\n' "$line" >> told
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\)[,}].*/\1/p')
+  case "$line" in
+    *'"initialize"'*) result '"protocolVersion":1';;
+    *'"session/new"'*) result '"sessionId":"s1","configOptions":[{"id":"model","currentValue":"a/b","options":[{"value":"a/c","name":"A / C"},{"value":"a/b","name":"A / Bee 2"}]},{"id":"effort","currentValue":"default","options":[{"value":"low","name":"Low"},{"value":"default","name":"Default"}]},{"id":"mode","currentValue":"'$mode'","options":[]}]';;
+    *'"gone/x"'*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32602,\"message\":\"model not found\"}}";;
+    *'"a/c"'*) result '"configOptions":[{"id":"effort","currentValue":"default","options":[{"value":"default","name":"Default"}]}]';;
+    *'"model"'*) result '"configOptions":[{"id":"effort","currentValue":"default","options":[{"value":"low","name":"Low"},{"value":"default","name":"Default"}]}]';;
+    *set_config_option*) result '"configOptions":[]';;
+    *session/cancel*) id=$slow; result '"stopReason":"cancelled"';;
+    *session/delete*) echo gone >> "$(dirname "$0")/deleted"; echo '{"jsonrpc":"2.0","id":"denkink-end","result":{}}';;
+    *limit*) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":-32603,\"message\":\"Internal error: Usage limit reached\"}}";;
+    *slow*) slow=$id
+      update '"sessionUpdate":"tool_call","title":"websearch","status":"pending","rawInput":{}'
+      update '"sessionUpdate":"tool_call_update","title":"websearch","status":"in_progress","rawInput":{"query":"Preise"}';;
+    *nothing*) update '"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Ich sehe nach."}'
+      update '"sessionUpdate":"tool_call","title":"denkink_table_look","status":"pending","rawInput":{}'
+      update '"sessionUpdate":"tool_call_update","title":"denkink_table_look","status":"in_progress","rawInput":{}'
+      update '"sessionUpdate":"tool_call_update","status":"completed"'
+      update '"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Kein Budget"}'
+      update '"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" genannt."}'
+      result '"stopReason":"end_turn"';;
+    *writes*) update '"sessionUpdate":"tool_call_update","title":"denkink_card_add","status":"in_progress","rawInput":{}'
+      update '"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Fertig."}'
+      result '"stopReason":"end_turn"';;
+    *session/prompt*) result '"stopReason":"end_turn"';;
+  esac
+done
+"#;
+
+    fn program(dir: &Path, name: &str, does: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
-        let dir = std::env::temp_dir().join(format!("denkink-fake-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let fake = dir.join("claude");
-        std::fs::write(&fake, FAKE).unwrap();
+        std::fs::create_dir_all(dir).unwrap();
+        let fake = dir.join(name);
+        std::fs::write(&fake, does).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        fake
+    }
+
+    #[test]
+    fn opencode_is_started_called_paused_and_stopped() {
+        use crate::board::Act;
+        let dir = std::env::temp_dir().join(format!("denkink-fake-oc-{}", std::process::id()));
+        let fake = program(&dir, "opencode", FAKE_OPENCODE);
         rune::gpu::register_wgsl_compiler();
         let mut r = TileRenderer::new(512, [Duration::from_millis(4); 2], 1 << 24);
         r.init(400, 300).unwrap();
@@ -763,8 +1078,192 @@ done
             zoom: 1.0,
         });
         b.size = [400.0, 300.0];
-        let mut c = Crew::new(first_roles(), Arc::new(|| {}));
-        c.claude = Some(fake);
+        b.act(Act::OpenTable, &mut r).unwrap();
+        let mut c = Crew::new(first_roles(), None, Arc::new(|| {}));
+        // The other test runs in the same process, and has folders with the same names.
+        c.next = 100;
+        // Neither of them: nobody can be called.
+        c.programs.clear();
+        let role = |i: usize| Order::Start(first_roles()[i].clone());
+        assert!(!c.seen().able() && c.order(role(0), &mut b).is_err() && c.is_empty());
+        // Claude Code is wanted, but only opencode is there.
+        c.programs = vec![(By::OpenCode, fake)];
+        assert!(c.seen().able() && !c.seen().both());
+        assert_eq!(c.seen().by(b.settings.by), By::OpenCode);
+        c.order(role(0), &mut b).unwrap();
+        let until = |c: &mut Crew, b: &mut Board, r: &mut TileRenderer, s: &str| {
+            let from = Instant::now();
+            loop {
+                c.step(b, r);
+                let seen = c.seen().helpers;
+                let is = seen.first().map(|h| format!("{:?} {}", h.state, h.doing));
+                let is = is.unwrap_or_default();
+                if is.trim() == s {
+                    return;
+                }
+                assert!(from.elapsed() < Duration::from_secs(5), "{is} is not {s}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        until(&mut c, &mut b, &mut r, "Waits");
+        assert_eq!(c.seen().helpers[0].model, "opencode · Bee 2");
+        let folder = c.members[0].folder.clone();
+        let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+        let args = read("args");
+        let rules = r#""permissions":[{"action":"*","resource":"*","effect":"deny"},{"action":"websearch","#;
+        assert!(args.starts_with("acp\n") && args.contains(rules), "{args}");
+        assert!(args.contains(&*folder.to_string_lossy()), "{args}");
+        // First the model stays what it is, then how long it thinks, and only then it is told something.
+        let told = read("told");
+        let at = |s: &str| told.find(s).unwrap_or_else(|| panic!("{s} in {told}"));
+        assert!(at("--hired") < at(r#""value":"a/b""#));
+        assert!(at(r#""value":"a/b""#) < at(r#""value":"low""#));
+        assert!(at(r#""value":"low""#) < at("just sat down"));
+        c.members[0].tell("slow");
+        until(&mut c, &mut b, &mut r, "Works searches for “Preise”");
+        // It goes on only after what was broken off is over.
+        c.order(Order::Pause("scout".into()), &mut b).unwrap();
+        assert_eq!(c.members[0].state, State::Paused);
+        c.order(Order::GoOn("scout".into()), &mut b).unwrap();
+        until(&mut c, &mut b, &mut r, "Waits");
+        assert!(read("told").contains("go on with"));
+        c.members[0].tell("nothing");
+        until(&mut c, &mut b, &mut r, "Waits");
+        let h = c.seen().helpers[0].clone();
+        assert_eq!((&*h.said, h.fresh), ("Kein Budget genannt.", true));
+        c.members[0].tell("writes");
+        until(&mut c, &mut b, &mut r, "Waits");
+        assert_eq!(c.seen().helpers[0].said, "");
+        c.members[0].tell("limit");
+        until(&mut c, &mut b, &mut r, "Failed(\"Usage limit reached\")");
+        c.order(Order::GoOn("scout".into()), &mut b).unwrap();
+        until(&mut c, &mut b, &mut r, "Waits");
+        // It leaves nothing in the list of opencode, also not if the table is closed while it works.
+        c.order(Order::Stop("scout".into()), &mut b).unwrap();
+        let gone = || std::fs::read_to_string(dir.join("deleted")).unwrap_or_default();
+        assert!(c.is_empty() && !folder.exists() && gone() == "gone\n");
+        c.order(role(1), &mut b).unwrap();
+        until(&mut c, &mut b, &mut r, "Waits");
+        c.members[0].tell("slow");
+        until(&mut c, &mut b, &mut r, "Works searches for “Preise”");
+        b.act(Act::CloseTable, &mut r).unwrap();
+        assert!(c.step(&mut b, &mut r) && c.is_empty() && gone() == "gone\ngone\n");
+        // One that does not keep to what it may do is not told anything.
+        std::fs::write(dir.join("old"), "").unwrap();
+        b.act(Act::OpenTable, &mut r).unwrap();
+        c.order(role(2), &mut b).unwrap();
+        let why = "This opencode does not keep to the table. A newer one may do";
+        until(&mut c, &mut b, &mut r, &format!("Failed({why:?})"));
+        let folder = c.members[0].folder.clone();
+        let told = std::fs::read_to_string(folder.join("told")).unwrap();
+        assert!(!told.contains("session/prompt"), "{told}");
+        c.stop_all();
+        std::fs::remove_file(dir.join("old")).unwrap();
+        // It says which models it has, and nothing is left of the question.
+        let before = gone().lines().count();
+        c.order(Order::LookForModels, &mut b).unwrap();
+        assert_eq!(c.seen().models, Models::Looks);
+        let from = Instant::now();
+        let all = loop {
+            c.step(&mut b, &mut r);
+            if let Models::There(all) = c.seen().models {
+                break all;
+            }
+            assert!(from.elapsed() < Duration::from_secs(5), "no models");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let names: Vec<_> = all.iter().map(Model::parts).collect();
+        assert_eq!(names, [("A", "C"), ("A", "Bee 2")]);
+        assert_eq!(gone().lines().count(), before + 1);
+        assert_eq!(c.usual.as_ref(), Some(&all[1]));
+        // The one that is chosen is set before the first words. This one knows no ways to think.
+        let model = |c: &mut Crew, b: &mut Board, m: Option<Model>| {
+            c.order(Order::Model(m), b).unwrap();
+        };
+        model(&mut c, &mut b, Some(all[0].clone()));
+        c.order(role(0), &mut b).unwrap();
+        until(&mut c, &mut b, &mut r, "Waits");
+        assert_eq!(c.seen().helpers[0].model, "opencode · C");
+        let told = std::fs::read_to_string(c.members[0].folder.join("told")).unwrap();
+        assert!(told.contains(r#""value":"a/c""#) && !told.contains(r#""effort""#));
+        // Beside it, the next one gets what opencode takes by itself and not the same.
+        model(&mut c, &mut b, None);
+        c.order(role(1), &mut b).unwrap();
+        assert!(c.members[1].talk.as_ref().unwrap().model() == "Bee 2");
+        c.stop_all();
+        // One that is gone is not replaced by another one in silence, also not at the second try.
+        let gone_one = Model {
+            id: "gone/x".into(),
+            name: "Gone / X".into(),
+        };
+        model(&mut c, &mut b, Some(gone_one));
+        c.step(&mut b, &mut r);
+        b.act(Act::CloseTable, &mut r).unwrap();
+        b.act(Act::OpenTable, &mut r).unwrap();
+        c.order(role(0), &mut b).unwrap();
+        let why = "Failed(\"opencode has no X now. Choose another model\")";
+        until(&mut c, &mut b, &mut r, why);
+        c.order(Order::GoOn("scout".into()), &mut b).unwrap();
+        until(&mut c, &mut b, &mut r, why);
+        let told = std::fs::read_to_string(c.members[0].folder.join("told")).unwrap();
+        assert!(!told.contains("session/prompt"), "{told}");
+        c.stop_all();
+        b.act(Act::CloseTable, &mut r).unwrap();
+        b.act(Act::OpenTable, &mut r).unwrap();
+        // With both of them, it is the one that is wanted.
+        c.programs
+            .insert(0, (By::Claude, program(&dir, "claude", FAKE)));
+        assert!(c.seen().both());
+        for (i, by) in By::ALL.into_iter().enumerate() {
+            b.act(Act::AgentsBy(by), &mut r).unwrap();
+            c.order(role(i), &mut b).unwrap();
+            let opencode = c.members.last().unwrap().talk.is_some();
+            assert_eq!((opencode, c.seen().by(by)), (by == By::OpenCode, by));
+        }
+        // Somebody hands their table over to one who wants opencode. The one that was paused there is not told
+        // anything before it shall go on.
+        model(&mut c, &mut b, None);
+        let mut all = c.colleagues();
+        all.reverse();
+        all[0].paused = true;
+        let table = b.hand_over(&all).unwrap();
+        assert!(c.step(&mut b, &mut r) && c.is_empty());
+        let handed = b.open_handed(&table).unwrap();
+        c.order(Order::TakeOver(handed), &mut b).unwrap();
+        assert!(c.members.len() == 2 && c.members.iter().all(|m| m.talk.is_some()));
+        let from = Instant::now();
+        while c.members[1].state != State::Waits || !c.members[0].talk.as_ref().unwrap().opened() {
+            c.step(&mut b, &mut r);
+            assert!(from.elapsed() < Duration::from_secs(5), "{:?}", c.seen());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let told =
+            |c: &Crew, i: usize| std::fs::read_to_string(c.members[i].folder.join("told")).unwrap();
+        assert_eq!(c.members[0].state, State::Paused);
+        assert!(!told(&c, 0).contains("session/prompt"), "{}", told(&c, 0));
+        assert!(told(&c, 1).contains("session/prompt"));
+        c.order(Order::GoOn(all[0].name.clone()), &mut b).unwrap();
+        until(&mut c, &mut b, &mut r, "Waits");
+        assert!(told(&c, 0).contains("session/prompt"));
+        drop(c);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn one_is_started_called_paused_and_stopped() {
+        let dir = std::env::temp_dir().join(format!("denkink-fake-{}", std::process::id()));
+        let fake = program(&dir, "claude", FAKE);
+        rune::gpu::register_wgsl_compiler();
+        let mut r = TileRenderer::new(512, [Duration::from_millis(4); 2], 1 << 24);
+        r.init(400, 300).unwrap();
+        r.load(&[]);
+        let mut b = Board::new(Camera {
+            center: [200.0, 150.0],
+            zoom: 1.0,
+        });
+        b.size = [400.0, 300.0];
+        let mut c = Crew::new(first_roles(), None, Arc::new(|| {}));
+        c.programs = vec![(By::Claude, fake)];
         let scout = c.roles[0].clone();
         // Without a table there is nowhere to sit.
         c.order(Order::Start(scout.clone()), &mut b).unwrap();
@@ -898,6 +1397,35 @@ done
             .status();
         assert!(!alive.unwrap().success());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_model_is_kept_and_found() {
+        let m = Model {
+            id: "openai/gpt-5.6-luna".into(),
+            name: "OpenAI / GPT-5.6 Luna".into(),
+        };
+        let dir = std::env::temp_dir().join(format!("denkink-model-{}", std::process::id()));
+        assert_eq!(read_model(&dir), None);
+        save_model(&dir, Some(&m)).unwrap();
+        assert_eq!(read_model(&dir), Some(m.clone()));
+        save_model(&dir, None).unwrap();
+        assert_eq!(read_model(&dir), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+        for (words, fits) in [
+            ("", true),
+            ("luna open", true),
+            ("gpt-5", true),
+            ("sol", false),
+        ] {
+            assert_eq!(m.fits(words), fits, "{words}");
+        }
+        // A line for the program if there are two, and one for the model if that can be chosen.
+        let (claude, opencode) = (By::Claude, By::OpenCode);
+        let both = [claude, opencode];
+        let all = [&[][..], &[claude], &[opencode], &both];
+        assert_eq!(all.map(|f| choices(f, claude)), [0, 0, 1, 1]);
+        assert_eq!(all.map(|f| choices(f, opencode)), [0, 0, 1, 2]);
     }
 
     #[test]
