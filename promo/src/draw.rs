@@ -203,37 +203,6 @@ pub fn circle(m: P, r: f64) -> Path {
     ring(m, [r, r], -TAU / 4.0, TAU)
 }
 
-pub fn polygon(m: P, r: f64, n: usize, angle: f64) -> Path {
-    (0..=n)
-        .map(|i| {
-            let (s, c) = (angle + TAU * i as f64 / n as f64).sin_cos();
-            [m[0] + r * s, m[1] - r * c]
-        })
-        .collect()
-}
-
-pub fn star(m: P, r: f64, angle: f64) -> Path {
-    (0..=10)
-        .map(|i| {
-            let (s, c) = (angle + TAU * f64::from(i) / 10.0).sin_cos();
-            let r = if i % 2 == 0 { r * 1.12 } else { r * 0.5 };
-            [m[0] + r * s, m[1] - r * c]
-        })
-        .collect()
-}
-
-pub fn heart(m: P, r: f64) -> Path {
-    (0..=64)
-        .map(|i| {
-            let a = TAU * f64::from(i) / 64.0;
-            let x = 16.0 * a.sin().powi(3);
-            let y =
-                13.0 * a.cos() - 5.0 * (2.0 * a).cos() - 2.0 * (3.0 * a).cos() - (4.0 * a).cos();
-            [m[0] + x * r / 15.0, m[1] - (y + 2.0) * r / 15.0]
-        })
-        .collect()
-}
-
 pub fn boxed(m: P, w: f64, h: f64) -> Path {
     let (x, y) = (w / 2.0, h / 2.0);
     [[-x, -y], [x, -y], [x, y], [-x, y], [-x, -y]]
@@ -473,19 +442,6 @@ impl<'a> Stage<'a> {
         }
     }
 
-    /// Its width goes from `a` to `b`.
-    pub fn taper(&mut self, p: &[P], a: f64, b: f64, c: Color) {
-        let whole = length(p).max(1e-9);
-        let mut gone = 0.0;
-        for w in p.windows(2) {
-            let next = gone + far(w[0], w[1]);
-            let r = [gone, next].map(|g| lerp(a, b, g / whole) * self.cam.zoom / 2.0);
-            let (x, y) = (self.cam.px(w[0]), self.cam.px(w[1]));
-            self.put(x, y, r, c, 0.0);
-            gone = next;
-        }
-    }
-
     pub fn dot(&mut self, p: P, r: f64, c: Color) {
         let q = self.cam.px(p);
         let r = r * self.cam.zoom;
@@ -541,14 +497,6 @@ impl<'a> Stage<'a> {
         });
     }
 
-    pub fn picture(&mut self, name: &str, middle: P, size: P, angle: f64, c: Color) {
-        let corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(|q| {
-            let q = turn([q[0] * size[0], q[1] * size[1]], angle);
-            (self.cam.px([middle[0] + q[0], middle[1] + q[1]]), 1.0)
-        });
-        self.sheet(corners, size, 0.0, c, Some(name));
-    }
-
     pub fn panel(&mut self, middle: P, size: P, round: f64, c: Color) {
         let corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(|q| {
             (
@@ -556,6 +504,15 @@ impl<'a> Stage<'a> {
                     .px([middle[0] + q[0] * size[0], middle[1] + q[1] * size[1]]),
                 1.0,
             )
+        });
+        self.sheet(corners, size, round, c, None);
+    }
+
+    /// A panel that is turned around its middle.
+    pub fn tile(&mut self, middle: P, size: P, round: f64, angle: f64, c: Color) {
+        let corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(|q| {
+            let q = turn([q[0] * size[0], q[1] * size[1]], angle);
+            (self.cam.px([middle[0] + q[0], middle[1] + q[1]]), 1.0)
         });
         self.sheet(corners, size, round, c, None);
     }

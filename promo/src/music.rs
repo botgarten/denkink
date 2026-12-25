@@ -1,23 +1,23 @@
 //! The music, made from nothing: a small synthesizer with drums, bass, chords, a tune and the sounds
 //! of what is seen. F sharp minor, D, A, E at 120 beats a minute.
 
-use crate::score::{self, BAR, BEAT, END, STEP, bar};
+use crate::score::{self, BAR, BARS, BEAT, END, STEP, bar};
 use std::f64::consts::TAU;
 use std::io::Write as _;
 
 pub const RATE: usize = 48_000;
 const R: f64 = RATE as f64;
 
-type Sound = Vec<[f32; 2]>;
+pub type Sound = Vec<[f32; 2]>;
 
 fn silence() -> Sound {
     vec![[0.0; 2]; (END * R) as usize]
 }
 
-struct Noise(u64);
+pub struct Noise(pub u64);
 
 impl Noise {
-    fn next(&mut self) -> f64 {
+    pub fn next(&mut self) -> f64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -26,19 +26,19 @@ impl Noise {
 }
 
 /// Half tones from A4.
-fn pitch(n: f64) -> f64 {
+pub fn pitch(n: f64) -> f64 {
     440.0 * (n / 12.0).exp2()
 }
 
 /// Lets through low, middle or high parts. Stays calm when the cutoff moves.
 #[derive(Default, Clone, Copy)]
-struct Filter {
+pub struct Filter {
     a: f64,
     b: f64,
 }
 
 impl Filter {
-    fn run(&mut self, x: f64, cutoff: f64, res: f64) -> [f64; 3] {
+    pub fn run(&mut self, x: f64, cutoff: f64, res: f64) -> [f64; 3] {
         let g = (std::f64::consts::PI * (cutoff / R).clamp(1e-5, 0.49)).tan();
         let k = 1.0 / res;
         let h = 1.0 / (1.0 + g * (g + k));
@@ -52,12 +52,12 @@ impl Filter {
 }
 
 /// A saw without the harsh parts that do not fit into the sampling rate.
-struct Saw {
-    at: f64,
+pub struct Saw {
+    pub at: f64,
 }
 
 impl Saw {
-    fn next(&mut self, f: f64) -> f64 {
+    pub fn next(&mut self, f: f64) -> f64 {
         let d = f / R;
         self.at = (self.at + d).fract();
         let t = self.at;
@@ -74,13 +74,13 @@ impl Saw {
     }
 }
 
-fn pan(v: f64, p: f64) -> [f64; 2] {
+pub fn pan(v: f64, p: f64) -> [f64; 2] {
     let a = (p.clamp(-1.0, 1.0) + 1.0) * TAU / 8.0;
     [v * a.cos() * 1.2, v * a.sin() * 1.2]
 }
 
 /// Adds `f(seconds since the start)` from `at` on.
-fn play(out: &mut Sound, at: f64, long: f64, mut f: impl FnMut(f64) -> [f64; 2]) {
+pub fn play(out: &mut Sound, at: f64, long: f64, mut f: impl FnMut(f64) -> [f64; 2]) {
     let first = (at * R).round().max(0.0) as usize;
     let n = (long * R) as usize;
     for i in 0..n {
@@ -95,7 +95,7 @@ fn play(out: &mut Sound, at: f64, long: f64, mut f: impl FnMut(f64) -> [f64; 2])
     }
 }
 
-fn mix(into: &mut Sound, from: &Sound, loud: f64) {
+pub fn mix(into: &mut Sound, from: &Sound, loud: f64) {
     for (a, b) in into.iter_mut().zip(from) {
         a[0] += b[0] * loud as f32;
         a[1] += b[1] * loud as f32;
@@ -123,8 +123,8 @@ fn duck(s: &mut Sound, kicks: &[f64], depth: f64) {
 }
 
 /// A large room.
-fn room(dry: &Sound, long: f64, bright: f64) -> Sound {
-    let mut out = silence();
+pub fn room(dry: &Sound, long: f64, bright: f64) -> Sound {
+    let mut out = vec![[0.0; 2]; dry.len()];
     const COMBS: [usize; 8] = [1687, 1601, 2053, 2251, 1777, 1933, 2137, 2399];
     const PASSES: [usize; 4] = [557, 441, 341, 225];
     let ready = (0.018 * R) as usize;
@@ -202,8 +202,19 @@ const CHORDS: [(f64, [f64; 4]); 4] = [
     (-41.0, [-17.0, -10.0, -5.0, -1.0]),
 ];
 
+/// Both drops begin with the first one, and the end is in major.
+fn turn(bar: usize) -> usize {
+    match bar {
+        0..=2 => bar + 1,
+        3..=9 => (bar - 3) % 4,
+        10..=14 => (bar + 1) % 4,
+        15..=24 => (bar - 15) % 4,
+        _ => 2,
+    }
+}
+
 fn chord(bar: usize) -> (f64, [f64; 4]) {
-    CHORDS[bar % 4]
+    CHORDS[turn(bar)]
 }
 
 /// 16 steps a bar over four bars, half tones from A4. 99: nothing new.
@@ -219,7 +230,7 @@ const TUNE: [f64; 64] = {
 
 // --- Drums ---
 
-fn kick(out: &mut Sound, at: f64, loud: f64, soft: bool) {
+pub fn kick(out: &mut Sound, at: f64, loud: f64, soft: bool) {
     let mut phase = 0.0;
     let mut n = Noise(91);
     play(out, at, 0.42, |t| {
@@ -311,8 +322,8 @@ fn boom(out: &mut Sound, at: f64, loud: f64) {
 fn drums() -> (Sound, Sound) {
     let (mut dry, mut wet) = (silence(), silence());
     for t in score::kicks() {
-        let quiet = t < bar(2.0);
-        let soft = t < bar(4.0) || (bar(20.0)..bar(22.0)).contains(&t);
+        let quiet = t < bar(2.0) || (score::ALONE..score::CALL).contains(&t);
+        let soft = t < score::LOGO || (score::ALONE..score::WORK).contains(&t);
         kick(
             &mut dry,
             t,
@@ -338,11 +349,11 @@ fn drums() -> (Sound, Sound) {
         snare(&mut dry, t, loud * 0.34, 100 + i as u64);
         snare(&mut wet, t, loud * 0.12, 100 + i as u64);
     }
-    for s in 0..(34 * 16) {
+    for s in 0..(BARS * 16) {
         let (bar_n, step) = (s / 16, s % 16);
         let t = s as f64 * STEP + if step % 2 == 1 { 0.012 } else { 0.0 };
-        let full = matches!(bar_n, 8..=19 | 24..=25 | 28..=31);
-        let some = matches!(bar_n, 4..=6 | 22..=23 | 26);
+        let full = matches!(bar_n, 3..=9 | 15..=18 | 22..=24);
+        let some = matches!(bar_n, 2 | 13);
         if full || some {
             let loud = [0.34, 0.12, 0.24, 0.16][step % 4] * if full { 0.80 } else { 0.50 };
             hat(&mut dry, t, loud, false, 0.25, s as u64);
@@ -353,22 +364,24 @@ fn drums() -> (Sound, Sound) {
     }
     for t in [
         score::LOGO,
-        score::ZOOM,
         score::SHAPES,
-        score::HAND,
-        score::SEARCH,
-        score::SWARM,
-        bar(30.0),
+        score::ZOOM,
+        score::WORK,
+        bar(17.0),
+        score::TIDY[0],
+        score::TIDY[1],
+        score::ALL,
         score::OUTRO,
     ] {
-        let big = t == score::LOGO || t == score::SWARM || t == score::OUTRO;
+        let big = t == score::LOGO || t == score::WORK || t == score::ALL || t == score::OUTRO;
         crash(&mut dry, t, if big { 0.30 } else { 0.15 });
         crash(&mut wet, t, 0.12);
         if big {
             boom(&mut dry, t, 0.62);
         }
     }
-    boom(&mut dry, score::LAYERS, 0.3);
+    // The world has no end, and there is nobody.
+    boom(&mut dry, score::ALONE, 0.42);
     (dry, wet)
 }
 
@@ -386,10 +399,10 @@ fn bass() -> Sound {
         (13, 0.9, 12.0),
         (14, 1.8, 7.0),
     ];
-    for b in 0..34 {
+    for b in 0..BARS {
         let root = chord(b).0;
         let from = b as f64 * BAR;
-        let groove = matches!(b, 8..=19 | 24..=25 | 28..=31);
+        let groove = matches!(b, 3..=9 | 15..=18 | 22..=24);
         if groove {
             for (step, long, up) in hits {
                 let f = pitch(root + up);
@@ -413,14 +426,14 @@ fn bass() -> Sound {
                     [v, v]
                 });
             }
-        } else if matches!(b, 4..=6 | 20..=23 | 26 | 32) {
+        } else if matches!(b, 1..=2 | 12..=13 | 21 | 25) {
             // Long notes that only carry.
             let f = pitch(root);
             let mut phase = 0.0;
-            let long = if b == 32 { 3.6 } else { BAR };
+            let long = if b == 25 { 3.6 } else { BAR };
             play(&mut out, from, long, |t| {
                 phase += f / R;
-                let env = (t / 0.05).min(1.0) * if b == 32 { (-t * 0.9).exp() } else { 1.0 };
+                let env = (t / 0.05).min(1.0) * if b == 25 { (-t * 0.9).exp() } else { 1.0 };
                 let v = ((phase * TAU).sin() + (phase * 2.0 * TAU).sin() * 0.25) * 0.34 * env;
                 [v, v]
             });
@@ -475,12 +488,12 @@ fn supersaw(
 fn chords() -> Sound {
     let mut out = silence();
     let stabs: [(usize, f64); 6] = [(0, 2.0), (3, 1.0), (6, 2.0), (8, 1.0), (11, 2.0), (14, 1.6)];
-    for b in 0..34usize {
+    for b in 0..BARS {
         let (_, notes) = chord(b);
         let from = b as f64 * BAR;
         match b {
-            8..=19 | 24..=25 | 28..=31 => {
-                let high = b >= 28 || (8..12).contains(&b);
+            3..=9 | 15..=18 | 22..=24 => {
+                let high = b >= 22 || (3..5).contains(&b) || (15..17).contains(&b);
                 let mut all = notes.to_vec();
                 if high {
                     all.push(notes[0] + 24.0);
@@ -499,20 +512,15 @@ fn chords() -> Sound {
                 }
             }
             // Opens slowly.
-            4..=7 | 22..=23 | 26..=27 => {
-                let first = match b {
-                    4..=7 => 4,
-                    22..=23 => 22,
-                    _ => 26,
-                };
-                let bars = if first == 4 { 4.0 } else { 2.0 };
-                let long = if b == 7 || b == 27 { BAR * 0.86 } else { BAR };
+            1..=2 | 13..=14 => {
+                let first = if b < 3 { 1 } else { 13 };
+                let long = if b % 12 == 2 { BAR * 0.74 } else { BAR };
                 supersaw(&mut out, from, long, &notes, 0.17, |t| {
-                    let x = ((b - first) as f64 + t / BAR) / bars;
+                    let x = ((b - first) as f64 + t / BAR) / 2.0;
                     260.0 * (x * 4.6).exp2()
                 });
             }
-            32 => supersaw(
+            25 => supersaw(
                 &mut out,
                 from,
                 2.4,
@@ -523,26 +531,37 @@ fn chords() -> Sound {
             _ => {}
         }
     }
+    // In order again: all of it at once.
+    for t in score::TIDY {
+        let mut all = CHORDS[2].1.to_vec();
+        all.extend([0.0, 4.0, 7.0]);
+        supersaw(&mut out, t, 2.5 * STEP, &all, 0.27, |t| {
+            650.0 + 7200.0 * (-t * 6.0).exp()
+        });
+    }
     out
 }
 
 /// Soft and wide, for the quiet parts.
 fn pad() -> Sound {
     let mut out = silence();
-    for b in 0..34usize {
-        if !matches!(b, 0..=7 | 20..=23 | 26..=27 | 32..=33) {
+    for b in 0..BARS {
+        if !matches!(b, 0..=2 | 10..=14 | 19..=21 | 25..=27) {
             continue;
         }
-        let (_, notes) = if b >= 32 { chord(2) } else { chord(b) };
+        let (_, notes) = chord(b);
         for (k, n) in notes.iter().enumerate() {
             let f = pitch(n + if k == 0 { 12.0 } else { 0.0 });
             let p = k as f64 / 1.5 - 1.0;
             let loud = if b < 2 {
-                0.030 + 0.012 * b as f64
+                0.034 + 0.012 * b as f64
+            } else if (10..12).contains(&b) {
+                // Nearly nothing.
+                0.022
             } else {
                 0.058
             };
-            let last = b == 33;
+            let last = b == BARS - 1;
             play(&mut out, b as f64 * BAR, BAR + 0.7, |t| {
                 let env = (t / 0.6).min(1.0) * if t > BAR { 1.0 - (t - BAR) / 0.7 } else { 1.0 };
                 let end = if last { (-t * 1.3).exp() } else { 1.0 };
@@ -560,36 +579,34 @@ fn pad() -> Sound {
 fn plucks() -> Sound {
     let mut out = silence();
     let order = [0, 2, 1, 3, 2, 1, 3, 2, 0, 3, 1, 2, 3, 1, 2, 3];
-    for s in 0..(34 * 16usize) {
+    for s in 0..(BARS * 16) {
         let (b, step) = (s / 16, s % 16);
         let on = match b {
-            1..=3 => step % 4 == 0 || b == 3 && step % 2 == 0,
-            4..=7 => step % 2 == 0 || b >= 6,
-            10..=13 | 17..=19 => true,
-            20..=23 => step % 2 == 0,
-            24..=27 => true,
-            32 => step % 4 == 0,
+            1 => step % 4 == 0,
+            2 => step % 2 == 0,
+            7..=9 | 17..=18 | 22..=24 => true,
+            13 => step % 4 == 0,
+            14 => step % 2 == 0,
+            25 => step % 4 == 0,
             _ => false,
         };
-        if !on || b == 7 && step >= 12 || b == 27 && step >= 12 {
+        if !on || matches!(b, 2 | 14) && step >= 12 {
             continue;
         }
         let (_, notes) = chord(b);
-        let up = if step % 8 >= 6 || (17..20).contains(&b) {
+        let up = if step % 8 >= 6 || (17..19).contains(&b) {
             24.0
         } else {
             12.0
         };
         let f = pitch(notes[order[step]] + up);
         let loud = match b {
-            1..=3 => 0.15,
-            4..=7 => 0.13 + 0.02 * (b - 4) as f64,
-            20..=23 => 0.17,
+            1..=2 | 13..=14 => 0.15,
             _ => 0.10,
         };
         let open = match b {
-            4..=7 => 900.0 + 1500.0 * (b - 3) as f64,
-            1..=3 => 1500.0,
+            1 | 13 => 1500.0,
+            2 | 14 => 3000.0,
             _ => 3600.0,
         };
         let (mut a, mut c) = (Saw { at: 0.0 }, Saw { at: 0.3 });
@@ -606,20 +623,20 @@ fn plucks() -> Sound {
 
 fn tune() -> Sound {
     let mut out = silence();
-    for b in 0..34usize {
+    for b in 0..BARS {
         let loud = match b {
-            8..=9 | 12..=13 => 0.18,
-            14..=16 => 0.12,
-            28..=31 => 0.20,
+            3..=4 | 7..=8 => 0.18,
+            15..=18 => 0.13,
+            22..=24 => 0.20,
             _ => continue,
         };
         for step in 0..16 {
-            let note = TUNE[(b % 4) * 16 + step];
+            let note = TUNE[turn(b) * 16 + step];
             if note > 90.0 {
                 continue;
             }
             let rest = (1..8)
-                .take_while(|k| step + k < 16 && TUNE[(b % 4) * 16 + step + k] > 90.0)
+                .take_while(|k| step + k < 16 && TUNE[turn(b) * 16 + step + k] > 90.0)
                 .count();
             let long = (rest + 1) as f64 * STEP * 0.92;
             let f = pitch(note + 12.0);
@@ -669,9 +686,10 @@ fn effects() -> Sound {
         let mut n = Noise(700 + i as u64);
         let mut f = Filter::default();
         play(&mut out, t, 0.06, |t| {
-            let v = f.run(n.next(), 2600.0 + 300.0 * i as f64, 3.0)[1] * (-t * 130.0).exp();
+            let v =
+                f.run(n.next(), 2600.0 + 260.0 * (i * 7 % 5) as f64, 3.0)[1] * (-t * 130.0).exp();
             let low = (t * 210.0 * TAU).sin() * (-t * 90.0).exp() * 0.4;
-            pan((v * 1.6 + low) * 0.34, i as f64 * 0.12 - 0.24)
+            pan((v * 1.6 + low) * 0.34, (i % 5) as f64 * 0.12 - 0.24)
         });
     }
     for (k, (from, to, loud)) in score::whooshes().into_iter().enumerate() {
@@ -702,17 +720,25 @@ fn effects() -> Sound {
             pan(grain * hand * env * 0.075, (t * 0.8).sin() * 0.4)
         });
     }
+    // Those who help, each with a voice like a small bell.
+    for (who, at, loud, off) in score::voices() {
+        let f = pitch(score::NOTES[who] + off);
+        play(&mut out, at, 2.2, |t| {
+            let ring = (t * f * TAU).sin() * (-t * 2.6).exp()
+                + (t * f * 2.0 * TAU).sin() * 0.45 * (-t * 4.5).exp()
+                + (t * f * 3.01 * TAU).sin() * 0.22 * (-t * 9.0).exp()
+                + (t * f * 5.4 * TAU).sin() * 0.10 * (-t * 22.0).exp();
+            let env = (t / 0.003).min(1.0);
+            pan(ring * env * loud * 0.17, score::SIDES[who])
+        });
+    }
     // Everything rises before it falls.
-    for (to, long) in [
-        (score::LOGO, 6.0),
-        (score::SWARM, 4.0),
-        (score::LAYERS, 1.6),
-    ] {
+    for (to, long) in [(score::LOGO, 4.0), (score::WORK, 4.0), (score::ALL, 1.6)] {
         let mut n = [Noise(17), Noise(18)];
         let mut f = [Filter::default(); 2];
         let mut s = [Saw { at: 0.0 }, Saw { at: 0.4 }];
         // Silence just before.
-        let play_for = long - if long > 2.0 { 0.25 } else { 0.0 };
+        let play_for = long - if long > 2.0 { 0.5 } else { 0.0 };
         play(&mut out, to - long, play_for, |t| {
             let x = t / long;
             let env = x.powi(2) * if long > 2.0 { 0.34 } else { 0.16 };
@@ -729,7 +755,7 @@ fn effects() -> Sound {
 }
 
 /// Loud, but nothing is cut off.
-fn master(s: &mut Sound) {
+pub fn master(s: &mut Sound) {
     let mut low = [Filter::default(); 2];
     let mut air = [Filter::default(); 2];
     let mut mud = [Filter::default(); 2];

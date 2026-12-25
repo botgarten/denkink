@@ -15,13 +15,11 @@ mod music;
 #[path = "../../app/src/photo.rs"]
 #[allow(dead_code)]
 mod photo;
-#[path = "../../app/src/pull.rs"]
-#[allow(dead_code)]
-mod pull;
 mod score;
 #[path = "../../app/src/shapes.rs"]
 #[allow(dead_code)]
 mod shapes;
+mod world;
 
 use anyhow::Context as _;
 use gpu::{ATLAS, Gpu, H, W};
@@ -43,7 +41,7 @@ fn save_png(path: &Path, rgba: &[u8], w: u32, h: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Emojis and pictures of the app beside each other in one large picture.
+/// Emojis beside each other in one large picture.
 fn atlas() -> anyhow::Result<(Vec<u8>, draw::Atlas)> {
     let mut px = vec![0u8; (ATLAS * ATLAS * 4) as usize];
     let mut all = draw::Atlas::new();
@@ -69,12 +67,7 @@ fn atlas() -> anyhow::Result<(Vec<u8>, draw::Atlas)> {
         (x, row) = (x + w + 8, row.max(h));
         Ok(())
     };
-    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
-    for i in 0..6 {
-        let d = photo::read(std::fs::read(ui.join(format!("search{i}.png")))?)?;
-        put(&format!("search{i}"), d.width, d.height, &d.rgba)?;
-    }
-    for e in ["💡", "🌍", "📅", "💰", "📸", "🌱"] {
+    for e in ["☀️"] {
         let d = photo::emoji(e).context("an emoji")?;
         put(e, d.width, d.height, &d.rgba)?;
     }
