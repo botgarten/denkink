@@ -23,6 +23,8 @@ const NEAR: f32 = 24.0;
 pub const ITEM: [f32; 2] = [248.0, 28.0];
 /// Between groups of items in the menu.
 pub const RULE: f32 = 9.0;
+/// How high the title bar is. The window is moved with it, and nothing is drawn there.
+pub const STRIP: f32 = 28.0;
 /// Of a list: how wide it is, a row, and the most rows without scrolling.
 pub const LIST: f32 = 292.0;
 pub const ROW: f32 = 34.0;
@@ -153,6 +155,8 @@ pub struct Controls {
     pub found: usize,
     /// One in another drawing is looked at.
     pub peek: bool,
+    /// The title bar is there: always but in full screen.
+    pub strip: bool,
     /// Hidden with the keyboard.
     pub hidden: bool,
     /// How many others are at the board, whether they are hidden, and where they take a press.
@@ -199,6 +203,7 @@ impl Default for Controls {
             mark: None,
             found: 0,
             peek: false,
+            strip: false,
             hidden: false,
             others: 0,
             others_hidden: false,
@@ -414,7 +419,17 @@ impl Controls {
         on.then(|| peek(window, self.found)).flatten()
     }
 
+    fn strip_area(&self, window: [f32; 2]) -> Option<Rect> {
+        self.strip.then_some([0.0, 0.0, window[0], STRIP])
+    }
+
     fn areas(&self, window: [f32; 2], look: Look, doc: &Doc) -> Vec<Rect> {
+        let mut all: Vec<_> = self.strip_area(window).into_iter().collect();
+        all.extend(self.areas_below(window, look, doc));
+        all
+    }
+
+    fn areas_below(&self, window: [f32; 2], look: Look, doc: &Doc) -> Vec<Rect> {
         if matches!(self.open, Some(Open::Gallery | Open::Keys)) {
             return vec![[0.0, 0.0, window[0], window[1]]];
         }
@@ -462,7 +477,10 @@ impl Controls {
                 Goes::Controls
             }
             (Input::Primary(true) | Input::Pan(true), _) if self.over => {
-                if e == Input::Primary(true) {
+                // The system moves the window from here on, and may keep the end of the press to itself.
+                let strip = self.strip_area(window);
+                let on_strip = strip.is_some_and(|r| holds(r, self.at, 0.0));
+                if e == Input::Primary(true) && !on_strip {
                     self.press = Press::Controls;
                     // Whoever takes a tool is done with the name, and its keys work again.
                     if self.open != Some(Open::Gallery) && holds(bar(window), self.at, 0.0) {
@@ -490,6 +508,7 @@ impl Controls {
                 match press {
                     Press::Controls => Goes::Controls,
                     Press::Nowhere => Goes::Nowhere,
+                    Press::None if self.over => Goes::Controls,
                     Press::None | Press::Canvas => Goes::Canvas,
                 }
             }
@@ -1300,6 +1319,74 @@ mod tests {
         assert_eq!(press(&mut rt, "helper-stop"), r#"[Stop("scout")]"#);
     }
 
+    /// The window is moved with the title bar, and nothing is drawn below it.
+    #[test]
+    fn the_title_bar_moves_the_window_and_draws_nothing() {
+        use rune::{Env, Runtime, TitlebarAction};
+        let shared = crate::Link::default();
+        {
+            let s = &mut *shared.borrow_mut();
+            s.pad.window = WINDOW.map(f64::from);
+            s.title = "Ideas".into();
+        }
+        let state = State(shared.clone(), Fields::default());
+        let env = Env::new(true, 2.0);
+        let mut rt = Runtime::new(state, crate::view, (WINDOW[0], WINDOW[1]), env);
+        rt.frame(0.0);
+        assert!(rt.find("strip").is_some());
+        let look = shared.borrow().look;
+        let route = |e: Input| go(&mut shared.borrow_mut().controls, look, e);
+        let (down, up) = (Input::Primary(true), Input::Primary(false));
+        let on_strip = [300.0, f64::from(STRIP) / 2.0];
+        let below = [300.0, f64::from(STRIP) + 20.0];
+        for open in [
+            None,
+            Some(Open::Tool),
+            Some(Open::Gallery),
+            Some(Open::Keys),
+        ] {
+            shared.borrow_mut().controls.open = open;
+            assert_eq!(route(Input::Move(on_strip)), Goes::Controls);
+            assert_eq!(route(down), Goes::Controls);
+            // It is no press to the outside.
+            assert_eq!(shared.borrow().controls.open, open);
+            assert_eq!(route(up), Goes::Controls);
+        }
+        shared.borrow_mut().controls.open = None;
+        // The system can keep the end of the press to itself. The next stroke is drawn all the same.
+        assert_eq!(route(down), Goes::Controls);
+        route(Input::Move(below));
+        assert_eq!(route(down), Goes::Canvas);
+        // A stroke that comes from below goes on until it ends.
+        assert_eq!(route(Input::Move(on_strip)), Goes::Canvas);
+        assert_eq!(route(up), Goes::Canvas);
+        // Also with everything else hidden.
+        shared.borrow_mut().controls.hidden = true;
+        assert_eq!(route(Input::Move(on_strip)), Goes::Controls);
+        assert_eq!(route(down), Goes::Controls);
+        shared.borrow_mut().controls.hidden = false;
+
+        // To Rune it is something to move the window with, even over the page with all drawings.
+        for (t, open) in [None, Some(Open::Gallery)].into_iter().enumerate() {
+            shared.borrow_mut().controls.open = open;
+            rt.update(|_, _| {});
+            rt.frame(1.0 + t as f64 * 9.0);
+            rt.pointer_move(300.0, STRIP / 2.0);
+            rt.pointer_down(300.0, STRIP / 2.0);
+            assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::Drag));
+            rt.pointer_up(300.0, STRIP / 2.0);
+        }
+        shared.borrow_mut().controls.open = None;
+
+        // The whole screen is for drawing.
+        rt.set_full_screen(true);
+        rt.update(|_, _| {});
+        rt.frame(30.0);
+        assert!(rt.find("strip").is_none());
+        route(Input::Move(on_strip));
+        assert_eq!(route(down), Goes::Canvas);
+    }
+
     /// What is typed goes into a field that nobody sees, and from there to the canvas.
     #[test]
     fn typing_reaches_the_canvas() {
@@ -1837,7 +1924,7 @@ mod tests {
                 .borrow()
                 .controls
                 .areas(window, look, &Doc::default());
-            assert_eq!(areas.len(), 4);
+            assert_eq!(areas.len(), 5);
             for a in &areas {
                 assert!(a[0] >= 0.0 && a[0] + a[2] <= window[0] && a[1] + a[3] <= window[1]);
                 let apart = |i: usize| a[i] + a[i + 2] <= area[i] || area[i] + area[i + 2] <= a[i];
@@ -1913,7 +2000,7 @@ mod tests {
             let look = shared.borrow().look;
             let c = &mut shared.borrow_mut().controls;
             for e in [
-                Input::Move([5.0, 5.0]),
+                Input::Move([5.0, 100.0]),
                 Input::Primary(true),
                 Input::Primary(false),
             ] {

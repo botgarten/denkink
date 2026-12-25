@@ -4,7 +4,7 @@ use crate::board::{Act, Look};
 use crate::brand::{self, clear, color};
 use crate::controls::{
     CELL, Controls, FIELD, FIND, FOOT, GAP, HEAD, HIT, ITEM, LIST, Naming, Open, PADDING, Panel,
-    ROW, RULE,
+    ROW, RULE, STRIP,
 };
 use crate::controls::{Rect, Seen};
 use crate::cursor::ERASERS_PT;
@@ -114,6 +114,30 @@ impl Skin {
             .fill(self.fill())
             .border(1.0, self.edge())
             .shadow(4.0, 18.0, self.shade())
+    }
+
+    /// The title bar. The buttons of the window lie on its left end. `paper`: its color, if it is over the canvas.
+    pub fn strip(self, title: &str, width: f32, paper: Option<Color>) -> El {
+        let name = text(title.to_string()).font(type_::LABEL);
+        let bar = col()
+            .key("strip")
+            .size(width, STRIP)
+            .absolute(0.0, 0.0)
+            .cursor(Cursor::Default)
+            .window_drag()
+            .child(
+                row()
+                    .size(width, STRIP - 1.0)
+                    .px(84.0)
+                    .center()
+                    .child(name.color(self.pale()).max_lines(1).min_w(0.0)),
+            );
+        let Some(paper) = paper else {
+            return bar;
+        };
+        // Where strokes end.
+        bar.fill(paper)
+            .child(el().size(width, 1.0).fill(self.edge()))
     }
 
     fn sign(self, i: &'static Icon) -> El {

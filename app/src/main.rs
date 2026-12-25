@@ -467,6 +467,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
     if !s.pad.on && s.title != s.shown_title {
         s.shown_title = s.title.clone();
         tx.set_title(s.title.clone());
+        s.new_view = true;
     }
     let new_look = s.look != s.shown_look;
     if new_look {
@@ -592,6 +593,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     tell_text(state);
     tell_name(state);
     tell_search(state);
+    state.0.borrow_mut().controls.strip = !cx.is_full_screen();
     let shared = state.0.borrow();
     let pad = &shared.pad;
     let look = shared.look;
@@ -612,10 +614,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         find: &state.1.find,
     });
     let [r, g, b, _] = look.shown([255; 4]);
+    let paper = Color::srgba_u8(r, g, b, 255);
     let mut page = el()
         .w_full()
         .h_full()
-        .fill(Color::srgba_u8(r, g, b, 255))
+        .fill(paper)
         .child(cursor::canvas(SLOT, look).on_drop_files(on_drop));
     if let (true, Some([x, y])) = (look.typing, shared.caret) {
         // Only for the keyboard and the system's help with typing. What is typed is drawn on the
@@ -646,7 +649,17 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             skin,
         ));
     }
-    page = page.children(controls);
+    let strip = |paper| {
+        let title = if pad.on { PAD_TITLE } else { &shared.title };
+        let strip = skin.strip(title, cx.window_size().0, paper);
+        shared.controls.strip.then_some(strip)
+    };
+    page = if shared.controls.open == Some(Open::Gallery) {
+        // That page has a color of its own.
+        page.children(controls).children(strip(None))
+    } else {
+        page.children(strip(Some(paper))).children(controls)
+    };
     if let (false, Some(caret)) = (shared.names.is_empty(), shared.caret) {
         let window = cx.window_size().into();
         page = page.children(seats::names(
@@ -3189,6 +3202,7 @@ fn main() -> anyhow::Result<()> {
     spec.setup = Some(setup);
     spec.poll = Some(poll);
     App::new(spec)
+        .titlebar(rune::Titlebar::new(controls::STRIP))
         .frame_latency(queue)
         .on_window_event(on_event)
         .on_open_files(on_open_files)
