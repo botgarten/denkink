@@ -27,6 +27,7 @@ use std::sync::Arc;
 mod clock;
 mod common;
 mod edge;
+mod handover;
 mod shift;
 mod sketch;
 mod together;
@@ -35,6 +36,7 @@ pub use clock::{Keep, Plan as Times};
 pub(super) use common::Visit;
 pub use common::{signed, signed_again};
 pub use edge::{Grip, Tab, handles};
+pub use handover::{Colleague, Handed};
 pub use shift::Shift;
 pub use sketch::{Mark, Sketch, color};
 pub use together::{Doing, Is};
@@ -401,6 +403,25 @@ impl Plan<'_> {
     }
 }
 
+impl Table {
+    /// Nobody sits there, and it lies nowhere yet.
+    fn empty() -> Self {
+        Self {
+            place: Place::root(),
+            area: [0.0; 4],
+            pt: 1.0,
+            first: 1.0,
+            topic: String::new(),
+            seats: HashMap::new(),
+            loads: Vec::new(),
+            knocking: Vec::new(),
+            refused: HashSet::new(),
+            still: (0, 0.0),
+            held: None,
+        }
+    }
+}
+
 impl Board {
     // --- The person ---
 
@@ -431,12 +452,7 @@ impl Board {
             first: pt,
             pt,
             topic,
-            seats: HashMap::new(),
-            loads: Vec::new(),
-            knocking: Vec::new(),
-            refused: HashSet::new(),
-            still: (0, 0.0),
-            held: None,
+            ..Table::empty()
         });
     }
 

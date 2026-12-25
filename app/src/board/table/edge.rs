@@ -172,7 +172,7 @@ impl Board {
             format!("Table with {}", names.join(", "))
         };
         if let Some(v) = &self.visit {
-            name += &format!(" · from {}", v.name);
+            name += &format!(" · from {}", v.name());
         }
         // With the dots that show that it can be taken there.
         let long = name.chars().count() as f32 * LETTER + 34.0;

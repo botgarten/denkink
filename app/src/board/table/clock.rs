@@ -11,7 +11,7 @@ const LONGEST: f64 = 86_400.0;
 /// whole night because somebody has forgotten it.
 const RUNS: usize = 20;
 /// So many for one agent.
-const MOST: usize = 3;
+pub(super) const MOST: usize = 3;
 /// Letters of what is to be done.
 const WORDS: usize = 600;
 
@@ -37,6 +37,33 @@ pub(super) struct Job {
     /// Since the person has done something last, and when that was, by `Board::changes`.
     runs: usize,
     round: u64,
+}
+
+impl Job {
+    /// What to do, every so many seconds, in how many the next time, and how often.
+    pub fn told(&self, now: f64) -> (&str, Option<f64>, f64, Option<usize>) {
+        (&self.task, self.every, self.next - now, self.left)
+    }
+
+    /// The same at another computer.
+    pub fn again(
+        number: u32,
+        (task, every, next, left): &(String, Option<f64>, f64, Option<usize>),
+        now: f64,
+        round: u64,
+    ) -> Self {
+        let next = next.clamp(0.0, LONGEST);
+        Self {
+            number,
+            task: task.clone(),
+            every: every.map(|e| e.clamp(SHORTEST, LONGEST)),
+            next: now + next,
+            shown: clock_in(next),
+            left: *left,
+            runs: 0,
+            round,
+        }
+    }
 }
 
 /// Something that an agent goes on doing, for the window. The number is 0 for what it does whenever something changes.

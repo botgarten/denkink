@@ -6176,6 +6176,14 @@ impl Meeting {
                     Event::Failed(e) => panic!("{e}"),
                     Event::Asks => t.said.push("somebody asks".into()),
                     Event::Table(name) => t.said.push(format!("table of {name}")),
+                    Event::Keeps(name) => t.said.push(format!("{name} keeps it")),
+                    Event::Handed(all) => {
+                        for h in &all {
+                            t.b.hire(&h.who.name);
+                            t.b.take_place(h);
+                        }
+                        t.said.push(format!("got {}", all.len()));
+                    }
                 }
             }
             t.b.let_others(&mut t.r);
@@ -6989,8 +6997,183 @@ fn damaged_words_do_no_harm() {
         assert!(other.b.said_to_tell(None, None).len() < 100_000);
     }
     println!("{tables} tables and {words} lists of words could be read");
+    let crew = crate::board::Colleague {
+        name: "scout".into(),
+        does: "sucht".into(),
+        thorough: false,
+        paused: false,
+        busy: false,
+    };
+    asks(&mut t, "scout", "keep_doing", r#"{"task":"halte Ordnung"}"#).unwrap();
+    t.b.calls_for("scout", &mut t.r);
+    let over = t.b.hand_over(&[crew]).unwrap();
+    let mut handed = 0;
+    for _ in 0..3000 {
+        let mut bad = over.clone();
+        damage(&mut bad, &mut below);
+        if let Ok(all) = other.b.open_handed(&bad) {
+            handed += 1;
+            for h in &all {
+                other.b.hire(&h.who.name);
+                other.b.take_place(h);
+            }
+            other.b.scene(&other.r);
+        }
+        other.act(Act::CloseTable);
+    }
+    println!("{handed} tables that were handed over could be read");
     // The right ones are still understood.
     assert!(!other.b.visit_table(Some(&table)).unwrap());
     other.b.hear_said(Some(9), &said).unwrap();
     assert_eq!(other.b.table_from(), Some("Eve"));
+}
+
+/// The one at a place in the meeting gives the table to somebody with this name.
+fn give_table(m: &mut Meeting, i: usize, name: &str, busy: bool) {
+    let asked = m.all[i].1.seen().table_asked;
+    let number = asked.iter().find(|a| a.1 == name).expect(name).0;
+    let crew = crate::board::Colleague {
+        name: "scout".into(),
+        does: "sucht Preise".into(),
+        thorough: true,
+        paused: false,
+        busy,
+    };
+    let (t, s) = &mut m.all[i];
+    let table = t.b.hand_over(&[crew]).unwrap();
+    s.answer_table(number, Some(table));
+}
+
+/// Mia, Ben and Kim give the table to each other: from the host to a guest, from there to another guest, and back.
+#[test]
+fn the_table_is_handed_over() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    asks(&mut t, "scout", "card_add", r#"{"title":"Eins"}"#).unwrap();
+    asks(&mut t, "scout", "keep_doing", r#"{"task":"halte Ordnung"}"#).unwrap();
+    let job = r#"{"task":"sieh nach","every_seconds":600,"times":7}"#;
+    asks(&mut t, "scout", "schedule", job).unwrap();
+    wait(&mut t, 0.1);
+    let mut m = Meeting::new(t, "Mia");
+    for (name, number) in [("Ben", 7), ("Kim", 8)] {
+        m.come(name, number);
+        m.let_in(name);
+    }
+    let sees = |m: &mut Meeting, i: usize, name: &str| {
+        let end = format!("Table with scout · from {name}");
+        table_at(m, i).is_some_and(|t| t.0 == end)
+    };
+    m.until("the table", |m| sees(m, 1, "Mia") && sees(m, 2, "Mia"));
+    // Three questions: one is done, one is being worked on, and one was not heard yet.
+    for (i, words) in ["@scout eins?", "@scout zwei?"].iter().enumerate() {
+        ask_at(&mut m.all[1].0, [500.0, 300.0 + 200.0 * i as f64], words);
+        m.until("a question", |m| {
+            let mia = &mut m.all[0].0;
+            mia.b.calls_for("scout", &mut mia.r).is_some()
+        });
+    }
+    ask_at(&mut m.all[2].0, [500.0, 700.0], "@scout drei?");
+    m.until("three", |m| {
+        m.same() && table_at(m, 0).unwrap().2.len() == 3
+    });
+    // Nobody can give away what they do not have.
+    m.all[2].1.answer_as_if(7);
+    let area = |m: &mut Meeting, i: usize| {
+        let t = &m.all[i].0;
+        let a = t.b.table_on_screen(&t.r).unwrap();
+        let (low, high) = ([a[0], a[1]], [a[0] + a[2], a[1] + a[3]]);
+        [low, high].map(|p| {
+            [0, 1].map(|i| {
+                let v = f64::from(p[i]) * t.b.scale - t.b.size[i] / 2.0;
+                (v / t.b.cam.zoom + t.b.cam.center[i]).round()
+            })
+        })
+    };
+    let first = area(&mut m, 0);
+    // Not at first.
+    let ask = |m: &mut Meeting, i: usize| {
+        let (t, s) = &mut m.all[i];
+        s.ask_for_table(&t.b);
+        assert!(s.seen().wants_table);
+    };
+    ask(&mut m, 1);
+    m.until("the wish of Ben", |m| {
+        m.all[0].1.seen().table_asked.len() == 1
+    });
+    let number = m.all[0].1.seen().table_asked[0].0;
+    m.all[0].1.answer_table(number, None);
+    m.until("a no", |m| !m.all[1].1.seen().wants_table);
+    assert!(m.all[1].0.said.contains(&"Mia keeps it".to_string()));
+    // Two want it, and one gets it.
+    ask(&mut m, 1);
+    ask(&mut m, 2);
+    m.until("two wishes", |m| m.all[0].1.seen().table_asked.len() == 2);
+    give_table(&mut m, 0, "Ben", true);
+    m.until("the table of Ben", |m| {
+        sees(m, 0, "Ben") && sees(m, 2, "Ben") && m.all[1].0.b.table.is_some()
+    });
+    assert!((0..3).all(|i| {
+        let s = m.all[i].1.seen();
+        !s.wants_table && s.table_asked.is_empty()
+    }));
+    assert_eq!(area(&mut m, 1), first);
+    assert!(m.all[0].0.b.table.is_none());
+    let keeps: Vec<String> = m.all[1]
+        .0
+        .b
+        .keeps_of("scout")
+        .into_iter()
+        .map(|k| k.words)
+        .collect();
+    assert_eq!(keeps.len(), 2, "{keeps:?}");
+    assert!(keeps[0].contains("halte Ordnung"), "{keeps:?}");
+    assert!(
+        keeps[1].contains("sieh nach") && keeps[1].contains("7 more"),
+        "{keeps:?}"
+    );
+    // What was not finished comes again, and only that.
+    let ben = &mut m.all[1].0;
+    let v = asks(ben, "scout", "table_look", "{}").unwrap();
+    let said = v.get("from_the_person_to_you").unwrap();
+    let said = said.as_array().unwrap().iter();
+    let said: Vec<&str> = said.filter_map(|v| v.get("text")?.as_str()).collect();
+    assert_eq!(said, ["@scout zwei?", "@scout drei?"]);
+    m.until("heard by all", |m| {
+        (0..3).all(|i| table_at(m, i).unwrap().2.iter().all(|q| q.0 == "✓ scout"))
+    });
+    // From one guest to the other one, through the host.
+    ask(&mut m, 2);
+    m.until("the wish of Kim", |m| {
+        !m.all[1].1.seen().table_asked.is_empty()
+    });
+    give_table(&mut m, 1, "Kim", false);
+    m.until("the table of Kim", |m| {
+        sees(m, 0, "Kim") && sees(m, 1, "Kim")
+    });
+    // And back to the host.
+    ask(&mut m, 0);
+    m.until("the wish of Mia", |m| {
+        !m.all[2].1.seen().table_asked.is_empty()
+    });
+    give_table(&mut m, 2, "Mia", false);
+    m.until("the table of Mia", |m| {
+        sees(m, 1, "Mia") && sees(m, 2, "Mia")
+    });
+    assert_eq!(m.all[0].0.b.keeps_of("scout").len(), 2);
+    assert_eq!(area(&mut m, 0), first);
+    let mia = &mut m.all[0].0;
+    let v = asks(mia, "scout", "table_look", "{}").unwrap();
+    assert_eq!(v.get("from_the_person_to_you").unwrap().to_string(), "[]");
+    // Whoever is asked may go. Then there is nothing to wait for.
+    ask(&mut m, 1);
+    m.until("another wish", |m| {
+        !m.all[0].1.seen().table_asked.is_empty()
+    });
+    m.all[0].0.act(Act::CloseTable);
+    m.until("no table", |m| {
+        (0..3).all(|i| table_at(m, i).is_none())
+            && !m.all[1].1.seen().wants_table
+            && m.all[0].1.seen().table_asked.is_empty()
+    });
 }

@@ -500,7 +500,7 @@ impl Controls {
             able: crew.able,
             shares: self.shares,
         };
-        let asked = people.asks().is_some();
+        let asked = people.asks().is_some() || people.table_asked().is_some();
         self.seats = seats::areas(scene, with, asked, window.map(|v| v as f32));
         let there = match self.open {
             Some(Open::Crew) => scene.has_table(),
@@ -1103,6 +1103,8 @@ mod tests {
             invitation: Some("denkink://join/x".into()),
             asking: vec![(4, "Ben".into())],
             inside: vec![(3, "Kim".into())],
+            table_asked: Vec::new(),
+            wants_table: false,
         };
         show(&|p| p.session = Some(session.clone()));
         rt.update(|_, _| {});
@@ -1112,6 +1114,47 @@ mod tests {
         assert_eq!(press(&mut rt, "knock-no"), "[LetIn(4, false)]");
         assert_eq!(press(&mut rt, "send-away-3"), "[LetIn(3, false)]");
         assert_eq!(press(&mut rt, "people-Stop sharing"), "[End]");
+        // Somebody wants the table that is here, and then the one here wants that of somebody else.
+        let wish = session::Seen {
+            asking: Vec::new(),
+            table_asked: vec![(9, "Ben".into())],
+            ..session.clone()
+        };
+        show(&|p| p.session = Some(wish.clone()));
+        rt.update(|_, _| {});
+        rt.frame(110.0);
+        assert_eq!(press(&mut rt, "knock-yes"), "[HandOver(9, true)]");
+        assert_eq!(press(&mut rt, "knock-no"), "[HandOver(9, false)]");
+        for (able, wants) in [(false, false), (true, false), (true, true)] {
+            {
+                let mut s = shared.borrow_mut();
+                s.helpers.able = able;
+                s.others = Scene {
+                    table: Some([100.0, 100.0, 400.0, 300.0]),
+                    tab: Some(crate::board::Tab {
+                        area: [110.0, 72.0, 150.0, 24.0],
+                        name: "Table with scout · from Mia".into(),
+                    }),
+                    from: Some("Mia".into()),
+                    ..Scene::default()
+                };
+            }
+            show(&|p| {
+                p.session = Some(session::Seen {
+                    asking: Vec::new(),
+                    wants_table: wants,
+                    ..session.clone()
+                });
+            });
+            rt.update(|_, _| {});
+            rt.frame(120.0);
+            assert_eq!(rt.find("take-over").is_some(), able);
+            if able {
+                let asked = press(&mut rt, "take-over");
+                assert_eq!(asked, if wants { "[]" } else { "[AskTable]" });
+            }
+        }
+        shared.borrow_mut().others = Scene::default();
         for state in [Is::Calls, Is::Asks, Is::Comes, Is::Joined, Is::Away] {
             show(&|p| {
                 let host = false;

@@ -91,6 +91,15 @@ fn is_same(a: &[Form], b: &[Form]) -> bool {
 }
 
 impl Watch {
+    pub(super) fn task(&self) -> &str {
+        &self.task
+    }
+
+    /// It goes on with what another one has done before it.
+    pub(super) fn begin(&mut self, task: &str, now: f64) {
+        (self.task, self.called) = (task.into(), now);
+    }
+
     /// Everything at the table has moved together, which is nothing new.
     pub(super) fn go_along(&mut self, m: &Motion) {
         for (b, _) in self.places.values_mut() {

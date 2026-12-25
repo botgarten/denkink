@@ -21,6 +21,10 @@ pub enum Order {
     /// Stops sharing, or leaves.
     End,
     LetIn(Guest, bool),
+    /// Wants to run the agents at the table of somebody else.
+    AskTable,
+    /// The answer to somebody who wants that, by their number.
+    HandOver(u64, bool),
 }
 
 /// What the window knows of all this.
@@ -40,6 +44,15 @@ impl Seen {
     /// Who asks to come in.
     pub fn asks(&self) -> Option<&(Guest, String)> {
         self.session.as_ref()?.asking.first()
+    }
+
+    /// Who wants to have the table that is here.
+    pub fn table_asked(&self) -> Option<&(u64, String)> {
+        self.session.as_ref()?.table_asked.first()
+    }
+
+    pub fn wants_table(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.wants_table)
     }
 }
 
@@ -167,8 +180,8 @@ fn lines(s: &Seen) -> Vec<Line> {
         ]));
         return all;
     }
+    all.extend(s.note.clone().map(Words));
     let Some(now) = &s.session else {
-        all.extend(s.note.clone().map(Words));
         all.push(Title("Draw together"));
         all.push(Words(
             "Others see this whole drawing on their computer and can change everything in it. You decide who comes in. They keep a copy.".into(),

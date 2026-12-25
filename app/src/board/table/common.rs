@@ -17,7 +17,8 @@ const LONGEST: usize = 8000;
 /// The table of somebody else.
 pub struct Visit {
     /// Whose it is.
-    pub name: String,
+    number: u64,
+    name: String,
     place: Place,
     area: Edges,
     pt: f64,
@@ -56,16 +57,22 @@ fn long_text(r: &mut Reader) -> anyhow::Result<String> {
     Ok(text.chars().filter(good).collect())
 }
 
+impl Visit {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
 impl Board {
     // --- Ids as everybody knows them ---
 
-    fn put_id(&self, out: &mut Vec<u8>, id: Id) {
+    pub(super) fn put_id(&self, out: &mut Vec<u8>, id: Id) {
         let person = self.doc.people.get(usize::from(id.who));
         out.extend(person.map_or(0, |p| p.number).to_le_bytes());
         put(out, id.n.into());
     }
 
-    fn read_id(&mut self, r: &mut Reader) -> anyhow::Result<Id> {
+    pub(super) fn read_id(&mut self, r: &mut Reader) -> anyhow::Result<Id> {
         let number = u64::from_le_bytes(r.array()?);
         let n = u32::try_from(r.whole()?)?;
         let who = self.doc.seat(number);
@@ -138,7 +145,7 @@ impl Board {
         }
         self.visit = None;
         let mut r = Reader(m);
-        r.array::<8>()?;
+        let number = u64::from_le_bytes(r.array()?);
         let name = r.text(24)?;
         let place = r.place()?;
         let mut area = [0.0; 4];
@@ -158,6 +165,7 @@ impl Board {
             states.insert(group, (words, r.array::<1>()? != [0]));
         }
         self.visit = Some(Visit {
+            number,
             name,
             place,
             area,
@@ -174,6 +182,11 @@ impl Board {
     /// Who has the table, if that is somebody else.
     pub fn table_from(&self) -> Option<&str> {
         self.visit.as_ref().map(|v| &v.name[..])
+    }
+
+    /// The same by their number.
+    pub fn table_of(&self) -> Option<u64> {
+        self.visit.as_ref().map(|v| v.number)
     }
 
     /// Names and colors of the agents at the table of somebody else.

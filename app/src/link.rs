@@ -51,6 +51,8 @@ pub enum Kind {
     Table = 6,
     /// What was said to agents.
     Said = 7,
+    /// Somebody wants to have the table, or the answer to that.
+    Over = 8,
 }
 
 impl Kind {
@@ -63,6 +65,7 @@ impl Kind {
             Self::Want,
             Self::Table,
             Self::Said,
+            Self::Over,
         ];
         let kind = all.into_iter().find(|k| *k as u8 == n);
         kind.context("a message of an unknown kind")

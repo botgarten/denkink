@@ -40,6 +40,10 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
   one they heard of first. The other one is closed, and its window says so.
 - **If that person leaves or their line breaks**, the agents are gone for the others and the cards stay. Somebody else
   can open a table then. If nobody has, it is there again as soon as the line is back.
+- **The table can be handed over.** Whoever has Claude Code sees "Take over" beside its name. The one who has the table is
+  asked "Ben wants to run the agents" and decides. The agents start anew at the other computer, with their names, what they
+  are for, what they go on doing and what they have heard. What one was working on, it is asked again there. Agents of
+  one's own go along in words, but they are not added to the list of the other one.
 - What agents can do is not more than before: the canvas, and searching the web. Whether an image may be loaded is
   asked where the table was opened.
 
@@ -68,6 +72,7 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 | What was changed on the board, what comes, putting right | [share.rs](app/src/board/share.rs) |
 | Who is there, welcome, coming back, images, pointers | [session.rs](app/src/session.rs) |
 | The table and what is said to agents, for everybody | [common.rs](app/src/board/table/common.rs) |
+| Handing it over | [handover.rs](app/src/session/handover.rs), [handover.rs](app/src/board/table/handover.rs) |
 | iroh, invitations, limits | [link.rs](app/src/link.rs) |
 | Panel and questions | [people.rs](app/src/people.rs) |
 
@@ -81,7 +86,9 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 - Whoever was not let in is not heard, whatever they send. About 15,000 damaged messages do no harm: they are refused as a whole, or
   they can be read and shown.
 - Three people at one table over real connections: tasks from guests, a table at a guest, two tables at once, a line that
-  breaks, and an answer that everybody gets. 6,000 damaged messages about the table do no harm.
+  breaks, and an answer that everybody gets. 9,000 damaged messages about the table do no harm.
+- The table handed over from the host to a guest, to another guest, and back, with a no in between, two who want it, and
+  an answer of somebody who has no table.
 - Two windows of the app over the real network, with the relay of iroh.
 
 ## Measured
@@ -99,7 +106,6 @@ Over the internet the way between the computers comes on top. That has not been 
 ## Not yet
 
 - A stroke comes when it is finished, not while it is drawn. One only sees the pointer move until then.
-- Handing the table over: somebody else can only open one after it was closed.
 - Real agents in a shared drawing. The tests play them, and so did a try with two windows.
 - Only looking, without changing.
 - Going on with the same shared drawing after the app was quit. A guest who comes again gets a new copy.

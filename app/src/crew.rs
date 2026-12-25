@@ -5,7 +5,7 @@
 //! other projects. It is not asked for anything in between, it is called when there is something for it.
 
 use crate::agents;
-use crate::board::{Board, Doing, Is, Keep};
+use crate::board::{Board, Colleague, Doing, Handed, Is, Keep};
 use anyhow::Context as _;
 use backend_capsule::TileRenderer;
 use rune_json::{Value, json};
@@ -33,6 +33,11 @@ pub struct Role {
     pub name: String,
     pub does: String,
 }
+
+const SITS_DOWN: &str = "You have just sat down at the table. Look at it and begin.";
+const GOES_ON: &str = "You sit down in the place of an agent with your name, who had to leave. The cards of that one are \
+from you, so do not make them again, and what has an answer with a card is done. Look at the table. Do what was asked and \
+has no answer yet. If there is nothing, end your turn and change nothing.";
 
 const ROLES: [[&str; 2]; 4] = [
     [
@@ -147,6 +152,8 @@ pub enum Order {
     Keep(Option<String>, Role),
     /// It leaves the table and is not known any more.
     Forget(String),
+    /// Those who sat at the table of somebody else go on here. They are not remembered: they are not from here.
+    TakeOver(Vec<Handed>),
 }
 
 enum Event {
@@ -301,6 +308,18 @@ impl Crew {
         &self.roles
     }
 
+    /// What somebody has to know who starts them again.
+    pub fn colleagues(&self) -> Vec<Colleague> {
+        let one = |m: &Member| Colleague {
+            name: m.role.name.clone(),
+            does: m.role.does.clone(),
+            thorough: m.thorough,
+            paused: m.state == State::Paused,
+            busy: m.state == State::Works || m.broken_off,
+        };
+        self.members.iter().map(one).collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.members.is_empty()
     }
@@ -315,7 +334,22 @@ impl Crew {
                     None => self.roles.push(role.clone()),
                 }
                 if b.table.is_some() && self.members.len() < MOST && !b.sits(&role.name) {
-                    self.start(role, b)?;
+                    let thorough = b.settings.thorough;
+                    self.start(role, thorough, SITS_DOWN, b)?;
+                }
+            }
+            Order::TakeOver(all) => {
+                for h in all {
+                    let c = &h.who;
+                    let role = Role::new(&c.name, &c.does).map_err(anyhow::Error::msg)?;
+                    if b.table.is_none() || self.members.len() >= MOST || b.sits(&role.name) {
+                        continue;
+                    }
+                    self.start(role, c.thorough, GOES_ON, b)?;
+                    b.take_place(&h);
+                    if c.paused {
+                        self.order(Order::Pause(c.name.clone()), b)?;
+                    }
                 }
             }
             Order::Pause(name) => {
@@ -367,11 +401,16 @@ impl Crew {
         Ok(())
     }
 
-    fn start(&mut self, role: Role, b: &mut Board) -> anyhow::Result<()> {
+    fn start(
+        &mut self,
+        role: Role,
+        thorough: bool,
+        words: &str,
+        b: &mut Board,
+    ) -> anyhow::Result<()> {
         let Some(claude) = &self.claude else {
             anyhow::bail!("Claude Code was not found");
         };
-        let thorough = b.settings.thorough;
         let number = self.next;
         self.next += 1;
         // An empty folder, so that it finds nothing of other projects.
@@ -428,7 +467,7 @@ impl Crew {
             since: Instant::now(),
             folder,
         };
-        m.tell("You have just sat down at the table. Look at it and begin.");
+        m.tell(words);
         m.does(STARTS);
         b.agent_does(&m.role.name, m.doing());
         self.members.push(m);
@@ -828,6 +867,28 @@ done
         }
         let args = std::fs::read_to_string(folder.join("args")).unwrap();
         assert!(args.contains("--model\nopus\n--effort\nhigh"), "{args}");
+        // Somebody else takes the table over: the same ones, but they start anew, and are not remembered here.
+        let mut all = c.colleagues();
+        assert_eq!(
+            (all.len(), all[0].thorough, all[1].thorough),
+            (2, false, true)
+        );
+        all[0].name = "Kim C".into();
+        (all[0].does, all[0].paused) = ("sucht".into(), true);
+        b.act(crate::board::Act::CloseTable, &mut r).unwrap();
+        assert!(c.step(&mut b, &mut r) && c.is_empty());
+        b.act(crate::board::Act::OpenTable, &mut r).unwrap();
+        b.hire("Kim C");
+        b.hire(&all[1].name);
+        let table = b.hand_over(&all).unwrap();
+        assert!(b.table.is_none());
+        let handed = b.open_handed(&table).unwrap();
+        let known = c.roles.clone();
+        c.order(Order::TakeOver(handed), &mut b).unwrap();
+        assert!(b.sits("Kim C") && b.sits(&all[1].name) && c.roles == known);
+        let seen = c.seen().helpers;
+        assert_eq!((&seen[0].state, seen[0].thorough), (&State::Paused, false));
+        assert!(seen[1].thorough);
         b.act(crate::board::Act::CloseTable, &mut r).unwrap();
         assert!(c.step(&mut b, &mut r) && c.is_empty());
         pid = pid.max(1);

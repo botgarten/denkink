@@ -2,7 +2,7 @@
 //! guest changes goes through that computer to all others. If a line breaks, everybody goes on, and gets what they
 //! have missed once it is there again. How that becomes one drawing is in `merge`, how it travels in `link`.
 
-use crate::board::{Board, signed, signed_again};
+use crate::board::{Board, Handed, signed, signed_again};
 use crate::link::{End, Guest, Hello, Invitation, Kind, Link, News, Reach};
 use crate::merge::{Merge, Name, Parcel, Reader, list, put, put_place};
 use crate::photo;
@@ -12,6 +12,8 @@ use bench_core::{ImageData, Stroke, camera::Camera, deep::Place};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+
+mod handover;
 
 /// Seconds between two times that one tells where one points.
 const POINT: f64 = 0.04;
@@ -55,6 +57,9 @@ pub struct Seen {
     pub asking: Vec<(Guest, String)>,
     /// Who is in. Only the host can send them away.
     pub inside: Vec<(Guest, String)>,
+    /// Who wants to have the table that is here, by their number, and whether one has asked for that of somebody else.
+    pub table_asked: Vec<(u64, String)>,
+    pub wants_table: bool,
 }
 
 /// What the window has to do.
@@ -68,6 +73,10 @@ pub enum Event {
     Asks,
     /// Two have opened a table at the same time, and that of the other one counts. The one here is closed.
     Table(String),
+    /// The table that the one here has asked for is open here now, and these agents are to be started again.
+    Handed(Vec<Handed>),
+    /// They do not give it away.
+    Keeps(String),
 }
 
 pub struct Drawing {
@@ -138,6 +147,7 @@ pub struct Session {
     told_said: HashMap<Guest, (u64, Vec<u8>)>,
     /// Who has the table, if that is somebody else.
     table_at: Option<Guest>,
+    over: handover::Handover,
     /// The drawing while it comes, and what comes after it.
     welcome: Option<Welcome>,
     coming: Vec<Vec<u8>>,
@@ -237,6 +247,7 @@ impl Session {
             told_table: HashMap::new(),
             told_said: HashMap::new(),
             table_at: None,
+            over: handover::Handover::default(),
             welcome: None,
             coming: Vec::new(),
             later: Vec::new(),
@@ -281,6 +292,8 @@ impl Session {
             invitation: (self.invitation.as_ref().filter(|_| self.host)).map(Invitation::text),
             asking: of(false),
             inside: of(true),
+            table_asked: self.table_asked(),
+            wants_table: self.wants_table(),
         }
     }
 
@@ -345,6 +358,7 @@ impl Session {
         self.tell_changes(b, r);
         self.ask_for_images(now, b);
         self.sit_together(b, &mut events);
+        self.take_over(b, &mut events);
         self.tell_seats(b);
         self.tell_table(b);
         self.tell_said(b);
@@ -432,6 +446,7 @@ impl Session {
                     };
                 }
             }
+            News::Message(guest, Kind::Over, m, _) => self.hear_over(guest, m, b, events)?,
             News::Message(guest, Kind::Said, m, _) => {
                 if let Some(p) = self.peers.iter_mut().find(|p| p.guest == guest) {
                     p.said = Some(m);

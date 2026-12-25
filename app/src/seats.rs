@@ -86,7 +86,8 @@ pub fn areas(scene: &Scene, with: With, asked: bool, window: [f32; 2]) -> Vec<Re
     let back = takes_back(scene).then(|| back_area(window, count, with));
     let people = with.shares.then(|| people_area(window));
     let edge = seats.chain(signs).chain(knock).chain(more).chain(back);
-    let edge = edge.chain(people);
+    let take = with.able.then(|| take_area(scene)).flatten();
+    let edge = edge.chain(people).chain(take);
     edge.chain(close).collect()
 }
 
@@ -100,6 +101,13 @@ fn close_area(w: &Word) -> Rect {
 fn end_area(q: &Question) -> Rect {
     let [x, y, w, _] = q.area;
     [x + w - CLOSE - 9.0, y + 9.0, CLOSE, CLOSE]
+}
+
+/// Of the button beside the name of a table of somebody else.
+fn take_area(scene: &Scene) -> Option<Rect> {
+    let t = scene.tab.as_ref().filter(|_| scene.from.is_some())?;
+    let [x, y, w, h] = t.area;
+    Some([x + w + 6.0, y, 78.0, h])
 }
 
 /// Of the button that calls somebody to the table, left of all seats.
@@ -502,6 +510,13 @@ pub fn at_the_edge(s: &Seen, shares: bool, skin: Skin) -> Vec<El> {
         };
         let question = format!("{name} wants to draw with you");
         Some(asks(question, ["Not now", "Let in"], answer, area, skin))
+    } else if let Some((number, name)) = s.people.table_asked() {
+        let number = *number;
+        let answer = move |s: &State, yes| {
+            crate::order_people(s, crate::people::Order::HandOver(number, yes));
+        };
+        let question = format!("{name} wants to run the agents");
+        Some(asks(question, ["Not now", "Hand over"], answer, area, skin))
     } else if let Some((name, address)) = &scene.loading {
         let from = address.clone();
         let answer = move |s: &State, yes| act(s, Act::MayLoad(from.clone(), yes));
@@ -510,9 +525,39 @@ pub fn at_the_edge(s: &Seen, shares: bool, skin: Skin) -> Vec<El> {
     } else {
         None
     };
-    let edge = seats.chain(signs).chain(more).chain(back);
+    let take = take_area(scene).filter(|_| crew.able);
+    let take = take.map(|area| take_button(area, s.people.wants_table(), skin));
+    let edge = seats.chain(signs).chain(more).chain(back).chain(take);
     let people = shares.then(|| crate::people::button(s.people, people_area(window), skin));
     edge.chain(people).chain(asks).collect()
+}
+
+/// Asks whoever has the table whether its agents may run here.
+fn take_button([x, y, w, h]: Rect, asked: bool, skin: Skin) -> El {
+    let (shown, help) = match asked {
+        true => ("Asked …", "Waits for an answer"),
+        false => ("Take over", "Run these agents here, with your Claude Code"),
+    };
+    let e = el()
+        .key("take-over")
+        .role("button")
+        .label(shown)
+        .help(help)
+        .absolute(x, y)
+        .size(w, h)
+        .center()
+        .radius(h / 2.0)
+        .fill(skin.fill())
+        .border(1.0, skin.edge())
+        .cursor(Cursor::Default)
+        .keyboard_focus_only();
+    let color = if asked { skin.pale() } else { skin.ink() };
+    let e = e.child(text(shown).font(type_::LABEL).color(color).max_lines(1));
+    if asked {
+        return e;
+    }
+    e.hover(skin.quiet())
+        .on_press(|s: &mut State| crate::order_people(s, crate::people::Order::AskTable))
 }
 
 fn seat(s: &Seat, from: Option<&str>, crew: &Crew, [x, y, w, h]: Rect, skin: Skin) -> El {

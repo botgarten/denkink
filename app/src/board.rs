@@ -35,8 +35,9 @@ mod writing;
 pub use asking::{FOOT, HEAD, Question, SIDE};
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
 pub use table::{
-    Answer, Call, Doing, Grip, Is, Keep, Mark as Marked, New, Shift, Sketch, TEXT, TITLE, Tab,
-    Table, Times, color as color_named, handles, is_told, says, signed, signed_again,
+    Answer, Call, Colleague, Doing, Grip, Handed, Is, Keep, Mark as Marked, New, Shift, Sketch,
+    TEXT, TITLE, Tab, Table, Times, color as color_named, handles, is_told, says, signed,
+    signed_again,
 };
 use writing::Typing;
 

@@ -2356,6 +2356,10 @@ impl Canvas {
     fn meet(&mut self, shared: &mut Shared, r: &mut TileRenderer) {
         let Some(store) = &shared.store else { return };
         let title = title_of(&store.path);
+        // It has been read.
+        if shared.session.is_some() && shared.controls.open != Some(Open::People) {
+            shared.people.note = None;
+        }
         for o in std::mem::take(&mut shared.people_orders) {
             let (due, waker) = (shared.due.clone(), shared.waker.clone());
             let wake = move || {
@@ -2393,6 +2397,18 @@ impl Canvas {
                     end_session(session, &mut self.board);
                     shared.controls.close();
                 }
+                people::Order::AskTable => {
+                    if let Some(s) = session {
+                        s.ask_for_table(&self.board);
+                    }
+                }
+                people::Order::HandOver(number, yes) => {
+                    let Some(s) = session else { continue };
+                    let crew = shared.crew.as_ref().filter(|_| yes);
+                    let crew = crew.map(crew::Crew::colleagues);
+                    let table = crew.and_then(|c| self.board.hand_over(&c));
+                    s.answer_table(number, table);
+                }
                 people::Order::LetIn(guest, yes) => {
                     if let Some(s) = session {
                         s.let_in(guest, yes, &title, &mut self.board, r);
@@ -2412,7 +2428,16 @@ impl Canvas {
                     shared.controls.close();
                 }
                 session::Event::Table(name) => {
-                    shared.title = format!("{name} has opened a table for all");
+                    let note = "had opened a table before you. There is one for all.";
+                    shared.people.note = Some(format!("{name} {note}"));
+                    show = true;
+                }
+                session::Event::Handed(all) => {
+                    shared.orders.push(crew::Order::TakeOver(all));
+                }
+                session::Event::Keeps(name) => {
+                    shared.people.note = Some(format!("{name} keeps the table for now."));
+                    show = true;
                 }
                 session::Event::Asks => {
                     #[cfg(target_os = "macos")]
@@ -2478,7 +2503,7 @@ impl Canvas {
 
     /// Starts and stops agents, and hears what they do.
     fn steer(&mut self, shared: &mut Shared, r: &mut TileRenderer) -> bool {
-        if shared.crew.is_none() && self.board.table.is_some() {
+        if shared.crew.is_none() && self.board.any_table() {
             let (due, waker) = (shared.due.clone(), shared.waker.clone());
             let wake = move || {
                 due.store(true, Ordering::Relaxed);
@@ -2533,6 +2558,7 @@ impl Canvas {
         }
         self.meet(&mut shared, r);
         self.board.let_others(r);
+        let any = any || !shared.orders.is_empty();
         if any && self.answer(&mut shared, r) {
             // What they did goes out as well.
             self.meet(&mut shared, r);
