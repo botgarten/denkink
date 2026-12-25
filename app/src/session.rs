@@ -2,7 +2,7 @@
 //! guest changes goes through that computer to all others. If a line breaks, everybody goes on, and gets what they
 //! have missed once it is there again. How that becomes one drawing is in `merge`, how it travels in `link`.
 
-use crate::board::Board;
+use crate::board::{Board, signed, signed_again};
 use crate::link::{End, Guest, Hello, Invitation, Kind, Link, News, Reach};
 use crate::merge::{Merge, Name, Parcel, Reader, list, put, put_place};
 use crate::photo;
@@ -66,6 +66,8 @@ pub enum Event {
     Failed(String),
     /// Somebody wants to come in.
     Asks,
+    /// Two have opened a table at the same time, and that of the other one counts. The one here is closed.
+    Table(String),
 }
 
 pub struct Drawing {
@@ -95,6 +97,10 @@ struct Peer {
     number: u64,
     inside: bool,
     people: Vec<Person>,
+    /// The table there, signed. Empty: there is none.
+    table: Vec<u8>,
+    /// What they have said to agents, until the board hears it.
+    said: Option<Vec<u8>>,
 }
 
 /// What a guest hears first.
@@ -127,6 +133,11 @@ pub struct Session {
     seated: HashMap<u64, u16>,
     /// What was said last about who is there.
     told: HashMap<Guest, Vec<Person>>,
+    told_table: HashMap<Guest, Vec<u8>>,
+    /// With `Board::says` at that time.
+    told_said: HashMap<Guest, (u64, Vec<u8>)>,
+    /// Who has the table, if that is somebody else.
+    table_at: Option<Guest>,
     /// The drawing while it comes, and what comes after it.
     welcome: Option<Welcome>,
     coming: Vec<Vec<u8>>,
@@ -223,6 +234,9 @@ impl Session {
             refused: HashSet::new(),
             seated: HashMap::new(),
             told: HashMap::new(),
+            told_table: HashMap::new(),
+            told_said: HashMap::new(),
+            table_at: None,
             welcome: None,
             coming: Vec::new(),
             later: Vec::new(),
@@ -242,6 +256,7 @@ impl Session {
     pub fn leave(&mut self, b: &mut Board) {
         self.peers.clear();
         self.sit(b);
+        let _ = b.visit_table(None);
     }
 
     pub fn invitation(&self) -> Option<&Invitation> {
@@ -329,7 +344,10 @@ impl Session {
         }
         self.tell_changes(b, r);
         self.ask_for_images(now, b);
+        self.sit_together(b, &mut events);
         self.tell_seats(b);
+        self.tell_table(b);
+        self.tell_said(b);
         self.tell_points(now, b, r);
         events
     }
@@ -393,6 +411,8 @@ impl Session {
                     number: known.unwrap_or(number),
                     inside: false,
                     people: Vec::new(),
+                    table: Vec::new(),
+                    said: None,
                 });
                 if known.is_some() {
                     self.let_in(guest, true, title, b, r);
@@ -403,6 +423,20 @@ impl Session {
             News::Welcome(guest, m) => self.welcomed(guest, &m, b, r)?,
             News::Message(guest, Kind::Parcel, m, _held) => self.parcel(guest, m, b, events),
             News::Message(guest, Kind::Seats, m, _) => self.seats(guest, &m, b)?,
+            News::Message(guest, Kind::Table, m, _) => {
+                let host = self.host;
+                if let Some(p) = self.peers.iter_mut().find(|p| p.guest == guest) {
+                    p.table = match m.is_empty() || !host {
+                        true => m,
+                        false => signed_again(p.number, &p.name, &m)?,
+                    };
+                }
+            }
+            News::Message(guest, Kind::Said, m, _) => {
+                if let Some(p) = self.peers.iter_mut().find(|p| p.guest == guest) {
+                    p.said = Some(m);
+                }
+            }
             News::Message(guest, Kind::Want, m, _) => {
                 let (names, _) = m.as_chunks::<32>();
                 self.wanted.extend(names.iter().map(|n| (guest, *n)));
@@ -506,6 +540,8 @@ impl Session {
     fn gone(&mut self, guest: Guest, b: &mut Board) {
         self.peers.retain(|p| p.guest != guest);
         self.told.remove(&guest);
+        self.told_table.remove(&guest);
+        self.told_said.remove(&guest);
         self.wanted.retain(|w| w.0 != guest);
         self.asked.clear();
         self.sit(b);
@@ -539,6 +575,8 @@ impl Session {
             number: 0,
             inside: true,
             people: Vec::new(),
+            table: Vec::new(),
+            said: None,
         }];
         self.tries = 0;
         if self.state == State::Away {
@@ -789,7 +827,7 @@ impl Session {
             .into_iter()
             .chain(own.into_iter().map(|p| p.1))
             .collect();
-        let ready = matches!(self.state, State::Joined | State::Open | State::Opening);
+        let ready = self.is_ready();
         for p in self.peers.iter().filter(|p| p.inside && ready) {
             let mut all = own.clone();
             if self.host {
@@ -809,6 +847,81 @@ impl Session {
             }
             self.link.send(&[p.guest], Kind::Seats, m);
             self.told.insert(p.guest, all);
+        }
+    }
+
+    // --- The table, see `board::table::common` ---
+
+    /// What others have said to agents, and whose table it is. If there are two, the host says which one counts.
+    fn sit_together(&mut self, b: &mut Board, events: &mut Vec<Event>) {
+        for p in &mut self.peers {
+            let Some(m) = p.said.take() else { continue };
+            if let Err(e) = b.hear_said(self.host.then_some(p.number), &m) {
+                eprintln!("what somebody has said to agents: {e:#}");
+            }
+        }
+        let own = self.host && b.table.is_some();
+        let has = |p: &&Peer| p.inside && !p.table.is_empty() && !own;
+        let all = || self.peers.iter().filter(has);
+        let at = all().find(|p| Some(p.guest) == self.table_at);
+        let at = at.or_else(|| all().next()).map(|p| p.guest);
+        self.table_at = at;
+        let Some(p) = self.peers.iter_mut().find(|p| Some(p.guest) == at) else {
+            let _ = b.visit_table(None);
+            return;
+        };
+        match b.visit_table(Some(&p.table)) {
+            Ok(true) => events.push(Event::Table(b.table_from().unwrap_or_default().into())),
+            Ok(false) => {}
+            Err(e) => {
+                eprintln!("the table of somebody else: {e:#}");
+                p.table.clear();
+            }
+        }
+    }
+
+    fn is_ready(&self) -> bool {
+        matches!(self.state, State::Joined | State::Open | State::Opening)
+    }
+
+    fn tell_table(&mut self, b: &Board) {
+        let to = self.inside();
+        if to.is_empty() || !self.is_ready() {
+            return;
+        }
+        let own = b.table_to_tell();
+        let own = own.map(|t| signed(self.number, &self.name, &t));
+        let there = self.peers.iter().find(|p| Some(p.guest) == self.table_at);
+        for guest in to {
+            let theirs = there.filter(|p| self.host && p.guest != guest);
+            let theirs = theirs.map(|p| &p.table);
+            let m = own.as_ref().or(theirs).cloned().unwrap_or_default();
+            let told = self.told_table.entry(guest).or_default();
+            if *told != m {
+                self.link.send(&[guest], Kind::Table, m.clone());
+                *told = m;
+            }
+        }
+    }
+
+    fn tell_said(&mut self, b: &Board) {
+        if !self.is_ready() {
+            return;
+        }
+        for p in self.peers.iter().filter(|p| p.inside) {
+            let (at, told) = self.told_said.entry(p.guest).or_default();
+            if *at == b.says {
+                continue;
+            }
+            *at = b.says;
+            let m = match self.host {
+                true => b.said_to_tell(None, Some(p.number)),
+                false => b.said_to_tell(Some(self.number), None),
+            };
+            if *told != m {
+                self.link.send(&[p.guest], Kind::Said, m.clone());
+                *told = m;
+            }
         }
     }
 

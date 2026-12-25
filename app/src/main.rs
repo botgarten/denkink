@@ -1096,7 +1096,7 @@ fn keep_role(state: &mut State) {
         let taken = |r: &crew::Role| {
             let other = |n: &String| *n == r.name && old.as_ref() != Some(n);
             let mut all = s.helpers.roles.iter().map(|r| &r.name);
-            all.any(other) || s.others.seats.iter().any(|x| other(&x.name))
+            all.any(other) || s.others.seats.iter().any(|x| x.here && other(&x.name))
         };
         s.controls.wrong = match &role {
             Err(e) => Some(*e),
@@ -1118,7 +1118,7 @@ fn keep_role(state: &mut State) {
     order(state, crew::Order::Start(role));
 }
 
-/// Opens a table where one looks now, or closes the one that is open.
+/// Opens a table where one looks now, or closes the one that is open. That of somebody else is shown.
 fn turn_table(state: &mut State) {
     let open = state.0.borrow().look.table;
     act(
@@ -1622,7 +1622,9 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
             // Once more: a card.
             "w" if look.tool == Tool::Text => Some(Input::Use(Tool::Card)),
             // And once more, with a table: a question to agents.
-            "w" if look.tool == Tool::Card && look.table => Some(Input::Use(Tool::Ask)),
+            "w" if look.tool == Tool::Card && (look.table || look.visits) => {
+                Some(Input::Use(Tool::Ask))
+            }
             "w" => Some(Input::Use(Tool::Text)),
             "a" => Some(Input::Use(Tool::Arrow)),
             "d" => Some(Input::Use(Tool::Hand)),
@@ -2408,6 +2410,9 @@ impl Canvas {
                 session::Event::Opened(d) => {
                     shared.commands.push(Command::Joined(d));
                     shared.controls.close();
+                }
+                session::Event::Table(name) => {
+                    shared.title = format!("{name} has opened a table for all");
                 }
                 session::Event::Asks => {
                     #[cfg(target_os = "macos")]

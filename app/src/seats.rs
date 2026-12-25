@@ -76,7 +76,7 @@ fn sign_area(window: [f32; 2], s: &Sign) -> Rect {
 /// All that takes a press.
 pub fn areas(scene: &Scene, with: With, asked: bool, window: [f32; 2]) -> Vec<Rect> {
     let count = scene.seats.len();
-    let more = (with.able && scene.table.is_some()).then(|| more_area(window, count, with));
+    let more = (with.able && scene.has_table()).then(|| more_area(window, count, with));
     let seats = (0..count.min(MOST)).map(|i| seat_area(window, i, count, with));
     let signs = scene.signs.iter().map(|s| sign_area(window, s));
     let asks = scene.knocking.first().is_some() || scene.loading.is_some() || asked;
@@ -115,7 +115,7 @@ fn beside(window: [f32; 2], n: usize, with: With) -> Rect {
 }
 
 fn takes_back(scene: &Scene) -> bool {
-    scene.table.is_some() && scene.can_take_back
+    scene.has_table() && scene.can_take_back
 }
 
 /// Of the button that takes back what agents have done, left of that one.
@@ -268,7 +268,7 @@ fn table(area: Rect, scene: &Scene, grip: Option<Grip>, skin: Skin) -> Vec<El> {
             .fill(if on { skin.accent() } else { skin.fill() })
             .border(1.0, clear(BLUE, 0.35))
             .inert()
-            .child(el().size(7.0, 11.5).children((0..6).map(dot)))
+            .children((scene.has_table()).then(|| el().size(7.0, 11.5).children((0..6).map(dot))))
             .child(
                 text(t.name.clone())
                     .font(type_::LABEL)
@@ -278,7 +278,9 @@ fn table(area: Rect, scene: &Scene, grip: Option<Grip>, skin: Skin) -> Vec<El> {
                     .grow(1.0),
             )
     });
-    let handles = handles(area).into_iter().map(handle);
+    // That of somebody else stays where it is.
+    let handles = scene.has_table().then(|| handles(area));
+    let handles = handles.into_iter().flatten().map(handle);
     std::iter::once(line).chain(handles).chain(tab).collect()
 }
 
@@ -296,7 +298,7 @@ fn question(q: &Question, scene: &Scene, skin: Skin) -> El {
             .fill(pen(*c, skin))
             .child(small(name.clone(), Color::WHITE))
     };
-    let agents = scene.seats.iter().any(|s| s.agent);
+    let agents = !scene.names.is_empty();
     let head = match () {
         () if !q.to.is_empty() => "Question to",
         () if q.typing && agents => "Question to … ⇥",
@@ -304,7 +306,8 @@ fn question(q: &Question, scene: &Scene, skin: Skin) -> El {
     };
     let foot = match () {
         () if !q.typing => q.state.clone(),
-        () if !agents => "Nobody to ask yet: + calls an agent".into(),
+        () if !agents && scene.has_table() => "Nobody to ask yet: + calls an agent".into(),
+        () if !agents => "Nobody to ask yet".into(),
         () => "⇥ ↑↓ agent    ↩ ask    ⇧↩ new line".into(),
     };
     let waits = !q.typing && !q.heard;
@@ -449,8 +452,11 @@ pub fn at_the_edge(s: &Seen, shares: bool, skin: Skin) -> Vec<El> {
     };
     let count = scene.seats.len();
     let seats = scene.seats.iter().take(MOST).enumerate();
-    let seats = seats.map(|(i, s)| seat(s, crew, seat_area(window, i, count, with), skin));
-    let more = crew.able && scene.table.is_some();
+    let seats = seats.map(|(i, s)| {
+        let area = seat_area(window, i, count, with);
+        seat(s, scene.from.as_deref(), crew, area, skin)
+    });
+    let more = crew.able && scene.has_table();
     let round = |key: &'static str, help: &'static str, i: &'static Icon, [x, y, w, h]: Rect| {
         el().key(key)
             .role("button")
@@ -509,7 +515,7 @@ pub fn at_the_edge(s: &Seen, shares: bool, skin: Skin) -> Vec<El> {
     edge.chain(people).chain(asks).collect()
 }
 
-fn seat(s: &Seat, crew: &Crew, [x, y, w, h]: Rect, skin: Skin) -> El {
+fn seat(s: &Seat, from: Option<&str>, crew: &Crew, [x, y, w, h]: Rect, skin: Skin) -> El {
     let first: String = s
         .name
         .chars()
@@ -517,7 +523,11 @@ fn seat(s: &Seat, crew: &Crew, [x, y, w, h]: Rect, skin: Skin) -> El {
         .flat_map(char::to_uppercase)
         .collect();
     let away = s.way.and_then(sign_of);
-    let kind = if s.agent { ", an agent" } else { "" };
+    let kind = match (s.agent, from) {
+        (true, Some(name)) => format!(", an agent of {name}"),
+        (true, None) => ", an agent".into(),
+        _ => String::new(),
+    };
     let help = match (s.way, away) {
         (None, _) => format!("{}{kind}", s.name),
         (_, None) => format!("{}{kind}, is here", s.name),
@@ -525,7 +535,7 @@ fn seat(s: &Seat, crew: &Crew, [x, y, w, h]: Rect, skin: Skin) -> El {
     };
     let who = s.who;
     // One that was started from here can be steered, the others only be found.
-    let helper = crew.helpers.iter().position(|h| h.name == s.name);
+    let helper = (crew.helpers.iter()).position(|h| s.here && h.name == s.name);
     let state = helper.map(|i| &crew.helpers[i].state);
     let help = match helper.map(|i| &crew.helpers[i]) {
         Some(h) => format!("{} {}", h.name, state_of(h)),
@@ -675,7 +685,7 @@ pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
         return role_fields(s, c, old.as_deref(), skin);
     }
     let role = |r: &Role| {
-        let there = s.others.seats.iter().any(|seat| seat.name == r.name);
+        let there = (s.others.seats.iter()).any(|seat| seat.here && seat.name == r.name);
         let (start, free) = (r.clone(), !there && !s.crew.full);
         let line = row().w_full().h(ROLE).items_center().radius(8.0);
         if c.forget.as_ref() == Some(&r.name) {
@@ -820,6 +830,8 @@ pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
         .child(el().w_full().h(1.0).fill(skin.edge()));
     let foot = if s.crew.full {
         "Four at once is the most"
+    } else if s.people.session.is_some() {
+        "Everybody here can ask them, with your limits"
     } else {
         "They use your Claude Code and its limits"
     };
@@ -1139,8 +1151,7 @@ pub fn fitting(edit: &TextEdit, scene: &Scene, once: bool) -> Vec<String> {
     let Some((at, word)) = begun(edit) else {
         return Vec::new();
     };
-    let agents = scene.seats.iter().filter(|s| s.agent);
-    let mut all: Vec<String> = agents.map(|s| s.name.clone()).collect();
+    let mut all = scene.names.clone();
     if scene.table.is_none() || all.is_empty() {
         return Vec::new();
     }
@@ -1180,9 +1191,7 @@ pub fn drop_name(edit: &mut TextEdit) {
 
 /// Whether a text says something to an agent at the table, so that Return sends it.
 pub fn is_said(text: &str, scene: &Scene) -> bool {
-    let agents = scene.seats.iter().filter(|s| s.agent);
-    let names: Vec<String> = agents.map(|s| s.name.clone()).collect();
-    scene.table.is_some() && says(text, &names)
+    scene.table.is_some() && says(text, &scene.names)
 }
 
 pub const SENDS: &str = "↩ send   ⇧↩ new line";
@@ -1284,6 +1293,7 @@ mod tests {
             name: name.into(),
             color: 1,
             agent,
+            here: agent,
             way: None,
         };
         let scene = Scene {
@@ -1292,7 +1302,10 @@ mod tests {
                 seat("scout", true),
                 seat("skeptic", true),
                 seat("Mia", false),
+                // Somebody from elsewhere without a seat at the table is not one to ask.
+                seat("sketcher", true),
             ],
+            names: vec!["scout".into(), "skeptic".into()],
             ..Scene::default()
         };
         let fits = |text: &str, at: usize| {

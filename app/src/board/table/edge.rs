@@ -115,6 +115,10 @@ impl Table {
         a
     }
 
+    pub(in crate::board) fn has(&self, who: u16) -> bool {
+        self.seats.values().any(|s| s.who == who)
+    }
+
     /// Who sits there, as they have come.
     pub(super) fn names(&self) -> Vec<String> {
         let mut all: Vec<(u16, &String)> = self.seats.iter().map(|s| (s.1.who, s.0)).collect();
@@ -131,7 +135,10 @@ impl Board {
 
     /// Where the table is on the screen, in points.
     pub fn table_on_screen(&self, r: &TileRenderer) -> Option<Rect> {
-        let t = self.table.as_ref()?;
+        let Some(t) = &self.table else {
+            let (place, area) = self.table_top()?;
+            return Some(self.on_screen(area, place, r));
+        };
         Some(self.on_screen(&t.shown(r.place()), &t.place, r))
     }
 
@@ -158,12 +165,15 @@ impl Board {
         if !seen {
             return None;
         }
-        let names = self.table.as_ref()?.names();
-        let name = if names.is_empty() {
+        let names = self.table_names();
+        let mut name = if names.is_empty() {
             "Table, no agent here yet".into()
         } else {
             format!("Table with {}", names.join(", "))
         };
+        if let Some(v) = &self.visit {
+            name += &format!(" · from {}", v.name);
+        }
         // With the dots that show that it can be taken there.
         let long = name.chars().count() as f32 * LETTER + 34.0;
         let wide = long.min(w - 20.0).max(40.0);
@@ -178,7 +188,7 @@ impl Board {
     /// Where the pointer could take the table.
     pub(in crate::board) fn grip_here(&self, r: &TileRenderer) -> Option<Grip> {
         // The finger that draws on the trackpad has no pointer to aim with.
-        if self.pad {
+        if self.pad || self.table.is_none() {
             return None;
         }
         let area = self.table_on_screen(r)?;

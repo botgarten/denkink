@@ -6175,6 +6175,7 @@ impl Meeting {
                     Event::Over(why) => t.said.push(format!("over {why:?}")),
                     Event::Failed(e) => panic!("{e}"),
                     Event::Asks => t.said.push("somebody asks".into()),
+                    Event::Table(name) => t.said.push(format!("table of {name}")),
                 }
             }
             t.b.let_others(&mut t.r);
@@ -6366,6 +6367,22 @@ fn nobody_waits_for_a_computer_that_is_gone() {
     m.until("end", |m| m.all[0].1.seen().state == State::Over(End::Over));
 }
 
+/// A few bytes of it are others, missing or there twice.
+fn damage(m: &mut Vec<u8>, below: &mut impl FnMut(usize) -> usize) {
+    for _ in 0..=below(4) {
+        let at = below(m.len());
+        match below(4) {
+            0 => m.truncate(at.max(1)),
+            1 => m[at] ^= 1 << below(8),
+            2 => m[at] = below(256) as u8,
+            _ => {
+                let end = (at + 9).min(m.len());
+                m[at..end].fill(255);
+            }
+        }
+    }
+}
+
 /// Nobody can bring the app of somebody else down with a message, whatever is in it.
 #[test]
 fn damaged_messages_do_no_harm() {
@@ -6391,18 +6408,7 @@ fn damaged_messages_do_no_harm() {
     let (mut good, mut bad) = (0, 0);
     while start.elapsed().as_secs() < 5 {
         let mut m = whole[below(whole.len())].clone();
-        for _ in 0..=below(4) {
-            let at = below(m.len());
-            match below(4) {
-                0 => m.truncate(at.max(1)),
-                1 => m[at] ^= 1 << below(8),
-                2 => m[at] = below(256) as u8,
-                _ => {
-                    let end = (at + 9).min(m.len());
-                    m[at..end].fill(255);
-                }
-            }
-        }
+        damage(&mut m, &mut below);
         let t = &mut first.all[1];
         let s = t.b.shared.as_mut().unwrap();
         match s.merge.take(&mut t.b.doc, &m) {
@@ -6768,4 +6774,195 @@ fn a_question_is_sent_and_closed() {
             .all(|q| q.state == "The table is closed")
     );
     t.check();
+}
+
+/// What everybody sees of the table: its name, who sits there, and the questions with what became of them.
+fn table_at(m: &mut Meeting, i: usize) -> Option<(String, Vec<String>, Vec<(String, bool)>)> {
+    let t = &mut m.all[i].0;
+    let s = t.b.scene(&t.r);
+    let asked = s.questions.iter().map(|q| (q.state.clone(), q.sent));
+    Some((s.tab?.name, s.names, asked.collect()))
+}
+
+/// Asks at one of the computers, as with the keys.
+fn ask_at(t: &mut Trial, at: P, words: &str) {
+    t.input(Input::Use(Tool::Ask));
+    t.tap(at);
+    typed(t, words);
+    t.act(Act::Ask);
+}
+
+/// Three people at one table. Mia has opened it, so the agents run at her computer, and Ben and Kim ask them as well.
+#[test]
+fn everybody_can_ask_the_agents() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    asks(&mut t, "scout", "card_add", r#"{"title":"Eins"}"#).unwrap();
+    wait(&mut t, 0.1);
+    let mut m = Meeting::new(t, "Mia");
+    for (name, number) in [("Ben", 7), ("Kim", 8)] {
+        m.come(name, number);
+        m.let_in(name);
+    }
+    m.until("the table", |m| {
+        (1..3).all(|i| table_at(m, i).is_some_and(|t| t.0 == "Table with scout · from Mia"))
+    });
+    assert_eq!(table_at(&mut m, 0).unwrap().0, "Table with scout");
+    // It cannot be taken there, and there is no second one: the key shows the one that is there.
+    let ben = &mut m.all[1].0;
+    ben.act(Act::OpenTable);
+    assert!(ben.b.table.is_none() && ben.b.look.visits && !ben.b.look.table);
+    ben.settle();
+    ask_at(ben, [500.0, 400.0], "@scout was kostet das?");
+    // Kim sees the question too, and that it was heard once it was.
+    let state = |m: &mut Meeting, i: usize| table_at(m, i).unwrap().2;
+    m.until("the question", |m| {
+        (0..3).all(|i| state(m, i).len() == 1) && m.same()
+    });
+    let mia = &mut m.all[0].0;
+    let v = mia.b.calls_for("scout", &mut mia.r).unwrap();
+    let v = rune_json::parse_owned(&v).unwrap();
+    let said = v.pointer("/from_the_person_to_you/0").unwrap();
+    let of = |k: &str| said.get(k).and_then(rune_json::Value::as_str);
+    assert_eq!(of("text"), Some("@scout was kostet das?"));
+    assert_eq!(of("by"), Some("Ben"));
+    m.until("heard", |m| {
+        (0..3).all(|i| state(m, i) == [("✓ scout".to_string(), true)])
+    });
+    // The answer is a card at the question, and everybody gets it.
+    let mia = &mut m.all[0].0;
+    let v = format!(r#"{{"title":"45 Euro","on":"{}"}}"#, id_of(said));
+    asks(mia, "scout", "card_add", &v).unwrap();
+    m.until("the answer", |m| {
+        m.same() && (0..3).all(|i| cards(&mut m.all[i].0).len() == 2)
+    });
+    // Kim asks something else in the same field. That is a new question, and it is the same one for all.
+    let kim = &mut m.all[2].0;
+    let area = kim.b.scene(&kim.r).questions[0].area;
+    let at = [area[0] + 30.0, area[1] + 50.0].map(|v| f64::from(v) * kim.b.scale);
+    kim.input(Input::Use(Tool::Ask));
+    kim.tap(at);
+    assert!(kim.b.look.asks);
+    typed(kim, "@scout und was kostet jenes?");
+    kim.act(Act::Ask);
+    m.until("the other question", |m| {
+        let mia = &mut m.all[0].0;
+        mia.b
+            .calls_for("scout", &mut mia.r)
+            .is_some_and(|v| v.contains("jenes") && v.contains("Kim"))
+    });
+    m.until("heard again", |m| {
+        m.same() && (0..3).all(|i| state(m, i) == [("✓ scout".to_string(), true)])
+    });
+    // Mia takes it away, and it is gone for all.
+    let mia = &mut m.all[0].0;
+    let group = mia.b.scene(&mia.r).questions[0].group;
+    mia.act(Act::CloseWord(group));
+    m.until("no question", |m| (0..3).all(|i| state(m, i).is_empty()));
+    // The table is closed: the card stays.
+    m.all[0].0.act(Act::CloseTable);
+    m.until("no table", |m| (0..3).all(|i| table_at(m, i).is_none()));
+    assert!((0..3).all(|i| cards(&mut m.all[i].0).len() == 2));
+}
+
+/// A guest can have the table as well. When they go it is gone, and somebody else can open one. If two open one at the
+/// same time, one of them is left.
+#[test]
+fn there_is_one_table_for_all() {
+    let mut m = Meeting::new(Trial::large(), "Mia");
+    for (name, number) in [("Ben", 7), ("Kim", 8)] {
+        m.come(name, number);
+        m.let_in(name);
+    }
+    let ben = &mut m.all[1].0;
+    ben.act(Act::OpenTable);
+    ben.b.hire("scout");
+    asks(ben, "scout", "card_add", r#"{"title":"Eins"}"#).unwrap();
+    let from = |m: &mut Meeting, i: usize, name: &str| {
+        let end = format!("from {name}");
+        table_at(m, i).is_some_and(|t| t.0.ends_with(&end) && t.1 == ["scout"])
+    };
+    m.until("the table of Ben", |m| {
+        [0, 2].iter().all(|i| from(m, *i, "Ben"))
+    });
+    // Through Mia, who shares the drawing, to Ben.
+    m.until("the card", |m| cards(&mut m.all[2].0).len() == 1);
+    ask_at(&mut m.all[2].0, [500.0, 400.0], "@all was fehlt?");
+    m.until("a question of Kim", |m| {
+        let ben = &mut m.all[1].0;
+        let v = ben.b.calls_for("scout", &mut ben.r);
+        v.is_some_and(|v| v.contains("was fehlt?") && v.contains("Kim"))
+    });
+    m.until("heard", |m| {
+        (0..3).all(|i| table_at(m, i).unwrap().2 == [("✓ scout".to_string(), true)])
+    });
+    // Ben goes, and the agent with them.
+    drop(m.all.remove(1));
+    m.until("no table", |m| (0..2).all(|i| table_at(m, i).is_none()));
+    assert!((0..2).all(|i| cards(&mut m.all[i].0).len() == 1));
+    assert!(m.all[0].0.b.seated().all(|s| !s.3));
+    // Both at once.
+    for round in 0..4 {
+        for (t, _) in &mut m.all {
+            t.act(Act::OpenTable);
+            t.b.hire("scout");
+        }
+        m.until("one table", |m| {
+            m.all[1].0.b.table.is_none() && from(m, 1, "Mia")
+        });
+        let told = "table of Mia".to_string();
+        assert_eq!(
+            m.all[1].0.said.iter().filter(|s| **s == told).count(),
+            round + 1
+        );
+        assert_eq!(m.all[1].0.b.seated().filter(|s| s.3).count(), 1);
+        m.all[0].0.act(Act::CloseTable);
+        m.until("no table", |m| (0..2).all(|i| table_at(m, i).is_none()));
+    }
+    // The line of Kim breaks while they have the table. It is there for both again afterwards.
+    let kim = &mut m.all[1].0;
+    kim.act(Act::OpenTable);
+    kim.b.hire("scout");
+    m.until("the table of Kim", |m| from(m, 0, "Kim"));
+    m.all[1].1.pull_the_plug();
+    m.until("a cut", |m| table_at(m, 0).is_none());
+    assert!(m.all[1].0.b.table.is_some());
+    m.until("the table again", |m| from(m, 0, "Kim"));
+}
+
+/// What comes from others may be anything.
+#[test]
+fn damaged_words_do_no_harm() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    ask_at(&mut t, [500.0, 400.0], "@scout was kostet das?");
+    t.settle();
+    let table = crate::board::signed(9, "Eve", &t.b.table_to_tell().unwrap());
+    let said = t.b.said_to_tell(None, None);
+    let mut state = 43u64;
+    let mut below = move |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize % n
+    };
+    let mut other = Trial::large();
+    let (mut tables, mut words) = (0, 0);
+    for _ in 0..3000 {
+        let mut bad = table.clone();
+        damage(&mut bad, &mut below);
+        tables += usize::from(other.b.visit_table(Some(&bad)).is_ok());
+        let mut bad = said.clone();
+        damage(&mut bad, &mut below);
+        words += usize::from(other.b.hear_said(None, &bad).is_ok());
+        other.b.scene(&other.r);
+        assert!(other.b.said_to_tell(None, None).len() < 100_000);
+    }
+    println!("{tables} tables and {words} lists of words could be read");
+    // The right ones are still understood.
+    assert!(!other.b.visit_table(Some(&table)).unwrap());
+    other.b.hear_said(Some(9), &said).unwrap();
+    assert_eq!(other.b.table_from(), Some("Eve"));
 }

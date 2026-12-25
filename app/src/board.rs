@@ -36,7 +36,7 @@ pub use asking::{FOOT, HEAD, Question, SIDE};
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
 pub use table::{
     Answer, Call, Doing, Grip, Is, Keep, Mark as Marked, New, Shift, Sketch, TEXT, TITLE, Tab,
-    Table, Times, color as color_named, handles, is_told, says,
+    Table, Times, color as color_named, handles, is_told, says, signed, signed_again,
 };
 use writing::Typing;
 
@@ -168,6 +168,10 @@ pub struct Board {
     /// Texts that were typed here since the drawing was opened, by their group. What was pasted is not one: it can
     /// be from anywhere.
     typed: HashMap<Id, Typed>,
+    /// Counts what has changed there.
+    pub says: u64,
+    /// The table of somebody else who draws along. There is one for all, so none is here then.
+    visit: Option<table::Visit>,
     pasting: bool,
     /// What is typed is sent with the end of it.
     sends: bool,
@@ -224,6 +228,7 @@ struct Growing {
 }
 
 /// See `Board::typed`.
+#[derive(Clone, Debug, PartialEq)]
 struct Typed {
     /// First one of the letters that `begins` is written with.
     ids: Vec<Id>,
@@ -232,6 +237,16 @@ struct Typed {
     /// It is on a card of somebody else, which is not taken away with it.
     stays: bool,
     question: Option<asking::Asked>,
+    /// Whose words they are, by their number, and how often it was changed. Others hear of it, see `table::common`.
+    by: u64,
+    turn: u32,
+}
+
+impl Typed {
+    /// It could be meant for an agent. What was taken back is told as well.
+    fn is_told(&self) -> bool {
+        self.question.is_some() || self.turn > 0 || self.text.contains('@')
+    }
 }
 
 /// A stroke that the hand has. It is not in the drawing once it has moved.
@@ -286,6 +301,8 @@ pub struct Look {
     pub pressure: bool,
     /// A table is open.
     pub table: bool,
+    /// Somebody else who draws along has opened it.
+    pub visits: bool,
     /// The pointer is where it could take the table, or has done that.
     pub grip: Option<(Grip, bool)>,
     /// See `Settings`.
@@ -326,6 +343,7 @@ impl Default for Look {
             parts: false,
             pressure: false,
             table: false,
+            visits: false,
             grip: None,
             auto: true,
             talk: true,
@@ -621,6 +639,8 @@ impl Board {
             table: None,
             grip: None,
             typed: HashMap::new(),
+            says: 0,
+            visit: None,
             pasting: false,
             sends: false,
             last_tap: None,
@@ -716,6 +736,7 @@ impl Board {
     fn refresh(&mut self) {
         let held = self.holds_table();
         let s = &self.settings;
+        let any_table = self.any_table();
         let l = &mut self.look;
         (l.nib, l.pressure, l.eraser, l.parts) = (s.nib, s.pressure, s.eraser, s.parts);
         let pen = s.pens[l.pen()];
@@ -732,12 +753,13 @@ impl Board {
         l.typing = self.typing.is_some();
         l.card = self.typing.as_ref().is_some_and(Typing::is_card);
         l.asks = self.typing.as_ref().is_some_and(|t| t.question);
-        if l.tool == Tool::Ask && self.table.is_none() && !l.typing {
+        if l.tool == Tool::Ask && !any_table && !l.typing {
             // There is nobody to ask.
             l.tool = Tool::Text;
         }
         l.words = l.chosen && !l.locked && self.select.words;
         l.table = self.table.is_some();
+        l.visits = self.visit.is_some();
         l.grip = self.grip.filter(|_| l.table).map(|g| (g, held));
         (l.auto, l.talk) = (self.settings.auto, self.settings.talk);
         l.thorough = self.settings.thorough;
@@ -2197,7 +2219,13 @@ impl Board {
             return Ok(());
         };
         if typed.stays {
-            self.typed.remove(&group);
+            let me = self.number();
+            if let Some(t) = self.typed.get_mut(&group) {
+                // Nobody is named in it any more.
+                (t.by, t.turn) = (me, t.turn + 1);
+                t.text.clear();
+            }
+            self.says += 1;
             return Ok(());
         }
         let own: HashSet<Id> = typed.ids.iter().copied().collect();
@@ -2361,6 +2389,8 @@ impl Board {
             Act::GoTo(who) => self.go_to(who, r)?,
             Act::GoToNew(way) => self.go_to_new(way, r)?,
             Act::HideOthers(on) => self.others.hidden = on,
+            // There is one for all.
+            Act::OpenTable if self.visit.is_some() => self.go_to_table(r)?,
             Act::OpenTable => self.open_table(r),
             Act::CloseTable => self.close_table(),
             Act::LetIn(name, yes) => self.let_in(&name, yes),

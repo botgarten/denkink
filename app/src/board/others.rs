@@ -58,6 +58,13 @@ impl Deed {
     }
 }
 
+impl Scene {
+    /// The table was opened here, so everything about its agents is decided here.
+    pub fn has_table(&self) -> bool {
+        self.table.is_some() && self.from.is_none()
+    }
+}
+
 /// So many changes of others can be taken back.
 const DEEDS: usize = 500;
 
@@ -154,6 +161,8 @@ pub struct Seat {
     pub name: String,
     pub color: usize,
     pub agent: bool,
+    /// It sits at the table here, so that it can be steered from here.
+    pub here: bool,
     /// Where they work. None: nobody knows.
     pub way: Option<Way>,
 }
@@ -193,6 +202,10 @@ pub struct Scene {
     /// Where the table is with its name, and who wants to sit down there.
     pub table: Option<[f32; 4]>,
     pub tab: Option<Tab>,
+    /// Whose table it is, if that is somebody else.
+    pub from: Option<String>,
+    /// The agents who sit there.
+    pub names: Vec<String>,
     pub knocking: Vec<String>,
     /// Who wants to load an image, and from where.
     pub loading: Option<(String, String)>,
@@ -873,7 +886,9 @@ impl Board {
         let (words, questions) = (self.words(r), self.questions(r));
         let loading = self.loading();
         let knocking = self.table.as_ref().map(|t| t.knocking.clone());
+        let (from, names) = (self.table_from().map(String::from), self.table_names());
         let eye = self.eye(r.place());
+        let table_here = self.table.as_ref();
         let o = &mut self.others;
         let step = (self.now - o.now).clamp(0.0, 0.1);
         o.now = self.now;
@@ -886,6 +901,8 @@ impl Board {
             can_take_back: !o.did.is_empty(),
             table,
             tab,
+            from,
+            names,
             knocking: knocking.unwrap_or_default(),
             ..Scene::default()
         };
@@ -928,6 +945,7 @@ impl Board {
                 name: s.name.clone(),
                 color: s.color,
                 agent: s.agent,
+                here: s.agent && table_here.is_some_and(|t| t.has(s.who)),
                 way,
             });
         }

@@ -86,7 +86,7 @@ impl Board {
 
     /// It has been done often enough while the person was away.
     fn job_rests(&self, j: &Job) -> bool {
-        let last = self.others.acted.get(&self.doc.me).copied().unwrap_or(0);
+        let last = self.people_acted();
         j.runs >= RUNS && last <= j.round
     }
 
@@ -135,7 +135,7 @@ impl Board {
             return Err("It needs \"every_seconds\", \"first_in_seconds\" or both.".into());
         };
         let first = first.clamp(0.0, LONGEST);
-        let (now, round) = (self.now, self.others.acted.get(&self.doc.me).copied());
+        let (now, round) = (self.now, self.people_acted());
         let s = self.table.as_mut().and_then(|t| t.seats.get_mut(agent));
         let s = s.ok_or("You do not sit at the table.")?;
         if s.jobs.len() >= MOST {
@@ -152,7 +152,7 @@ impl Board {
             shown: clock_in(first),
             left: p.times.filter(|_| every.is_some()).map(|t| t.max(1)),
             runs: 0,
-            round: round.unwrap_or(0),
+            round,
         });
         let mut note = String::from(
             "End your turn. You are called when it is time, with it_is_time_for. Do not wait for it yourself.",
@@ -201,7 +201,7 @@ impl Board {
         let resting: Vec<bool> = (self.jobs_of(agent).iter())
             .map(|j| self.job_rests(j))
             .collect();
-        let last = self.others.acted.get(&self.doc.me).copied().unwrap_or(0);
+        let last = self.people_acted();
         let now = self.now;
         let Some(s) = self.table.as_mut().and_then(|t| t.seats.get_mut(agent)) else {
             return Vec::new();

@@ -45,6 +45,15 @@ impl Asked {
         let size = b.layout.size;
         Self { size, sent }
     }
+
+    /// Of somebody at another computer.
+    pub fn told(size: P, sent: bool) -> Self {
+        Self { size, sent }
+    }
+
+    pub fn size(&self) -> P {
+        self.size
+    }
 }
 
 impl Board {
@@ -138,7 +147,7 @@ impl Board {
             let (state, heard) = self.heard_by(*group, typed);
             let (state, heard) = match () {
                 () if !asked.sent => ("Not sent yet".into(), false),
-                () if self.table.is_none() => ("The table is closed".into(), false),
+                () if !self.any_table() => ("The table is closed".into(), false),
                 () if state.is_empty() => ("Nobody is here for this".into(), false),
                 () => (state, heard),
             };

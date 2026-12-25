@@ -503,7 +503,7 @@ impl Controls {
         let asked = people.asks().is_some();
         self.seats = seats::areas(scene, with, asked, window.map(|v| v as f32));
         let there = match self.open {
-            Some(Open::Crew) => scene.table.is_some(),
+            Some(Open::Crew) => scene.has_table(),
             Some(Open::Helper(i)) => i < crew.helpers.len(),
             _ => true,
         };
@@ -999,6 +999,7 @@ mod tests {
                 name: "scout".into(),
                 color: 3,
                 agent: true,
+                here: true,
                 way: Some(Way::Left),
             }],
             signs: vec![Sign {
@@ -1173,8 +1174,10 @@ mod tests {
                 name: "scout".into(),
                 color: 1,
                 agent: true,
+                here: true,
                 way: None,
             }],
+            names: vec!["scout".into()],
             ..Scene::default()
         };
         rt.update(|s, _| {

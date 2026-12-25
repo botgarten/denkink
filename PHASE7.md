@@ -28,6 +28,21 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
   missed. Nobody has to be let in twice.
 - **Undo takes back one's own changes only**, as with agents.
 
+## One table for all
+
+- **Whoever opens the table brings the agents.** They run on that computer, with that person's Claude Code and its
+  limits. Everybody sees the table, and its name says whose it is: "Table with scout, designer · from Mia".
+- **Everybody can give them tasks**, with `@name` or as a question. The agents are told who has said it. A question
+  looks the same everywhere, with who has heard it.
+- **Only the one who has opened it** calls agents, stops them, moves the table and closes it. For the others, J shows
+  where it is.
+- **There is one table.** If two open one at the same moment, the one who shares decides: their own counts, or else the
+  one they heard of first. The other one is closed, and its window says so.
+- **If that person leaves or their line breaks**, the agents are gone for the others and the cards stay. Somebody else
+  can open a table then. If nobody has, it is there again as soon as the line is back.
+- What agents can do is not more than before: the canvas, and searching the web. Whether an image may be loaded is
+  asked where the table was opened.
+
 ## Who sees what
 
 Everything is encrypted from one computer to the other. To find each other, and where no direct way is found, iroh uses
@@ -52,6 +67,7 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 | Stamps, messages, merging | [merge.rs](app/src/merge.rs) |
 | What was changed on the board, what comes, putting right | [share.rs](app/src/board/share.rs) |
 | Who is there, welcome, coming back, images, pointers | [session.rs](app/src/session.rs) |
+| The table and what is said to agents, for everybody | [common.rs](app/src/board/table/common.rs) |
 | iroh, invitations, limits | [link.rs](app/src/link.rs) |
 | Panel and questions | [people.rs](app/src/people.rs) |
 
@@ -64,6 +80,8 @@ Images go once, by the hash of their file, on a way of their own, so that no str
   line that is cut three times, somebody who is not wanted, the end.
 - Whoever was not let in is not heard, whatever they send. About 15,000 damaged messages do no harm: they are refused as a whole, or
   they can be read and shown.
+- Three people at one table over real connections: tasks from guests, a table at a guest, two tables at once, a line that
+  breaks, and an answer that everybody gets. 6,000 damaged messages about the table do no harm.
 - Two windows of the app over the real network, with the relay of iroh.
 
 ## Measured
@@ -81,6 +99,8 @@ Over the internet the way between the computers comes on top. That has not been 
 ## Not yet
 
 - A stroke comes when it is finished, not while it is drawn. One only sees the pointer move until then.
+- Handing the table over: somebody else can only open one after it was closed.
+- Real agents in a shared drawing. The tests play them, and so did a try with two windows.
 - Only looking, without changing.
 - Going on with the same shared drawing after the app was quit. A guest who comes again gets a new copy.
 - Going on while the one who shares is away.

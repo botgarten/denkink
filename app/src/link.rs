@@ -47,6 +47,10 @@ pub enum Kind {
     Seats = 4,
     /// The names of images that somebody needs.
     Want = 5,
+    /// The table with its agents, or nothing if the sender has none.
+    Table = 6,
+    /// What was said to agents.
+    Said = 7,
 }
 
 impl Kind {
@@ -57,6 +61,8 @@ impl Kind {
             Self::Parcel,
             Self::Seats,
             Self::Want,
+            Self::Table,
+            Self::Said,
         ];
         let kind = all.into_iter().find(|k| *k as u8 == n);
         kind.context("a message of an unknown kind")

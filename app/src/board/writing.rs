@@ -605,7 +605,7 @@ impl Board {
 
     /// How large a new card is: as those on the table around it, or as one sees it best.
     fn card_pt(&self, at: P, r: &TileRenderer) -> f64 {
-        let on_table = self.table.as_ref().and_then(|t| t.pt_at(at, r.place()));
+        let on_table = self.pt_on_table(at, r.place());
         on_table.unwrap_or(self.pt())
     }
 
@@ -711,9 +711,12 @@ impl Board {
         let mut now: Vec<Drawn> = t.now.iter().filter_map(|n| r.drawn(n.key)).collect();
         let keys = super::keys_of(&now);
         if same {
-            let asked = self.typed.get_mut(&t.group);
-            if let Some(q) = asked.and_then(|t| t.question.as_mut()) {
-                q.sent |= self.sends;
+            let (me, sends) = (self.number(), self.sends);
+            let typed = self.typed.get_mut(&t.group).filter(|_| sends);
+            if let Some(t) = typed.filter(|t| t.question.is_some_and(|q| !q.sent)) {
+                t.question.iter_mut().for_each(|q| q.sent = true);
+                (t.by, t.turn) = (me, t.turn + 1);
+                self.says += 1;
             }
             return r.replace(&keys, &t.old);
         }
@@ -799,7 +802,9 @@ impl Board {
     fn said(&mut self, t: &Typing, after: &[Drawn]) {
         // What came from elsewhere may name somebody as well, and nobody here has said that.
         let foreign = t.was.0.contains('@');
-        let own = self.typed.remove(&t.group).is_some() || !foreign;
+        let old = self.typed.remove(&t.group);
+        let own = old.is_some() || !foreign;
+        self.says += 1;
         // What tells that it is still there comes first.
         let words = |d: &&Drawn| d.stroke().extra().text.is_some();
         let first = after.iter().find(words);
@@ -816,6 +821,8 @@ impl Board {
             // A card that somebody else has written is more than what was said on it.
             stays: t.card.as_ref().is_some_and(|c| !c.card.author.is_empty()),
             question: t.question.then(|| Asked::new(&t.blocks[0], self.sends)),
+            by: self.number(),
+            turn: old.filter(Typed::is_told).map_or(0, |t| t.turn + 1),
         };
         self.typed.insert(t.group, typed);
     }

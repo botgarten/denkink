@@ -343,7 +343,7 @@ fn kinds(look: Look, skin: Skin) -> El {
         .child(kind("a-text", "Text", Tool::Text, &icons::TEXT))
         .child(kind("a-card", "Card", Tool::Card, &icons::CARD))
         .children(
-            look.table
+            (look.table || look.visits)
                 .then(|| kind("a-question", "Question to agents", Tool::Ask, &icons::ASK)),
         )
 }
@@ -666,6 +666,7 @@ fn menu(s: &Seen, skin: Skin) -> El {
         let shown = match name {
             EXPORT if look.chosen => "Export what is chosen…",
             TABLE if look.table => "Close the table",
+            TABLE if look.visits => "Go to the table",
             _ => name,
         };
         // These open another panel.
