@@ -63,6 +63,29 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
 - A piece that is missing is guessed from the last wave of the voice. How much is gathered before it is played, from 60 ms
   on, depends on the line.
 
+## Faces
+
+- **Beside the microphone stands a camera.** A click or ⇧V turns it on and off. It is always off at the beginning, and it
+  goes off when the last one has left. macOS asks once whether Denkink may use it. Once it is on, one sees oneself in the
+  button, as in a mirror.
+- **Whoever is seen has their face in their seat** instead of the letter, and the seat is a little larger. A click makes
+  the face large, one at a time and only here, and one can draw on beside it. Another click makes it small again. Below
+  it, *Show* leads to where they are. Without a face a click on the seat leads there at once, as before.
+- **Off means that the camera is given back,** at once, and that the letter is there again for everybody.
+- A square of 320 pixels is cut out of the middle and sent as H.264, which macOS does in both directions. On a good line
+  that is up to 400 kbit/s for each face, 15 pictures a second. The one who shares sends each face on to all others, so
+  their line has to carry most.
+- Pictures go in packets that may be lost, on the same way as speech, but speech goes first: where too much waits already,
+  pictures are left out. Whoever misses one keeps the last and asks for a whole new one. If that happens often, all get
+  coarser pictures for a while, and then fewer.
+- Nobody can show a face for somebody else, and whoever is not let in sees nothing.
+- All faces share one beat, about 16 times a second, in which the window is drawn anew.
+
+Measured in a window with made-up guests on the same Mac: between 10 and 20 % of one core, for one face as for three, and
+between 20 and 35 % with the own camera on as well. With three faces, the own camera and the microphone it is about 40 %,
+at times over 50 %, and the largest part of that is what macOS does with the sound. Each face came with about 14 pictures
+a second, and the memory did not grow. Agents have no faces.
+
 ## Who sees what
 
 Everything is encrypted from one computer to the other. To find each other, and where no direct way is found, iroh uses
@@ -91,6 +114,8 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 | Handing it over | [handover.rs](app/src/session/handover.rs), [handover.rs](app/src/board/table/handover.rs) |
 | iroh, invitations, limits | [link.rs](app/src/link.rs) |
 | Microphone, loudspeaker, mixing | [talk.rs](app/src/talk.rs) |
+| Faces: lost pictures, thin lines, on and off | [face.rs](app/src/face.rs) |
+| Camera and H.264 of macOS | [mac.rs](app/src/face/mac.rs) |
 | Panel and questions | [people.rs](app/src/people.rs) |
 
 ## Tests
@@ -111,6 +136,11 @@ Images go once, by the hash of their file, on a way of their own, so that no str
   whoever is not in is not heard and hears nothing, nobody speaks for somebody else, and after a cut line it goes on.
 - Speech over a line that loses every 20th piece and mixes up the others: no gap. After a line has stood still, what is
   late is made up for.
+- Three people who see each other, each with a color of their own, over real connections and real H.264: everybody sees
+  both others, off is off and gives the camera back, whoever is not in sees nothing and is not seen, nobody shows a face
+  for somebody else, and after a cut line it goes on. Pictures with lost, doubled, mixed up and damaged pieces.
+- A real window with the real camera, and a guest that only measured how bright the pictures were. The button gave the
+  camera back.
 - A real window with a real microphone and loudspeaker, and a guest that only measures. A tone that came out of the
   loudspeaker came back about 200 times weaker. It has not been checked how loud the Mac was set at that time.
 
@@ -134,4 +164,4 @@ Over the internet the way between the computers comes on top. That has not been 
 - Going on with the same shared drawing after the app was quit. A guest who comes again gets a new copy.
 - Going on while the one who shares is away.
 - Two Macs in two networks have not been tried yet. How a conversation sounds to people has not been judged either.
-- Faces: talking is without pictures so far.
+- Faces over a line that is really thin. The tests lose packets, but all of them run on one Mac.

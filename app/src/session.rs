@@ -3,6 +3,7 @@
 //! have missed once it is there again. How that becomes one drawing is in `merge`, how it travels in `link`.
 
 use crate::board::{Board, Handed, signed, signed_again};
+use crate::face::{self, Look, View};
 use crate::link::{End, Guest, Hello, Invitation, Kind, Link, News, Reach};
 use crate::merge::{Merge, Name, Parcel, Reader, list, put, put_place};
 use crate::photo;
@@ -29,9 +30,10 @@ const WAITING: usize = 20;
 /// An image that did not come is asked for again.
 const ASK_AGAIN: f64 = 30.0;
 
-/// How an agent is told to others, and a person whose microphone is on.
+/// How an agent is told to others, and a person whose microphone is on, or whose camera.
 const AGENT: u8 = 1;
 const SPEAKS: u8 = 2;
+const SHOWS: u8 = 4;
 
 /// How it stands, for the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -69,14 +71,26 @@ pub struct Seen {
     pub talk: Option<Voices>,
 }
 
-/// Who can be heard.
+/// Who can be heard and seen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Voices {
     /// The microphone here is on, and how loud one speaks, up to `talk::STEPS`.
     pub on: bool,
     pub own: u8,
-    /// The same of the others, by their places in the list of participants.
-    pub others: Vec<(u16, bool, u8)>,
+    /// The camera here is on, and what it sees, once it does.
+    pub shows: bool,
+    pub face: Option<View>,
+    pub others: Vec<Voice>,
+}
+
+/// The same of somebody else.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Voice {
+    /// Their place in the list of participants.
+    pub who: u16,
+    pub on: bool,
+    pub level: u8,
+    pub face: Option<View>,
 }
 
 /// What the window has to do.
@@ -96,6 +110,8 @@ pub enum Event {
     Keeps(String),
     /// Nobody can be heard, or not the one here. Why.
     Mute(String),
+    /// The one here cannot be seen. Why.
+    Hidden(String),
 }
 
 pub struct Drawing {
@@ -114,8 +130,9 @@ struct Person {
     name: String,
     agent: bool,
     color: usize,
-    /// The microphone there is on.
+    /// The microphone there is on, and the camera.
     mic: bool,
+    cam: bool,
 }
 
 struct Peer {
@@ -185,6 +202,9 @@ pub struct Session {
     /// How to open what sounds here, until somebody is there to talk with.
     sound: Option<talk::Open>,
     talk: Option<Talk>,
+    /// The same for the camera.
+    sight: Option<face::Open>,
+    look: Option<Look>,
     floor: Vec<(Guest, u64)>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -286,6 +306,8 @@ impl Session {
             tries: 0,
             sound: None,
             talk: None,
+            sight: None,
+            look: None,
             floor: Vec::new(),
             wake,
         }
@@ -332,21 +354,37 @@ impl Session {
         self
     }
 
+    /// Lets people see each other.
+    pub fn with_sight(mut self, open: face::Open) -> Self {
+        self.sight = Some(open);
+        self
+    }
+
     fn voices(&self) -> Option<Voices> {
         let talk = self.talk.as_ref().filter(|_| !self.floor.is_empty())?;
         let heard = talk.heard();
+        let mut faces = self.look.as_ref().map(Look::faces).unwrap_or_default();
         let people = self.peers.iter().flat_map(|p| &p.people);
         let mut others: Vec<_> = people
             .filter(|p| !p.agent)
             .filter_map(|p| {
-                let level = heard.others.get(&p.number).copied().unwrap_or(0);
-                Some((*self.seated.get(&p.number)?, p.mic, level))
+                // The last picture is not kept once the camera there is off.
+                let face = faces.others.remove(&p.number).filter(|_| p.cam);
+                Some(Voice {
+                    who: *self.seated.get(&p.number)?,
+                    on: p.mic,
+                    level: heard.others.get(&p.number).copied().unwrap_or(0),
+                    face,
+                })
             })
             .collect();
-        others.sort_unstable();
+        others.sort_unstable_by_key(|v| v.who);
+        let shows = self.look.as_ref().is_some_and(Look::is_on);
         Some(Voices {
             on: talk.is_on(),
             own: heard.own,
+            shows,
+            face: faces.own.filter(|_| shows),
             others,
         })
     }
@@ -358,7 +396,14 @@ impl Session {
         }
     }
 
-    /// Whoever is in can be heard and hears the others, as long as the line is there.
+    /// Turns the camera here on or off.
+    pub fn show(&mut self, on: bool) {
+        if let Some(l) = &mut self.look {
+            l.turn(on);
+        }
+    }
+
+    /// Whoever is in can be heard and hears the others, as long as the line is there. The same with faces.
     fn talk(&mut self, events: &mut Vec<Event>) {
         let mut floor = Vec::new();
         if self.is_ready() {
@@ -376,6 +421,19 @@ impl Session {
             let talk = Talk::new(self.number, self.link.air(), open, self.wake.clone());
             self.talk = Some(talk);
         }
+        if !self.floor.is_empty()
+            && let Some(open) = self.sight.take()
+        {
+            let look = Look::new(self.number, self.link.air(), open, self.wake.clone());
+            self.look = Some(look);
+        }
+        if let Some(look) = &mut self.look {
+            // Nobody is filmed whom nobody sees.
+            if self.floor.is_empty() && look.is_on() {
+                look.turn(false);
+            }
+            events.extend(look.trouble().map(Event::Hidden));
+        }
         let Some(talk) = &mut self.talk else { return };
         // Nobody goes on speaking without knowing when the next one comes in.
         if self.floor.is_empty() && self.host && talk.is_on() {
@@ -387,7 +445,8 @@ impl Session {
     /// There is something to do, also if the window shows nothing at the moment.
     pub fn has_news(&self) -> bool {
         let ready = !self.drawing.lock().expect("a drawing").is_empty();
-        let heard = self.talk.as_ref().is_some_and(Talk::has_news);
+        let heard = self.talk.as_ref().is_some_and(Talk::has_news)
+            || self.look.as_ref().is_some_and(Look::has_news);
         let images = !self.images.lock().expect("images").is_empty();
         ready || heard || images || self.link.has_news()
     }
@@ -627,6 +686,7 @@ impl Session {
             agent: false,
             color: 0,
             mic: false,
+            cam: false,
         }];
         let (at, cam) = (r.place().clone(), b.cam);
         let Some(s) = &mut b.shared else { return };
@@ -892,13 +952,14 @@ impl Session {
         for _ in 0..r.whole()?.min(500) {
             let number = u64::from_le_bytes(r.array()?);
             let name = clean_name(&r.text(24)?);
-            let [agent, color] = r.array()?;
+            let [what, color] = r.array()?;
             people.push(Person {
                 number,
                 name,
-                agent: agent == AGENT,
+                agent: what & AGENT != 0,
                 color: color.into(),
-                mic: agent == SPEAKS,
+                mic: what & SPEAKS != 0,
+                cam: what & SHOWS != 0,
             });
         }
         let host = self.host;
@@ -924,18 +985,20 @@ impl Session {
             agent: false,
             color: 1,
             mic: self.talk.as_ref().is_some_and(Talk::is_on),
+            cam: self.look.as_ref().is_some_and(Look::is_on),
         };
-        let speaks: HashSet<u64> = (self.peers.iter().flat_map(|p| &p.people))
-            .filter(|p| p.mic)
-            .map(|p| p.number)
+        let devices: HashMap<u64, (bool, bool)> = (self.peers.iter().flat_map(|p| &p.people))
+            .map(|p| (p.number, (p.mic, p.cam)))
             .collect();
         let here = b.seated().map(|(who, number, name, agent, color)| {
+            let (mic, cam) = devices.get(&number).copied().unwrap_or_default();
             let person = Person {
                 number,
                 name: name.into(),
                 agent,
                 color,
-                mic: speaks.contains(&number),
+                mic,
+                cam,
             };
             (who, person)
         });
@@ -961,11 +1024,8 @@ impl Session {
             for q in &all {
                 m.extend(q.number.to_le_bytes());
                 list(&mut m, q.name.as_bytes());
-                let what = match (q.agent, q.mic) {
-                    (true, _) => AGENT,
-                    (_, true) => SPEAKS,
-                    _ => 0,
-                };
+                let of = |on: bool, flag: u8| if on { flag } else { 0 };
+                let what = of(q.agent, AGENT) | of(q.mic, SPEAKS) | of(q.cam, SHOWS);
                 m.extend([what, q.color as u8]);
             }
             self.link.send(&[p.guest], Kind::Seats, m);

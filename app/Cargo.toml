@@ -35,7 +35,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84b
 rune-audio = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 rune-base64 = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 rune-json = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
-rune-objc = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2", features = ["core-media", "core-video"] }
 wgpu.workspace = true
 wgpu-target.workspace = true
 blake3 = "1.8.9"

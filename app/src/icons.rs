@@ -165,6 +165,15 @@ pub static COLORS: Icon = Icon::svg(
     "denkink-colors",
     r##"<svg viewBox="0 0 20 20"><path d="M10 3.500A6.500 6.500 0 0 1 15.600 6.750" fill="none" stroke="#ff8a1e" stroke-width="3"/><path d="M15.600 6.750A6.500 6.500 0 0 1 15.600 13.250" fill="none" stroke="#ffd021" stroke-width="3"/><path d="M15.600 13.250A6.500 6.500 0 0 1 10 16.500" fill="none" stroke="#18c077" stroke-width="3"/><path d="M10 16.500A6.500 6.500 0 0 1 4.400 13.250" fill="none" stroke="#2676ff" stroke-width="3"/><path d="M4.400 13.250A6.500 6.500 0 0 1 4.400 6.750" fill="none" stroke="#8a4bff" stroke-width="3"/><path d="M4.400 6.750A6.500 6.500 0 0 1 10 3.500" fill="none" stroke="#ff4d94" stroke-width="3"/></svg>"##,
 );
+/// The camera of this computer.
+pub static CAMERA: Icon = Icon::svg(
+    "denkink-camera",
+    r#"<svg viewBox="0 0 20 20"><path d="M4.500 5.500H11A1.500 1.500 0 0 1 12.500 7V13A1.500 1.500 0 0 1 11 14.500H4.500A1.500 1.500 0 0 1 3 13V7A1.500 1.500 0 0 1 4.500 5.500M12.500 9L17 6.500V13.500L12.500 11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static CAMERA_OFF: Icon = Icon::svg(
+    "denkink-camera-off",
+    r#"<svg viewBox="0 0 20 20"><path d="M8 5.500H11A1.500 1.500 0 0 1 12.500 7V9L17 6.500V13.500L14.500 12.100M12.200 13.900A1.500 1.500 0 0 1 11 14.500H4.500A1.500 1.500 0 0 1 3 13V7A1.500 1.500 0 0 1 4.300 5.500M3.500 3.500L16.500 16.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
 pub static SEARCH: Icon = Icon::svg(
     "denkink-search",
     r#"<svg viewBox="0 0 20 20"><path d="M9 3.800A5.200 5.200 0 1 1 9 14.200A5.200 5.200 0 1 1 9 3.800M12.800 12.800L16.500 16.500" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,

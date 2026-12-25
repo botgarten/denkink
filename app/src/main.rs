@@ -58,6 +58,7 @@ mod cut;
 #[cfg(test)]
 mod demo;
 mod doc;
+mod face;
 mod file;
 mod font;
 mod gallery;
@@ -100,8 +101,8 @@ use crowd::Crowd;
 use doc::Doc;
 use input::{Also, Input, Inside, Recorder, Tool, Trace, View};
 use library::{Glance, Library, News, Spot};
-
 use log::{GpuClock, Log, Row};
+use people::Device;
 use picture::{Gpu, Job, Painter, Take, To, clipboard};
 use rune::compose::{Compositor, Frame};
 use rune::{
@@ -339,7 +340,7 @@ struct Shared {
     people: people::Seen,
     people_orders: Vec<people::Order>,
     /// What the system says to the microphone, once it has said it.
-    may_speak: Arc<Mutex<Option<bool>>>,
+    answers: Arc<Mutex<Vec<(Device, bool)>>>,
     /// The app says hello on paper with nothing on it: since when, until somebody begins.
     hello: Option<Instant>,
 }
@@ -1030,37 +1031,54 @@ fn copy_invitation(state: &State) {
 }
 
 #[cfg(not(test))]
-fn may_speak(done: impl FnOnce(bool) + Send + 'static) {
+fn may_use(device: Device, done: impl FnOnce(bool) + Send + 'static) {
     use rune::privacy::{Permission, PermissionStatus as Is, request};
-    request(Permission::Microphone, move |status| {
+    let what = match device {
+        Device::Mic => Permission::Microphone,
+        Device::Camera => Permission::Camera,
+    };
+    request(what, move |status| {
         done(!matches!(status, Is::Denied | Is::Restricted));
     });
 }
 
 /// Tests ask nobody.
 #[cfg(test)]
-fn may_speak(done: impl FnOnce(bool) + Send + 'static) {
+fn may_use(_: Device, done: impl FnOnce(bool) + Send + 'static) {
     done(true);
 }
 
-/// Turns the microphone on or off. The system asks the person the first time.
-fn turn_mic(state: &State) {
+/// Turns the microphone or the camera on or off. The system asks the person the first time.
+fn turn_device(state: &State, device: Device) {
     let link = &state.0;
     let voices = link.borrow().people.voices().cloned();
     let Some(v) = voices else { return };
-    if v.on {
-        return order_people(state, people::Order::Speak(false));
+    match device {
+        Device::Mic if v.on => return order_people(state, people::Order::Speak(false)),
+        Device::Camera if v.shows => return order_people(state, people::Order::Show(false)),
+        _ => {}
     }
-    let (answer, due) = {
+    let (answers, due) = {
         let s = link.borrow();
-        (s.may_speak.clone(), s.due.clone())
+        (s.answers.clone(), s.due.clone())
     };
     let waker = link.borrow().waker.clone();
-    may_speak(move |yes| {
-        *answer.lock().expect("an answer") = Some(yes);
+    may_use(device, move |yes| {
+        answers.lock().expect("an answer").push((device, yes));
         due.store(true, Ordering::Relaxed);
         waker.iter().for_each(|w| w());
     });
+}
+
+/// Makes the face of somebody large, or small again.
+fn enlarge(state: &State, who: u16) {
+    let s = &mut *state.0.borrow_mut();
+    s.controls.face = (s.controls.face != Some(who)).then_some(who);
+    // These would lie above it.
+    if matches!(s.controls.open, Some(Open::People | Open::Helper(_))) {
+        s.controls.open = None;
+    }
+    see_people(s);
 }
 
 /// If there is an invitation on the clipboard, asks whether to go there.
@@ -1108,6 +1126,10 @@ fn show_people(s: &mut Shared) {
 
 /// The controls know what the panel shows, and how high it is.
 fn see_people(s: &mut Shared) {
+    let large = s.controls.face;
+    if large.is_some_and(|who| s.people.face_of(who).is_none()) {
+        s.controls.face = None;
+    }
     s.controls
         .see_others(&s.others, &s.helpers, &s.people, s.pad.window);
     show_again(s);
@@ -1682,7 +1704,7 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
     if let (LogicalKey::Character(c), false) = (key, gallery) {
         let c = c.to_lowercase();
         let input = match c.as_str() {
-            "m" if shift => None,
+            "m" | "v" if shift => None,
             "v" => Some(Input::Use(Tool::Select)),
             "e" => Some(Input::Use(Tool::Eraser)),
             "b" => Some(Input::Nib(Nib::Pen)),
@@ -1735,7 +1757,11 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
             return true;
         }
         if c == "m" && shift {
-            turn_mic(state);
+            turn_device(state, Device::Mic);
+            return true;
+        }
+        if c == "v" && shift {
+            turn_device(state, Device::Camera);
             return true;
         }
         if c == "j" && shift {
@@ -2025,6 +2051,12 @@ enum Script {
         new: Vec<Stroke>,
         active: usize,
     },
+}
+
+/// People can talk in it, and see each other.
+fn with_devices(s: session::Session) -> session::Session {
+    s.with_sound(Box::new(talk::device))
+        .with_sight(face::camera())
 }
 
 /// The others hear of it, and everybody goes on alone.
@@ -2438,15 +2470,20 @@ impl Canvas {
             shared.people.note = None;
         }
         // The answer of the system can come long after the press.
-        let answer = shared.may_speak.lock().expect("an answer").take();
-        match answer {
-            Some(true) => shared.people_orders.push(people::Order::Speak(true)),
-            Some(false) => {
-                let note = "The system does not let Denkink use the microphone. You can change that in the System Settings, below Privacy & Security, Microphone.";
-                shared.people.note = Some(note.into());
-                show_people(shared);
+        let answers = std::mem::take(&mut *shared.answers.lock().expect("an answer"));
+        for (device, yes) in answers {
+            let (order, name, below) = match device {
+                Device::Mic => (people::Order::Speak(true), "microphone", "Microphone"),
+                Device::Camera => (people::Order::Show(true), "camera", "Camera"),
+            };
+            if yes {
+                shared.people_orders.push(order);
+                continue;
             }
-            None => {}
+            shared.people.note = Some(format!(
+                "The system does not let Denkink use the {name}. You can change that in the System Settings, below Privacy & Security, {below}."
+            ));
+            show_people(shared);
         }
         for o in std::mem::take(&mut shared.people_orders) {
             let (due, waker) = (shared.due.clone(), shared.waker.clone());
@@ -2463,7 +2500,7 @@ impl Canvas {
                         Ok(()) => {
                             let number = self.board.number();
                             let new = session::Session::host(reach, &name, number, wake);
-                            *session = Some(new.with_sound(Box::new(talk::device)));
+                            *session = Some(with_devices(new));
                         }
                         Err(e) => shared.title = format!("Not shared: {e:#}"),
                     }
@@ -2476,7 +2513,7 @@ impl Canvas {
                     end_session(session, &mut self.board);
                     let me = shared.settings.me;
                     let new = session::Session::join(reach, to, &name, me, wake);
-                    *session = Some(new.with_sound(Box::new(talk::device)));
+                    *session = Some(with_devices(new));
                     shared.people.note = None;
                 }
                 people::Order::Forget => {
@@ -2502,6 +2539,11 @@ impl Canvas {
                 people::Order::Speak(on) => {
                     if let Some(s) = session {
                         s.speak(on);
+                    }
+                }
+                people::Order::Show(on) => {
+                    if let Some(s) = session {
+                        s.show(on);
                     }
                 }
                 people::Order::LetIn(guest, yes) => {
@@ -2536,6 +2578,10 @@ impl Canvas {
                 }
                 session::Event::Mute(why) => {
                     shared.people.note = Some(format!("You cannot be heard: {why}"));
+                    show = true;
+                }
+                session::Event::Hidden(why) => {
+                    shared.people.note = Some(format!("You cannot be seen: {why}"));
                     show = true;
                 }
                 session::Event::Asks => {

@@ -2,6 +2,7 @@
 //! join, and the question whether somebody may come in. What happens behind it is in `session`.
 
 use crate::controls::{Controls, Naming, Open, PADDING, Rect};
+use crate::face::View;
 use crate::link::{End, Guest, Invitation};
 use crate::panels::{Skin, name_or_field};
 use crate::session::{self, State as Is};
@@ -27,6 +28,15 @@ pub enum Order {
     HandOver(u64, bool),
     /// The microphone on or off.
     Speak(bool),
+    /// The camera on or off.
+    Show(bool),
+}
+
+/// What the system has to allow first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Device {
+    Mic,
+    Camera,
 }
 
 /// What the window knows of all this.
@@ -56,6 +66,12 @@ impl Seen {
     /// None: there is nobody to talk with.
     pub fn voices(&self) -> Option<&session::Voices> {
         self.session.as_ref()?.talk.as_ref()
+    }
+
+    /// None: the camera there is off.
+    pub fn face_of(&self, who: u16) -> Option<&View> {
+        let one = self.voices()?.others.iter().find(|v| v.who == who)?;
+        one.face.as_ref()
     }
 
     pub fn wants_table(&self) -> bool {
@@ -380,8 +396,43 @@ pub fn mic(v: &session::Voices, [x, y, w, h]: Rect, skin: Skin) -> El {
         true => ("Turn your microphone off (⇧M)", &icons::MIC),
         false => ("Turn your microphone on (⇧M)", &icons::MIC_OFF),
     };
+    own("mic", help, Some(sign), v.on, [x, y, w, h], skin)
+        .on_press(|s: &mut State| crate::turn_device(s, Device::Mic))
+        .children(ring(v.own, [w, h], h / 2.0, skin.accent().alpha(0.55)))
+}
+
+/// The own camera beside it. Once it is on, one sees oneself in it.
+pub fn camera(v: &session::Voices, area: Rect, skin: Skin) -> El {
+    let (help, sign) = match v.shows {
+        true => ("Turn your camera off (⇧V)", Some(&icons::CAMERA)),
+        false => ("Turn your camera on (⇧V)", Some(&icons::CAMERA_OFF)),
+    };
+    let e = own(
+        "camera",
+        help,
+        sign.filter(|_| v.face.is_none()),
+        v.shows,
+        area,
+        skin,
+    )
+    .on_press(|s: &mut State| crate::turn_device(s, Device::Camera));
+    match &v.face {
+        Some(view) => seats::face(e, view, area[2], skin.accent()),
+        None => e,
+    }
+}
+
+/// A device of the one here, blue as long as it is on.
+fn own(
+    key: &'static str,
+    help: &'static str,
+    sign: Option<&'static rune::Icon>,
+    on: bool,
+    [x, y, w, h]: Rect,
+    skin: Skin,
+) -> El {
     let e = el()
-        .key("mic")
+        .key(key)
         .role("button")
         .label(help)
         .help(help)
@@ -390,16 +441,14 @@ pub fn mic(v: &session::Voices, [x, y, w, h]: Rect, skin: Skin) -> El {
         .center()
         .radius(h / 2.0)
         .cursor(Cursor::Default)
-        .keyboard_focus_only()
-        .on_press(|s: &mut State| crate::turn_mic(s));
-    let (e, ink) = if v.on {
+        .keyboard_focus_only();
+    let (e, ink) = if on {
         (e.fill(skin.accent()), Color::WHITE)
     } else {
         let e = e.fill(skin.fill()).border(1.0, skin.edge());
         (e.hover(skin.quiet()), skin.pale())
     };
-    e.children(ring(v.own, [w, h], h / 2.0, skin.accent().alpha(0.55)))
-        .child(rune::icon(sign, 18.0).color(ink))
+    e.children(sign.map(|s| rune::icon(s, 18.0).color(ink)))
 }
 
 #[cfg(test)]

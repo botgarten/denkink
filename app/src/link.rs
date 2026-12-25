@@ -6,7 +6,7 @@
 //!
 //! On one stream in each direction, each message begins with its length as u32 and its kind. Images have streams
 //! of their own, so that nothing waits for them. Where somebody points goes in single packets that may be lost.
-//! What somebody says out loud as well, and that never waits for the window, see `Air`.
+//! What somebody says out loud as well, and the pictures of faces. They never wait for the window, see `Air`.
 
 use crate::merge::{Name, Reader, list, put};
 use anyhow::{Context as _, bail, ensure};
@@ -34,6 +34,9 @@ const SLOW: usize = 512 << 20;
 const PATIENCE: Duration = Duration::from_secs(600);
 /// So long until a computer that says nothing any more counts as gone.
 const SILENCE: Duration = Duration::from_secs(12);
+/// So many bytes of single packets can wait for a line, and with so many of them faces are left out.
+const ROOM: usize = 1 << 20;
+const FULL: usize = 16 << 10;
 
 /// What a message is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,7 +218,76 @@ impl Sound {
     }
 }
 
+/// A part of a picture of somebody's face.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub from: u64,
+    /// Which picture it belongs to, counted by whoever is on it.
+    pub at: u32,
+    /// The picture can be read without the ones before.
+    pub whole: bool,
+    /// Which part of how many.
+    pub part: u8,
+    pub of: u8,
+    pub data: Vec<u8>,
+}
+
+/// What is said about faces.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sight {
+    Piece(Piece),
+    /// Somebody has missed a picture of the one with this number and needs a whole one.
+    Want(u64),
+}
+
+impl Piece {
+    /// So many bytes fit into a packet on every way.
+    pub const MOST: usize = 1000;
+}
+
+impl Sight {
+    /// These are nobody's numbers either, see `Sound::MARK`.
+    const PIECE: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 1];
+    const WANT: [u8; 8] = [0, 0, 0, 0, 0, 0, 0, 2];
+
+    fn encode(&self) -> Vec<u8> {
+        match self {
+            Self::Piece(p) => {
+                let mut b = Self::PIECE.to_vec();
+                b.extend(p.from.to_le_bytes());
+                b.extend(p.at.to_le_bytes());
+                b.extend([u8::from(p.whole), p.part, p.of]);
+                b.extend(&p.data);
+                b
+            }
+            Self::Want(who) => [Self::WANT, who.to_le_bytes()].concat(),
+        }
+    }
+
+    /// None: it is about something else.
+    fn decode(b: &[u8]) -> Option<Self> {
+        if let Some(b) = b.strip_prefix(&Self::WANT) {
+            return Some(Self::Want(u64::from_le_bytes(b.try_into().ok()?)));
+        }
+        let b = b.strip_prefix(&Self::PIECE)?;
+        let (from, b) = b.split_first_chunk()?;
+        let (at, b) = b.split_first_chunk()?;
+        let ([whole, part, of], data) = b.split_first_chunk()?;
+        (data.len() <= Piece::MOST && part < of).then(|| {
+            Self::Piece(Piece {
+                from: u64::from_le_bytes(*from),
+                at: u32::from_le_bytes(*at),
+                whole: *whole == 1,
+                part: *part,
+                of: *of,
+                data: data.to_vec(),
+            })
+        })
+    }
+}
+
 type Ear = Box<dyn Fn(Sound) + Send>;
+type Eye = Box<dyn Fn(Sight) + Send>;
 
 /// Who hears each other. It is asked on every packet, so it does not go through the window, which may be covered.
 #[derive(Default)]
@@ -223,9 +295,10 @@ struct Floor {
     /// For the host the guests that are in, with their numbers. For a guest only the host.
     who: Vec<(Guest, u64)>,
     ear: Option<Ear>,
+    eye: Option<Eye>,
 }
 
-/// The way for what is said out loud.
+/// The way for what is said out loud, and for faces.
 #[derive(Clone)]
 pub struct Air(Arc<Net>);
 
@@ -239,6 +312,25 @@ impl Air {
     /// `ear` hears what others say from now on.
     pub fn listen(&self, ear: impl Fn(Sound) + Send + 'static) {
         self.0.floor.lock().expect("the floor").ear = Some(Box::new(ear));
+    }
+
+    /// All parts of a picture, to all others. They may get lost.
+    pub fn show(&self, all: &[Piece]) {
+        let floor = self.0.floor.lock().expect("the floor");
+        for (i, p) in all.iter().enumerate() {
+            self.0.send_piece(&floor, None, p, i == 0);
+        }
+    }
+
+    /// Asks somebody for a whole picture. It may get lost.
+    pub fn want(&self, who: u64) {
+        let floor = self.0.floor.lock().expect("the floor");
+        self.0.send_want(&floor, who);
+    }
+
+    /// `eye` gets what comes about faces from now on.
+    pub fn watch(&self, eye: impl Fn(Sight) + Send + 'static) {
+        self.0.floor.lock().expect("the floor").eye = Some(Box::new(eye));
     }
 }
 
@@ -314,6 +406,52 @@ impl Net {
         let to = floor.who.iter().filter(|w| Some(w.0) != but);
         for p in to.filter_map(|w| peers.get(&w.0)) {
             let _ = p.connection.send_datagram(b.clone());
+        }
+    }
+
+    /// To everybody on the floor but one. Speech never waits for faces: where too much waits already, nothing of
+    /// them is sent, and whoever misses it asks.
+    fn send_piece(&self, floor: &Floor, but: Option<Guest>, p: &Piece, first: bool) {
+        let b = bytes::Bytes::from(Sight::Piece(p.clone()).encode());
+        let peers = self.peers.lock().expect("peers");
+        let to = floor.who.iter().filter(|w| Some(w.0) != but);
+        for q in to.filter_map(|w| peers.get(&w.0)) {
+            let waits = ROOM.saturating_sub(q.connection.datagram_send_buffer_space());
+            // What has begun may go on a little longer.
+            if waits < if first { FULL } else { 3 * FULL } {
+                let _ = q.connection.send_datagram(b.clone());
+            }
+        }
+    }
+
+    /// To the one it is about, or to the host, who knows the way.
+    fn send_want(&self, floor: &Floor, who: u64) {
+        let b = bytes::Bytes::from(Sight::Want(who).encode());
+        let peers = self.peers.lock().expect("peers");
+        let to = floor.who.iter().filter(|w| !self.is_host || w.1 == who);
+        for q in to.filter_map(|w| peers.get(&w.0)) {
+            let _ = q.connection.send_datagram(b.clone());
+        }
+    }
+
+    /// Something about faces has come. The host passes it on.
+    fn see(&self, guest: Guest, mut s: Sight) {
+        let floor = self.floor.lock().expect("the floor");
+        let Some((_, number)) = floor.who.iter().find(|w| w.0 == guest) else {
+            return;
+        };
+        if self.is_host {
+            match &mut s {
+                Sight::Piece(p) => {
+                    // Nobody shows somebody else.
+                    p.from = *number;
+                    self.send_piece(&floor, Some(guest), p, p.part == 0);
+                }
+                Sight::Want(who) => self.send_want(&floor, *who),
+            }
+        }
+        if let Some(eye) = &floor.eye {
+            eye(s);
         }
     }
 
@@ -505,6 +643,7 @@ async fn run(
 ) -> anyhow::Result<()> {
     let config = QuicTransportConfig::builder()
         .max_idle_timeout(Some(SILENCE.try_into()?))
+        .datagram_send_buffer_size(ROOM)
         .max_concurrent_uni_streams(8u32.into())
         .max_concurrent_bidi_streams(1u32.into())
         .build();
@@ -712,6 +851,10 @@ async fn listen(net: &Arc<Net>, guest: Guest, c: &Connection, mut recv: RecvStre
                 net.hear(guest, s);
                 continue;
             }
+            if let Some(s) = Sight::decode(&b) {
+                net.see(guest, s);
+                continue;
+            }
             // The next one says where they are by then.
             if net.room.available_permits() > 0 {
                 net.tell(News::Point(guest, b.to_vec()));
@@ -834,5 +977,27 @@ mod tests {
         assert_eq!(Invitation::find(&mail).unwrap().unwrap(), i);
         assert!(Invitation::find("https://example.org/join").is_none());
         assert!(Invitation::find(&text[..60]).unwrap().is_err());
+    }
+
+    #[test]
+    fn faces_have_their_own_packets() {
+        let piece = Piece {
+            from: 77,
+            at: 9,
+            whole: true,
+            part: 2,
+            of: 3,
+            data: vec![5; Piece::MOST],
+        };
+        for s in [Sight::Piece(piece), Sight::Want(12)] {
+            let b = s.encode();
+            // As much as every way takes.
+            assert!(b.len() < 1100);
+            assert_eq!(Sight::decode(&b).as_ref(), Some(&s));
+            assert!(Sound::decode(&b).is_none());
+            for n in 0..b.len().min(23) {
+                assert_eq!(Sight::decode(&b[..n]), None);
+            }
+        }
     }
 }

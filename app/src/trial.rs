@@ -6267,6 +6267,7 @@ impl Meeting {
                     Event::Failed(e) => panic!("{e}"),
                     Event::Asks => t.said.push("somebody asks".into()),
                     Event::Mute(why) => t.said.push(format!("mute: {why}")),
+                    Event::Hidden(why) => t.said.push(format!("hidden: {why}")),
                     Event::Table(name) => t.said.push(format!("table of {name}")),
                     Event::Keeps(name) => t.said.push(format!("{name} keeps it")),
                     Event::Handed(all) => {
@@ -6442,8 +6443,8 @@ fn people_talk_with_each_other() {
         let (t, s) = &m.all[at];
         let who = t.b.seated().find(|s| s.2 == of).map(|s| s.0);
         let all = s.seen().talk.unwrap().others;
-        let one = all.into_iter().find(|o| Some(o.0) == who).unwrap();
-        (one.1, one.2)
+        let one = all.into_iter().find(|o| Some(o.who) == who).unwrap();
+        (one.on, one.level)
     };
     m.until("Ben", |m| {
         [0, 2].iter().all(|i| {
@@ -6528,7 +6529,134 @@ fn people_talk_with_each_other() {
     m.until("off", |m| m.all[0].1.seen().talk.is_some_and(|t| !t.on));
 }
 
+/// People see each other in the same way.
+#[test]
+#[cfg(target_os = "macos")]
+fn people_see_each_other() {
+    use crate::face::tests::{DYES, Eye};
+    use crate::link::{Piece, Sight};
+    use crate::talk::tests::Head;
+    use std::sync::atomic::Ordering::Relaxed;
+    let (mut eyes, mut heads) = (Vec::new(), Vec::new());
+    let mut sight = |m: &mut Meeting, i: usize| {
+        let ((eye, sees), (head, hears)) = (Eye::new(DYES[i]), Head::new(500.0));
+        (eyes.push(eye), heads.push(head));
+        let (t, s) = m.all.remove(i);
+        m.all.insert(i, (t, s.with_sound(hears).with_sight(sees)));
+    };
+    let mut m = Meeting::new(Trial::new(), "Mia");
+    sight(&mut m, 0);
+    for (i, name) in ["Ben", "Kim"].into_iter().enumerate() {
+        m.come(name, 7 + i as u64);
+        sight(&mut m, i + 1);
+        m.let_in(name);
+    }
+    m.come("Eve", 9);
+    sight(&mut m, 3);
+    m.until("others", |m| {
+        let others = |s: &crate::session::Session| s.seen().talk.map_or(0, |t| t.others.len());
+        m.all[..3].iter().all(|a| others(&a.1) == 2)
+    });
+    // Which color one sees of somebody.
+    let sees = |m: &Meeting, at: usize, of: &str| {
+        let (t, s) = &m.all[at];
+        let who = t.b.seated().find(|s| s.2 == of).map(|s| s.0);
+        let all = s.seen().talk?.others;
+        let view = all.into_iter().find(|o| Some(o.who) == who)?.face?;
+        DYES.iter().position(|d| view.shows(*d))
+    };
+    let wait = |m: &mut Meeting, ms: u128| {
+        let start = Instant::now();
+        while start.elapsed().as_millis() < ms {
+            m.frame();
+        }
+    };
+    // No camera is opened before somebody wants that.
+    wait(&mut m, 300);
+    assert!(eyes.iter().all(|e| e.opened.load(Relaxed) == 0));
+    m.all[1].1.show(true);
+    m.until("Ben", |m| {
+        sees(m, 0, "Ben") == Some(1) && sees(m, 2, "Ben") == Some(1)
+    });
+    assert_eq!(sees(&m, 2, "Mia"), None);
+    let own = m.all[1].1.seen().talk.unwrap();
+    assert!(own.shows && own.face.unwrap().shows(DYES[1]));
+    // All of them. Whoever turns it on later is seen as well, and nobody sees themself among the others.
+    m.all[0].1.show(true);
+    m.all[2].1.show(true);
+    let names = ["Mia", "Ben", "Kim"];
+    let everybody =
+        |m: &Meeting| (0..3).all(|i| (0..3).all(|j| sees(m, i, names[j]) == (i != j).then_some(j)));
+    m.until("all", |m| everybody(m));
+    // Speech goes on beside that.
+    m.all[1].1.speak(true);
+    m.until("voice", |_| heads[0].hears(500.0) > 0.08);
+    // Off is really off: there is a letter again, and the camera is not in use any more.
+    m.all[1].1.show(false);
+    m.until("off", |m| {
+        let gone = [0, 2].iter().all(|i| sees(m, *i, "Ben").is_none());
+        gone && eyes[1].on.load(Relaxed) == 0
+    });
+    assert!(m.all[1].1.seen().talk.unwrap().face.is_none());
+    assert_eq!(sees(&m, 1, "Kim"), Some(2));
+    // Again, and quickly on and off.
+    for on in [true, false, true, false, true] {
+        m.all[1].1.show(on);
+    }
+    m.until("again", |m| everybody(m) && eyes[1].on.load(Relaxed) == 1);
+    // Whoever is not in sees nothing and is not seen.
+    assert!(m.all[3].1.seen().talk.is_none());
+    m.all[3].1.show(true);
+    let piece = |from: u64| Piece {
+        from,
+        at: 1,
+        whole: true,
+        part: 0,
+        of: 1,
+        data: vec![1; 60],
+    };
+    let heard = Arc::new(Mutex::new(HashSet::new()));
+    let h = heard.clone();
+    m.all[0].1.air().watch(move |s| {
+        if let Sight::Piece(p) = s {
+            h.lock().unwrap().insert(p.from);
+        }
+    });
+    let [mia, ben, kim, eve] = [0, 1, 2, 3].map(|i| m.all[i].0.b.number());
+    m.all[3].1.air().show(&[piece(ben)]);
+    // And nobody shows a face for somebody else.
+    m.all[1].1.air().show(&[piece(mia)]);
+    wait(&mut m, 500);
+    assert_eq!(eyes[3].opened.load(Relaxed), 0);
+    assert_eq!(*heard.lock().unwrap(), HashSet::from([ben, kim]));
+    assert!(![ben, kim].contains(&eve));
+    // The line breaks and comes back.
+    m.all[2].1.pull_the_plug();
+    m.until("cut", |m| {
+        m.all[2].1.seen().state == crate::session::State::Away
+    });
+    assert!(m.all[2].1.seen().talk.is_none());
+    m.until("line", |m| {
+        m.all[2].1.seen().state == crate::session::State::Joined
+    });
+    m.until("Mia again", |m| {
+        sees(m, 2, "Mia") == Some(0) && sees(m, 2, "Ben") == Some(1)
+    });
+    // The last one leaves: nobody is filmed any more, also not once somebody else comes.
+    m.all.truncate(1);
+    m.until("alone", |m| {
+        m.all[0].1.seen().talk.is_none() && eyes[0].on.load(Relaxed) == 0
+    });
+    m.come("Lea", 12);
+    m.let_in("Lea");
+    m.until("still off", |m| {
+        m.all[0].1.seen().talk.is_some_and(|t| !t.shows)
+    });
+    assert!(eyes.iter().all(|e| e.on.load(Relaxed) == 0));
+}
+
 /// Comes with `DENKINK_INVITATION` into a real window, listens there for `DENKINK_SECONDS`, and says how much came.
+/// `DENKINK_FACE=1`: a made-up camera is on as well.
 /// `DENKINK_TONE`: how loud it whistles in the second half, in thousandths. That tells whether its echo is taken away.
 #[test]
 #[ignore = "needs a window that shares a drawing"]
@@ -6543,6 +6671,13 @@ fn somebody_comes_and_listens() {
     let (head, open) = Head::new(600.0);
     head.loud.store(0, std::sync::atomic::Ordering::Relaxed);
     let s = crate::session::Session::join(crate::link::Reach::World, to, "Ben", 4711, || {});
+    // Shows a made-up face, and says what comes from the other camera without keeping it.
+    #[cfg(target_os = "macos")]
+    let (s, eye) = {
+        let (eye, sees) = crate::face::tests::Eye::new([90, 200, 110]);
+        (s.with_sight(sees), eye)
+    };
+    let face = number("DENKINK_FACE", 0) > 0;
     let mut m = Meeting {
         all: vec![(t, s.with_sound(open))],
         start: Instant::now(),
@@ -6557,6 +6692,14 @@ fn somebody_comes_and_listens() {
             head.loud.store(tone, std::sync::atomic::Ordering::Relaxed);
             m.all[0].1.speak(true);
         }
+        #[cfg(target_os = "macos")]
+        if face && now > told {
+            m.all[0].1.show(true);
+            print!(
+                "camera {}, ",
+                eye.on.load(std::sync::atomic::Ordering::Relaxed)
+            );
+        }
         if now > told {
             told = now;
             let seen = m.all[0].1.seen();
@@ -6569,6 +6712,15 @@ fn somebody_comes_and_listens() {
                 "{now} s: {:?}, {:?}, heard {strength:.4}, of that the tone {tone:.4}",
                 seen.state, seen.talk
             );
+            #[cfg(target_os = "macos")]
+            for o in seen.talk.into_iter().flat_map(|t| t.others) {
+                let Some(view) = o.face else { continue };
+                let last = view.last.lock().unwrap();
+                let light = |x| last.as_ref().map(|p| p.look(x, 160).0[0]);
+                let all = [80, 160, 240].map(light);
+                let n = view.on.revision();
+                println!("   {} is seen, picture {n}, light {all:?}", o.who);
+            }
         }
     }
 }

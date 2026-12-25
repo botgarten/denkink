@@ -165,6 +165,8 @@ pub struct Controls {
     seats: Vec<Rect>,
     /// Drawings can be shared from here, and how high the panel for that is.
     pub shares: bool,
+    /// Whose face was made large.
+    pub face: Option<u16>,
     people: f32,
     /// How many roles there are for agents.
     pub roles: usize,
@@ -209,6 +211,7 @@ impl Default for Controls {
             others_hidden: false,
             seats: Vec::new(),
             shares: false,
+            face: None,
             people: 0.0,
             roles: 0,
             programs: Vec::new(),
@@ -532,11 +535,7 @@ impl Controls {
         self.programs.clone_from(&crew.found);
         self.keeps = crew.helpers.iter().map(crew::Helper::lines).collect();
         self.people = people::height(people);
-        let with = seats::With {
-            able: crew.able(),
-            shares: self.shares,
-            talks: people.voices().is_some(),
-        };
+        let with = seats::With::new(scene, crew, people, self.shares, self.face);
         let asked = people.asks().is_some() || people.table_asked().is_some();
         self.seats = seats::areas(scene, with, asked, window.map(|v| v as f32));
         let there = match self.open {
@@ -626,6 +625,7 @@ impl Controls {
             others_hidden: self.others_hidden,
             seats: std::mem::take(&mut self.seats),
             shares: self.shares,
+            face: self.face,
             people: self.people,
             mark: self.mark,
             ..Self::default()
@@ -715,9 +715,9 @@ impl Controls {
         }
         let seen = if self.aside { 0.0 } else { 1.0 };
         let surface = |key: &'static str, area: Rect| skin.surface(key, area).opacity(seen);
-        let mut all = seats::at_the_edge(s, self.shares, skin);
+        let mut all = seats::at_the_edge(s, self.shares, self.face, skin);
         if self.open.is_none() {
-            all.extend(seats::said(s.others, s.crew, s.window, skin));
+            all.extend(seats::said(s, self.face, skin));
         }
         all.push(surface("bar", bar(s.window)).child(panels::tools(s.look, skin)));
         if let Some(area) = keys::hint_area(s.window).filter(|_| !s.pad) {
@@ -1239,16 +1239,26 @@ mod tests {
             here: false,
             way: None,
         };
+        let voice = |who: u16, on: bool, level: u8| session::Voice {
+            who,
+            on,
+            level,
+            face: None,
+        };
         for (on, others) in [
-            (false, vec![(1, false, 0), (2, false, 0)]),
-            (true, vec![(1, true, 4), (2, false, 0)]),
+            (false, vec![voice(1, false, 0), voice(2, false, 0)]),
+            (true, vec![voice(1, true, 4), voice(2, false, 0)]),
         ] {
             shared.borrow_mut().others = Scene {
                 count: 2,
                 seats: vec![seat(1), seat(2)],
                 ..Scene::default()
             };
-            let voices = session::Voices { on, own: 0, others };
+            let voices = session::Voices {
+                on,
+                others,
+                ..session::Voices::default()
+            };
             show(&|p| {
                 p.session = Some(session::Seen {
                     asking: Vec::new(),
@@ -1261,13 +1271,77 @@ mod tests {
             // The system has to agree first.
             let said = press(&mut rt, "mic");
             assert_eq!(said, if on { "[Speak(false)]" } else { "[]" });
-            let answer = shared.borrow().may_speak.lock().unwrap().take();
-            assert_eq!(answer, (!on).then_some(true));
-            let places = ["seat-1", "seat-2", "mic", "people"];
+            let answer = shared.borrow().answers.lock().unwrap().pop();
+            assert_eq!(answer, (!on).then_some((people::Device::Mic, true)));
+            let places = ["seat-1", "seat-2", "camera", "mic", "people"];
             let at = places.map(|k| rt.find(k).expect(k).0);
             assert!(at.is_sorted_by(|a, b| b - a >= 28.0), "{at:?}");
             assert_eq!(press(&mut rt, "seat-2"), "[]");
         }
+        // Somebody can be seen: a press makes them large, and another one small again.
+        let look = |faces: [bool; 2], shows: bool| {
+            let view = crate::face::View::new;
+            let all = [(1, faces[0]), (2, faces[1])];
+            let voices = session::Voices {
+                shows,
+                face: shows.then(view),
+                others: all
+                    .map(|(who, seen)| session::Voice {
+                        face: seen.then(view),
+                        ..voice(who, false, 0)
+                    })
+                    .into(),
+                ..session::Voices::default()
+            };
+            show(&|p| {
+                p.session = Some(session::Seen {
+                    asking: Vec::new(),
+                    talk: Some(voices.clone()),
+                    ..session.clone()
+                });
+            });
+        };
+        let acts = || format!("{:?}", std::mem::take(&mut shared.borrow_mut().acts));
+        let large = || shared.borrow().controls.face;
+        acts();
+        look([true, false], true);
+        rt.update(|_, _| {});
+        rt.frame(140.0);
+        assert!(rt.find("face").is_none());
+        press(&mut rt, "seat-1");
+        assert_eq!((large(), acts()), (Some(1), "[]".into()));
+        assert_eq!(shared.borrow().controls.open, None);
+        press(&mut rt, "face-show");
+        assert_eq!((large(), acts()), (Some(1), "[GoTo(1)]".into()));
+        press(&mut rt, "face");
+        assert_eq!((large(), acts()), (None, "[]".into()));
+        // Without a face it leads there at once, as before.
+        press(&mut rt, "seat-2");
+        assert_eq!((large(), acts()), (None, "[GoTo(2)]".into()));
+        // One at a time.
+        look([true, true], true);
+        rt.update(|_, _| {});
+        rt.frame(150.0);
+        press(&mut rt, "seat-1");
+        press(&mut rt, "seat-2");
+        assert_eq!(large(), Some(2));
+        let places = ["seat-1", "seat-2", "camera", "mic", "people"];
+        let at = places.map(|k| rt.find(k).expect(k));
+        let apart = at.windows(2).map(|w| w[1].0 - w[0].0);
+        assert_eq!(apart.collect::<Vec<_>>(), [50.0, 50.0, 42.0, 34.0]);
+        assert!(at.iter().all(|a| a.1 == at[0].1), "{at:?}");
+        assert_eq!(press(&mut rt, "camera"), "[Show(false)]");
+        // The camera there goes off, and it does not become large by itself when it is on again.
+        look([true, false], false);
+        look([true, true], false);
+        assert_eq!(large(), None);
+        rt.update(|_, _| {});
+        rt.frame(160.0);
+        assert!(rt.find("face").is_none() && rt.find("face-show").is_none());
+        assert_eq!(press(&mut rt, "camera"), "[]");
+        let answer = shared.borrow().answers.lock().unwrap().pop();
+        assert_eq!(answer, Some((people::Device::Camera, true)));
+        shared.borrow_mut().controls.open = Some(Open::People);
         shared.borrow_mut().others = Scene::default();
         for state in [Is::Calls, Is::Asks, Is::Comes, Is::Joined, Is::Away] {
             show(&|p| {
