@@ -6,7 +6,7 @@ What one can do in the Mac app. `?` in the app shows all keys. What is different
 |---|---|
 | Show everything, actual size | F and 0. The view flies there, or warps if that is too far, see [renderer.md](renderer.md#the-way-to-a-far-place) |
 | Places | K, and ← → fly from one to the next at any time. Kept in the drawing |
-| All drawings | G. Small pictures on the paper in use, N changes it here as well. Other names, the trash. Every drawing can be deleted, the open one too, always after a question (Enter deletes, Escape does not). It is saved first, and the latest of the others opens |
+| All drawings | G. Small pictures on the paper in use. They are kept in the folder `Previews`, so they are there at once, and one that is older than its drawing is seen until the new one is ready. N changes it here as well. Other names, the trash. Every drawing can be deleted, the open one too, always after a question (Enter deletes, Escape does not). It is saved first, and the latest of the others opens |
 | All keys | A quiet word in the lower right corner. A second on it, a click or ? shows all keys and what the mouse and the trackpad do. A click, any key or a quick move closes it |
 | Names at once | A new layer or place starts with the cursor in its name, which is marked: typing replaces it, Enter or a press elsewhere keeps it |
 | Text | W. Letters are single strokes with round ends, so they are sharp at any zoom. Latin, Greek in part, Cyrillic |

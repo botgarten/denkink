@@ -442,9 +442,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         let result = p.receive();
         let small = std::mem::take(&mut p.small);
         new_pictures = !small.is_empty();
-        for (path, dark, px) in small {
-            s.gallery.put(&path, dark, px);
-        }
+        small.into_iter().for_each(|p| s.gallery.put(p));
         if let Err(e) = result {
             s.title = format!("No picture: {e:#}");
         }
@@ -2447,9 +2445,8 @@ impl Canvas {
             if shared.controls.open == Some(Open::Gallery) {
                 let dark = self.board.settings.dark;
                 shared.gallery.shared = kept::paths(store.folder());
-                for path in shared.gallery.set(store.all(), store.path.clone(), dark) {
-                    looks.push(Job::Look(path, dark, gpu.clone()));
-                }
+                let (all, now) = (store.all(), store.path.clone());
+                looks.extend(shared.gallery.list(all, now, dark, store.folder(), &gpu));
             }
             self.told = self.board.changes;
             shared.title = match result {

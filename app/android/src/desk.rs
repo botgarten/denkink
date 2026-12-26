@@ -282,11 +282,14 @@ impl Canvas {
         };
         let dark = self.board.settings.dark;
         l.gallery.shared = kept::paths(store.folder());
-        let missing = l.gallery.set(store.all(), store.path.clone(), dark);
-        let Some(gpu) = gpu else { return };
-        for path in missing {
-            painter(l).start(Job::Look(path, dark, gpu.clone()));
-        }
+        let (all, now) = (store.all(), store.path.clone());
+        let Some(gpu) = gpu else {
+            l.gallery.set(all, now, dark);
+            return;
+        };
+        let folder = store.folder().to_path_buf();
+        let jobs = l.gallery.list(all, now, dark, &folder, gpu);
+        jobs.into_iter().for_each(|j| painter(l).start(j));
     }
 
     fn show_pictures(&mut self, l: &mut Shared) {
@@ -294,9 +297,7 @@ impl Canvas {
         let done = p.receive();
         let small = std::mem::take(&mut p.small);
         let new = !small.is_empty() || done.is_err();
-        for (path, dark, px) in small {
-            l.gallery.put(&path, dark, px);
-        }
+        small.into_iter().for_each(|p| l.gallery.put(p));
         if let Err(e) = done {
             (l.sends, l.note) = (None, Some(format!("No picture: {e:#}")));
         }

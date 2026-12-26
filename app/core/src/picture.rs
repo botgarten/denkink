@@ -2,11 +2,12 @@
 //! ones of whole files. They are made on another thread, so that drawing can go on.
 
 use crate::file;
+use crate::previews::{Previews, State};
 use crate::vector;
 use anyhow::Context as _;
 use backend_capsule::{Drawn, Shot};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 /// Where a picture goes.
 #[derive(Clone, Debug, PartialEq)]
@@ -29,8 +30,42 @@ pub struct Gpu {
 
 pub enum Job {
     Shot(Box<Take>),
-    /// A small picture of a file, on dark paper or not.
-    Look(PathBuf, bool, Gpu),
+    /// A small picture of a file.
+    Look(Look),
+    /// These are all drawings that there are, so pictures of others are not needed any more.
+    Tidy(Previews, Vec<PathBuf>),
+}
+
+pub struct Look {
+    pub path: PathBuf,
+    pub dark: bool,
+    pub gpu: Gpu,
+    /// Where it is kept, and perhaps there already.
+    pub kept: Previews,
+}
+
+impl Look {
+    /// Reads the whole drawing for it.
+    fn make(&self) -> Option<Small> {
+        let state = State::of(&self.path);
+        let small = look(&self.path, self.dark, &self.gpu).unwrap_or_else(|e| {
+            eprintln!("no picture of {}: {e:#}", self.path.display());
+            None
+        });
+        if let (Some(small), Some(state)) = (&small, state) {
+            self.kept.keep(&self.path, self.dark, state, small);
+        }
+        small
+    }
+}
+
+/// A small picture that is done.
+pub struct Seen {
+    pub path: PathBuf,
+    pub dark: bool,
+    pub small: Option<Small>,
+    /// It is from before the drawing was changed, and the new one follows.
+    pub old: bool,
 }
 
 pub struct Take {
@@ -80,7 +115,7 @@ impl Take {
 }
 
 /// Without alpha. `scale` says how large it is meant to be shown.
-fn encode(rgba: &[u8], [w, h]: [u32; 2], scale: f64) -> anyhow::Result<Vec<u8>> {
+pub(crate) fn encode(rgba: &[u8], [w, h]: [u32; 2], scale: f64) -> anyhow::Result<Vec<u8>> {
     let rgb: Vec<u8> = rgba
         .as_chunks::<4>()
         .0
@@ -109,7 +144,7 @@ enum Done {
     Clipboard(isize, anyhow::Result<Vec<u8>>),
     /// A later copy takes its place.
     Skipped,
-    Look(PathBuf, bool, Option<Small>),
+    Look(Seen),
 }
 
 pub struct Painter {
@@ -119,7 +154,7 @@ pub struct Painter {
     /// The clipboard's count after this app used it.
     pub own: Option<isize>,
     /// Small pictures that are done.
-    pub small: Vec<(PathBuf, bool, Option<Small>)>,
+    pub small: Vec<Seen>,
     /// How many of what is waited for are small pictures, which nobody misses at the end.
     looks: usize,
 }
@@ -130,34 +165,78 @@ impl Painter {
         let (jobs, todo) = channel::<Job>();
         let (tell, done) = channel();
         std::thread::spawn(move || {
-            while let Ok(first) = todo.recv() {
-                let all: Vec<Job> = std::iter::once(first).chain(todo.try_iter()).collect();
+            // Small pictures for which a whole drawing has to be read, the largest first.
+            let mut later: Vec<(u64, Look)> = Vec::new();
+            loop {
+                let (mut all, mut ends) = (Vec::new(), false);
+                if later.is_empty() {
+                    let Ok(first) = todo.recv() else { return };
+                    all.push(first);
+                }
+                loop {
+                    match todo.try_recv() {
+                        Ok(job) => all.push(job),
+                        Err(TryRecvError::Empty) => break,
+                        Err(TryRecvError::Disconnected) => {
+                            ends = true;
+                            break;
+                        }
+                    }
+                }
                 let last = all
                     .iter()
                     .rposition(|j| matches!(j, Job::Shot(t) if matches!(t.to, To::Clipboard(_))));
                 for (i, job) in all.into_iter().enumerate() {
-                    let job = match job {
-                        Job::Shot(take) => take,
-                        Job::Look(path, dark, gpu) => {
-                            let small = look(&path, dark, &gpu).unwrap_or_else(|e| {
-                                eprintln!("no picture of {}: {e:#}", path.display());
-                                None
-                            });
-                            if tell.send(Done::Look(path, dark, small)).is_err() {
-                                return;
-                            }
-                            wake();
+                    let result = match job {
+                        Job::Tidy(kept, there) => {
+                            kept.tidy(&there);
                             continue;
                         }
-                    };
-                    let result = match &job.to {
-                        To::File(path) => {
-                            Done::File(job.file(path).and_then(|b| file::write(path, &b)))
+                        Job::Look(l) => {
+                            let kept = l.kept.find(&l.path, l.dark);
+                            let old = kept.as_ref().is_none_or(|k| !k.1);
+                            let seen = Seen {
+                                path: l.path.clone(),
+                                dark: l.dark,
+                                small: kept.map(|k| k.0),
+                                old,
+                            };
+                            if old {
+                                later.push((State::of(&l.path).map_or(0, |s| s.len), l));
+                                if seen.small.is_none() {
+                                    continue;
+                                }
+                            }
+                            Done::Look(seen)
                         }
-                        To::Clipboard(_) if Some(i) != last => Done::Skipped,
-                        To::Clipboard(count) => Done::Clipboard(*count, job.png()),
+                        Job::Shot(job) => match &job.to {
+                            To::File(path) => {
+                                Done::File(job.file(path).and_then(|b| file::write(path, &b)))
+                            }
+                            To::Clipboard(_) if Some(i) != last => Done::Skipped,
+                            To::Clipboard(count) => Done::Clipboard(*count, job.png()),
+                        },
                     };
                     if tell.send(result).is_err() {
+                        return;
+                    }
+                    wake();
+                }
+                if ends {
+                    return;
+                }
+                // One at a time, so that whatever comes meanwhile does not wait for all of them. The smallest drawing
+                // is first, so that none waits for a large one.
+                later.sort_by_key(|l| std::cmp::Reverse(l.0));
+                if let Some((_, l)) = later.pop() {
+                    let small = l.make();
+                    let seen = Seen {
+                        path: l.path,
+                        dark: l.dark,
+                        small,
+                        old: false,
+                    };
+                    if tell.send(Done::Look(seen)).is_err() {
                         return;
                     }
                     wake();
@@ -175,8 +254,9 @@ impl Painter {
     }
 
     pub fn start(&mut self, job: Job) {
-        self.looks += usize::from(matches!(job, Job::Look(..)));
-        if self.jobs.send(job).is_ok() {
+        let answers = !matches!(job, Job::Tidy(..));
+        self.looks += usize::from(matches!(job, Job::Look(_)));
+        if self.jobs.send(job).is_ok() && answers {
             self.waiting += 1;
         }
     }
@@ -199,13 +279,13 @@ impl Painter {
     }
 
     fn take(&mut self, d: Done) -> anyhow::Result<()> {
-        self.waiting -= 1;
+        self.waiting -= usize::from(!matches!(&d, Done::Look(s) if s.old));
         match d {
             Done::File(result) => result,
             Done::Skipped => Ok(()),
-            Done::Look(path, dark, small) => {
-                self.looks -= 1;
-                self.small.push((path, dark, small));
+            Done::Look(seen) => {
+                self.looks -= usize::from(!seen.old);
+                self.small.push(seen);
                 Ok(())
             }
             Done::Clipboard(count, png) => {
@@ -317,6 +397,80 @@ mod tests {
         // Red is not blue.
         let count = |c: [u8; 3]| px.as_chunks::<3>().0.iter().filter(|p| **p == c).count();
         assert!(count([200, 30, 40]) > 1000 && count([40, 30, 200]) == 0);
+    }
+
+    /// The second time nobody reads the drawings, and one that was changed is seen as it was until its new picture is there.
+    #[test]
+    fn small_pictures_are_there_at_once() {
+        rune::gpu::register_wgsl_compiler();
+        let mut r = TileRenderer::new(512, [Duration::ZERO; 2], 1 << 24);
+        r.init(64, 64).unwrap();
+        let t = r.target().unwrap();
+        let gpu = Gpu {
+            device: t.device.clone(),
+            queue: t.queue.clone(),
+        };
+        let folder = std::env::temp_dir().join(format!("denkink-looks-{}", std::process::id()));
+        std::fs::remove_dir_all(&folder).ok();
+        std::fs::create_dir_all(&folder).unwrap();
+        let draw = |name: &str, n: usize, color: [u8; 4]| {
+            let mut all = workload::generate(n, 1, false);
+            all.iter_mut().for_each(|s| s.color = color);
+            let mut r = TileRenderer::new(512, [Duration::ZERO; 2], 1 << 24);
+            r.init(64, 64).unwrap();
+            r.load(&all);
+            let place = r.place().clone();
+            let cam = bench_core::camera::Camera {
+                center: [0.0; 2],
+                zoom: 1.0,
+            };
+            let doc = crate::doc::Doc::default();
+            let path = folder.join(name);
+            file::write(&path, &file::encode(&r.document(), &place, cam, &doc)).unwrap();
+            path
+        };
+        let large = draw("large.strokes", 3000, [200, 30, 40, 255]);
+        let small = draw("small.strokes", 20, [200, 30, 40, 255]);
+        let look = |dark| {
+            let mut p = Painter::new(|| {});
+            for path in [&large, &small] {
+                p.start(Job::Look(Look {
+                    path: path.clone(),
+                    dark,
+                    gpu: gpu.clone(),
+                    kept: Previews::new(&folder),
+                }));
+            }
+            while p.waiting > 0 {
+                let d = p.done.recv_timeout(Duration::from_secs(20)).unwrap();
+                p.take(d).unwrap();
+            }
+            assert_eq!(p.looks, 0);
+            p.small
+        };
+        let told = |all: &[Seen]| -> Vec<(bool, bool)> {
+            all.iter().map(|s| (s.path == large, s.old)).collect()
+        };
+        // Both have to be read. The small one does not wait for the large one.
+        let first = look(false);
+        assert_eq!(told(&first), [(false, false), (true, false)]);
+        let again = look(false);
+        assert_eq!(told(&again), [(true, false), (false, false)]);
+        let of = |all: &[Seen], path: &PathBuf, old: bool| {
+            let mut found = all.iter().filter(|s| s.path == *path && s.old == old);
+            found.next().unwrap().small.clone().unwrap()
+        };
+        for path in [&large, &small] {
+            assert!(of(&first, path, false) == of(&again, path, false));
+        }
+        // Dark paper has its own.
+        assert_eq!(told(&look(true)), [(false, false), (true, false)]);
+        draw("small.strokes", 20, [30, 40, 200, 255]);
+        let new = look(false);
+        assert_eq!(told(&new), [(true, false), (false, true), (false, false)]);
+        assert!(of(&new, &small, true) == of(&first, &small, false));
+        assert!(of(&new, &small, false) != of(&first, &small, false));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// On a clipboard of its own, so that nobody loses what they copied.
