@@ -212,3 +212,18 @@ pub static HATCH: Icon = Icon::svg(
     "denkink-hatch",
     r#"<svg viewBox="0 0 20 20"><path d="M6 4H14A2 2 0 0 1 16 6V14A2 2 0 0 1 14 16H6A2 2 0 0 1 4 14V6A2 2 0 0 1 6 4M4.500 9L9 4.500M4.500 14L14 4.500M7 15.500L15.500 7M12 15.500L15.500 12" fill="none" stroke="currentColor" stroke-width="1.300" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
+
+pub static GRID: Icon = Icon::svg(
+    "denkink-grid",
+    r#"<svg viewBox="0 0 20 20"><path d="M4 3.500H7.500A.5 .5 0 0 1 8 4V7.500A.5 .5 0 0 1 7.500 8H4A.5 .5 0 0 1 3.500 7.500V4A.5 .5 0 0 1 4 3.500zM12.500 3.500H16A.5 .5 0 0 1 16.500 4V7.500A.5 .5 0 0 1 16 8H12.500A.5 .5 0 0 1 12 7.500V4A.5 .5 0 0 1 12.500 3.500zM4 12H7.500A.5 .5 0 0 1 8 12.500V16A.5 .5 0 0 1 7.500 16.500H4A.5 .5 0 0 1 3.500 16V12.500A.5 .5 0 0 1 4 12zM12.500 12H16A.5 .5 0 0 1 16.500 12.500V16A.5 .5 0 0 1 16 16.500H12.500A.5 .5 0 0 1 12 16V12.500A.5 .5 0 0 1 12.500 12z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>"#,
+);
+
+pub static FOLDER: Icon = Icon::svg(
+    "denkink-folder",
+    r#"<svg viewBox="0 0 20 20"><path d="M3 15V5.500A1.500 1.500 0 0 1 4.500 4H8L10 6H15.500A1.500 1.500 0 0 1 17 7.500V15A1.500 1.500 0 0 1 15.500 16.500H4.500A1.500 1.500 0 0 1 3 15z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>"#,
+);
+
+pub static SEND: Icon = Icon::svg(
+    "denkink-send",
+    r#"<svg viewBox="0 0 20 20"><path d="M10 12V3.500M6.500 6.500L10 3L13.500 6.500M4 11V15.500A1.500 1.500 0 0 0 5.500 17H14.500A1.500 1.500 0 0 0 16 15.500V11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);

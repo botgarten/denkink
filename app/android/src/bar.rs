@@ -1,16 +1,21 @@
 //! The controls: tools within reach of the thumb, what belongs to a tool above them, and the rest in the upper corner.
 //! Nothing is smaller than a fingertip.
 
-use crate::{Open, Shared, State, act, push};
+use crate::desk::Command;
+use crate::{Naming, Open, Shared, State, act, ask, people, push};
 use backend_capsule::Pattern;
-use denkink_core::board::{Act, Look};
+use denkink_core::around::is_said;
+use denkink_core::board::{Act, Look, is_told};
 use denkink_core::cursor::ERASERS_PT;
+use denkink_core::doc::Layer;
 use denkink_core::icons;
 use denkink_core::input::{Input, Tool, View};
 use denkink_core::settings::{MARKER, Nib};
 use denkink_core::skin::{PADDING, Skin};
 use rune::tok::type_;
-use rune::{Color, El, Icon, Tx, col, el, icon, row, text};
+use rune::{
+    Color, El, Icon, PhotoPickerOptions, ScrollSpec, TextEdit, Tx, col, el, icon, row, text,
+};
 
 /// A button, as Android asks for it, and the space around what floats over the canvas.
 pub const CELL: f32 = 48.0;
@@ -24,28 +29,64 @@ const NAMES: [[&str; 6]; 2] = [
     ["Yellow", "Green", "Blue", "Pink", "Orange", "Violet"],
 ];
 
-pub fn view(l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
+pub fn view(l: &Shared, window: [f32; 2], [edit, name]: [&TextEdit; 2], skin: Skin) -> Vec<El> {
     let look = l.look;
     let mut all = Vec::new();
     let top = l.safe[0] + APART;
+    if l.open == Some(Open::Drawings) {
+        return vec![crate::drawings::view(l, name, window, skin)]
+            .into_iter()
+            .chain(
+                l.note
+                    .as_ref()
+                    .map(|n| told(n, window, window[1] - 160.0, skin)),
+            )
+            .collect();
+    }
     // Whoever types needs the letters, and the way out.
     let bottom = window[1] - (l.safe[2] + EDGE).max(l.keyboard + APART);
     let tools = if look.typing {
-        typing(look, skin)
+        typing(l, edit, skin)
     } else {
         tools(look, skin)
     };
+    let signs = [top + surface_height(1), bottom - surface_height(1) - APART];
+    if !look.typing {
+        let signs = l
+            .others
+            .signs
+            .iter()
+            .map(|s| people::sign(s, window, signs, skin));
+        all.extend(signs);
+    }
     let bar = float(skin, "bar", tools);
     all.push(at_bottom(bar, window, bottom - surface_height(1)));
+    if look.typing {
+        let names = names(l, edit, window[0] - 2.0 * EDGE - 2.0 * PADDING, skin);
+        let y = bottom - 2.0 * surface_height(1) - APART;
+        all.extend(names.map(|e| at_bottom(e, window, y)));
+    }
+    let left = l.safe[3] + EDGE;
+    let right = l.safe[1] + EDGE;
     if !look.typing {
-        all.push(corner(look, skin, l.open == Some(Open::Menu)).absolute(
-            window[0] - EDGE - l.safe[1] - 3.0 * CELL - 2.0 * PADDING,
-            top,
-        ));
+        let open = l.open == Some(Open::Menu) || l.open == Some(Open::Layers);
+        let corner = corner(look, skin, open);
+        all.push(corner.absolute(window[0] - right - 3.0 * CELL - 2.0 * PADDING, top));
+        let drawings = button(
+            skin,
+            "drawings",
+            "All drawings",
+            false,
+            sign(skin, false, &icons::GRID),
+        );
+        let home = row()
+            .child(drawings.on_press(crate::drawings::open))
+            .child(people::button(l, skin));
+        all.push(float(skin, "home", home).absolute(left, top));
     }
     let panel = match l.open {
         Some(Open::Tool) => panel(look, skin),
-        Some(Open::Menu) => None,
+        Some(_) => None,
         None => {
             (look.tool == Tool::Select && look.chosen && !look.typing).then(|| chosen(look, skin))
         }
@@ -54,13 +95,33 @@ pub fn view(l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
         let y = bottom - surface_height(1) - APART - surface_height(rows);
         all.push(at_bottom(float(skin, "panel", inside), window, y));
     }
-    if l.open == Some(Open::Menu) {
-        let y = top + surface_height(1) + APART;
-        let x = window[0] - EDGE - l.safe[1] - MENU - 2.0 * PADDING;
-        all.push(float(skin, "menu", menu(look, skin)).absolute(x, y));
+    let below = top + surface_height(1) + APART;
+    let high = bottom - below - surface_height(1) - APART;
+    let sheet = |key: &'static str, x: f32, inside: El| {
+        float(skin, key, inside).absolute(x, below).max_h(high)
+    };
+    let wide = (window[0] - left - right - 2.0 * PADDING).min(420.0);
+    match l.open {
+        Some(Open::Menu) => {
+            let x = window[0] - right - MENU - 2.0 * PADDING;
+            all.push(sheet("menu", x, menu(look, skin)));
+        }
+        Some(Open::Layers) => {
+            let x = window[0] - right - wide - 2.0 * PADDING;
+            all.push(sheet("layers", x, layers(l, name, wide, skin)));
+        }
+        Some(Open::People) => all.push(sheet(
+            "people-panel",
+            left,
+            people::panel(l, name, wide, skin),
+        )),
+        _ => {}
+    }
+    if let Some(e) = people::knock(l, wide, skin) {
+        all.push(at_bottom(e, window, below));
     }
     if let Some(note) = &l.note {
-        all.push(told(note, window, top + surface_height(1) + APART, skin));
+        all.push(told(note, window, below, skin));
     }
     all
 }
@@ -70,7 +131,7 @@ fn surface_height(rows: usize) -> f32 {
     rows as f32 * CELL + 2.0 * PADDING
 }
 
-fn float(skin: Skin, key: &'static str, inside: El) -> El {
+pub fn float(skin: Skin, key: &'static str, inside: El) -> El {
     el().key(key)
         .padding(PADDING)
         .radius(18.0)
@@ -90,12 +151,12 @@ fn at_bottom(e: El, window: [f32; 2], y: f32) -> El {
         .child(e)
 }
 
-fn button(skin: Skin, key: impl Into<String>, name: &'static str, on: bool, inside: El) -> El {
+pub fn button(skin: Skin, key: impl Into<String>, name: &'static str, on: bool, inside: El) -> El {
     let e = skin.button(key, [name, ""], on, inside);
     e.size(CELL, CELL).radius(13.0)
 }
 
-fn sign(skin: Skin, on: bool, i: &'static Icon) -> El {
+pub fn sign(skin: Skin, on: bool, i: &'static Icon) -> El {
     icon(i, 24.0).color(if on { skin.accent() } else { skin.ink() })
 }
 
@@ -173,16 +234,48 @@ fn tools(look: Look, skin: Skin) -> El {
         .child(with("hand", "Move and bend", Tool::Hand, &icons::HAND))
 }
 
-/// Colors for the letters, and the end of the text.
-fn typing(look: Look, skin: Skin) -> El {
-    let done = button(
+/// Colors for the letters, and the end of the text. If it says something to an agent, that sends it.
+fn typing(l: &Shared, edit: &TextEdit, skin: Skin) -> El {
+    let said = is_said(&edit.text, &l.others);
+    let shown = if said { "Send" } else { "Done" };
+    let end = text(shown).font(type_::LABEL).color(skin.accent());
+    let end = button(skin, "done", shown, false, end);
+    colors(l.look, skin).child(end.on_press(crate::end_typing))
+}
+
+/// Who can be asked, above the letters. Only where somebody else has a table with agents.
+fn names(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> Option<El> {
+    let all = &l.others.names;
+    if !(l.look.asks || is_said(&edit.text, &l.others) || edit.text.contains('@')) || all.is_empty()
+    {
+        return None;
+    }
+    let several = (all.len() > 1).then(|| "all".to_string());
+    let one = |name: String| {
+        let on = is_told(&edit.text, std::slice::from_ref(&name));
+        let ink = if on { skin.accent() } else { skin.ink() };
+        el().key(format!("ask-{name}"))
+            .role("button")
+            .label(name.clone())
+            .h(CELL)
+            .px(14.0)
+            .center()
+            .radius(13.0)
+            .fill(if on { skin.chosen() } else { skin.quiet() })
+            .child(
+                text(format!("@{name}"))
+                    .font(type_::BODY)
+                    .color(ink)
+                    .max_lines(1),
+            )
+            .on_press(move |s: &mut State, tx: &mut Tx| crate::ask_whom(s, &name, tx))
+    };
+    let row = row().max_w(width).gap(6.0).scroll_x();
+    Some(float(
         skin,
-        "done",
-        "Done",
-        false,
-        text("Done").font(type_::LABEL).color(skin.accent()),
-    );
-    colors(look, skin).child(done.on_press(|s: &mut State| push(s, Input::Leave)))
+        "names",
+        row.children(all.iter().cloned().chain(several).map(one)),
+    ))
 }
 
 fn corner(look: Look, skin: Skin, open: bool) -> El {
@@ -470,14 +563,31 @@ fn menu(look: Look, skin: Skin) -> El {
     } else {
         "Dark paper"
     };
+    let picture = if look.chosen {
+        "Send what is chosen"
+    } else {
+        "Send as picture"
+    };
+    let line = || el().w(MENU).h(1.0).fill(skin.edge());
     col()
         .role("menu")
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .child(item("Show everything", true, |s, _| {
             push(s, Input::Go(View::All))
+        }))
+        .child(item("Actual size", true, |s, _| {
+            push(s, Input::Go(View::Full))
         }))
         .child(item("Paste", look.can_paste, |s, _| {
             push(s, Input::Paste(false))
         }))
+        .child(item("Insert photo…", true, insert))
+        .child(item("Layers", true, |s, _| {
+            s.link.borrow_mut().show(Open::Layers)
+        }))
+        .child(line())
         .child(item(dark, true, |s, _| {
             let dark = s.link.borrow().look.dark;
             act(s, Act::Dark(!dark));
@@ -489,6 +599,150 @@ fn menu(look: Look, skin: Skin) -> El {
                 .child(pattern("squares", "Grid", Pattern::Squares))
                 .child(pattern("dots", "Dots", Pattern::Dots)),
         )
+        .child(line())
+        .child(item(picture, true, |s, _| ask(s, Command::Send("png"))))
+        .child(item("Send as PDF", true, |s, _| {
+            ask(s, Command::Send("pdf"))
+        }))
+        .child(item("Send the drawing", true, |s, tx| {
+            let path = s.link.borrow().store.as_ref().map(|k| k.path.clone());
+            if let Some(path) = path {
+                crate::drawings::send(s, &path, tx);
+            }
+        }))
+}
+
+fn insert(_: &mut State, tx: &mut Tx) {
+    tx.pick_photos(
+        PhotoPickerOptions::default(),
+        |s: &mut State, photos, _| match photos {
+            Ok(Some(photos)) => ask(s, Command::Bring(photos)),
+            Ok(None) => {}
+            Err(e) => s.link.borrow_mut().note = Some(format!("No photo: {e}")),
+        },
+    );
+}
+
+/// The uppermost first, as they lie. The one that is drawn on shows what can be done with it.
+fn layers(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
+    let (doc, look) = (&l.doc, l.look);
+    let small = |key: String, name, i, a: Act| {
+        button(skin, key, name, false, sign(skin, false, i))
+            .on_press(move |s: &mut State| act(s, a.clone()))
+    };
+    let one = |a: &Layer| {
+        let (id, on, seen) = (a.id, a.id == doc.active, a.visible);
+        let named = l.naming == Some(Naming::Layer(id));
+        let eye = if seen { &icons::EYE } else { &icons::HIDDEN };
+        let help = if seen { "Hide" } else { "Show" };
+        let name = if named {
+            crate::field(edit, skin)
+                .on_submit(crate::end_naming)
+                .grow(1.0)
+                .min_w(0.0)
+        } else {
+            let ink = if seen { skin.ink() } else { skin.pale() };
+            let name = text(a.name.clone())
+                .font(type_::BODY)
+                .color(ink)
+                .max_lines(1);
+            row()
+                .key(format!("layer-{id}"))
+                .role("button")
+                .label(a.name.clone())
+                .h(CELL)
+                .grow(1.0)
+                .min_w(0.0)
+                .items_center()
+                .on_press(move |s: &mut State| act(s, Act::UseLayer(id)))
+                .child(name)
+        };
+        let first = row()
+            .w_full()
+            .items_center()
+            .radius(12.0)
+            .child(small(
+                format!("eye-{id}"),
+                help,
+                eye,
+                Act::ShowLayer(id, !seen),
+            ))
+            .child(name)
+            .children((look.chosen && !look.locked).then(|| {
+                small(
+                    format!("into-{id}"),
+                    "Put what is chosen here",
+                    &icons::INTO,
+                    Act::IntoLayer(id),
+                )
+            }));
+        let first = if on { first.fill(skin.chosen()) } else { first };
+        let old = a.name.clone();
+        let more = (on && !named).then(|| {
+            let several = doc.layers.len() > 1;
+            let rename = button(
+                skin,
+                "layer-name",
+                "Rename",
+                false,
+                sign(skin, false, &icons::PEN),
+            );
+            row()
+                .w_full()
+                .child(el().grow(1.0))
+                .child(rename.on_press(move |s: &mut State, tx: &mut Tx| {
+                    crate::begin_naming(s, Naming::Layer(id), &old, tx);
+                }))
+                .children(several.then(|| {
+                    small(
+                        "layer-up".into(),
+                        "Up",
+                        &icons::UP,
+                        Act::MoveLayer(id, true),
+                    )
+                }))
+                .children(several.then(|| {
+                    small(
+                        "layer-down".into(),
+                        "Down",
+                        &icons::DOWN,
+                        Act::MoveLayer(id, false),
+                    )
+                }))
+                .children(several.then(|| {
+                    small(
+                        "layer-remove".into(),
+                        "Delete with its strokes",
+                        &icons::DELETE,
+                        Act::RemoveLayer(id),
+                    )
+                }))
+        });
+        col().w_full().child(first).children(more)
+    };
+    let title = row()
+        .w_full()
+        .pl(12.0)
+        .items_center()
+        .child(
+            text("Layers")
+                .font(type_::TITLE)
+                .color(skin.ink())
+                .grow(1.0),
+        )
+        .child(small(
+            "add-layer".into(),
+            "New layer",
+            &icons::PLUS,
+            Act::AddLayer,
+        ));
+    col()
+        .w(width)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .child(title)
+        .children(doc.layers.iter().rev().map(one))
 }
 
 /// What went wrong, until it is touched.

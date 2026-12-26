@@ -106,6 +106,13 @@ in `Backups` (the last 10). Messages of the installed app go to `~/Library/Logs/
 [PHASE5.md](PHASE5.md) has the plan for the week of real use, [PHASE6.md](PHASE6.md) is about agents at the canvas,
 and [PHASE7.md](PHASE7.md) about drawing together with people at other computers, over iroh.
 
+`app/android` is the app for Android phones, on the same core. It is built, but has not run on a phone yet:
+[PHASE8.md](PHASE8.md).
+
+```
+sh app/android/build.sh --install                          # needs the NDK, see PHASE8.md, and a phone by cable
+```
+
 `./phase3-2.sh` repeats the offscreen measurement (7 minutes), `./phase3-3.sh` the one in the window
 (4 minutes, opens windows). `scripts/width.py` compares variable with constant width, and
 `scripts/cost.py` fits the planner's cost constants.

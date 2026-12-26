@@ -62,8 +62,8 @@ mod warm;
 #[cfg(test)]
 use denkink_core::trial;
 use denkink_core::{
-    agents, board, brand, crew, crowd, cursor, desk, doc, face, file, font, icons, input, library,
-    link, mcp, photo, picture, search, session, settings, skin, smooth, soft, store, talk,
+    agents, board, brand, crew, crowd, cursor, desk, doc, face, font, icons, input, library, link,
+    mcp, photo, picture, search, session, settings, skin, smooth, soft, store, talk,
 };
 
 use anyhow::Context as _;
@@ -637,6 +637,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         page = page.children(seats::on_paper(
             &shared.others,
             look.grip.map(|g| g.0),
+            true,
+            |s: &State, group| act(s, Act::CloseWord(group)),
             skin,
         ));
     }
@@ -2299,19 +2301,8 @@ impl Canvas {
                     Ok(())
                 }
                 Command::Joined(d) => {
-                    let d = *d;
-                    r.open_layers(d.strokes, &d.at, |s| d.doc.rank(s.extra().layer))?;
-                    store.use_file(store.unused_like(&d.title));
-                    self.board.as_number = Some(d.number);
-                    self.board.reset(d.cam, d.doc, r);
-                    self.board.joined(d.merge, r);
-                    if let Some(s) = &mut shared.session {
-                        s.opened(&mut self.board);
-                    }
                     shared.controls.mark = None;
-                    // It is kept from the beginning.
-                    store.note_change();
-                    store.remember()
+                    desk::open_shared(&mut self.board, *d, &mut shared.session, store, r)
                 }
                 Command::Visit(path, name, spot) => {
                     if path != store.path {

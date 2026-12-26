@@ -6,6 +6,7 @@
 
 #[cfg(feature = "agents")]
 pub mod agents;
+pub mod around;
 pub mod board;
 pub mod brand;
 pub mod change;
@@ -19,6 +20,7 @@ pub mod doc;
 pub mod face;
 pub mod file;
 pub mod font;
+pub mod gallery;
 pub mod icons;
 pub mod input;
 pub mod library;
@@ -26,6 +28,7 @@ pub mod link;
 #[cfg(feature = "agents")]
 pub mod mcp;
 pub mod merge;
+pub mod people;
 pub mod photo;
 pub mod picture;
 pub mod pull;

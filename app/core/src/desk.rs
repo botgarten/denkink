@@ -3,6 +3,7 @@
 use crate::board::Board;
 use crate::doc::Doc;
 use crate::file;
+use crate::session::{Drawing, Session};
 use crate::settings::Settings;
 use crate::store::Store;
 use anyhow::Context as _;
@@ -109,6 +110,27 @@ pub fn settings(store: &Store) -> Settings {
         s.save_soon(store.folder().to_path_buf());
     }
     s
+}
+
+/// Goes on with the drawing of somebody else, who has let us in. It gets a file of its own.
+pub fn open_shared(
+    b: &mut Board,
+    d: Drawing,
+    session: &mut Option<Session>,
+    store: &mut Store,
+    r: &mut TileRenderer,
+) -> anyhow::Result<()> {
+    r.open_layers(d.strokes, &d.at, |s| d.doc.rank(s.extra().layer))?;
+    store.use_file(store.unused_like(&d.title));
+    b.as_number = Some(d.number);
+    b.reset(d.cam, d.doc, r);
+    b.joined(d.merge, r);
+    if let Some(s) = session {
+        s.opened(b);
+    }
+    // It is kept from the beginning.
+    store.note_change();
+    store.remember()
 }
 
 /// Saves at once, without waiting for anything: the window may be gone in a moment. Also without changes, for the view,

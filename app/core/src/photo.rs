@@ -59,12 +59,26 @@ pub fn emoji(text: &str) -> Option<Arc<ImageData>> {
 }
 
 /// As large as the pictures in the system's font are.
-#[cfg(target_os = "macos")]
 const EMOJI: u32 = 160;
 
-#[cfg(target_os = "macos")]
+/// How the system draws one: into a square with sides of so many pixels, RGBA. None: it does not know it.
+pub type DrawEmoji = fn(&str, u32) -> Option<Vec<u8>>;
+
+/// Set by the app where the core cannot do it by itself, before the first drawing is opened.
+pub static DRAW_EMOJI: std::sync::OnceLock<DrawEmoji> = std::sync::OnceLock::new();
+
+fn letters(text: &str) -> Option<Vec<u8>> {
+    if let Some(draw) = DRAW_EMOJI.get() {
+        return draw(text, EMOJI);
+    }
+    #[cfg(target_os = "macos")]
+    return mac::letters(text, EMOJI).ok();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 fn draw_emoji(text: &str) -> Option<Arc<ImageData>> {
-    let rgba = mac::letters(text, EMOJI).ok()?;
+    let rgba = letters(text)?;
     // Nothing but empty space: the system does not know it either.
     rgba.as_chunks::<4>().0.iter().find(|p| p[3] > 0)?;
     let file = encode(&rgba, EMOJI, EMOJI).ok()?;
@@ -74,11 +88,6 @@ fn draw_emoji(text: &str) -> Option<Arc<ImageData>> {
         rgba,
         file,
     }))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn draw_emoji(_: &str) -> Option<Arc<ImageData>> {
-    None
 }
 
 /// Keeps the file as it is if that is reasonable.

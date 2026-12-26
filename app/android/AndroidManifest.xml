@@ -40,6 +40,19 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="denkink" />
             </intent-filter>
+            <!-- No app knows what a drawing is, so it comes as something unknown. What is not one is refused inside. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="application/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/octet-stream" />
+            </intent-filter>
         </activity>
         <provider
             android:name="dev.rune.RuneClipboardProvider"

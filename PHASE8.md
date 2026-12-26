@@ -1,7 +1,8 @@
 # Phase 8: Denkink on Android (plan)
 
-Step 1 is done, see below. Nothing else is built yet. The branch is `android`. What is marked "checked" was read in the source of this project, of
-Rune (the pinned revision d7902064) or of iroh 1.7. Nothing has run on Android so far.
+Step 1 is done. Steps 2 to 5 are written and tested on the Mac, but **nothing has run on a phone yet**, so none of them is
+finished in the sense of the table below, and the trial (step 0) is still open. The branch is `android`. What is marked
+"checked" was read in the source of this project, of Rune (the pinned revision d7902064) or of iroh 1.7.
 
 ## What it is
 
@@ -115,7 +116,9 @@ Each step ends with something that can be tried, and none begins before the one 
 | 7 | **Faces** | as on the Mac, or left out if the battery says no |
 | 8 | **Giving it to others** | see the decisions below |
 
-Step 1 needs no download and no device, so it came first. The rest needs both.
+Step 1 needs no download and no device, so it came first. The trial was to come before steps 2 to 5. There was no phone at
+hand, so they were written first, against the core that the Mac app uses. If the renderer fails on the
+phone, that is where the work goes on, and the controls stay as they are.
 
 ### Step 1: core and shell
 
@@ -141,6 +144,36 @@ Step 1 needs no download and no device, so it came first. The rest needs both.
 - Left in the Mac's window until step 2 shows what Android needs of it: how much memory the tiles may take, the clock of
   the graphics card, and what happens between an event and the board.
 
+### Steps 2 to 5: the app
+
+`app/android` is a window of its own on the same core. `app/android/build.sh` makes the APK without Gradle, and with
+`--install` puts it on a phone that is connected and has USB debugging on. `--example phone` opens the same window on the Mac.
+
+| Step | There | Not there |
+|---|---|---|
+| 2 Drawing | One finger draws, two move and zoom, a tap with two takes back, with three brings back. A second finger that comes late takes back what the first began. Saved when the app is left | Pen. Width by speed is there as a button, but nobody has felt it yet |
+| 3 Controls | Bar at the lower edge with the tools, colors and widths. Choosing with everything that can be done to it, text above the keyboard, cards, arrows, layers, all drawings with pictures, paper, dark paper. The way back closes what is open before it leaves the app | see `What the Mac can do and the phone cannot` |
+| 4 Files | Drawings and photos come in from the app's own dialog, from "open with" and from "share" of other apps. Drawings, PNG and PDF go out over the share sheet. Emojis are drawn by Android's own font | SVG |
+| 5 Together | Share, invite over the share sheet, come in by link or from the clipboard, let in, see others and their strokes live, the table of somebody else, asking its agents by pressing their names | Handing over the table |
+
+**What the Mac can do and the phone cannot, for now:** search, places, choosing everything, filling a shape with a color. The
+hotkeys, cut, the rings of the pointer and hiding the controls are left out on purpose. A table of its own is left out because
+the phone has no agents.
+
+**How it was tested**, all of it on the Mac:
+
+- 18 tests press the real controls with made-up touches, without a graphics card. One lets two phones share a drawing, over
+  iroh on this computer.
+- Random fingers, buttons and ends of the app: 6 times 3,000 steps, no line left over, none lost. When saving was turned off
+  on purpose, the first version of this test did not notice. It does now.
+- All 7 shaders become SPIR-V that the NDK's own checker takes for Vulkan 1.1. That says they are valid, not that a driver
+  draws the right pixels.
+- Everything that can be pressed is at least 48 dp large and inside the safe area.
+
+**Only a phone can show:** the five questions below, how it feels under a finger, whether the keyboard and the edges of the
+screen are where Rune says, and all that goes through Kotlin: emojis, files and photos of other apps, the share sheet, and
+the way back.
+
 ### The five questions of the trial
 
 1. Does our renderer run on the Vulkan of the device, with the right pixels? The same check as in the bench decides.
@@ -165,7 +198,7 @@ step 2, because it changes how the live stroke is drawn.
 
 ## What has to be loaded
 
-About 1.7 GB, and nothing of it before the user has agreed:
+About 1.7 GB. The user agreed to the first four, and they are there. The emulator was not loaded:
 
 | What | From | Size |
 |---|---|---|

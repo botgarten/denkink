@@ -2,6 +2,7 @@
 
 use super::*;
 use backend_capsule::Drawn;
+use denkink_core::link::Reach;
 use denkink_core::settings::Nib;
 use rune::{Env, Runtime};
 use std::path::Path;
@@ -288,5 +289,379 @@ fn text_stays_above_the_keyboard() {
             .map(|t| t.content.to_string())
     });
     assert_eq!(words.as_deref(), Some("Hallo"));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// The files that are drawings.
+fn files(folder: &Path) -> Vec<String> {
+    let all = denkink_core::store::all(folder);
+    all.iter()
+        .map(|i| denkink_core::store::title_of(&i.path))
+        .collect()
+}
+
+fn write(p: &mut Phone, text: &str) {
+    for c in text.chars() {
+        p.rt.key(rune::KeyEvent {
+            key: rune::Key::Text(c.to_string()),
+            mods: rune::Mods::default(),
+        });
+        p.frames(2);
+    }
+}
+
+fn enter(p: &mut Phone) {
+    p.rt.key(rune::KeyEvent {
+        key: rune::Key::Enter,
+        mods: rune::Mods::default(),
+    });
+    p.frames(4);
+}
+
+#[test]
+fn drawings_are_made_named_opened_and_deleted() {
+    let folder = folder("gallery");
+    let mut p = Phone::new(&folder);
+    p.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    p.press("drawings");
+    p.press("new");
+    assert!(p.strokes().is_empty() && p.rt.find("gallery").is_none());
+    p.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    p.draw(&[[60.0, 400.0], [320.0, 400.0]]);
+    p.press("drawings");
+    assert_eq!(files(&folder).len(), 2);
+    let at = |p: &Phone, title: &str| {
+        let l = p.link();
+        let l = l.borrow();
+        let is = |i: &denkink_core::store::Item| denkink_core::store::title_of(&i.path) == title;
+        l.gallery.items.iter().position(is).unwrap()
+    };
+    let i = at(&p, "Drawing 1");
+    p.press(&format!("more-{i}"));
+    p.press("rename");
+    write(&mut p, "Boats");
+    enter(&mut p);
+    let mut now = files(&folder);
+    now.sort();
+    assert_eq!(now, ["Boats", "Drawing 2"]);
+    let i = at(&p, "Boats");
+    p.press(&format!("drawing-{i}"));
+    assert_eq!(p.strokes().len(), 1);
+    // The one that is open, after a question.
+    p.press("drawings");
+    let i = at(&p, "Boats");
+    p.press(&format!("more-{i}"));
+    p.press("delete");
+    assert_eq!(files(&folder).len(), 2);
+    p.press("delete-it");
+    assert_eq!(files(&folder), ["Drawing 2"]);
+    go_back(&mut p.rt.state);
+    p.frames(3);
+    assert!(p.rt.find("gallery").is_none());
+    assert_eq!(p.strokes().len(), 2);
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// A file of another app becomes a drawing of its own, a picture goes on the one that is open, and anything else only
+/// leaves a message.
+#[test]
+fn files_from_elsewhere_come_in() {
+    let (from, folder) = (folder("sender"), folder("receiver"));
+    let mut p = Phone::new(&from);
+    p.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    save(&mut p.rt.state);
+    let path = p.link().borrow().store.as_ref().unwrap().path.clone();
+    let mut p = Phone::new(&folder);
+    let came = folder.join(CAME);
+    std::fs::create_dir_all(&came).unwrap();
+    let wait = |p: &mut Phone, done: &dyn Fn(&mut Phone) -> bool| {
+        for _ in 0..400 {
+            p.frame();
+            if done(p) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("it never came: {:?}", p.link().borrow().note);
+    };
+    std::fs::copy(&path, came.join("Boats.strokes")).unwrap();
+    p.rt.update(|s, tx| on_open_url(s, "denkink://came/Boats.strokes", tx));
+    wait(&mut p, &|p| p.strokes().len() == 1);
+    assert_eq!(files(&folder), ["Boats"]);
+    let png = denkink_core::photo::encode(&[90; 40 * 30 * 4], 40, 30).unwrap();
+    std::fs::write(came.join("a.png"), png).unwrap();
+    p.rt.update(|s, tx| on_open_url(s, "denkink://came/a.png", tx));
+    wait(&mut p, &|p| p.strokes().len() == 2);
+    std::fs::write(came.join("b.strokes"), b"no drawing").unwrap();
+    p.rt.update(|s, tx| on_open_url(s, "denkink://came/b.strokes", tx));
+    wait(&mut p, &|p| p.link().borrow().note.is_some());
+    assert_eq!(p.strokes().len(), 2);
+    assert_eq!(std::fs::read_dir(&came).unwrap().count(), 0);
+    // Nobody can name a file somewhere else.
+    p.link().borrow_mut().note = None;
+    for url in [
+        "denkink://came/../Boats.strokes",
+        "denkink://came/",
+        "file:///etc/hosts",
+    ] {
+        p.rt.update(|s, tx| on_open_url(s, url, tx));
+    }
+    p.frames(5);
+    assert!(p.link().borrow().note.is_none() && files(&folder) == ["Boats"]);
+    for f in [from, folder] {
+        std::fs::remove_dir_all(f).ok();
+    }
+}
+
+/// One phone shares, the other comes in with the link, and both draw. Then one leaves and keeps a copy.
+#[test]
+fn two_phones_draw_together() {
+    let (one, two) = (folder("host"), folder("guest"));
+    let mut a = Phone::new(&one);
+    a.canvas().borrow_mut().reach = Reach::Here;
+    a.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    let mut b = Phone::new(&two);
+    b.canvas().borrow_mut().reach = Reach::Here;
+    let wait = |a: &mut Phone,
+                b: &mut Phone,
+                what: &str,
+                done: &dyn Fn(&mut Phone, &mut Phone) -> bool| {
+        for _ in 0..2000 {
+            a.frame();
+            b.frame();
+            if done(a, b) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!(
+            "{what}: {:?} {:?}",
+            a.link().borrow().people,
+            b.link().borrow().people
+        );
+    };
+    a.press("people");
+    a.press("people-Share this drawing");
+    let invitation = |p: &Phone| {
+        p.link()
+            .borrow()
+            .people
+            .session
+            .as_ref()
+            .and_then(|s| s.invitation.clone())
+    };
+    wait(&mut a, &mut b, "an invitation", &|a, _| {
+        invitation(a).is_some()
+    });
+    let link = invitation(&a).unwrap();
+    b.rt.update(|s, tx| on_open_url(s, &link, tx));
+    b.frames(3);
+    b.press("people-Join");
+    wait(&mut a, &mut b, "a knock", &|a, _| {
+        a.rt.find("knock-yes").is_some()
+    });
+    a.press("knock-yes");
+    wait(&mut a, &mut b, "the drawing", &|_, b| {
+        b.strokes().len() == 1
+    });
+    b.draw(&[[60.0, 500.0], [320.0, 500.0]]);
+    wait(&mut a, &mut b, "the line of the guest", &|a, _| {
+        a.strokes().len() == 2
+    });
+    // A tap with two fingers takes back what was drawn here, not what the other one did.
+    a.draw(&[[60.0, 600.0], [320.0, 600.0]]);
+    wait(&mut a, &mut b, "the line of the host", &|_, b| {
+        b.strokes().len() == 3
+    });
+    a.press("undo");
+    wait(&mut a, &mut b, "undo", &|_, b| b.strokes().len() == 2);
+    assert_eq!(a.link().borrow().others.count, 1);
+    a.press("people");
+    a.press("people-Stop sharing");
+    wait(&mut a, &mut b, "the end", &|_, b| {
+        b.link().borrow().session.is_none()
+    });
+    assert!(b.link().borrow().people.note.is_some());
+    assert_eq!(b.strokes().len(), 2);
+    b.draw(&[[60.0, 650.0], [320.0, 650.0]]);
+    assert_eq!((a.strokes().len(), b.strokes().len()), (2, 3));
+    for f in [one, two] {
+        std::fs::remove_dir_all(f).ok();
+    }
+}
+
+/// Only the table of somebody else brings agents here. One presses their names, and does not write them.
+#[test]
+fn agents_of_others_are_asked_by_a_press() {
+    let folder = folder("asks");
+    let mut p = Phone::new(&folder);
+    p.link().borrow_mut().others = Scene {
+        names: vec!["scout".into(), "otto".into()],
+        table: Some([0.0, 0.0, 300.0, 300.0]),
+        from: Some("Mia".into()),
+        ..Scene::default()
+    };
+    let write = |p: &mut Phone, text: &str| {
+        let mut edit = TextEdit::new(text.to_string());
+        (edit.anchor, edit.focus) = (text.len(), text.len());
+        p.rt.update(|s, _| s.text = edit);
+    };
+    let ask = |p: &mut Phone, name: &str| p.rt.update(|s, tx| ask_whom(s, name, tx));
+    let text = |p: &Phone| p.rt.state.text.text.clone();
+    write(&mut p, "Was kostet das?");
+    ask(&mut p, "scout");
+    assert_eq!(text(&p), "Was kostet das? @scout ");
+    ask(&mut p, "scout");
+    assert_eq!(text(&p), "Was kostet das? @scout ");
+    ask(&mut p, "otto");
+    assert_eq!(text(&p), "Was kostet das? @scout @otto ");
+    // One that has begun is completed.
+    write(&mut p, "@sc");
+    ask(&mut p, "scout");
+    assert_eq!(text(&p), "@scout ");
+    let l = p.link();
+    assert!(around::is_said("@scout hallo", &l.borrow().others));
+    assert!(!around::is_said("hallo", &l.borrow().others));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// Anybody does anything, and now and then the system ends the app. Nothing breaks, no line hangs on a finger that is
+/// gone, and all that was drawn is there again. `PHONE_SEED` and `PHONE_STEPS` ask for others and for more.
+#[test]
+fn whatever_the_fingers_do() {
+    let number = |name: &str, or: u64| {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(or)
+    };
+    let mut seed = number("PHONE_SEED", 1);
+    let mut next = move |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    let folder = folder(&format!("any-{}", next(1 << 30)));
+    let mut p = Phone::new(&folder);
+    const KEYS: [&str; 44] = [
+        "undo",
+        "redo",
+        "more",
+        "brush",
+        "brush",
+        "eraser",
+        "text",
+        "arrow",
+        "select",
+        "hand",
+        "done",
+        "pen",
+        "marker",
+        "glow",
+        "pressure",
+        "pipette",
+        "color-1",
+        "color-4",
+        "width-0",
+        "width-5",
+        "whole",
+        "parts",
+        "card",
+        "group",
+        "lock",
+        "unlock",
+        "copy",
+        "delete",
+        "front",
+        "back",
+        "nothing",
+        "Show everything",
+        "Paste",
+        "Dark paper",
+        "White paper",
+        "dots",
+        "Layers",
+        "add-layer",
+        "layer-remove",
+        "layer-up",
+        "drawings",
+        "new",
+        "drawing-0",
+        "close",
+    ];
+    let mut down: Vec<(u64, [f64; 2])> = Vec::new();
+    let mut ids = 0;
+    let mut said = Vec::new();
+    for step in 0..number("PHONE_STEPS", 1500) {
+        let at = [next(385) as f64, 100.0 + next(620) as f64];
+        match next(20) {
+            0..=3 if down.len() < 4 => {
+                ids += 1;
+                down.push((ids, at));
+                p.touch(ids, TouchPhase::Started, at);
+            }
+            4..=11 if !down.is_empty() => {
+                let i = next(down.len() as u64) as usize;
+                let near = [0, 1].map(|k| down[i].1[k] + next(61) as f64 - 30.0);
+                down[i].1 = near;
+                p.touch(down[i].0, TouchPhase::Moved, near);
+            }
+            12..=15 if !down.is_empty() => {
+                let (id, at) = down.remove(next(down.len() as u64) as usize);
+                let gone = next(6) == 0;
+                p.touch(
+                    id,
+                    if gone {
+                        TouchPhase::Cancelled
+                    } else {
+                        TouchPhase::Ended
+                    },
+                    at,
+                );
+            }
+            16..=18 if down.is_empty() => {
+                let key = KEYS[next(KEYS.len() as u64) as usize];
+                if p.rt.find(key).is_some() {
+                    said.push(key);
+                    p.press(key);
+                }
+            }
+            _ if next(12) == 0 => {
+                // What is on its way comes first, because the last picture is what the person has seen.
+                p.frames(2);
+                p.rt.update(|s, tx| on_focus(s, false, tx));
+                let l = p.link();
+                let (note, path) = (
+                    l.borrow().note.clone(),
+                    l.borrow().store.as_ref().unwrap().path.clone(),
+                );
+                assert_eq!(note, None, "step {step} after {said:?}");
+                let ids = |p: &Phone| {
+                    let mut all: Vec<_> = p.strokes().iter().map(Drawn::id).collect();
+                    all.sort_by_key(|i| (i.who, i.n));
+                    all
+                };
+                let before = ids(&p);
+                assert!(
+                    !p.canvas().borrow().board.pressed(),
+                    "step {step} after {said:?}"
+                );
+                p = Phone::new(&folder);
+                down.clear();
+                // An empty drawing never gets a file, and then another one is opened.
+                if path.exists() || !before.is_empty() {
+                    assert_eq!(ids(&p), before, "step {step} after {said:?}");
+                }
+            }
+            _ => p.frames(1 + next(4) as usize),
+        }
+        p.link().borrow_mut().note = None;
+    }
+    for (id, at) in down {
+        p.touch(id, TouchPhase::Ended, at);
+    }
+    p.frames(3);
+    assert!(!p.canvas().borrow().board.pressed(), "after {said:?}");
     std::fs::remove_dir_all(folder).ok();
 }

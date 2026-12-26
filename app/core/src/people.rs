@@ -1,0 +1,256 @@
+//! Drawing together with people at other computers, as every window shows it: what one can ask for, and what is said
+//! about it. What happens behind it is in `session`.
+
+use crate::face::View;
+use crate::link::{End, Guest, Invitation};
+use crate::session::{self, State as Is};
+use std::path::Path;
+
+/// What the person wants.
+#[derive(Clone, Debug)]
+pub enum Order {
+    Share,
+    /// With the invitation that was found.
+    Join,
+    /// Not with it.
+    Forget,
+    /// Stops sharing, or leaves.
+    End,
+    LetIn(Guest, bool),
+    /// Wants to run the agents at the table of somebody else.
+    AskTable,
+    /// The answer to somebody who wants that, by their number.
+    HandOver(u64, bool),
+    /// The microphone on or off.
+    Speak(bool),
+    /// The camera on or off.
+    Show(bool),
+}
+
+/// What the window knows of all this.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    pub name: String,
+    pub session: Option<session::Seen>,
+    /// It was pasted, or the system has opened it.
+    pub invited: Option<Invitation>,
+    /// How the last one has ended.
+    pub note: Option<String>,
+    /// The invitation is on the clipboard.
+    pub copied: bool,
+}
+
+impl Seen {
+    /// Who asks to come in.
+    pub fn asks(&self) -> Option<&(Guest, String)> {
+        self.session.as_ref()?.asking.first()
+    }
+
+    /// Who wants to have the table that is here.
+    pub fn table_asked(&self) -> Option<&(u64, String)> {
+        self.session.as_ref()?.table_asked.first()
+    }
+
+    /// None: there is nobody to talk with.
+    pub fn voices(&self) -> Option<&session::Voices> {
+        self.session.as_ref()?.talk.as_ref()
+    }
+
+    /// None: the camera there is off.
+    pub fn face_of(&self, who: u16) -> Option<&View> {
+        let one = self.voices()?.others.iter().find(|v| v.who == who)?;
+        one.face.as_ref()
+    }
+
+    pub fn wants_table(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.wants_table)
+    }
+}
+
+/// What is said at the end. `with`: who had shared it, if it was here already.
+pub fn farewell(why: End, with: Option<&str>) -> String {
+    match (why, with) {
+        (End::Over, Some(n)) => {
+            format!("{n} does not share the drawing any more. What you have here is your own copy.")
+        }
+        (End::Refused, Some(n)) => {
+            format!("{n} has ended this for you. What you have here is your own copy.")
+        }
+        (End::Lost, Some(n)) => format!(
+            "The line to {n} does not come back. What you have here is your own copy. Ask for a new invitation to go on together."
+        ),
+        (End::Version, _) => {
+            "The other one has a version of Denkink that does not fit to this one. Both should have the newest.".into()
+        }
+        (End::Refused, None) => "You were not let in.".into(),
+        (End::Over | End::Invalid, None) | (End::Invalid, _) => {
+            "This invitation does not count any more. Ask for a new one.".into()
+        }
+        (End::Lost, None) => {
+            "Nobody can be reached with this invitation. Does the other one still share the drawing?".into()
+        }
+    }
+}
+
+// --- The name ---
+
+const NAME: &str = "name";
+
+/// How the person is called for others: as they have said, or as this computer calls them.
+pub fn name_in(folder: &Path) -> String {
+    let own = std::fs::read_to_string(folder.join(NAME)).ok();
+    let own = own.filter(|n| !n.trim().is_empty());
+    session::clean_name(&own.unwrap_or_else(name_here))
+}
+
+pub fn keep_name(folder: &Path, name: &str) -> anyhow::Result<()> {
+    crate::file::write(&folder.join(NAME), session::clean_name(name).as_bytes())
+}
+
+/// The first name of the account.
+fn name_here() -> String {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+        #[link(name = "Foundation", kind = "framework")]
+        unsafe extern "C" {
+            fn NSFullUserName() -> *mut AnyObject;
+        }
+        // SAFETY: as in NSPathUtilities.h, it gives a string that belongs to nobody. `retain` keeps it as long as
+        // its bytes are read.
+        let name = unsafe {
+            Retained::retain(NSFullUserName()).map(|s| {
+                let at: *const std::ffi::c_char = msg_send![&*s, UTF8String];
+                match at.is_null() {
+                    true => String::new(),
+                    false => std::ffi::CStr::from_ptr(at).to_string_lossy().into_owned(),
+                }
+            })
+        };
+        let name = name.unwrap_or_default();
+        name.split_whitespace().next().unwrap_or("").into()
+    }
+    #[cfg(not(target_os = "macos"))]
+    String::new()
+}
+
+// --- The panel ---
+
+/// A line of the panel for all this.
+pub enum Line {
+    Title(&'static str),
+    Words(String),
+    /// The own one.
+    Name,
+    Person(Guest, String),
+    /// The second one is the one that is meant.
+    Buttons(Vec<(&'static str, bool, Press)>),
+}
+
+#[derive(Clone)]
+pub enum Press {
+    Order(Order),
+    Copy,
+    /// Looks for an invitation on the clipboard.
+    Paste,
+}
+
+/// What the panel says and offers now. `sends`: the invitation goes to another app at once, and not to the clipboard.
+pub fn lines(s: &Seen, sends: bool) -> Vec<Line> {
+    use Line::{Buttons, Name, Person, Title, Words};
+    let mut all = Vec::new();
+    if s.invited.is_some() {
+        all.push(Title("Join a shared drawing?"));
+        let left = match s.session.as_ref().map(|s| s.host) {
+            Some(true) => " You stop sharing the one you have here.",
+            Some(false) => " You leave the session you are in.",
+            None => "",
+        };
+        all.push(Words(format!(
+            "It opens as a new drawing, once somebody there lets you in. The one you have here is kept.{left}"
+        )));
+        all.push(Name);
+        all.push(Buttons(vec![
+            ("Not now", false, Press::Order(Order::Forget)),
+            ("Join", true, Press::Order(Order::Join)),
+        ]));
+        return all;
+    }
+    all.extend(s.note.clone().map(Words));
+    let Some(now) = &s.session else {
+        all.push(Title("Draw together"));
+        all.push(Words(
+            "Others see this whole drawing on their computer and can change everything in it. You decide who comes in. They keep a copy.".into(),
+        ));
+        all.push(Name);
+        all.push(Buttons(vec![
+            ("Paste invitation", false, Press::Paste),
+            ("Share this drawing", true, Press::Order(Order::Share)),
+        ]));
+        all.push(Words(
+            "It goes encrypted from computer to computer. To find each other, they use public servers of iroh, which see addresses, but nothing of the drawing.".into(),
+        ));
+        return all;
+    };
+    let names: Vec<&str> = now.inside.iter().map(|p| &p.1[..]).collect();
+    let host = names.first().copied().unwrap_or("the other one");
+    if !now.host {
+        let (title, words) = match now.state {
+            Is::Calls => ("Joining…", "Looking for the other computer.".into()),
+            Is::Asks => ("Joining…", "Somebody there has to let you in.".into()),
+            Is::Comes => ("Joining…", "The drawing is on its way.".into()),
+            Is::Away => (
+                "The line is cut",
+                "Draw on. It is tried again and again, and then everybody gets what they have missed.".into(),
+            ),
+            _ => (
+                "Drawing together",
+                format!("This is the drawing of {host}. You keep a copy of it."),
+            ),
+        };
+        all.push(Title(title));
+        all.push(Words(words));
+        all.push(Buttons(vec![("Leave", false, Press::Order(Order::End))]));
+        return all;
+    }
+    all.push(Title("This drawing is shared"));
+    if now.state == Is::Opening {
+        all.push(Words("The invitation is being made…".into()));
+    } else {
+        all.push(Words(
+            "Send the invitation to somebody. They paste it in their Denkink, and then you let them in.".into(),
+        ));
+        let copy = if sends {
+            "Send invitation"
+        } else if s.copied {
+            "Copied"
+        } else {
+            "Copy invitation"
+        };
+        all.push(Buttons(vec![(copy, true, Press::Copy)]));
+    }
+    all.extend(now.inside.iter().map(|(g, n)| Person(*g, n.clone())));
+    all.push(Buttons(vec![(
+        "Stop sharing",
+        false,
+        Press::Order(Order::End),
+    )]));
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_kept_and_short() {
+        let folder = std::env::temp_dir().join(format!("denkink-name-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(!name_in(&folder).is_empty());
+        keep_name(&folder, "  Mia\n🎄 ").unwrap();
+        assert_eq!(name_in(&folder), "Mia🎄");
+        keep_name(&folder, &"x".repeat(100)).unwrap();
+        assert_eq!(name_in(&folder).len(), 24);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

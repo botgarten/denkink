@@ -4,6 +4,8 @@ use crate::{Link, SLOT, Shared, State};
 use backend_capsule::TileRenderer;
 use denkink_core::board::{Board, Rest};
 use denkink_core::desk::{self, HOME};
+use denkink_core::link::Reach;
+use denkink_core::picture::Gpu;
 use denkink_core::settings::Settings;
 use rune::compose::{Compositor, DeviceKey, Frame};
 use std::sync::Arc;
@@ -21,12 +23,18 @@ pub struct Canvas {
     on: Option<DeviceKey>,
     /// What the renderer does not know about the drawing in the last picture.
     rest: Option<Rest>,
-    settings: Settings,
+    /// Where small pictures and those that are sent are drawn.
+    gpu: Option<Gpu>,
+    pub settings: Settings,
     /// So many changes of the board are known to the store.
-    told: u64,
+    pub told: u64,
+    /// Who shares the drawing that is here, for the farewell.
+    pub host: Option<String>,
+    pub reach: Reach,
     busy: bool,
-    /// A thread will wake the window to see if something has to be saved, or is not needed any more.
-    ticking: Arc<AtomicBool>,
+    /// Threads will wake the window: to see if something has to be saved or is not needed any more, to tell where one
+    /// points, and because a pointer rests.
+    ticking: [Arc<AtomicBool>; 3],
 }
 
 impl Canvas {
@@ -37,10 +45,13 @@ impl Canvas {
             r: None,
             on: None,
             rest: None,
+            gpu: None,
             settings: Settings::default(),
             told: 0,
+            host: None,
+            reach: Reach::World,
             busy: true,
-            ticking: Arc::default(),
+            ticking: Default::default(),
         }
     }
 
@@ -88,6 +99,10 @@ impl Canvas {
         if self.r.is_none() || self.on != Some(key) {
             self.r = Some(self.renderer(f, l)?);
             self.on = Some(key);
+            self.gpu = Some(Gpu {
+                device: f.device.clone(),
+                queue: f.queue.clone(),
+            });
         }
         // Whatever goes wrong here, the renderer stays, and with it the drawing.
         let mut r = self.r.take().expect("made above");
@@ -150,7 +165,10 @@ impl Canvas {
         for a in std::mem::take(&mut l.acts) {
             self.board.act(a, r)?;
         }
+        let gpu = self.gpu.clone();
+        self.obey(l, r, gpu.as_ref());
         self.board.tick(now, r);
+        self.meet(l, r);
         self.board.let_others(r);
         self.keep(l, r);
         self.keep_caret_in_view(l);
@@ -170,6 +188,18 @@ impl Canvas {
         }
         self.board.travel(r);
         self.board.show_live(r)?;
+        let scene = self.board.scene(r);
+        if scene != l.others {
+            l.others = scene;
+            l.wake();
+        }
+        let points = l.session.as_ref().and_then(|s| s.waits(&self.board, r));
+        let rests = self
+            .board
+            .rests_for(r)
+            .map(|s| Duration::from_secs_f64(s + 0.02));
+        self.look_again(1, points, l);
+        self.look_again(2, rests, l);
         self.rest = Some(self.board.rest());
         Ok(())
     }
@@ -203,21 +233,22 @@ impl Canvas {
             self.settings.save_soon(store.folder().to_path_buf());
         }
         // Whether there are more pictures or not, it looks again in time.
-        let next = store
-            .has_changes()
-            .then_some(Duration::from_millis(500))
-            .or(r.tidies_in());
-        if let (Some(left), false, Some(w)) = (next, self.ticking.load(Ordering::Relaxed), &l.waker)
-        {
-            let (w, due, ticking) = (w.clone(), l.due.clone(), self.ticking.clone());
-            ticking.store(true, Ordering::Relaxed);
-            std::thread::spawn(move || {
-                std::thread::sleep(left);
-                ticking.store(false, Ordering::Relaxed);
-                due.store(true, Ordering::Relaxed);
-                w();
-            });
-        }
+        let next = store.has_changes().then_some(Duration::from_millis(500));
+        self.look_again(0, next.or(r.tidies_in()), l);
+    }
+
+    fn look_again(&self, which: usize, left: Option<Duration>, l: &Shared) {
+        let flag = &self.ticking[which];
+        let Some(left) = left.filter(|_| !flag.load(Ordering::Relaxed)) else {
+            return;
+        };
+        let (flag, wake) = (flag.clone(), l.waking());
+        flag.store(true, Ordering::Relaxed);
+        std::thread::spawn(move || {
+            std::thread::sleep(left);
+            flag.store(false, Ordering::Relaxed);
+            wake();
+        });
     }
 
     #[cfg(test)]

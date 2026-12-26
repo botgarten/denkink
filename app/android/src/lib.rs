@@ -6,27 +6,40 @@
 
 mod bar;
 mod canvas;
+mod desk;
+mod drawings;
 mod fingers;
+mod people;
 #[cfg(test)]
 mod shaders;
+#[cfg(target_os = "android")]
+mod system;
 #[cfg(test)]
 mod tests;
 
+use bench_core::Id;
 use canvas::{Canvas, Shown};
-use denkink_core::board::{Act, Look};
+use denkink_core::around;
+use denkink_core::board::{Act, Look, Scene};
 use denkink_core::cursor::{ERASER, ERASERS_PT};
 use denkink_core::doc::Doc;
+use denkink_core::gallery::Gallery;
 use denkink_core::input::{Input, Tool};
+use denkink_core::people::{self as people_seen, Order};
+use denkink_core::picture::Painter;
+use denkink_core::session::Session;
 use denkink_core::skin::Skin;
 use denkink_core::store::{Store, TITLE};
+use desk::{Arrived, CAME, Command};
 use rune::{
-    App, AppSpec, Color, Cx, Drag, El, Phase, TextEdit, TouchEvent, TouchPhase, Tx, Waker, el,
+    App, AppSpec, Color, Cx, Drag, El, Phase, Share, TextEdit, TouchEvent, TouchPhase, Tx, Waker,
+    el,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const SLOT: u32 = 1;
@@ -41,6 +54,19 @@ enum Open {
     /// What the tool in use can be set to.
     Tool,
     Menu,
+    Layers,
+    People,
+    /// All drawings, over the whole window.
+    Drawings,
+}
+
+/// Whose name is being written.
+#[derive(Clone, Debug, PartialEq)]
+enum Naming {
+    Drawing(PathBuf),
+    Layer(Id),
+    /// How others see the one here.
+    Me,
 }
 
 /// What the window and the canvas share.
@@ -61,6 +87,20 @@ struct Shared {
     /// Points.
     caret: Option<[f64; 2]>,
     open: Option<Open>,
+    naming: Option<Naming>,
+    commands: Vec<Command>,
+    /// The same from other threads, which read files.
+    arrived: Arc<Mutex<Vec<Arrived>>>,
+    painter: Option<Painter>,
+    gallery: Gallery,
+    /// What to do with this drawing? True: whether it is really to be deleted.
+    asked: Option<(PathBuf, bool)>,
+    /// A picture of the drawing that the painter makes, to be sent once it is there.
+    sends: Option<PathBuf>,
+    session: Option<Session>,
+    people: people_seen::Seen,
+    orders: Vec<Order>,
+    others: Scene,
     /// Something went wrong, in words for the person.
     note: Option<String>,
     scale: f64,
@@ -70,6 +110,26 @@ struct Shared {
 }
 
 impl Shared {
+    fn show(&mut self, what: Open) {
+        self.close();
+        self.open = Some(what);
+        self.wake();
+    }
+
+    fn close(&mut self) {
+        (self.open, self.naming, self.asked) = (None, None, None);
+        self.wake();
+    }
+
+    /// To wake the window from another thread.
+    fn waking(&self) -> impl Fn() + Send + Sync + 'static {
+        let (due, waker) = (self.due.clone(), self.waker.clone());
+        move || {
+            due.store(true, Ordering::Relaxed);
+            waker.iter().for_each(|w| w());
+        }
+    }
+
     /// Asks for another picture.
     fn wake(&self) {
         self.due.store(true, Ordering::Relaxed);
@@ -88,6 +148,8 @@ struct State {
     text: TextEdit,
     /// What the canvas was told last.
     told: RefCell<(String, usize, usize)>,
+    /// A name, while it is written.
+    name: TextEdit,
 }
 
 thread_local! {
@@ -103,14 +165,18 @@ fn state() -> State {
         canvas,
         text: TextEdit::default(),
         told: RefCell::default(),
+        name: TextEdit::default(),
     }
 }
 
 /// `folder`: where the drawings are.
 fn begin(folder: PathBuf) -> Rc<RefCell<Canvas>> {
     let link = Link::default();
-    link.borrow_mut().store = Some(Store::new(folder));
-    link.borrow_mut().scale = 1.0;
+    {
+        let mut l = link.borrow_mut();
+        l.people.name = people_seen::name_in(&folder);
+        (l.store, l.scale) = (Some(Store::new(folder)), 1.0);
+    }
     let canvas = Rc::new(RefCell::new(Canvas::new(link.clone())));
     // The system can begin a second time in the same process. Nothing of the first one is used again.
     BEGUN.set(Some((link, canvas.clone())));
@@ -124,6 +190,7 @@ pub fn run(folder: PathBuf) {
     spec.poll = Some(poll);
     App::new(spec)
         .on_focus(on_focus)
+        .on_open_url(on_open_url)
         .on_close(|s: &mut State, _| save(s))
         .on_quit(|s: &mut State, _| save(s))
         .compositor(Shown(canvas))
@@ -140,7 +207,39 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         *s.told.borrow_mut() = (text, at, at);
         tx.focus_when_shown("typing", false);
     }
+    let sends = s.link.borrow_mut().sends.take_if(|p| p.exists());
+    if let Some(path) = sends {
+        share(Share::new().title(TITLE).file(path), tx);
+    }
     s.link.borrow().due.swap(false, Ordering::Relaxed)
+}
+
+fn share(what: Share, tx: &mut Tx) {
+    tx.share(what, "more", |s: &mut State, done, _| {
+        if let Err(e) = done {
+            let mut l = s.link.borrow_mut();
+            l.note = Some(format!("Not sent: {e}"));
+            l.wake();
+        }
+    });
+}
+
+/// The system has opened a link of this app, or a file that another app has handed over, see `DenkinkActivity`.
+fn on_open_url(s: &mut State, url: &str, _: &mut Tx) {
+    if people::invited(s, url) {
+        return;
+    }
+    // Only what was put there for it, and not whatever another app names.
+    let name = url.strip_prefix("denkink://came/").unwrap_or("");
+    let folder = s
+        .link
+        .borrow()
+        .store
+        .as_ref()
+        .map(|k| k.folder().join(CAME));
+    if let Some(f) = folder.filter(|_| !name.is_empty() && !name.contains(['/', '\\'])) {
+        ask(s, Command::Came(f.join(name)));
+    }
 }
 
 /// Not `El::on_window_focus`, which waits for the next picture: there may never be one.
@@ -161,6 +260,57 @@ fn act(s: &State, a: Act) {
     let mut l = s.link.borrow_mut();
     l.acts.push(a);
     l.wake();
+}
+
+fn ask(s: &State, c: Command) {
+    let mut l = s.link.borrow_mut();
+    l.commands.push(c);
+    l.wake();
+}
+
+fn begin_naming(s: &mut State, what: Naming, old: &str, tx: &mut Tx) {
+    s.name = TextEdit::new(old.to_string());
+    (s.name.anchor, s.name.focus) = (0, old.len());
+    let mut l = s.link.borrow_mut();
+    (l.asked, l.naming) = (None, Some(what));
+    l.wake();
+    tx.focus_when_shown("name", false);
+}
+
+fn end_naming(s: &mut State, _: &mut Tx) {
+    let name = s.name.text.trim().to_string();
+    let what = s.link.borrow_mut().naming.take();
+    match what {
+        Some(Naming::Drawing(path)) if !name.is_empty() => ask(s, Command::Rename(path, name)),
+        Some(Naming::Layer(id)) if !name.is_empty() => act(s, Act::NameLayer(id, name)),
+        Some(Naming::Me) => {
+            let l = &mut *s.link.borrow_mut();
+            l.people.name = denkink_core::session::clean_name(&name);
+            let kept = l
+                .store
+                .as_ref()
+                .map(|k| people_seen::keep_name(k.folder(), &l.people.name));
+            if let Some(Err(e)) = kept {
+                l.note = Some(format!("The name is not kept: {e:#}"));
+            }
+        }
+        _ => {}
+    }
+    s.link.borrow().wake();
+}
+
+/// To write a name into.
+fn field(edit: &TextEdit, skin: Skin) -> El {
+    rune::text_input(edit, rune::tok::type_::BODY)
+        .key("name")
+        .color(skin.ink())
+        .caret(skin.accent(), skin.chosen())
+        .single_line()
+        .px(8.0)
+        .py(8.0)
+        .radius(8.0)
+        .fill(skin.quiet())
+        .on_edit(|s: &mut State| &mut s.name)
 }
 
 fn push(s: &State, e: Input) {
@@ -190,8 +340,8 @@ fn finger(s: &State, (id, phase): (u64, TouchPhase), at: [f64; 2], time: f64) {
     let mut l = s.link.borrow_mut();
     let l = &mut *l;
     // Whoever draws has seen enough of the panel.
-    if phase == TouchPhase::Started && l.open.take().is_some() {
-        l.wake();
+    if phase == TouchPhase::Started && l.open.is_some() {
+        l.close();
     }
     let taps = l.look.typing
         || matches!(
@@ -238,6 +388,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(Color::srgba_u8(r, g, b, 255))
         .child(canvas);
+    if l.open.is_some() || l.naming.is_some() || l.look.typing || l.look.chosen {
+        // The way back ends what is open before it leaves the app.
+        page = page.on_back_gesture(|s: &mut State, e, _| {
+            if e == rune::BackGestureEvent::Committed {
+                go_back(s);
+            }
+            true
+        });
+    }
     if let (true, Some([x, y])) = (l.look.typing, l.caret) {
         // Only for the keyboard. What is typed is drawn on the canvas.
         let field = rune::text_input(&s.text, rune::TextStyle::new(12.0, 400.0))
@@ -252,12 +411,59 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .child(field);
         page = page.child(field);
     }
+    let skin = Skin { dark: l.look.dusk };
+    page = page.children(around::on_paper(
+        &l.others,
+        None,
+        false,
+        |s: &State, group| act(s, Act::CloseWord(group)),
+        skin,
+    ));
     page = page.children(ring(&l));
     page.children(bar::view(
         &l,
         cx.window_size().into(),
-        Skin { dark: l.look.dusk },
+        [&s.text, &s.name],
+        skin,
     ))
+}
+
+/// The text is done. One that says something to an agent is sent with that.
+fn end_typing(s: &mut State, _: &mut Tx) {
+    // With its last letters, however fast they came.
+    tell_text(s);
+    let asks = s.link.borrow().look.asks;
+    if asks && around::is_said(&s.text.text, &s.link.borrow().others) {
+        act(s, Act::Ask);
+    } else {
+        act(s, Act::EndTyping);
+    }
+}
+
+/// Puts the name of an agent where one writes, or takes the place of one that has begun there.
+fn ask_whom(s: &mut State, name: &str, tx: &mut Tx) {
+    if denkink_core::board::is_told(&s.text.text, &[name.to_string()]) {
+        return;
+    }
+    if around::fitting(&s.text, &s.link.borrow().others, false).is_empty() {
+        around::begin_name(&mut s.text);
+    }
+    around::complete(&mut s.text, name);
+    tell_text(s);
+    // A field that gets another text from here loses the keys.
+    tx.focus_when_shown("typing", false);
+}
+
+fn go_back(s: &mut State) {
+    let mut l = s.link.borrow_mut();
+    if l.naming.take().is_some() || l.asked.take().is_some() {
+        l.wake();
+    } else if l.open.is_some() {
+        l.close();
+    } else {
+        l.queue.push((Instant::now(), Input::Leave));
+        l.wake();
+    }
 }
 
 /// Around the finger that draws, which hides what it does: how wide the line is, or what is erased.
@@ -281,35 +487,10 @@ fn ring(l: &Shared) -> Option<El> {
 /// Where drawings are kept: the app's own folder, which nobody else can read.
 #[cfg(target_os = "android")]
 fn start() {
+    denkink_core::photo::DRAW_EMOJI.set(system::emoji).ok();
     let folder = rune::android::files_dir().expect("the system has given a folder");
     run(folder.join("Denkink"));
 }
 
 #[cfg(target_os = "android")]
 rune::android_main!(start);
-
-/// `DenkinkActivity` calls this when it is made: the network needs the app's context to ask the system for the servers
-/// of names.
-///
-/// # Safety
-/// Only the virtual machine calls it, with an environment and a context of its own.
-#[cfg(target_os = "android")]
-#[unsafe(no_mangle)]
-unsafe extern "system" fn Java_local_denkink_DenkinkActivity_useContext(
-    env: *mut jni::sys::JNIEnv,
-    _: jni::sys::jobject,
-    context: jni::sys::jobject,
-) {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let mut vm = std::ptr::null_mut();
-        // SAFETY: the environment is valid during this call, and the new reference is never given back.
-        unsafe {
-            let f = &(**env).v1_2;
-            if (f.GetJavaVM)(env, &raw mut vm) == 0 {
-                let context = (f.NewGlobalRef)(env, context);
-                denkink_core::link::use_context(vm.cast(), context.cast());
-            }
-        }
-    });
-}
