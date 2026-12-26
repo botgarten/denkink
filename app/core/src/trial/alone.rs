@@ -2437,6 +2437,44 @@ fn far_places_rush_by() {
     }
 }
 
+/// Into the depth, the new view grows out of the middle of the old one. On the way out, the old one gets lost in the middle.
+#[test]
+fn in_and_out_are_two_different_ways() {
+    let mut t = Trial::new();
+    // All of the lower view is on blue, and nothing is above it.
+    t.input(Input::Size(3));
+    t.act(Act::AddMark);
+    t.input(Input::Color(1));
+    t.drag(&[[1000.0, 800.0], [1500.0, 800.0]]);
+    t.input(Input::Move([1250.0, 800.0]));
+    (0..220).for_each(|_| t.input(Input::Wheel(1.0)));
+    t.act(Act::AddMark);
+    (0..60).for_each(|_| _ = t.frame());
+    let at = |px: &[u8], p: [usize; 2]| -> [u8; 3] {
+        let i = (p[1] * SIZE[0] as usize + p[0]) * 4;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    let size = SIZE.map(|v| v as usize);
+    let (middle, corner) = ([size[0] / 2, size[1] / 2], [size[0] / 40, size[1] / 40]);
+    let ink = at(&t.r.read_pixels().unwrap(), middle);
+    assert!(ink != [255; 3] && ink == at(&t.r.read_pixels().unwrap(), corner));
+    let like = |a: [u8; 3], b: [u8; 3]| (0..3).all(|i| a[i].abs_diff(b[i]) < 60);
+    for to in [0, 1] {
+        t.b.act(Act::GoToMark(to), &mut t.r).unwrap();
+        let mut both = 0;
+        while t.b.warps() {
+            t.frame();
+            let px = t.r.read_pixels().unwrap();
+            let (m, c) = (at(&px, middle), at(&px, corner));
+            // The deeper one is never around the other one.
+            assert!(!(like(c, ink) && like(m, [255; 3])), "to {to}: {m:?} {c:?}");
+            both += u32::from(like(m, ink) && like(c, [255; 3]));
+        }
+        assert!(both > 8, "to {to}: only {both} frames");
+        (0..60).for_each(|_| _ = t.frame());
+    }
+}
+
 /// Nobody has to wait for it, and it does not lead anywhere else.
 #[test]
 fn whoever_does_something_ends_a_warp() {

@@ -34,6 +34,8 @@ impl Step {
     /// How much of the way is done, and how fast it goes. It begins and ends at rest, and is fastest in the middle.
     fn way(&self) -> [f64; 2] {
         let t = self.time.clamp(0.0, 1.0);
+        // One dives in faster and faster, and rises quickly and then floats.
+        let t = t.powf(1.0 + 0.22 * self.way);
         let at = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
         [at, 16.0 * (t * (1.0 - t)).powi(2)]
     }

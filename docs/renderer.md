@@ -72,8 +72,10 @@ nobody can follow one in which what is seen doubles more than twelve times withi
 
 - The renderer keeps a picture of what is seen (`TileRenderer::warp`), and the view is at its end at once. So that gets
   sharp while it is still hidden.
-- `warp.wgsl` draws the old picture out along the way, into the depth or out of it, and lets the new one come to rest. Its
-  streaks are what has been drawn. Fine lines rush by, so empty paper moves as well.
+- `warp.wgsl` shows what a real way would: the deeper view lies small in the middle of the other one. On the way in, it grows
+  out of a round opening there, faster and faster, while what was seen rushes past on all sides. On the way out, what was
+  seen becomes a point in the middle, and the other view closes around it, quickly at first, and then it floats.
+- The streaks are what has been drawn. Fine lines rush by, outwards or into the middle, so empty paper moves as well.
 - While it goes fast, both are computed at half the size, on a phone at a third. What that costs is missing for tiles.
 - It begins with exactly what was seen and ends with exactly what comes. Whoever does anything but move the pointer ends it.
 - If the system is set to reduce motion, the list of places has a switch, "Fly between places". It is on at first. Turned off,
@@ -81,8 +83,8 @@ nobody can follow one in which what is seen doubles more than twelve times withi
 
 | Time for a frame | Median | In the middle |
 |---|---:|---:|
-| M1 Max, 3456 x 2160 | 4 ms | 5 to 8 ms |
-| POCO F8 Pro, 1156 x 2510 | 4 to 5 ms | 6 to 8 ms, 8 to 13 ms if its chip was resting |
+| M1 Max, 3456 x 2160 | 3 to 4 ms | 3 to 6 ms |
+| POCO F8 Pro, 1156 x 2510 | 5 ms | 4 to 7 ms, single ones up to 11 ms |
 
 ## Light from far above
 

@@ -20,14 +20,12 @@ struct Warp {
 @group(1) @binding(1) var new_sampler: sampler;
 @group(2) @binding(0) var<uniform> warp: Warp;
 
-// How many times each picture doubles on the way.
-const DOUBLES = 4.0;
-// A picture that is smaller than the window is seen again beside itself, so it gets less small than the other one large.
-const SMALLER = 0.3;
+// How many times what is seen doubles on the way.
+const DOUBLES = 4.5;
 // Over how many doublings a point is drawn out at full speed.
 const BLUR = 1.1;
 const TAPS = 20.0;
-// The same for each while both are seen.
+// The same where both are seen.
 const TAPS_BOTH = 11.0;
 const RAYS = 150.0;
 const TURN = 6.2831853;
@@ -60,13 +58,11 @@ fn even(px: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715))));
 }
 
-// Beside a picture is its mirror image, so there is no edge.
-fn mirrored(uv: vec2<f32>) -> vec2<f32> {
-    return 1.0 - abs(1.0 - 2.0 * fract(uv * 0.5));
-}
-
-fn larger(doubles: f32) -> f32 {
-    return exp2(select(doubles * SMALLER, doubles, doubles > 0.0));
+// Beside a picture its edge goes on, away from the middle, like everything else that is drawn out here.
+fn within(uv: vec2<f32>) -> vec2<f32> {
+    let away = uv - 0.5;
+    let beyond = max(abs(away.x), abs(away.y)) * 2.0;
+    return 0.5 + away / max(beyond, 1.0);
 }
 
 fn picture(second: bool, uv: vec2<f32>) -> vec3<f32> {
@@ -74,18 +70,16 @@ fn picture(second: bool, uv: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(old_page, old_sampler, uv, 0, 0.0).rgb;
 }
 
-// A picture that is `doubles` larger than it is, drawn out along the way.
-fn rushing(second: bool, uv: vec2<f32>, doubles: f32, jitter: f32, most: f32) -> vec3<f32> {
-    let out = BLUR * warp.speed * abs(warp.way);
-    let zoom = larger(doubles);
-    if out < 0.004 { return picture(second, mirrored((uv - 0.5) / zoom + 0.5)); }
+// A picture that is `zoom` times as large as it is, drawn out along the way over so many doublings.
+fn rushing(second: bool, uv: vec2<f32>, zoom: f32, out: f32, jitter: f32, most: f32) -> vec3<f32> {
+    if out < 0.004 { return picture(second, within((uv - 0.5) / zoom + 0.5)); }
     let paper = warp_paper();
     let taps = clamp(ceil(out * 110.0), 5.0, most);
     var sum = vec3(0.0);
     var all = 0.0;
     for (var i = 0.0; i < taps; i += 1.0) {
         let part = (i + jitter) / taps - 0.5;
-        let c = picture(second, mirrored((uv - 0.5) / (zoom * exp2(part * out)) + 0.5));
+        let c = picture(second, within((uv - 0.5) / (zoom * exp2(part * out)) + 0.5));
         // Thin lines would get lost between so much paper.
         let ink = abs(c - paper);
         let w = 0.2 + max(max(ink.r, ink.g), ink.b);
@@ -107,24 +101,46 @@ fn rays(p: vec2<f32>, half: f32) -> f32 {
     // It is as wide as a line of a pen when it leaves the window.
     let away = abs(fract(turn) - 0.2 - 0.6 * other) / RAYS * TURN * r;
     let line = clamp(warp.scale * (0.2 + 0.7 * far) + 0.5 - away, 0.0, 1.0);
-    let along = fract(log2(max(far, 0.001)) * 0.45 - warp.way * warp.at * DOUBLES * (0.5 + other) + other * 5.0);
+    // They fly outwards into the depth, and are drawn into the middle on the way out.
+    let flown = warp.way * warp.at * DOUBLES * (0.5 + other);
+    var along = fract(log2(max(far, 0.001)) * 0.45 - flown + other * 5.0);
+    if warp.way < 0.0 { along = 1.0 - along; }
     let head = smoothstep(0.35, 0.85, along) * (1.0 - smoothstep(0.93, 1.0, along));
     return line * head * smoothstep(0.12, 0.6, far) * (0.5 + own);
 }
 
-// Both pictures.
+// How much of the inner picture is seen here: it is in an opening with a soft edge, which has grown beyond the view before
+// the picture fills it, so no straight edge is ever seen.
+fn inside(uv: vec2<f32>, zoom: f32) -> f32 {
+    let wide = zoom * mix(1.0, 2.7, smoothstep(0.08, 0.7, zoom));
+    // 1 in the corners of the view.
+    let away = length(uv - 0.5) * 1.41421356;
+    return 1.0 - smoothstep(0.45 * wide, wide, away);
+}
+
+// Both pictures. The view that is deeper lies small in the middle of the other one. On the way into the depth it grows out
+// of there, while what was seen rushes past on all sides. On the way out, what was seen becomes a point in the middle,
+// and the other one closes around it.
 fn both(in: WarpOut) -> vec3<f32> {
     let jitter = even(floor(in.position.xy));
-    // Where nothing moves, there is nothing else to see than that one gives way.
-    let share = select(smoothstep(0.32, 0.68, warp.at), warp.at, warp.way == 0.0);
+    if warp.way == 0.0 {
+        // Where nothing moves, there is nothing else to see than that one gives way.
+        return mix(picture(false, in.uv), picture(true, in.uv), warp.at);
+    }
+    let deeper = warp.way > 0.0;
+    // How far it is from the view above to the one that is deeper.
+    let depth = select(1.0 - warp.at, warp.at, deeper);
+    let outer = exp2(depth * DOUBLES);
+    let inner = exp2((depth - 1.0) * DOUBLES);
+    // A small dot from the start would be a hole in the picture.
+    let there = smoothstep(0.06, 0.3, depth);
+    let share = inside(in.uv, inner) * there;
+    let out = BLUR * warp.speed;
     let most = select(TAPS, TAPS_BOTH, share > 0.0 && share < 1.0);
     var c = vec3(0.0);
-    if share < 1.0 {
-        c += rushing(false, in.uv, warp.way * warp.at * DOUBLES, jitter, most) * (1.0 - share);
-    }
-    if share > 0.0 {
-        c += rushing(true, in.uv, warp.way * (warp.at - 1.0) * DOUBLES, jitter, most) * share;
-    }
+    if share < 1.0 { c += rushing(!deeper, in.uv, outer, out, jitter, most) * (1.0 - share); }
+    // What is far away does not rush.
+    if share > 0.0 { c += rushing(deeper, in.uv, inner, out * 0.45, jitter, most) * share; }
     return c;
 }
 
