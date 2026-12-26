@@ -60,6 +60,16 @@ own there. It said "bin" because Android did not know the type, so the files hav
 
 Not planned: waking a phone whose Denkink is closed. That needs a server that pushes.
 
-Before others get the app for Android, it needs a key for signing that is kept safe. Now it is signed with a key for
-testing from one Mac. If that is lost, no update can be installed, and with the app its identity and its drawings go.
-Changing it takes one new installation.
+## The key for signing
+
+Android only installs an update that is signed with the same key as the app that is there. Until now that was the key for
+testing that every Android tool makes on a computer. If it were lost, no update could be installed any more, and with the
+app its identity and its drawings would go.
+
+`app/android/key.sh` makes one of our own. The person it belongs to runs it, chooses its password and keeps both outside
+of the Mac as well. The password is in the keychain, and `app/android/sign.sh` gets it from there. Neither is in the
+project.
+
+Nothing has to be installed anew for that: with `build.sh --from-test-key` the old key vouches for the new one, which
+Android accepts from version 9 on. The POCO took it as an update like any other, with its drawings and contacts still
+there. All phones have that version now, so it is not needed any more, and apps for others should not have it.

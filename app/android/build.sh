@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds target/android/Denkink.apk for phones with an ARM processor. With --install it also goes to the phone that is
-# connected, and starts there. With --quick it is built faster, but never measure with that.
+# connected, and starts there. With --quick it is built faster, but never measure with that. Which key it is signed with,
+# and what --from-test-key does, is in sign.sh.
 #
 # What it needs, and where it looks for it if nothing is set:
 #   ANDROID_HOME   the SDK with build-tools, a platform, platform-tools and the NDK
@@ -20,12 +21,13 @@ sdk=$(last "$ANDROID_HOME"/build-tools/*/)
 jar=$(last "$ANDROID_HOME"/platforms/*/)/android.jar
 ndk=$(last "$ANDROID_HOME"/ndk/*/toolchains/llvm/prebuilt/*/bin)
 
-profile=release install=
+profile=release install= change=
 for a in "$@"; do
     case $a in
         --quick) profile=quick ;;
         --install) install=yes ;;
-        *) sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2 ;;
+        --from-test-key) change=$a ;;
+        *) sed -n '2,11s/^# \{0,1\}//p' "$0"; exit 2 ;;
     esac
 done
 
@@ -63,12 +65,7 @@ code=$(echo "$version" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')
 (cd "$out" && zip -q -0 raw.apk lib/arm64-v8a/libdenkink_android.so)
 "$sdk/zipalign" -f -P 16 4 "$out/raw.apk" "$out/even.apk"
 
-# The key that every Android tool uses on this computer. Another one could not replace the app that is on the phone.
-key=$HOME/.android/debug.keystore
-[ -e "$key" ] || keytool -genkeypair -noprompt -keystore "$key" -storepass android -keypass android \
-    -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-"$sdk/apksigner" sign --ks "$key" --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android \
-    --out target/android/Denkink.apk "$out/even.apk"
+sh android/sign.sh "$out/even.apk" target/android/Denkink.apk $change
 ls -lh target/android/Denkink.apk | awk '{ print $NF, $5 }'
 
 if [ -n "$install" ]; then
