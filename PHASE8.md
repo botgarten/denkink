@@ -1,0 +1,182 @@
+# Phase 8: Denkink on Android (plan)
+
+Nothing of this is built yet. The branch is `android`. What is marked "checked" was read in the source of this project, of
+Rune (the pinned revision d7902064) or of iroh 1.7. Nothing has run on Android so far.
+
+## What it is
+
+The same canvas in the hand: write and sketch with a finger, later also with a pen, keep drawings on the device, open those from the
+Mac, and draw together with others.
+
+**It brings no agents of its own.** Decided by the user. In detail:
+
+| | On Android |
+|---|---|
+| Call agents, start Claude Code or opencode, the MCP server | not there, and not in the program at all |
+| Open a table, "Take over", the settings for agents | not there |
+| The table somebody opened on a Mac, its cards, who sits there | seen like any guest sees it |
+| Asking these agents, with `@name` or a question | possible, as for any guest today |
+
+The last line is decided by the user, too: it makes no agents, but it may talk to those of others.
+
+**Phone and finger first.** The device there is a POCO F8 Pro, and there is no pen. So the phone is what everything is
+built and measured on. Pens and tablets come later. What Rune hands on for them is not thrown away, but nothing is
+promised for them as long as nobody has tried it.
+
+The first version also has no microphone and no camera. Both follow, see steps 6 and 7.
+
+## What is there already
+
+| Checked | Finding |
+|---|---|
+| Rune on Android | It has a host of its own in Kotlin, with keyboard, clipboard, sharing, files, photos, dark mode, insets, foldables and the back gesture. An APK is built without Gradle |
+| Pen | Rune hands on pressure, tilt, the eraser end, the button of the pen, hovering, and the points between two frames |
+| Own drawing in the window (`compositor`) | Rune's Android host calls it, so our renderer has a place to draw |
+| Own shaders | Rune translates WGSL to SPIR-V for Vulkan while the app runs |
+| iroh | Knows Android. It needs the Java machine and the app's context once at the start, for DNS |
+| Our code | The document, merging, files, tools and the renderer do not depend on the Mac, apart from single places |
+
+## What is in the way
+
+| Checked | What follows |
+|---|---|
+| **Our input comes through `on_window_event`, and Rune's Android host never calls that** | Input needs a second way in, over `El::on_touch`. Everything after it stays: `Input` is already a type of our own |
+| **Rune has no microphone on Android,** and no camera | Own bridges to Android for both |
+| Rune does not ask Android to hand on pen points at once (`requestUnbufferedDispatch`) and has no front buffer | The line may follow the pen later than in the best apps. To be measured, then decided |
+| Only Vulkan: the way over OpenGL ES seems to be gone from this revision of Rune | Old devices are left out. That should be few with Android 10 and later |
+| `log.rs` measures the graphics card with Metal, and the tiles plan their work with that | Rune has times of its own for that on Android, if the device can measure them. The trial shows whether they are good enough |
+| `memory()` says 8 GB on everything that is not a Mac | The tiles would take far too much on a phone |
+| The Mac's libraries (`objc2`, `rune-objc`, `block2`) are dependencies for every system | They go behind `target_os = "macos"` |
+| Agents are named in the board, the controls, the seats and the settings | They go behind a switch, see step 1 |
+| Rust comes from Homebrew here, which has no Android part | `rustup` beside it, without changing the one for the Mac |
+
+## How it is built
+
+```
+app/            today's app for the Mac: window, menus, keys, trackpad, agents
+app/core/       new: board, document, merging, files, tools, renderer, sharing, tests
+app/android/    new: touch and pen, the controls for it, a small Kotlin part
+```
+
+- **One core, two shells.** No copy of anything. A stroke, a file and a message are the same on both by construction.
+- **Agents are a feature of the core** (`agents`), on for the Mac and off for Android. `crew`, `mcp` and `agents`, about
+  2,900 lines, are then not compiled. What draws the table of somebody else stays.
+- **The devices are behind small interfaces**, as sound and faces are already: clipboard, share sheet, microphone, camera,
+  memory, clock of the graphics card.
+- **As little Kotlin as possible:** the context for iroh, permissions, later sound and camera. The rest is Rune's.
+- **The smallest version Rune takes is Android 8.** The suggestion below is stricter because of Vulkan.
+
+## How it feels in the hand
+
+**Pen and finger**
+
+- One finger draws. The line begins above nothing: a finger hides what it draws, so the ring of the brush stands around
+  it, large enough to be seen, and small things are drawn by zooming in, which is what this canvas is good at.
+- Later, with a pen: as soon as one was used, the pen draws and a finger moves the paper.
+- Two fingers move and zoom, always. If the second finger comes just after the first, what the first began is taken back.
+- A finger has no pressure worth the name. Width follows the speed instead, if that turns out to look good.
+- With a pen: while it is down, touches of the hand count for nothing. Pressure, the eraser end and the button work.
+- Tap with two fingers: undo. With three: redo. Hold: what is under it is chosen.
+
+**Controls**
+
+- The same calm as on the Mac: a bar with few tools, everything else only when it is needed. On a phone it is at the
+  lower edge, within reach of the thumb, and the panels are sheets from below. On a tablet, later, it is as on the Mac.
+- Nothing may be smaller than 48 dp. What is only a key on the Mac today needs a place, or is left out on purpose. A list
+  of all keys (`keys.rs`) is gone through for that.
+- A keyboard and a mouse at a tablet work as on the Mac, as far as Rune hands them on.
+
+**Files**
+
+- Drawings lie in the app's own folder and save themselves, also when the app goes to the background. Android may end an
+  app there at any time without a word, so that is the moment that counts.
+- `.strokes` files open from other apps and go out over the share sheet, as do PDF, SVG and pictures.
+- There is no sync between the devices. A drawing goes over as a file, or by sharing it live.
+
+**Together**
+
+- A link `denkink://join/…` opens the app and asks, as on the Mac. The rule stays: whoever shares lets others in.
+- A phone can also be the one who shares, but only as long as the app is in front. If it goes to the background, the line
+  breaks for the others, they draw on, and get the rest when it is back. That is the behavior of today.
+
+## Steps
+
+Each step ends with something that can be tried, and none begins before the one before it holds.
+
+| | Step | Done when |
+|---|---|---|
+| 0 | **Trial.** Rune's example, then our renderer with a real drawing, then a line over iroh to the Mac. Thrown away afterwards | the five questions below are answered with numbers |
+| 1 | **Core and shells apart, agents behind a switch.** Only on the Mac, nothing new to see | all tests pass with agents, and those that need none also without. The Mac app is as fast as before and draws the same pixels |
+| 2 | **Drawing.** Finger, two fingers, undo, saving | a page of notes can be written on the device, and it is there after Android has ended the app |
+| 3 | **Controls** for the phone: colors, widths, choosing, text with the keyboard, layers, gallery, dark paper | every tool of the Mac is there or on the list of what was left out |
+| 4 | **Files and pictures** in and out | a drawing goes from the Mac to the device and back, and all of it is the same |
+| 5 | **Together:** come in, share, see others live, the table of somebody else, asking its agents | three draw together, the Mac, a second window of it and the phone, over Wi-Fi and over the mobile network |
+| 6 | **Talking** | one hears and is heard without an echo |
+| 7 | **Faces** | as on the Mac, or left out if the battery says no |
+| 8 | **Giving it to others** | see the decisions below |
+
+Step 1 needs no download and no device. The rest needs both.
+
+### The five questions of the trial
+
+1. Does our renderer run on the Vulkan of the device, with the right pixels? The same check as in the bench decides.
+2. Does it hold 120 frames a second while drawing and zooming, with 20,000 strokes in view? If not: 60, or fewer pixels?
+3. How long from the finger to the line? Counted from a slow-motion video, beside another app for notes on the same phone.
+4. How much memory do the tiles need, and how warm does the device get within ten minutes?
+5. Does a line over iroh come up, on Wi-Fi and on the mobile network?
+
+If 1 fails, everything stops there until it is clear why. If 3 is bad, the way over a front buffer is looked at before
+step 2, because it changes how the live stroke is drawn.
+
+### How it is tested
+
+- The random tests with copies, files and undo belong to the core. They go on running on the Mac, and once per step on
+  the device as well.
+- New: random fingers. Second fingers that come late, a palm at the edge, a call in the middle of a stroke. No stroke
+  may be left over, and none may get lost.
+- New: the app is ended by Android at random moments. At most the stroke in the hand is gone.
+- A file from Android opened on the Mac and the other way round, compared stroke by stroke.
+- The emulator is good for controls and files. Its Vulkan goes over Metal, so it says nothing about speed. For 2 to 4
+  above the phone is needed.
+
+## What has to be loaded
+
+About 1.7 GB, and nothing of it before the user has agreed:
+
+| What | From | Size |
+|---|---|---|
+| NDK r30 | Google | 975 MB |
+| Android 16 platform and build tools | Google | about 145 MB |
+| `rustup`, Rust and its Android part | rust-lang.org | a few hundred MB, not looked up |
+| Kotlin compiler | JetBrains, over the installed `sdkman` | about 100 MB, not looked up |
+| Emulator, only if wanted | Google | 417 MB, and a system image on top |
+
+The command line tools, `adb`, and Java 21 are there already. For Android 14 there is a platform as well, but the store wants 16.
+
+## Risks
+
+| Risk | What is done about it |
+|---|---|
+| Graphics drivers of phones differ and have mistakes | Trial first. The phone there first. Before others get it, a second one with another graphics chip |
+| Rune on Android is young, and the project takes no pull requests | Pinned revision. What is missing goes into a small part of our own or is reported there |
+| The Mac app suffers from the taking apart | Step 1 alone, with all tests, pixel checks and measurements before and after |
+| Two apps drift apart | One core, and no feature that is only half there |
+| Battery | Nothing is drawn when nothing changes, as on the Mac. It is measured in the trial |
+
+## Decisions
+
+Suggested here, and taken if nobody objects:
+
+- Android 10 and later, 64 bit, Vulkan 1.1.
+- No microphone in the first version, faces last.
+
+Decided by the user: no agents of its own, those of others can be asked, phone and finger first.
+
+Open, for the user: **How do others get it?** Only by cable for now, as a file, or over the Play Store. The store wants new apps to be
+   made for Android 16 since 31 August 2026. Outside of it Google wants to know who makes an app: since 30 September
+   2026 in four countries, elsewhere from 2027. Installing by cable stays free of that. This can wait until step 8.
+
+Sources for that: [target level](https://support.google.com/googleplay/android-developer/answer/11926878),
+[who makes an app](https://developer.android.com/developer-verification/guides),
+[iroh on Android](https://docs.rs/n0-dns-resolver),
+[the emulator's Vulkan](https://developer.android.com/studio/run/emulator-troubleshooting).
