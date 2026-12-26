@@ -2518,6 +2518,44 @@ fn whoever_does_something_ends_a_warp() {
     assert_eq!((t.r.place(), t.b.cam), (&marks[1].at, marks[1].cam));
 }
 
+/// Back and forth with the arrow keys, faster than any of the ways takes, between places near and far.
+#[test]
+fn quick_jumps_never_get_stuck() {
+    let mut t = Trial::new();
+    two_far_places(&mut t);
+    // One more beside each of them, to which one flies.
+    for to in [1, 0] {
+        t.b.act(Act::GoToMark(to), &mut t.r).unwrap();
+        (0..100).for_each(|_| _ = t.frame());
+        t.input(Input::Scroll([600.0, 200.0]));
+        t.act(Act::AddMark);
+    }
+    let marks = t.b.doc.marks.clone();
+    assert_eq!(marks.len(), 4);
+    let mut dice = Dice(7);
+    let (mut warps, mut flies) = (0, 0);
+    for round in 0..number("TRIAL_JUMPS", 60) {
+        // Held down, or pressed again somewhere on the way.
+        for _ in 0..1 + dice.next(6) {
+            let to = dice.next(4) as usize;
+            t.b.act(Act::GoToMark(to), &mut t.r).unwrap();
+            *(if t.b.warps() { &mut warps } else { &mut flies }) += 1;
+            for _ in 0..dice.next(40) {
+                t.frame();
+            }
+        }
+        let to = dice.next(4) as usize;
+        t.b.act(Act::GoToMark(to), &mut t.r).unwrap();
+        (0..100).for_each(|_| _ = t.frame());
+        assert!(!t.b.moving() && !t.r.warps(), "round {round}");
+        assert_eq!((t.r.place(), t.b.cam), (&marks[to].at, marks[to].cam));
+        if round % 10 == 0 {
+            t.check();
+        }
+    }
+    assert!(warps > 30 && flies > 30, "{warps} {flies}");
+}
+
 /// Near places are flown to, also if the system is set to reduce motion, unless that was turned off here.
 #[test]
 fn whoever_wants_it_calm_sees_nothing_move() {

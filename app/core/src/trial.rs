@@ -146,6 +146,8 @@ impl Trial {
         self.b.scene(&self.r);
         let sharp = self.r.frame(self.b.cam).unwrap().sharp;
         self.r.finish();
+        // Or what was seen before would stay for good.
+        assert_eq!(self.b.warps(), self.r.warps(), "{:?}", self.said);
         sharp && !self.b.moving()
     }
 

@@ -1565,6 +1565,8 @@ impl Board {
             r.warp(if deeper < 0.0 { -1.0 } else { 1.0 })
                 .then_some(WARP)
         } else {
+            // Perhaps one was still on its way when this began.
+            r.warp_to(1.0);
             None
         };
         self.flight = Some(Flight {

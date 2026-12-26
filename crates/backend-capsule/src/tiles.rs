@@ -2207,7 +2207,9 @@ impl TileRenderer {
     /// The next change of the picture comes softly: until `fade_to` says otherwise, what is seen now
     /// stays on top of it. `over`: it goes from the upper left to the lower right corner of this box.
     pub fn soften(&mut self, over: Option<[f64; 4]>) {
-        let Some(page) = self.as_seen() else { return };
+        let Some(page) = self.as_seen(None) else {
+            return;
+        };
         self.fade = Some(Fade {
             page,
             center: self.shown_center,
@@ -2218,12 +2220,12 @@ impl TileRenderer {
         self.complete = false;
     }
 
-    /// A picture of the canvas as it is on the screen. None if nothing was shown yet.
-    fn as_seen(&mut self) -> Option<Page> {
+    /// A picture of the canvas as it is on the screen, on this page if there is one. None if nothing was shown yet.
+    fn as_seen(&mut self, page: Option<Page>) -> Option<Page> {
         if !self.cached || self.last_zoom == 0.0 || self.raster == 0.0 {
             return None;
         }
-        let page = self.page_like_screen()?;
+        let page = page.or_else(|| self.page_like_screen())?;
         let (center, zoom) = (self.shown_center, self.last_zoom);
         let (mut quads, mut runs) = (Vec::new(), Vec::new());
         let visible = self.covering(center, 0);
@@ -2254,13 +2256,18 @@ impl TileRenderer {
     /// False if there is nothing that could rush past.
     pub fn warp(&mut self, way: f64) -> bool {
         // A second one before the first was seen begins where that one began, and a later one where that one leads.
-        let old = match self.warp.take() {
-            Some(w) if w.since == self.frame => Some(w.old),
-            _ => self.as_seen(),
+        let (old, new, small) = match self.warp.take() {
+            Some(w) if w.since == self.frame => (Some(w.old), Some(w.new), Some(w.small)),
+            // Whoever jumps quickly needs no new pages each time. They are large.
+            Some(w) => (self.as_seen(Some(w.old)), Some(w.new), Some(w.small)),
+            None => (
+                self.as_seen(None),
+                self.page_like_screen(),
+                self.page_like_screen_but(warp::smaller(self.look.scale)),
+            ),
         };
         self.fade = None;
-        let small = self.page_like_screen_but(warp::smaller(self.look.scale));
-        let (Some(old), Some(new), Some(small)) = (old, self.page_like_screen(), small) else {
+        let (Some(old), Some(new), Some(small)) = (old, new, small) else {
             return false;
         };
         self.warp = Some(Warp {
