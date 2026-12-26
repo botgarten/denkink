@@ -6,6 +6,7 @@ use crate::board::{
     FOOT, Grip, HEAD, Question, SIDE, Scene, Tag, Way, Word, handles, is_told, says,
 };
 use crate::brand::{BLUE, PENS, clear, color};
+use crate::face::View;
 use crate::icons;
 use crate::skin::Skin;
 use bench_core::Id;
@@ -366,4 +367,29 @@ pub fn complete(edit: &mut TextEdit, name: &str) {
     let end = edit.focus;
     edit.text.replace_range(at..end, &format!("@{name} "));
     (edit.anchor, edit.focus) = (at + name.len() + 2, at + name.len() + 2);
+}
+
+/// A face, round and with an edge in the color of whoever it is.
+pub fn face(e: El, view: &View, size: f32, color: Color) -> El {
+    e.radius(size / 2.0)
+        .native_surface(&view.on, rune::SurfaceFit::Fill)
+        .child(
+            el().absolute(0.0, 0.0)
+                .size(size, size)
+                .radius(size / 2.0)
+                .border(2.0, color)
+                .inert(),
+        )
+}
+
+/// Around somebody who speaks, as wide as they are loud.
+pub fn ring(level: u8, [w, h]: [f32; 2], radius: f32, color: Color) -> Option<El> {
+    let out = 1.0 + f32::from(level);
+    (level > 0).then(|| {
+        el().absolute(-out, -out)
+            .size(w + 2.0 * out, h + 2.0 * out)
+            .radius(radius + out)
+            .border(out.min(3.0), color)
+            .inert()
+    })
 }

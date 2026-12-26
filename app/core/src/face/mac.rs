@@ -642,7 +642,7 @@ unsafe extern "C" fn unpacked(
 }
 
 impl Unpacker {
-    pub fn unpack(&mut self, b: &[u8]) -> anyhow::Result<Picture> {
+    pub fn unpack(&mut self, b: &[u8]) -> anyhow::Result<Option<Picture>> {
         let (mut rest, mut sets) = (b, [const { Vec::new() }; 2]);
         let mut inside = Vec::with_capacity(b.len());
         while let Some((n, more)) = rest.split_first_chunk() {
@@ -668,7 +668,7 @@ impl Unpacker {
             .ready
             .as_ref()
             .context("the first picture is missing")?;
-        ready.read(&inside)
+        ready.read(&inside).map(Some)
     }
 }
 

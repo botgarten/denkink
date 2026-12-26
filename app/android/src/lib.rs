@@ -16,6 +16,7 @@ mod people;
 mod shaders;
 #[cfg(target_os = "android")]
 mod system;
+mod talking;
 #[cfg(test)]
 mod tests;
 
@@ -109,6 +110,10 @@ struct Shared {
     session: Option<Session>,
     people: people_seen::Seen,
     orders: Vec<Order>,
+    /// What the system says to the wish to use the microphone or the camera.
+    answers: Arc<Mutex<Vec<(talking::Device, bool)>>>,
+    /// Whose face was made large.
+    large: Option<u16>,
     /// Where they are kept, and they themselves.
     keeps: Option<PathBuf>,
     contacts: Option<Contacts>,
@@ -220,6 +225,36 @@ fn begin(folder: PathBuf) -> Rc<RefCell<Canvas>> {
     // The system can begin a second time in the same process. Nothing of the first one is used again.
     BEGUN.set(Some((link, canvas.clone())));
     canvas
+}
+
+/// Asks the system, and that the person if it is the first time.
+#[cfg(target_os = "android")]
+use system::may_use;
+
+/// The window on the Mac is only for looking at it, and tests ask nobody.
+#[cfg(not(target_os = "android"))]
+fn may_use(_: talking::Device, done: impl FnOnce(bool) + Send + 'static) {
+    done(true);
+}
+
+/// People can talk in it, and see each other.
+#[cfg(target_os = "android")]
+fn with_devices(s: Session) -> Session {
+    s.with_sound(Box::new(system::sound))
+        .with_sight(system::camera())
+}
+
+#[cfg(not(any(target_os = "android", test)))]
+fn with_devices(s: Session) -> Session {
+    s.with_sound(Box::new(denkink_core::talk::device))
+        .with_sight(denkink_core::face::camera())
+}
+
+/// No test opens what is really there.
+#[cfg(test)]
+fn with_devices(s: Session) -> Session {
+    s.with_sound(Box::new(tests::sound))
+        .with_sight(Arc::new(|_| anyhow::bail!("there is no camera in a test")))
 }
 
 /// Two phones with the same identity would be in each other's way, so it is where Android makes no backup of.

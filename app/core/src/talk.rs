@@ -8,7 +8,7 @@
 use crate::link::{Air, Sound};
 use rune::{AudioOutput, AudioOutputSpec, SampleFormat, Voice, VoiceMic, VoiceSpeaker, VoiceSpec};
 use rune_audio::opus::OpusDecoder;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,8 +16,9 @@ use std::time::{Duration, Instant};
 /// Samples in a second, and in a piece of a fiftieth of a second.
 const RATE: u32 = 48_000;
 const PIECE: usize = 960;
-/// So much is given to the loudspeaker ahead of time.
+/// So much is always given to the loudspeaker ahead of time, and with what it is about to fetch never more than that.
 const AHEAD: usize = 2 * PIECE;
+const FULL: usize = 8 * PIECE;
 const TICK: Duration = Duration::from_millis(5);
 /// Quieter than this, nobody speaks, and nothing is sent. For so many pieces after a word it goes on.
 const QUIET: f32 = 0.004;
@@ -32,184 +33,17 @@ pub const STEPS: u8 = 4;
 
 // --- Speech as bytes ---
 
-/// Writes speech down. The system has all that is needed for it.
+// Writes speech down. The systems have all that is needed for it.
+#[cfg(target_os = "android")]
+pub mod android;
 #[cfg(target_os = "macos")]
-mod opus {
-    use super::{PIECE, RATE};
-    use anyhow::ensure;
-    use std::ffi::c_void;
-    use std::ptr::null_mut;
+#[path = "talk/opus_mac.rs"]
+mod opus;
+#[cfg(target_os = "android")]
+#[path = "talk/opus_android.rs"]
+mod opus;
 
-    /// `AudioStreamBasicDescription`.
-    #[repr(C)]
-    #[derive(Default)]
-    struct Format {
-        rate: f64,
-        id: u32,
-        flags: u32,
-        bytes_per_packet: u32,
-        frames_per_packet: u32,
-        bytes_per_frame: u32,
-        channels: u32,
-        bits: u32,
-        reserved: u32,
-    }
-
-    /// `AudioBuffer`.
-    #[repr(C)]
-    struct Buffer {
-        channels: u32,
-        bytes: u32,
-        data: *mut c_void,
-    }
-
-    /// `AudioBufferList` with one of them.
-    #[repr(C)]
-    struct List {
-        count: u32,
-        one: Buffer,
-    }
-
-    /// `AudioStreamPacketDescription`.
-    #[repr(C)]
-    #[derive(Default)]
-    struct Packet {
-        start: i64,
-        frames: u32,
-        bytes: u32,
-    }
-
-    type Converter = *mut c_void;
-    type Give =
-        unsafe extern "C" fn(Converter, *mut u32, *mut List, *mut *mut Packet, *mut c_void) -> i32;
-
-    #[link(name = "AudioToolbox", kind = "framework")]
-    unsafe extern "C" {
-        fn AudioConverterNew(from: *const Format, to: *const Format, out: *mut Converter) -> i32;
-        fn AudioConverterDispose(c: Converter) -> i32;
-        fn AudioConverterSetProperty(c: Converter, id: u32, size: u32, v: *const c_void) -> i32;
-        fn AudioConverterFillComplexBuffer(
-            c: Converter,
-            give: Give,
-            user: *mut c_void,
-            packets: *mut u32,
-            out: *mut List,
-            about: *mut Packet,
-        ) -> i32;
-    }
-
-    const PCM: u32 = u32::from_be_bytes(*b"lpcm");
-    const OPUS: u32 = u32::from_be_bytes(*b"opus");
-    /// `kAudioConverterEncodeBitRate`.
-    const BIT_RATE: u32 = u32::from_be_bytes(*b"brat");
-    /// Floating point numbers without gaps.
-    const FLOATS: u32 = 1 | 8;
-    /// What `give` says when there is nothing more at the moment.
-    const LATER: i32 = 1;
-
-    pub struct Encoder(Converter);
-
-    // SAFETY: a converter may be used by one thread after another, and nobody else has this one.
-    unsafe impl Send for Encoder {}
-
-    impl Encoder {
-        pub fn new() -> anyhow::Result<Self> {
-            let from = Format {
-                rate: RATE.into(),
-                id: PCM,
-                flags: FLOATS,
-                bytes_per_packet: 4,
-                frames_per_packet: 1,
-                bytes_per_frame: 4,
-                channels: 1,
-                bits: 32,
-                reserved: 0,
-            };
-            let to = Format {
-                rate: RATE.into(),
-                id: OPUS,
-                frames_per_packet: PIECE as u32,
-                channels: 1,
-                ..Format::default()
-            };
-            let mut c = null_mut();
-            // SAFETY: both formats live during the call, as in AudioConverter.h.
-            let done = unsafe { AudioConverterNew(&from, &to, &mut c) };
-            ensure!(done == 0 && !c.is_null(), "speech cannot be sent ({done})");
-            let rate = 32_000u32;
-            // Without that it takes what the system finds right.
-            // SAFETY: the property is one u32.
-            unsafe { AudioConverterSetProperty(c, BIT_RATE, 4, (&raw const rate).cast()) };
-            Ok(Self(c))
-        }
-
-        /// None: it wants to hear more first.
-        pub fn encode(&mut self, piece: &[f32; PIECE]) -> Option<Vec<u8>> {
-            /// Gives the piece once.
-            unsafe extern "C" fn give(
-                _: Converter,
-                count: *mut u32,
-                out: *mut List,
-                _: *mut *mut Packet,
-                user: *mut c_void,
-            ) -> i32 {
-                // SAFETY: `user` is what `encode` has passed, which waits until the converter is done, and the
-                // converter gives pointers to a count and to a list with one buffer.
-                unsafe {
-                    let left = &mut *user.cast::<Option<*const f32>>();
-                    let Some(piece) = left.take() else {
-                        *count = 0;
-                        return LATER;
-                    };
-                    *count = PIECE as u32;
-                    (*out).one = Buffer {
-                        channels: 1,
-                        bytes: (PIECE * 4) as u32,
-                        data: piece.cast_mut().cast(),
-                    };
-                }
-                0
-            }
-            let mut out = vec![0u8; 1500];
-            let mut list = List {
-                count: 1,
-                one: Buffer {
-                    channels: 1,
-                    bytes: out.len() as u32,
-                    data: out.as_mut_ptr().cast(),
-                },
-            };
-            let (mut packets, mut about) = (1u32, Packet::default());
-            let mut left = Some(piece.as_ptr());
-            // SAFETY: all of them live until it returns, `out` has as many bytes as the list says, and the
-            // converter only reads from the piece.
-            let done = unsafe {
-                AudioConverterFillComplexBuffer(
-                    self.0,
-                    give,
-                    (&raw mut left).cast(),
-                    &mut packets,
-                    &mut list,
-                    &mut about,
-                )
-            };
-            if packets == 0 || !matches!(done, 0 | LATER) {
-                return None;
-            }
-            out.truncate((about.bytes as usize).min(out.len()));
-            Some(out)
-        }
-    }
-
-    impl Drop for Encoder {
-        fn drop(&mut self) {
-            // SAFETY: it was made by `AudioConverterNew` and is not used any more.
-            unsafe { AudioConverterDispose(self.0) };
-        }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 mod opus {
     pub struct Encoder;
 
@@ -255,11 +89,15 @@ impl Meter {
 
 // --- What one of the others says ---
 
-/// The fewest and the most pieces that wait before they are played, for lines on which they come unevenly.
+/// How many pieces wait before they are played, at the least and at the most: as many as the line makes necessary.
 const FEWEST: usize = 3;
-const MOST: usize = 9;
+const MOST: usize = 14;
 /// So many missing pieces are guessed. After that it is a pause.
 const GUESSED: u32 = 3;
+/// How long it is remembered how unevenly pieces have come, in pieces.
+const KNOWN: usize = 500;
+/// If more wait than is needed, one is left out, but only so often.
+const RARELY: u32 = 12;
 
 /// Goes on with a voice where a piece of it is missing: its last wave once more and again.
 fn go_on(past: &[f32], n: usize) -> Vec<f32> {
@@ -282,6 +120,16 @@ fn go_on(past: &[f32], n: usize) -> Vec<f32> {
     last.iter().copied().cycle().take(n).collect()
 }
 
+/// From one sound to another one, in a few thousandths of a second.
+fn over(from: &[f32], mut to: Vec<f32>) -> Vec<f32> {
+    const OVER: usize = 480;
+    for (i, (v, f)) in to.iter_mut().zip(from).take(OVER).enumerate() {
+        let t = i as f32 / OVER as f32;
+        *v = *v * t + f * (1.0 - t);
+    }
+    to
+}
+
 struct Speaker {
     decoder: OpusDecoder,
     /// What was said last, to guess what is missing.
@@ -290,17 +138,22 @@ struct Speaker {
     /// The next piece. None: it waits until there are enough.
     next: Option<u32>,
     missed: u32,
-    /// How many are gathered before it begins.
+    /// Counts what is played, pauses as well: that is the clock here.
+    now: i64,
+    came: i64,
+    /// When the last ones came, each measured by when it was said.
+    lates: VecDeque<i64>,
+    /// How many are gathered before it begins, and how many are to wait.
     want: usize,
-    /// The fewest that were waiting lately, and for how long that was counted. If that stays high, it all comes later
-    /// than it has to.
-    least: usize,
-    counted: u32,
+    /// Since when none was left out.
+    kept: u32,
     /// How loud they usually speak, and what they are multiplied with.
     loud: f32,
     gain: f32,
     meter: Meter,
     heard: Instant,
+    #[cfg(test)]
+    guessed: usize,
 }
 
 impl Speaker {
@@ -311,113 +164,144 @@ impl Speaker {
             waiting: BTreeMap::new(),
             next: None,
             missed: 0,
+            now: 0,
+            came: 0,
+            lates: VecDeque::new(),
             want: FEWEST,
-            least: usize::MAX,
-            counted: 0,
+            kept: 0,
             loud: LOUD,
             gain: 1.0,
             meter: Meter::default(),
             heard: Instant::now(),
+            #[cfg(test)]
+            guessed: 0,
         })
     }
 
     fn hear(&mut self, at: u32, speech: Vec<u8>) {
-        self.heard = Instant::now();
-        if let Some(next) = self.next {
-            // Too late, or somebody who has begun to count anew.
-            if at < next {
-                if next - at < 100 {
-                    return;
-                }
-                self.stop();
-            }
+        (self.heard, self.came) = (Instant::now(), self.now);
+        // Somebody has begun to count anew.
+        let late = self.now - i64::from(at);
+        if self.lates.back().is_some_and(|l| (late - l).abs() > 100) {
+            self.lates.clear();
+            self.stop();
+        }
+        self.lates.push_back(late);
+        if self.lates.len() > KNOWN {
+            self.lates.pop_front();
+        }
+        if at.is_multiple_of(8) {
+            self.learn();
+        }
+        // Too late for this one.
+        if self.next.is_some_and(|next| at < next) {
+            return;
         }
         self.waiting.insert(at, speech);
         // The loudspeaker has stood still for a while.
-        while self.waiting.len() > MOST + 6 {
+        while self.waiting.len() > MOST + 10 {
             let first = self.waiting.pop_first();
             self.next = first.map(|f| f.0 + 1).filter(|_| self.next.is_some());
         }
     }
 
+    /// Almost all of them have to be there in time. Waiting for the very last ones would make everything late.
+    fn learn(&mut self) {
+        let mut all: Vec<i64> = self.lates.iter().copied().collect();
+        all.sort_unstable();
+        let most = all[(all.len() * 99 / 100).min(all.len() - 1)] - all[0];
+        self.want = (most as usize + 2).clamp(FEWEST, MOST);
+    }
+
     fn stop(&mut self) {
         (self.next, self.missed) = (None, 0);
         self.past.clear();
-        (self.least, self.counted) = (usize::MAX, 0);
         self.waiting.clear();
+    }
+
+    /// How many pieces after it could have been heard the next one is.
+    fn behind(&self, next: u32) -> usize {
+        let first = self.lates.iter().min().copied().unwrap_or(0);
+        usize::try_from(self.now - i64::from(next) - first).unwrap_or(0)
+    }
+
+    fn decode(&mut self, speech: &[u8]) -> Vec<f32> {
+        let mut out = Vec::with_capacity(PIECE);
+        if self.decoder.decode_packet(speech, &mut out).is_err() {
+            out.clear();
+        }
+        out.resize(PIECE, 0.0);
+        out
     }
 
     /// The next piece, or silence.
     fn play(&mut self) -> Option<Vec<f32>> {
-        let first = *self.waiting.keys().next().unwrap_or(&0);
-        let mut next = match self.next {
-            Some(n) => n,
+        self.now += 1;
+        let first = self.waiting.keys().next().copied();
+        let next = match (self.next, first) {
+            (Some(n), _) => n,
             // One word can be shorter than what is gathered.
-            None if self.waiting.len() >= self.want
-                || !self.waiting.is_empty() && self.heard.elapsed().as_millis() > 80 =>
+            (None, Some(first))
+                if self.waiting.len() >= self.want
+                    || self.behind(first) >= self.want
+                    || self.now - self.came > self.want as i64 + 1 =>
             {
+                self.kept = 0;
                 first
             }
-            None => {
+            _ => {
                 self.meter.hear(0.0);
                 return None;
             }
         };
-        self.least = self.least.min(self.waiting.len());
-        self.counted += 1;
-        if self.counted >= 50 {
-            if self.least > self.want {
-                // Sooner from here on, without a gap that one would notice.
-                for _ in 0..(self.least - self.want).div_ceil(2) {
-                    self.waiting.remove(&next);
-                    next += 1;
-                }
-            } else if self.least > 1 {
-                self.want = (self.want - 1).max(FEWEST);
-            }
-            (self.least, self.counted) = (usize::MAX, 0);
-        }
-        let mut out = Vec::with_capacity(PIECE);
-        match self.waiting.remove(&next) {
+        self.kept += 1;
+        let mut out = match self.waiting.remove(&next) {
             Some(speech) => {
-                if self.decoder.decode_packet(&speech, &mut out).is_err() {
-                    out.clear();
-                }
+                let mut out = self.decode(&speech);
+                self.next = Some(next + 1);
                 if std::mem::take(&mut self.missed) > 0 {
                     // From what was guessed to what was said.
-                    const OVER: usize = 240;
-                    let guess = go_on(&self.past, OVER);
-                    for (i, (v, g)) in out.iter_mut().zip(guess).enumerate() {
-                        let t = i as f32 / OVER as f32;
-                        *v = *v * t + g * (1.0 - t);
-                    }
+                    out = over(&go_on(&self.past, PIECE), out);
+                } else if self.kept > RARELY
+                    && self.behind(next) > self.want + 1
+                    && let Some(after) = self.waiting.remove(&(next + 1))
+                {
+                    // It comes later than it has to. Sooner from here on, without a gap that one would notice.
+                    let after = self.decode(&after);
+                    out = over(&out, after);
+                    (self.next, self.kept) = (Some(next + 2), 0);
                 }
-                self.next = Some(next + 1);
+                out
             }
             None if self.missed >= GUESSED => {
-                // A pause. If more is there already, it goes on with that.
-                self.missed = 0;
-                self.next = self.waiting.keys().next().copied();
-                if self.next.is_none() {
+                // A pause. Then it gathers some again.
+                (self.next, self.missed) = (None, 0);
+                if first.is_none() {
                     self.stop();
                 }
+                vec![0.0; PIECE]
             }
             None => {
                 self.missed += 1;
-                // It has to know that something is missing.
-                let _ = self.decoder.decode_plc(PIECE, &mut out);
-                out = go_on(&self.past, PIECE);
+                #[cfg(test)]
+                {
+                    self.guessed += 1;
+                }
+                // Later ones are there, so this one is lost. If there is none at all, it is only late: then it is still
+                // waited for, and from there on more of them wait.
+                if first.is_some() {
+                    // It has to know that something is missing.
+                    let _ = self.decoder.decode_plc(PIECE, &mut Vec::new());
+                    self.next = Some(next + 1);
+                }
+                let mut out = go_on(&self.past, PIECE);
                 // Quieter and quieter.
                 let gone = |i: usize| (self.missed as f32 - 1.0) + i as f32 / PIECE as f32;
                 let fades = |i: usize| 1.0 - gone(i) / GUESSED as f32;
                 (out.iter_mut().enumerate()).for_each(|(i, v)| *v *= fades(i));
-                self.next = Some(next + 1);
-                if self.missed == 1 && self.waiting.is_empty() && self.meter.shown > 0 {
-                    self.want = (self.want + 1).min(MOST);
-                }
+                out
             }
-        }
-        out.resize(PIECE, 0.0);
+        };
         self.past.extend(&out);
         self.past.drain(..self.past.len().saturating_sub(2 * PIECE));
         self.level(&mut out);
@@ -458,12 +342,15 @@ pub enum Device {
     /// Only the loudspeaker.
     Plays(AudioOutput),
     Both(Voice, VoiceMic, VoiceSpeaker),
+    /// Those of a phone, and what has to be given back after them.
+    #[cfg(target_os = "android")]
+    Phone(android::Sound, Box<dyn Send>),
 }
 
 /// Opens the loudspeaker, or if that is wanted both.
 pub type Open = Box<dyn FnMut(bool) -> anyhow::Result<Device> + Send>;
 
-/// Those of this computer.
+/// Those of this computer. On a phone it is `android::open`.
 pub fn device(mic: bool) -> anyhow::Result<Device> {
     if mic {
         let (voice, mic, speaker) = Voice::open(VoiceSpec::new(RATE, 1))?;
@@ -484,6 +371,8 @@ impl Device {
         match self {
             Self::Plays(o) => o.position().queued_frames() as usize,
             Self::Both(_, _, s) => s.queued_frames(),
+            #[cfg(target_os = "android")]
+            Self::Phone(s, _) => s.waits(),
         }
     }
 
@@ -492,6 +381,54 @@ impl Device {
         match self {
             Self::Plays(o) => drop(o.push_f32(piece)),
             Self::Both(_, _, s) => drop(s.push(piece)),
+            #[cfg(target_os = "android")]
+            Self::Phone(s, _) => s.play(piece),
+        }
+    }
+
+    /// The microphone is open, whether it is on or not.
+    fn hears(&self) -> bool {
+        match self {
+            Self::Plays(_) => false,
+            Self::Both(..) => true,
+            #[cfg(target_os = "android")]
+            Self::Phone(s, _) => s.hears(),
+        }
+    }
+
+    /// The next piece from the microphone, if all of it is there.
+    fn hear(&mut self) -> Option<[f32; PIECE]> {
+        let mut piece = [0.0; PIECE];
+        match self {
+            Self::Both(_, mic, _) if mic.available_frames() >= PIECE => {
+                mic.read(&mut piece);
+                Some(piece)
+            }
+            #[cfg(target_os = "android")]
+            Self::Phone(s, _) => s.hear(),
+            _ => None,
+        }
+    }
+
+    /// What it has heard until now does not count.
+    fn turn(&mut self, on: bool) {
+        match self {
+            Self::Plays(_) => {}
+            Self::Both(voice, mic, _) => {
+                voice.set_muted(!on);
+                mic.clear();
+            }
+            #[cfg(target_os = "android")]
+            Self::Phone(s, _) => s.clear(),
+        }
+    }
+
+    /// Somebody has plugged something in or pulled it out, and it has to be opened again.
+    fn is_gone(&self) -> bool {
+        match self {
+            #[cfg(target_os = "android")]
+            Self::Phone(s, _) => s.is_gone(),
+            _ => false,
         }
     }
 
@@ -501,8 +438,35 @@ impl Device {
                 rune::VoiceState::Failed(e) => Some(e),
                 _ => None,
             },
-            Self::Plays(_) => None,
+            _ => None,
         }
+    }
+}
+
+/// How much has to wait for the loudspeaker. Some fetch 10 ms at once, others 85 ms, and nobody says so before. It
+/// fetches as much as it has played since the last time, so the store grows with the time until it does.
+struct Store {
+    waits: usize,
+    fetched: Instant,
+}
+
+impl Store {
+    fn new(now: Instant) -> Self {
+        Self {
+            waits: 0,
+            fetched: now,
+        }
+    }
+
+    /// `waits`: how much waits now. Says whether one more piece is needed. If so, it is given right after that.
+    fn needs(&mut self, waits: usize, now: Instant) -> bool {
+        if waits < self.waits {
+            self.fetched = now;
+        }
+        let played = (now - self.fetched).as_secs_f32() * RATE as f32;
+        let needs = waits < (AHEAD + played as usize).min(FULL);
+        self.waits = waits + if needs { PIECE } else { 0 };
+        needs
     }
 }
 
@@ -559,6 +523,7 @@ impl Talk {
             off_since: Instant::now(),
             encoder: None,
             device: None,
+            store: Store::new(Instant::now()),
             broken: None,
             speakers: HashMap::new(),
             at: 0,
@@ -627,6 +592,7 @@ struct Talks {
     off_since: Instant,
     encoder: Option<opus::Encoder>,
     device: Option<Device>,
+    store: Store,
     /// When the loudspeaker could not be opened. It is tried again a little later.
     broken: Option<Instant>,
     speakers: HashMap<u64, Speaker>,
@@ -683,10 +649,8 @@ impl Talks {
                 Err(e) => return self.fail(&format!("{e:#}")),
             }
         }
-        if let Some(Device::Both(voice, mic, _)) = &mut self.device {
-            voice.set_muted(!on);
-            mic.clear();
-            return;
+        if let Some(d) = self.device.as_mut().filter(|d| d.hears()) {
+            return d.turn(on);
         }
         if !on {
             return;
@@ -712,8 +676,19 @@ impl Talks {
         if let Some(e) = self.device.as_ref().and_then(Device::trouble) {
             return self.fail(&e);
         }
+        if let Some(old) = self.device.take_if(|d| d.is_gone()) {
+            let hears = old.hears();
+            // The old one goes first: there is one way to the loudspeaker.
+            drop(old);
+            if hears && self.on {
+                match (self.open)(true) {
+                    Ok(d) => self.device = Some(d),
+                    Err(e) => return self.fail(&format!("{e:#}")),
+                }
+            }
+        }
         let needed = match &self.device {
-            Some(Device::Both(..)) => self.on || self.off_since.elapsed() < LET_GO,
+            Some(d) if d.hears() => self.on || self.off_since.elapsed() < LET_GO,
             _ => !self.speakers.is_empty(),
         };
         if !needed {
@@ -736,12 +711,7 @@ impl Talks {
 
     /// What the microphone hears goes to the others.
     fn listen(&mut self) {
-        let Some(Device::Both(_, mic, _)) = &mut self.device else {
-            return;
-        };
-        while mic.available_frames() >= PIECE {
-            let mut piece = [0.0; PIECE];
-            mic.read(&mut piece);
+        while let Some(piece) = self.device.as_mut().and_then(Device::hear) {
             if !self.on {
                 continue;
             }
@@ -780,7 +750,8 @@ impl Talks {
         let Some(device) = &mut self.device else {
             return;
         };
-        while device.waits() < AHEAD {
+        let now = Instant::now();
+        while self.store.needs(device.waits(), now) {
             let mut all = [0.0; PIECE];
             for piece in self.speakers.values_mut().filter_map(Speaker::play) {
                 all.iter_mut().zip(piece).for_each(|(a, b)| *a += b);
@@ -918,6 +889,127 @@ pub mod tests {
         assert!((strength(end) - 0.141).abs() < 0.02);
     }
 
+    /// With somebody who really speaks. SPEECH_IN: samples as f32, 48,000 in a second. Writes what comes out, and the
+    /// packets, beside it.
+    #[test]
+    #[ignore = "it needs somebody who speaks"]
+    fn real_speech_survives() {
+        let Ok(from) = std::env::var("SPEECH_IN") else {
+            return;
+        };
+        let b = std::fs::read(&from).unwrap();
+        let mut packets = Vec::new();
+        if from.ends_with("packets") {
+            // Those of another system.
+            let mut rest = &b[..];
+            while let Some((n, more)) = rest.split_first_chunk() {
+                let (one, more) = more.split_at(u32::from_le_bytes(*n) as usize);
+                packets.push(one.to_vec());
+                rest = more;
+            }
+        } else {
+            let sample = |c: &[u8]| f32::from_le_bytes(c.try_into().unwrap());
+            let all: Vec<f32> = b.chunks_exact(4).map(sample).collect();
+            let mut e = opus::Encoder::new().unwrap();
+            for c in all.chunks_exact(PIECE) {
+                packets.extend(e.encode(c.try_into().unwrap()));
+            }
+        }
+        let (mut d, mut out, mut kinds) = (
+            OpusDecoder::new(RATE, 1).unwrap(),
+            Vec::new(),
+            BTreeMap::new(),
+        );
+        let (mut raw, mut bad) = (Vec::new(), 0);
+        for p in &packets {
+            *kinds.entry(p[0] >> 3).or_insert(0) += 1;
+            let before = out.len();
+            if d.decode_packet(p, &mut out).is_err() {
+                bad += 1;
+            }
+            out.resize(before + PIECE, 0.0);
+            raw.extend((p.len() as u32).to_le_bytes());
+            raw.extend(p);
+        }
+        println!("{} packets, kinds {kinds:?}, {bad} bad", packets.len());
+        let bytes: Vec<u8> = out.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(format!("{from}.out"), bytes).unwrap();
+        std::fs::write(format!("{from}.packets"), raw).unwrap();
+    }
+
+    /// Plays silence, and sees whether the loudspeaker gets as much as it can play. DENKINK_MIC=1: with the microphone
+    /// open and mute, which is another way to the loudspeaker.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "it needs a loudspeaker"]
+    fn the_loudspeaker_gets_enough() {
+        let mic = std::env::var("DENKINK_MIC").is_ok();
+        let mut d = device(mic).unwrap();
+        d.turn(false);
+        // The first time, the system asks whether this may use the microphone.
+        let asked = Instant::now();
+        while let Device::Both(voice, ..) = &d
+            && voice.state() != rune::VoiceState::Running
+        {
+            assert!(asked.elapsed().as_secs() < 30, "{:?}", voice.state());
+            std::thread::sleep(TICK);
+        }
+        let mut store = Store::new(Instant::now());
+        let (start, mut given, mut half, mut most) = (Instant::now(), 0, None, 0);
+        while start.elapsed() < Duration::from_secs(6) {
+            let now = Instant::now();
+            while store.needs(d.waits(), now) {
+                d.play(&[0.0; PIECE]);
+                given += PIECE;
+            }
+            // Until then it begins.
+            if now - start > Duration::from_secs(2) {
+                half.get_or_insert((now, given));
+                most = most.max(d.waits());
+            }
+            std::thread::sleep(TICK);
+        }
+        let (then, before) = half.unwrap();
+        let rate = (given - before) as f32 / then.elapsed().as_secs_f32();
+        println!("microphone {mic}: {rate:.0} samples a second, {most} waited at the most");
+        assert!(rate > RATE as f32 * 0.97, "{rate}");
+    }
+
+    /// Counts what is missing after the first half second, and says how much waited at the most.
+    fn fetches(at_once: usize) -> (usize, usize) {
+        let start = Instant::now();
+        let mut store = Store::new(start);
+        let (mut waits, mut missing, mut most, mut fetched) = (0usize, 0, 0, 0);
+        let (mut ms, mut round) = (0, 0);
+        while ms < 10_000 {
+            // Whoever fetches is on time, and we look now and then, sometimes late.
+            while fetched * at_once * 1000 <= ms * RATE as usize {
+                if ms > 500 {
+                    missing += at_once.saturating_sub(waits);
+                }
+                waits = waits.saturating_sub(at_once);
+                fetched += 1;
+            }
+            while store.needs(waits, start + Duration::from_millis(ms as u64)) {
+                waits += PIECE;
+            }
+            most = most.max(waits);
+            round += 1;
+            ms += if round % 9 == 0 { 15 } else { 5 };
+        }
+        (missing, most)
+    }
+
+    #[test]
+    fn a_loudspeaker_that_fetches_much_at_once_gets_it() {
+        // 4,096 is what a Mac did, with 1,920 ready: more than half of what was said was missing.
+        for at_once in [240, 512, 962, 1024, 1924, 2048, 4096] {
+            let (missing, most) = fetches(at_once);
+            assert_eq!(missing, 0, "{at_once} at once");
+            assert!(most <= at_once + AHEAD + 2 * PIECE, "{at_once}: {most}");
+        }
+    }
+
     #[test]
     fn a_bad_line_is_not_heard_much() {
         let all = pieces(440.0, 0.2, 400);
@@ -942,6 +1034,54 @@ pub mod tests {
         assert!((strength(end) - LOUD).abs() < 0.02, "{}", strength(end));
         let gaps = end.chunks(PIECE).filter(|c| strength(c) < 0.6 * LOUD);
         assert_eq!(gaps.count(), 0);
+    }
+
+    /// A phone at home: most pieces come at once, but its radio sleeps now and then, and what came in the meantime
+    /// comes together, up to a quarter of a second later. And the loudspeaker takes two pieces at a time.
+    #[test]
+    fn a_radio_that_sleeps_is_not_heard() {
+        const N: usize = 1500;
+        let all = pieces(440.0, 0.2, N);
+        let n = all.len();
+        let mut s = Speaker::new().unwrap();
+        let (mut out, mut dice, mut awake) = (Vec::new(), 7u32, 0.0f32);
+        let mut roll = || {
+            dice = dice.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (dice >> 8) as f32 / (1 << 24) as f32
+        };
+        // When each of them comes, in pieces.
+        let mut comes = Vec::new();
+        for i in 0..n {
+            let now = i as f32 + 0.2;
+            if now >= awake && roll() < 0.1 {
+                awake = now + 2.0 + 10.0 * roll() * roll();
+            }
+            comes.push(now.max(awake));
+        }
+        let (mut next, mut early) = (0, 0);
+        for tick in 0..n / 2 {
+            if tick == 125 {
+                early = s.guessed;
+            }
+            while next < n && comes[next] <= 2.0 * tick as f32 {
+                s.hear(next as u32, all[next].clone());
+                next += 1;
+            }
+            for _ in 0..2 {
+                out.extend(s.play().unwrap_or_else(|| vec![0.0; PIECE]));
+            }
+        }
+        // It may take five seconds until it knows the line.
+        let end = &out[250 * PIECE..];
+        let gaps = end
+            .chunks(PIECE / 2)
+            .filter(|c| strength(c) < 0.5 * LOUD)
+            .count();
+        let late = (n - s.next.unwrap_or(0) as usize) as f32 * 20.0;
+        let (guessed, count) = (s.guessed - early, end.len() / PIECE);
+        println!("{guessed} guessed of {count}, {gaps} halves silent, {late} ms behind");
+        assert!(guessed * 50 < count && gaps <= 2, "{guessed} {gaps}");
+        assert!(late <= 340.0, "{late}");
     }
 
     #[test]

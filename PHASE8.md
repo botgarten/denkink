@@ -99,6 +99,49 @@ app/android/    new: touch and pen, the controls for it, a small Kotlin part
 - A phone can also be the one who shares, but only as long as the app is in front. If it goes to the background, the line
   breaks for the others, they draw on, and get the rest when it is back. That is the behavior of today.
 
+## Talking and faces on the phone
+
+The line and all that is done with sound and pictures is the one of the Mac, see PHASE7. Only the devices are others:
+
+| | On the phone |
+|---|---|
+| Loudspeaker, microphone | AAudio, in [android.rs](app/core/src/talk/android.rs). The system fetches the sound itself |
+| Speech to bytes | The Opus of Android, from version 10 on. It takes about half a millisecond for a piece of 20 ms |
+| Echo and noise | Taken away by the system, which has to know that people talk: [Sounds.kt](app/android/java/local/denkink/Sounds.kt) |
+| Where the sound comes out | A headset if there is one, else the loudspeaker. Nobody holds a phone to the ear on which they draw |
+| Camera | The one on the side of the screen, turned so that people are upright: [Eye.kt](app/android/java/local/denkink/Eye.kt) |
+| H.264 | The chip of the phone, in both directions: [android.rs](app/core/src/face/android.rs). 2 ms to write a picture, 4 ms to read one |
+
+- As soon as somebody else is in, a microphone and a camera are below the upper right corner, both off. Below them are the
+  others once anybody can be heard or seen. A press makes a face large. While one writes all that is hidden, and goes on.
+- The system asks once for each of them. Who says no is told where that can be changed.
+- Whoever looks at another app is not filmed in the meantime, and the camera goes on when they are back. Android does not
+  let an app in the background hear anything either. For that it would need a service with a note that stays.
+- The chip in the POCO keeps back one picture of a Mac unless it is told that they come in their sequence. Other phones
+  may do that as well, so a picture may come out later than it went in.
+
+Tried on the POCO itself, without the app: the tests for speech, lost pieces, pictures and damaged pictures, and a film
+of the Mac read there and one of the POCO read on the Mac. Tried in the window for looking at it: the buttons and the
+layout.
+
+The first conversations, between the POCO and the Mac: the pictures were good, and what the POCO said came out of the
+Mac in pieces. In one conversation both sides wrote down, for each piece of 20 ms, how loud it was and what became of it.
+The microphone and the filters of the phone were good, and all pieces came. The fault was at the end:
+
+- **A loudspeaker got less than it fetched.** While its microphone is open, the Mac fetches 4,096 samples at once, every
+  85 ms, and only 1,920 were ready. The rest was silence: 22,500 of 48,000 samples a second were played. The POCO did
+  the same on its side, where it fetched 80 ms at once on the way for music. Now the store grows with the time since the
+  last time something was fetched (`Store` in [talk.rs](app/core/src/talk.rs)), so nobody has to know how much that is.
+  A test does it with 240 to 4,096 samples at once.
+- **The POCO uses the way for conversations now**, which only takes whole numbers, and fetches 40 ms at once there.
+- **The radio of the phone sleeps between packets.** Half of 200 packets were back within 8 ms, but every tenth took
+  more than 90 ms, and one 272 ms. Now the phone is asked to stay awake while somebody talks, and both sides learn from
+  the last ten seconds how unevenly pieces come, and wait for almost all of them.
+
+With silence, both loudspeakers get enough now: the one of the Mac plays 48,004 samples a second with its microphone
+open, and on the POCO nothing is missing after the beginning. In the next conversation between the two, the sound was
+good.
+
 ## Steps
 
 Each step ends with something that can be tried, and none begins before the one before it holds.

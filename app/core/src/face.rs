@@ -20,11 +20,18 @@ use mac::{Camera, Packer, Unpacker};
 #[cfg(target_os = "macos")]
 pub use mac::{Give, Picture};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
+pub use android::{Give, Picture, Raw};
+#[cfg(target_os = "android")]
+use android::{Packer, Unpacker};
+
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 mod none;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 use none::{Camera, Packer, Unpacker};
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "android")))]
 pub use none::{Give, Picture};
 
 /// Of a picture that is sent, in pixels: what somebody who was made large has on a sharp screen.
@@ -43,6 +50,8 @@ const ASK_AGAIN: Duration = Duration::from_millis(300);
 const REST: Duration = Duration::from_secs(3);
 /// A camera that shows nothing for so long does not work.
 const BLIND: Duration = Duration::from_secs(8);
+/// On a phone somebody looks at another app. The camera shows nothing then, and goes on afterwards.
+pub static AWAY: AtomicBool = AtomicBool::new(false);
 /// The window is drawn anew for pictures at most that often, however many people there are.
 const BEAT: Duration = Duration::from_millis(60);
 /// So many pictures can be there in part, and so many newer ones may come before a missing one is given up.
@@ -103,7 +112,8 @@ impl PartialEq for View {
 /// How to open the camera. It is on until what it gives is dropped. That can take a moment, so nobody waits for it.
 pub type Open = Arc<dyn Fn(Give) -> anyhow::Result<Box<dyn Send>> + Send + Sync>;
 
-/// The one of this computer.
+/// The one of this computer. On a phone the app around this has it.
+#[cfg(not(target_os = "android"))]
 pub fn camera() -> Open {
     Arc::new(|give| Ok(Box::new(Camera::open(give)?)))
 }
@@ -187,10 +197,13 @@ impl Viewer {
             let old = std::mem::replace(&mut self.parts, newer);
             let last = old.into_iter().next_back().map(|p| p.1.bytes());
             let done = self.unpacker.unpack(&last.unwrap_or_default());
-            let done = done.and_then(|p| self.view.show(&p, self.shown + 1));
+            let done = done.and_then(|p| match p {
+                Some(p) => self.view.show(&p, self.shown + 1).map(|()| 1),
+                None => Ok(0),
+            });
             self.next = match done {
-                Ok(()) => {
-                    (self.shown, self.heard) = (self.shown + 1, Instant::now());
+                Ok(more) => {
+                    (self.shown, self.heard) = (self.shown + more, Instant::now());
                     Some(n + 1)
                 }
                 Err(e) => {
@@ -455,6 +468,9 @@ impl Looks {
                 Ok(Word::Sight(_)) | Err(RecvTimeoutError::Timeout) => {}
             }
             self.viewers.retain(|_, v| v.heard.elapsed() < REST);
+            if AWAY.load(Ordering::Relaxed) {
+                self.last = Instant::now();
+            }
             if self.on && self.last.elapsed() > BLIND {
                 self.fail("the camera shows nothing");
             }
@@ -565,7 +581,7 @@ impl Looks {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "android")))]
 pub mod tests {
     use super::*;
     use std::sync::atomic::AtomicU32;
@@ -686,7 +702,7 @@ pub mod tests {
             let b = b.expect("bytes");
             assert_eq!(whole_in(&b), i == 0 || i == 12, "{i}");
             sizes.push(b.len());
-            let got = u.unpack(&b).unwrap();
+            let got = u.unpack(&b).unwrap().expect("at once");
             for p in [&small, &got] {
                 for (at, dye) in [
                     ([10, 60], 0),
@@ -771,6 +787,43 @@ pub mod tests {
             v.hear(piece);
             assert!(v.parts.len() <= PARTS);
         }
+    }
+
+    /// For two systems: one writes a film into the file FILM_OUT, and the other one reads it from FILM_IN.
+    #[test]
+    #[ignore = "it needs a file of another system"]
+    fn a_film_of_another_system_can_be_read() {
+        if let Ok(to) = std::env::var("FILM_OUT") {
+            let all = film(40, &[25]).concat();
+            let mut b = Vec::new();
+            for p in all {
+                b.extend(p.at.to_be_bytes());
+                b.extend([u8::from(p.whole), p.part, p.of]);
+                b.extend((p.data.len() as u32).to_be_bytes());
+                b.extend(p.data);
+            }
+            std::fs::write(to, b).unwrap();
+        }
+        let Ok(from) = std::env::var("FILM_IN") else {
+            return;
+        };
+        let (b, mut v, mut rest) = (std::fs::read(from).unwrap(), Viewer::new(), 0);
+        let start = Instant::now();
+        while rest < b.len() {
+            let n = |i: usize| u32::from_be_bytes(b[rest + i..][..4].try_into().unwrap());
+            let (at, size) = (n(0), n(7) as usize);
+            v.hear(Piece {
+                from: 7,
+                at,
+                whole: b[rest + 4] == 1,
+                part: b[rest + 5],
+                of: b[rest + 6],
+                data: b[rest + 11..][..size].to_vec(),
+            });
+            rest += 11 + size;
+        }
+        println!("{} pictures in {:?}", v.shown, start.elapsed());
+        assert!(v.shown == 40 && v.view.shows(DYES[0]));
     }
 
     #[test]

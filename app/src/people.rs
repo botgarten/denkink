@@ -5,6 +5,7 @@ use crate::controls::{Controls, Naming, Open, PADDING, Rect};
 use crate::panels::{Skin, name_or_field};
 use crate::session::{self, State as Is};
 use crate::{State, icons, seats};
+use denkink_core::around::{face, ring};
 use denkink_core::contacts::One;
 use rune::tok::type_;
 use rune::{Color, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, col, el, row, text};
@@ -256,18 +257,6 @@ pub fn button(s: &Seen, [x, y, w, h]: Rect, skin: Skin) -> El {
     e.child(rune::icon(&icons::PEOPLE, 18.0).color(ink))
 }
 
-/// Around somebody who speaks, as wide as they are loud.
-pub fn ring(level: u8, [w, h]: [f32; 2], radius: f32, color: Color) -> Option<El> {
-    let out = 1.0 + f32::from(level);
-    (level > 0).then(|| {
-        el().absolute(-out, -out)
-            .size(w + 2.0 * out, h + 2.0 * out)
-            .radius(radius + out)
-            .border(out.min(3.0), color)
-            .inert()
-    })
-}
-
 /// The own microphone, left of that button as long as somebody else is there.
 pub fn mic(v: &session::Voices, [x, y, w, h]: Rect, skin: Skin) -> El {
     let (help, sign) = match v.on {
@@ -295,7 +284,7 @@ pub fn camera(v: &session::Voices, area: Rect, skin: Skin) -> El {
     )
     .on_press(|s: &mut State| crate::turn_device(s, Device::Camera));
     match &v.face {
-        Some(view) => seats::face(e, view, area[2], skin.accent()),
+        Some(view) => face(e, view, area[2], skin.accent()),
         None => e,
     }
 }

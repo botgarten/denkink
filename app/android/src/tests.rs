@@ -141,6 +141,14 @@ impl Phone {
     }
 }
 
+/// A microphone in which it is quiet, and a loudspeaker that nobody hears.
+pub(crate) fn sound(mic: bool) -> anyhow::Result<denkink_core::talk::Device> {
+    let spec = rune::VoiceSpec::new(48_000, 1).muted(!mic);
+    let (voice, mic, speaker) = rune::Voice::open_fake(spec, &rune::FakeVoice::new())?;
+    voice.start();
+    Ok(denkink_core::talk::Device::Both(voice, mic, speaker))
+}
+
 pub(crate) fn folder(name: &str) -> PathBuf {
     let f = std::env::temp_dir().join(format!("denkink-phone-{}-{name}", std::process::id()));
     std::fs::remove_dir_all(&f).ok();
@@ -826,6 +834,95 @@ fn two_phones_draw_together() {
     assert_eq!(b.strokes().len(), 2);
     b.draw(&[[60.0, 650.0], [320.0, 650.0]]);
     assert_eq!((a.strokes().len(), b.strokes().len()), (2, 3));
+    for f in [one, two] {
+        std::fs::remove_dir_all(f).ok();
+    }
+}
+
+/// Lets the second phone into the drawing of the first one.
+fn together(a: &mut Phone, b: &mut Phone) {
+    let both = |a: &mut Phone, b: &mut Phone, what: &str, done: &dyn Fn(&Phone) -> bool| {
+        for _ in 0..2000 {
+            a.frame();
+            b.frame();
+            if done(a) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("{what}: {:?}", a.link().borrow().people);
+    };
+    let invitation = |p: &Phone| {
+        let l = p.link();
+        let l = l.borrow();
+        let s = l.people.session.as_ref();
+        s.and_then(|s| s.invitation.clone())
+    };
+    a.press("people");
+    a.press("people-Share this drawing");
+    both(a, b, "an invitation", &|a| invitation(a).is_some());
+    let link = invitation(a).unwrap();
+    a.link().borrow_mut().close();
+    b.rt.update(|s, tx| on_open_url(s, &link, tx));
+    both(a, b, "a knock", &|a| a.rt.find("knock-yes").is_some());
+    a.press("knock-yes");
+    both(a, b, "together", &|a| a.link().borrow().others.count == 1);
+}
+
+/// With somebody there one can turn on the microphone, and the other one sees that. If the camera does not work, one is
+/// told, and it is off.
+#[test]
+fn two_phones_talk() {
+    let (one, two) = (folder("talk-host"), folder("talk-guest"));
+    let (mut a, mut b) = (Phone::new(&one), Phone::new(&two));
+    a.frames(3);
+    assert!(a.rt.find("mic").is_none());
+    together(&mut a, &mut b);
+    let until =
+        |a: &mut Phone, b: &mut Phone, what: &str, done: &dyn Fn(&Phone, &Phone) -> bool| {
+            for _ in 0..1000 {
+                a.frame();
+                b.frame();
+                if done(a, b) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("{what}: {:?}", b.link().borrow().people);
+        };
+    let on = |p: &Phone, key: &str| p.rt.find(key).is_some();
+    until(&mut a, &mut b, "the buttons", &|a, b| {
+        on(a, "mic") && on(b, "camera")
+    });
+    let who = b.link().borrow().others.seats[0].who;
+    let voice = format!("voice-{who}");
+    assert!(!on(&b, &voice));
+    let speaks = |p: &Phone| {
+        let l = p.link();
+        let l = l.borrow();
+        l.people.voices().is_some_and(|v| v.on)
+    };
+    a.press("mic");
+    until(&mut a, &mut b, "the microphone", &|a, b| {
+        speaks(a) && !speaks(b) && on(b, &voice)
+    });
+    // Whoever writes needs the room.
+    b.press("text");
+    b.tap([80.0, 300.0]);
+    assert!(b.look().typing && !on(&b, "mic") && !on(&b, &voice));
+    act(&b.rt.state, Act::EndTyping);
+    b.frames(3);
+    a.press("mic");
+    until(&mut a, &mut b, "silence", &|a, b| {
+        !speaks(a) && !on(b, &voice)
+    });
+    a.press("camera");
+    until(&mut a, &mut b, "a word about the camera", &|a, _| {
+        let l = a.link();
+        let l = l.borrow();
+        let shows = l.people.voices().is_some_and(|v| v.shows);
+        !shows && l.note.as_ref().is_some_and(|n| n.contains("no camera"))
+    });
     for f in [one, two] {
         std::fs::remove_dir_all(f).ok();
     }

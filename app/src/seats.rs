@@ -428,19 +428,6 @@ fn take_button([x, y, w, h]: Rect, asked: bool, skin: Skin) -> El {
         .on_press(|s: &mut State| crate::order_people(s, crate::people::Order::AskTable))
 }
 
-/// A face, round and with an edge in the color of whoever it is.
-pub fn face(e: El, view: &View, size: f32, color: Color) -> El {
-    e.radius(size / 2.0)
-        .native_surface(&view.on, rune::SurfaceFit::Fill)
-        .child(
-            el().absolute(0.0, 0.0)
-                .size(size, size)
-                .radius(size / 2.0)
-                .border(2.0, color)
-                .inert(),
-        )
-}
-
 /// Somebody who was made large, and the way to where they are.
 fn large_face(s: &Seat, view: &View, level: u8, area: Rect, skin: Skin) -> [El; 2] {
     let ([x, y, w, h], who, color) = (area, s.who, pen(s.color, skin));
@@ -457,12 +444,7 @@ fn large_face(s: &Seat, view: &View, level: u8, area: Rect, skin: Skin) -> [El; 
         .keyboard_focus_only()
         .on_press(move |s: &mut State| crate::enlarge(s, who));
     let e = face(e, view, w, color);
-    let e = e.children(crate::people::ring(
-        level,
-        [w, h],
-        w / 2.0,
-        color.alpha(0.55),
-    ));
+    let e = e.children(ring(level, [w, h], w / 2.0, color.alpha(0.55)));
     let [x, y, w, h] = show_area(area);
     let show = el()
         .key("face-show")
@@ -558,7 +540,7 @@ fn seat(
     match voice {
         Some((true, level)) => {
             let c = pen(s.color, skin).alpha(0.55);
-            e = e.children(crate::people::ring(level, [w, h], w / 2.0, c));
+            e = e.children(ring(level, [w, h], w / 2.0, c));
         }
         Some((false, _)) => {
             e = e.child(

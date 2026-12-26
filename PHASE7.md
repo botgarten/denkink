@@ -61,8 +61,8 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
 - Speech goes as Opus with about 32 kbit/s, in pieces of 20 ms that may be lost, and only while somebody speaks. The one
   who shares passes it on, and nobody can speak for somebody else. It does not go through the window, so it goes on while
   that is covered.
-- A piece that is missing is guessed from the last wave of the voice. How much is gathered before it is played, from 60 ms
-  on, depends on the line.
+- A piece that is missing is guessed from the last wave of the voice. How much is gathered before it is played, from 60 to
+  280 ms, depends on how unevenly pieces have come in the last ten seconds.
 
 ## Faces
 

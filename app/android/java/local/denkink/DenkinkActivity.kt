@@ -1,8 +1,10 @@
 package local.denkink
 
+import android.Manifest
 import android.content.ClipData
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -28,6 +30,30 @@ class DenkinkActivity : RuneActivity() {
 
     /** For the network, which asks the system for the servers of names. Only the first call counts. */
     private external fun useContext(context: Context)
+
+    /** The app cannot be seen for a while. */
+    private external fun away(now: Boolean)
+
+    override fun onStart() {
+        super.onStart()
+        away(false)
+        Eye.away(applicationContext, false)
+    }
+
+    override fun onStop() {
+        away(true)
+        Eye.away(applicationContext, true)
+        super.onStop()
+    }
+
+    /** What the person has said to a question of the system: 0 for the microphone, 1 for the camera. */
+    private external fun answered(what: Int, yes: Boolean)
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        val what = requestCode - ASKS
+        if (what !in DEVICES.indices) return super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        answered(what, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+    }
 
     /** A drawing that was opened in another app. An invitation is a link, and goes on as one. */
     override fun dispatchViewIntent(intent: Intent?): Boolean {
@@ -83,6 +109,20 @@ class DenkinkActivity : RuneActivity() {
         /** Whoever can open a sheet. */
         private var here = WeakReference<DenkinkActivity>(null)
 
+        private const val ASKS = 7300
+        private val DEVICES = arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+
+        /** Whether the app may use the microphone or the camera. The answer comes later, see `answered`. */
+        @JvmStatic
+        fun ask(what: Int): Boolean {
+            val activity = here.get()?.takeIf { !it.isDestroyed } ?: return false
+            val known = activity.checkSelfPermission(DEVICES[what]) == PackageManager.PERMISSION_GRANTED
+            activity.runOnUiThread {
+                if (known) activity.answered(what, true) else activity.requestPermissions(arrayOf(DEVICES[what]), ASKS + what)
+            }
+            return true
+        }
+
         /**
          * Sends one of our files. Android does not know them, and would tell other apps that they are just bytes. With
          * a type of their own they are not called "bin", and only Denkink opens them. False: nobody can do that now.
@@ -102,6 +142,17 @@ class DenkinkActivity : RuneActivity() {
             }
             return true
         }
+
+        /** See `Sounds`. */
+        @JvmStatic
+        fun sounds(how: Int) = here.get()?.applicationContext?.let { Sounds.turn(it, how) } ?: false
+
+        @JvmStatic
+        fun clean(microphone: Int) = Sounds.clean(microphone)
+
+        /** See `Eye`. 1: on. */
+        @JvmStatic
+        fun look(on: Int) = here.get()?.applicationContext?.let { Eye.turn(it, on == 1) } ?: false
 
         /** An emoji in the middle of a square, as ARGB, or null if the system's fonts do not have it. For the library. */
         @JvmStatic

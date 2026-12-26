@@ -41,7 +41,7 @@ impl Packer {
 pub struct Unpacker;
 
 impl Unpacker {
-    pub fn unpack(&mut self, _: &[u8]) -> anyhow::Result<Picture> {
+    pub fn unpack(&mut self, _: &[u8]) -> anyhow::Result<Option<Picture>> {
         bail!("Denkink cannot show pictures here yet")
     }
 }

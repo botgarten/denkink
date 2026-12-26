@@ -29,6 +29,8 @@ pub mod library;
 pub mod link;
 #[cfg(feature = "agents")]
 pub mod mcp;
+#[cfg(target_os = "android")]
+mod media;
 pub mod merge;
 pub mod people;
 pub mod photo;

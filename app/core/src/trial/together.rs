@@ -878,7 +878,7 @@ fn people_talk_with_each_other() {
 
 /// People see each other in the same way.
 #[test]
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "android"))]
 fn people_see_each_other() {
     use crate::face::tests::{DYES, Eye};
     use crate::link::{Piece, Sight};
@@ -1021,7 +1021,7 @@ fn somebody_comes_and_listens() {
     head.loud.store(0, std::sync::atomic::Ordering::Relaxed);
     let s = crate::session::Session::join(crate::link::Reach::World, to, None, "Ben", 4711, || {});
     // Shows a made-up face, and says what comes from the other camera without keeping it.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     let (s, eye) = {
         let (eye, sees) = crate::face::tests::Eye::new([90, 200, 110]);
         (s.with_sight(sees), eye)
@@ -1061,7 +1061,7 @@ fn somebody_comes_and_listens() {
             head.loud.store(tone, std::sync::atomic::Ordering::Relaxed);
             m.all[0].1.speak(true);
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "android"))]
         if face && now > told {
             m.all[0].1.show(true);
             print!(
@@ -1083,7 +1083,7 @@ fn somebody_comes_and_listens() {
                 seen.state,
                 seen.talk
             );
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "android"))]
             for o in seen.talk.into_iter().flat_map(|t| t.others) {
                 let Some(view) = o.face else { continue };
                 let last = view.last.lock().unwrap();

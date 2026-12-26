@@ -337,6 +337,7 @@ impl Canvas {
                 l.people.note = Some(format!("That did not work: {e:#}"));
             }
         }
+        crate::talking::answer(l);
         let asks = l.open == Some(Open::People);
         let mut ended = None;
         if let Some(c) = &mut l.contacts {
@@ -433,14 +434,18 @@ impl Canvas {
                     go_on(l, &mut self.board, r);
                     format!("That did not work: {e}")
                 }
-                // The question is at the top of the screen anyway. The others are about agents and voices, which
-                // nobody has here.
-                Event::Asks
-                | Event::Table(_)
-                | Event::Handed(_)
-                | Event::Keeps(_)
-                | Event::Mute(_)
-                | Event::Hidden(_) => continue,
+                Event::Mute(why) => {
+                    l.note = Some(format!("You cannot be heard: {why}."));
+                    l.wake();
+                    continue;
+                }
+                Event::Hidden(why) => {
+                    l.note = Some(format!("You cannot be seen: {why}."));
+                    l.wake();
+                    continue;
+                }
+                // The question is at the top of the screen anyway. The others are about agents, which nobody has here.
+                Event::Asks | Event::Table(_) | Event::Handed(_) | Event::Keeps(_) => continue,
             };
             l.people.note = Some(note);
             l.show(Open::People);
@@ -521,7 +526,14 @@ impl Canvas {
                 let store = l.store.as_mut().context("no folder")?;
                 let id = desk::share(&mut self.board, who.is_some(), store, r)?;
                 let number = self.board.number();
-                l.session = Some(Session::host(reach, who, id, &name, number, l.waking()));
+                l.session = Some(crate::with_devices(Session::host(
+                    reach,
+                    who,
+                    id,
+                    &name,
+                    number,
+                    l.waking(),
+                )));
                 l.people.note = None;
             }
             Order::Join => {
@@ -533,7 +545,7 @@ impl Canvas {
                     l.people.note = Some(people::OWN.into());
                     return Ok(());
                 }
-                l.session = Some(match copy {
+                l.session = Some(crate::with_devices(match copy {
                     Some((_, path)) if path != store.path => {
                         l.commands.push(Command::Open(path));
                         l.goes_to = Some(to);
@@ -552,7 +564,7 @@ impl Canvas {
                         self.host = None;
                         Session::join(reach, to, who, &name, me, l.waking())
                     }
-                });
+                }));
             }
             Order::End => {
                 part(l, &mut self.board, true);
@@ -571,8 +583,18 @@ impl Canvas {
                     say(l, words);
                 }
             }
-            // Agents, the microphone and the camera are not here.
-            Order::AskTable | Order::HandOver(..) | Order::Speak(_) | Order::Show(_) => {}
+            Order::Speak(on) => {
+                if let Some(s) = &mut l.session {
+                    s.speak(on);
+                }
+            }
+            Order::Show(on) => {
+                if let Some(s) = &mut l.session {
+                    s.show(on);
+                }
+            }
+            // Agents are not here.
+            Order::AskTable | Order::HandOver(..) => {}
             Order::Expect => {
                 if let Some(s) = &mut l.session {
                     s.expect();

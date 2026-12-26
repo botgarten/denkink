@@ -1,7 +1,14 @@
 //! What only Android itself can do: the few calls to and from `DenkinkActivity`.
 
-use jni::sys::{JNI_VERSION_1_6, JNIEnv, JavaVM, jclass, jint, jmethodID, jobject, jvalue};
-use std::sync::OnceLock;
+use crate::talking::Device;
+use anyhow::ensure;
+use denkink_core::{face, talk};
+use jni::sys::{
+    JNI_VERSION_1_6, JNIEnv, JavaVM, jboolean, jclass, jint, jmethodID, jobject, jvalue,
+};
+use std::ffi::CStr;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, OnceLock};
 
 struct Java {
     vm: *mut JavaVM,
@@ -9,6 +16,10 @@ struct Java {
     class: jclass,
     emoji: jmethodID,
     send: jmethodID,
+    ask: jmethodID,
+    sounds: jmethodID,
+    clean: jmethodID,
+    look: jmethodID,
 }
 
 // SAFETY: the machine is one for the whole process, and global references and methods belong to no thread.
@@ -41,21 +52,22 @@ unsafe extern "system" fn Java_local_denkink_DenkinkActivity_useContext(
             return;
         }
         let class = (f.NewGlobalRef)(env, (f.GetObjectClass)(env, activity));
-        let (name, kind) = (c"emoji".as_ptr(), c"(Ljava/lang/String;I)[I".as_ptr());
-        let emoji = (f.GetStaticMethodID)(env, class, name, kind);
-        if emoji.is_null() {
-            (f.ExceptionClear)(env);
-        }
-        let (name, kind) = (c"send".as_ptr(), c"(Ljava/lang/String;)Z".as_ptr());
-        let send = (f.GetStaticMethodID)(env, class, name, kind);
-        if send.is_null() {
-            (f.ExceptionClear)(env);
-        }
+        let find = |name: &CStr, kind: &CStr| {
+            let found = (f.GetStaticMethodID)(env, class, name.as_ptr(), kind.as_ptr());
+            if found.is_null() {
+                (f.ExceptionClear)(env);
+            }
+            found
+        };
         let java = Java {
             vm,
             class,
-            emoji,
-            send,
+            emoji: find(c"emoji", c"(Ljava/lang/String;I)[I"),
+            send: find(c"send", c"(Ljava/lang/String;)Z"),
+            ask: find(c"ask", c"(I)Z"),
+            sounds: find(c"sounds", c"(I)Z"),
+            clean: find(c"clean", c"(I)Z"),
+            look: find(c"look", c"(I)Z"),
         };
         if JAVA.set(java).is_ok() {
             let context = (f.NewGlobalRef)(env, context);
@@ -95,6 +107,164 @@ pub fn send(path: &std::path::Path) -> bool {
         done && !failed
     });
     done == Some(true)
+}
+
+/// Calls a method that takes a number and says whether it has worked.
+fn call(which: impl Fn(&Java) -> jmethodID, n: jint) -> bool {
+    let Some(java) = JAVA.get().filter(|j| !which(j).is_null()) else {
+        return false;
+    };
+    // SAFETY: the environment is the one of this thread, and the method takes one number.
+    let done = with_env(java, |env| unsafe {
+        let f = &(**env).v1_2;
+        let done = (f.CallStaticBooleanMethodA)(env, java.class, which(java), &jvalue { i: n });
+        let failed = (f.ExceptionCheck)(env);
+        if failed {
+            (f.ExceptionClear)(env);
+        }
+        done && !failed
+    });
+    done == Some(true)
+}
+
+type Answer = Box<dyn FnOnce(bool) + Send>;
+
+/// Who waits for an answer of the system, and about what.
+static WAITS: Mutex<Vec<(Device, Answer)>> = Mutex::new(Vec::new());
+
+const DEVICES: [Device; 2] = [Device::Mic, Device::Camera];
+
+/// Asks whether the app may use the microphone or the camera. The system asks the person, if it does not know yet.
+pub fn may_use(device: Device, done: impl FnOnce(bool) + Send + 'static) {
+    let n = DEVICES.iter().position(|d| *d == device).unwrap_or(0) as jint;
+    WAITS
+        .lock()
+        .expect("a question")
+        .push((device, Box::new(done)));
+    if !call(|j| j.ask, n) {
+        answered(device, false);
+    }
+}
+
+fn answered(device: Device, yes: bool) {
+    let mut waits = WAITS.lock().expect("a question");
+    let (now, rest) = std::mem::take(&mut *waits)
+        .into_iter()
+        .partition(|w| w.0 == device);
+    *waits = rest;
+    drop(waits);
+    let now: Vec<(Device, Answer)> = now;
+    now.into_iter().for_each(|w| (w.1)(yes));
+}
+
+/// # Safety
+/// Only the virtual machine calls it.
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_local_denkink_DenkinkActivity_answered(
+    _: *mut JNIEnv,
+    _: jobject,
+    n: jint,
+    yes: jboolean,
+) {
+    if let Some(d) = usize::try_from(n).ok().and_then(|n| DEVICES.get(n)) {
+        answered(*d, yes);
+    }
+}
+
+/// As long as there is one, the phone behaves as in a conversation, or as if something is played.
+struct Route;
+
+impl Drop for Route {
+    fn drop(&mut self) {
+        call(|j| j.sounds, 0);
+    }
+}
+
+/// Opens the loudspeaker, or if that is wanted the microphone as well.
+pub fn sound(mic: bool) -> anyhow::Result<talk::Device> {
+    // Before anything is opened: it decides where the sound comes out, and what takes away the echo.
+    call(|j| j.sounds, 1 + jint::from(mic));
+    let route = Route;
+    let sound = talk::android::open(mic)?;
+    if let Some(n) = sound.number() {
+        call(|j| j.clean, n);
+    }
+    Ok(talk::Device::Phone(sound, Box::new(route)))
+}
+
+/// Who gets what the camera sees.
+static SEES: Mutex<Option<face::Give>> = Mutex::new(None);
+
+/// It is on until this is dropped.
+struct Camera;
+
+impl Drop for Camera {
+    fn drop(&mut self) {
+        call(|j| j.look, 0);
+        SEES.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+/// The one on the side of the screen.
+pub fn camera() -> face::Open {
+    Arc::new(|give| {
+        *SEES.lock().unwrap_or_else(|e| e.into_inner()) = Some(give);
+        let camera = Camera;
+        ensure!(call(|j| j.look, 1), "the camera cannot be opened");
+        Ok(Box::new(camera))
+    })
+}
+
+/// # Safety
+/// Only the virtual machine calls it, with buffers that live during the call.
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_local_denkink_Eye_saw(
+    env: *mut JNIEnv,
+    _: jobject,
+    light: jobject,
+    blue: jobject,
+    red: jobject,
+    row: jint,
+    color_row: jint,
+    step: jint,
+    width: jint,
+    height: jint,
+    quarters: jint,
+) {
+    let Some(give) = SEES.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+        return;
+    };
+    // SAFETY: the environment is the one of this thread, and the memory of the buffers is as long as they say.
+    let planes = [light, blue, red].map(|b| unsafe {
+        let f = &(**env).v1_4;
+        let start = (f.GetDirectBufferAddress)(env, b).cast::<u8>();
+        let size = usize::try_from((f.GetDirectBufferCapacity)(env, b)).unwrap_or(0);
+        match start.is_null() {
+            true => &[][..],
+            false => std::slice::from_raw_parts(start, size),
+        }
+    });
+    let size = |v: jint| usize::try_from(v).unwrap_or(0);
+    let raw = face::Raw {
+        size: [size(width), size(height)],
+        planes,
+        rows: [size(row), size(color_row)],
+        step: size(step),
+    };
+    if let Some(p) = face::Picture::seen(&raw, (quarters & 3) as u8) {
+        give(p);
+    }
+}
+
+/// # Safety
+/// Only the virtual machine calls it.
+#[unsafe(no_mangle)]
+unsafe extern "system" fn Java_local_denkink_DenkinkActivity_away(
+    _: *mut JNIEnv,
+    _: jobject,
+    now: jboolean,
+) {
+    face::AWAY.store(now, Ordering::Relaxed);
 }
 
 /// Does something with the environment of this thread.

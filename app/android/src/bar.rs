@@ -2,7 +2,7 @@
 //! Nothing is smaller than a fingertip.
 
 use crate::desk::Command;
-use crate::{Naming, Open, Shared, State, act, ask, asking, people, push};
+use crate::{Naming, Open, Shared, State, act, ask, asking, people, push, talking};
 use backend_capsule::Pattern;
 use denkink_core::around::is_said;
 use denkink_core::board::{Act, Look, is_told};
@@ -139,6 +139,16 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
             all.push(home.absolute(room.left, top));
         }
     }
+    if !writes {
+        let corner = if stands && !room.lies {
+            [room.right, top + surface_height(1) + APART]
+        } else if stands {
+            [room.right - surface_height(3) - APART, top]
+        } else {
+            [to, top]
+        };
+        all.extend(talking::view(l, corner, room.lies, skin));
+    }
     let panel = match l.open {
         Some(Open::Tool) => panel(look, skin),
         Some(_) => None,
@@ -246,7 +256,7 @@ pub fn free(l: &Shared, window: [f32; 2], edit: &TextEdit) -> [[f64; 2]; 2] {
 }
 
 /// Of so many rows of buttons.
-fn surface_height(rows: usize) -> f32 {
+pub fn surface_height(rows: usize) -> f32 {
     rows as f32 * CELL + 2.0 * PADDING
 }
 
