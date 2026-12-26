@@ -8,6 +8,7 @@
 //! of their own, so that nothing waits for them. Where somebody points goes in single packets that may be lost.
 //! What somebody says out loud as well, and the pictures of faces. They never wait for the window, see `Air`.
 
+use crate::kept::ShareId;
 use crate::merge::{Name, Reader, list, put};
 use anyhow::{Context as _, bail, ensure};
 use iroh::endpoint::{
@@ -100,14 +101,17 @@ pub enum End {
     Invalid,
     /// The other one has a version of the app that speaks differently.
     Version,
+    /// They have closed the drawing, and it goes on when they open it again.
+    Paused,
 }
 
 impl End {
-    const ALL: [(Self, u32); 4] = [
+    const ALL: [(Self, u32); 5] = [
         (Self::Over, 1),
         (Self::Refused, 2),
         (Self::Invalid, 3),
         (Self::Version, 4),
+        (Self::Paused, 5),
     ];
 
     fn code(self) -> VarInt {
@@ -133,6 +137,8 @@ impl End {
 pub struct Invitation {
     to: EndpointAddr,
     secret: [u8; 16],
+    /// Which drawing it is, for whoever has a copy already. Older versions do not say it.
+    pub share: Option<ShareId>,
 }
 
 pub const SCHEME: &str = "denkink://join/";
@@ -153,14 +159,23 @@ impl Invitation {
         for a in self.to.ip_addrs() {
             list(&mut b, a.to_string().as_bytes());
         }
-        format!("{SCHEME}{}", data_encoding::BASE64URL_NOPAD.encode(&b))
+        let mut text = format!("{SCHEME}{}", data_encoding::BASE64URL_NOPAD.encode(&b));
+        if let Some(id) = &self.share {
+            // Older versions stop reading at the point.
+            text += &format!(".{}", data_encoding::HEXLOWER.encode(id));
+        }
+        text
     }
 
     /// None: this is something else. There may be words around it.
     pub fn find(text: &str) -> Option<anyhow::Result<Self>> {
         let (_, rest) = text.split_once(SCHEME)?;
         let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'));
-        Some(Self::parse(&rest[..end.unwrap_or(rest.len())]))
+        let (link, more) = rest.split_at(end.unwrap_or(rest.len()));
+        let share = more.strip_prefix('.').and_then(|m| m.get(..32));
+        let share = share.and_then(|m| data_encoding::HEXLOWER.decode(m.as_bytes()).ok());
+        let share = share.and_then(|b| b.try_into().ok());
+        Some(Self::parse(link).map(|i| Self { share, ..i }))
     }
 
     fn parse(text: &str) -> anyhow::Result<Self> {
@@ -183,7 +198,11 @@ impl Invitation {
             let addr: SocketAddr = std::str::from_utf8(r.list()?)?.parse()?;
             to = to.with_ip_addr(addr);
         }
-        Ok(Self { to, secret })
+        Ok(Self {
+            to,
+            secret,
+            share: None,
+        })
     }
 }
 
@@ -509,6 +528,7 @@ pub enum Reach {
 pub struct Link {
     /// The key of this end. It is a new one each time.
     pub id: [u8; 32],
+    end: End,
     orders: UnboundedSender<Order>,
     net: Arc<Net>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -570,6 +590,7 @@ impl Link {
         let thread = std::thread::Builder::new().name("link".into()).spawn(run);
         Self {
             id,
+            end: End::Over,
             orders,
             net,
             thread: thread.ok(),
@@ -624,6 +645,11 @@ impl Link {
         self.order(Order::Point(to, b));
     }
 
+    /// Why it ends when this is dropped.
+    pub fn end_with(&mut self, why: End) {
+        self.end = why;
+    }
+
     pub fn close(&self, guest: Guest, why: End) {
         self.order(Order::Send(guest, Out::Close(why)));
     }
@@ -645,7 +671,7 @@ impl Link {
 impl Drop for Link {
     fn drop(&mut self) {
         // The others hear that it was meant. The window does not wait long for that.
-        self.order(Order::End(End::Over));
+        self.order(Order::End(self.end));
         let Some(t) = self.thread.take() else { return };
         for _ in 0..60 {
             if t.is_finished() {
@@ -766,7 +792,11 @@ async fn open(net: Arc<Net>, endpoint: Endpoint, reach: Reach, secret: [u8; 16])
             to = to.with_addrs([a]);
         }
     }
-    net.tell(News::Open(Invitation { to, secret }));
+    net.tell(News::Open(Invitation {
+        to,
+        secret,
+        share: None,
+    }));
 }
 
 async fn accept(net: Arc<Net>, endpoint: Endpoint, secret: [u8; 16]) {
@@ -991,7 +1021,15 @@ mod tests {
         let i = Invitation {
             to,
             secret: [7; 16],
+            share: None,
         };
+        let known = Invitation {
+            share: Some([0xab; 16]),
+            ..i.clone()
+        };
+        assert_eq!(Invitation::find(&known.text()).unwrap().unwrap(), known);
+        let mail = format!("Here: {}.", known.text());
+        assert_eq!(Invitation::find(&mail).unwrap().unwrap(), known);
         let text = i.text();
         assert_eq!(Invitation::find(&text).unwrap().unwrap(), i);
         let mail = format!("Hi!\nCome here: {text}.\nSee you");

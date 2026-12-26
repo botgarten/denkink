@@ -5,6 +5,7 @@ use crate::contacts::{self, One};
 use crate::face::View;
 use crate::link::{End, Guest, Invitation};
 use crate::session::{self, State as Is};
+use crate::store::{Picture, Store, title_of};
 use anyhow::Context as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -31,6 +32,8 @@ pub enum Order {
     Contact(contacts::Order),
     /// The invitation is on its way to somebody.
     Expect,
+    /// Whether the own version stays as a drawing of its own, see `Mine`.
+    KeepMine(bool),
 }
 
 /// What the window knows of all this.
@@ -45,6 +48,18 @@ pub struct Seen {
     /// A few words that are shown for a moment, and since when.
     pub said: Option<(Instant, String)>,
     pub contacts: contacts::Seen,
+    /// The drawing that is open is shared for good: with whom, and whether it is from here.
+    pub kept: Option<(String, bool)>,
+    /// Something that was changed here while one was alone does not count. The own version is a drawing of its own now.
+    pub mine: Option<Mine>,
+}
+
+/// It is there already when the question comes, so nothing is lost if nobody answers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mine {
+    pub path: PathBuf,
+    /// Who has changed the same.
+    pub with: String,
 }
 
 /// How long that is.
@@ -64,7 +79,9 @@ impl Seen {
 
     /// Nobody sees it any more. True: just now.
     pub fn forget_said(&mut self) -> bool {
-        self.said.take_if(|s| s.0.elapsed() >= SAID).is_some()
+        self.said
+            .take_if(|s| s.0.elapsed() >= stays(&s.1))
+            .is_some()
     }
 
     /// Who asks to come in.
@@ -102,6 +119,8 @@ pub fn farewell(why: End, with: Option<&str>) -> String {
         (End::Refused, Some(n)) => {
             format!("{n} has ended this for you. What you have here is your own copy.")
         }
+        (End::Paused, Some(n)) => format!("{n} has closed this drawing."),
+        (End::Paused, None) => "They have closed this drawing.".into(),
         (End::Lost, Some(n)) => format!(
             "The line to {n} does not come back. What you have here is your own copy. Ask for a new invitation to go on together."
         ),
@@ -211,6 +230,8 @@ fn name_here() -> String {
 
 /// A line of the panel for all this.
 pub enum Line {
+    /// An invitation for the camera of a phone.
+    Code(String),
     Title(&'static str),
     Words(String),
     /// The own one.
@@ -230,6 +251,14 @@ pub enum Press {
     Send,
     /// Looks for an invitation on the clipboard.
     Paste,
+}
+
+/// For the button that opens the panel, while nobody else is there.
+pub fn waits_for(s: &Seen) -> Option<String> {
+    let (with, _) = s.kept.as_ref().filter(|_| s.session.is_none())?;
+    Some(format!(
+        "Shared with {with}. It goes on when you both have it open"
+    ))
 }
 
 fn trouble(s: &contacts::Seen) -> Option<Line> {
@@ -258,6 +287,62 @@ pub fn call_of(s: &Seen) -> Option<(String, &'static str)> {
         "Join"
     };
     Some((format!("{} calls you to “{}”", c.name, c.title), yes))
+}
+
+/// The question when somebody else has changed the same in the meantime.
+pub fn mine_of(s: &Seen) -> Option<(String, &'static str)> {
+    let m = s.mine.as_ref()?;
+    let with = &m.with;
+    let question = format!(
+        "You and {with} changed the same things while apart. The version of {with} is in the drawing now. Keep yours as a copy?"
+    );
+    Some((question, "Keep a copy"))
+}
+
+/// Puts the own version aside, and the window asks about it.
+pub fn overruled(s: &mut Seen, with: String, p: Picture, store: &mut Store) {
+    let path = store.save_beside(p, "my version");
+    // That all changes are in is not the whole truth now.
+    s.said = None;
+    s.mine = Some(Mine { path, with });
+}
+
+/// The answer to that. Returns what to say.
+pub fn keep_mine(s: &mut Seen, yes: bool, store: &mut Store) -> Option<String> {
+    let m = s.mine.take()?;
+    if yes {
+        return Some(format!("Saved as “{}”", title_of(&m.path)));
+    }
+    // It may still be on its way.
+    store.settle();
+    if m.path != store.path
+        && let Err(e) = std::fs::remove_file(&m.path)
+    {
+        eprintln!("the copy is still there: {e}");
+    }
+    None
+}
+
+/// What is said when two are together again.
+pub fn together(r: &session::Return) -> String {
+    let who = &r.name;
+    let first = match r.host {
+        true => format!("{who} is back"),
+        false => format!("Together with {who} again"),
+    };
+    match (r.mine, r.theirs) {
+        (true, true) => format!("{first}. All changes are in"),
+        (false, true) if r.host => format!("{first} and has changed something"),
+        (false, true) => format!("{first}. There is something new"),
+        (true, false) if r.host => format!("{first} and sees what is new"),
+        (true, false) => format!("{first}. Your changes are in"),
+        (false, false) => first,
+    }
+}
+
+/// How long some words are shown.
+pub fn stays(words: &str) -> Duration {
+    SAID + Duration::from_millis(45) * words.chars().count().saturating_sub(24) as u32
 }
 
 /// What the panel says and offers now. `sends`: here, nothing goes over the clipboard.
@@ -297,6 +382,14 @@ pub fn lines(s: &Seen, sends: bool) -> Vec<Line> {
         return all;
     }
     all.extend(s.note.clone().map(Words));
+    if let (None, Some((with, false))) = (&s.session, &s.kept) {
+        all.push(Title("Shared with somebody"));
+        all.push(Words(format!(
+            "This is the drawing of {with}. You are together again as soon as you both have it open. What each of you draws until then comes together."
+        )));
+        all.push(Buttons(vec![("Leave", false, Press::Order(Order::End))]));
+        return all;
+    }
     let Some(now) = &s.session else {
         all.push(Title("Draw together"));
         if known.all.is_empty() {
@@ -355,23 +448,28 @@ pub fn lines(s: &Seen, sends: bool) -> Vec<Line> {
         all.push(Words("The invitation is being made…".into()));
     } else {
         all.push(Words(
-            "Send the invitation to somebody. The first one who opens it is in, everybody else knocks.".into(),
+            "Whoever scans this with the camera of a phone is in. Or send it: the first one who opens it is in, everybody else knocks.".into(),
         ));
+        all.extend(now.invitation.clone().map(Line::Code));
         let copy = ("Copy invitation", false, Press::Copy);
         let send = |shown| (shown, true, Press::Send);
+        // On a phone nothing but this may be in sight below the code.
+        let stop = ("Stop sharing", false, Press::Order(Order::End));
         all.push(Buttons(match sends {
-            true => vec![send("Send invitation")],
+            true => vec![stop, send("Send invitation")],
             false => vec![copy, send("Send…")],
         }));
     }
     all.extend(now.inside.iter().map(|(g, n)| Person(*g, n.clone())));
     let others = known.all.iter().filter(|o| !o.inside && !o.blocked);
     all.extend(others.map(|o| Contact(o.clone(), now.state == Is::Open)));
-    all.push(Buttons(vec![(
-        "Stop sharing",
-        false,
-        Press::Order(Order::End),
-    )]));
+    if !sends || now.state == Is::Opening {
+        all.push(Buttons(vec![(
+            "Stop sharing",
+            false,
+            Press::Order(Order::End),
+        )]));
+    }
     all
 }
 

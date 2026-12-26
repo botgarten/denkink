@@ -7,6 +7,7 @@ use super::writing::letters_in;
 use super::{Board, GAP_PT, keys_of, with, words_beside};
 use crate::change::{ORDER, PLACE_BITS, SHAPE, THERE, differs};
 use crate::merge::{Change, Merge, Name, Parcel};
+use crate::store::Picture;
 use backend_capsule::{Drawn, TileRenderer};
 use bench_core::{Id, ImageData, deep::Place};
 use std::collections::{HashMap, HashSet};
@@ -18,6 +19,8 @@ const MANY: usize = 400;
 /// Seconds between two times that something is told that is not finished, and so many points in a second at most.
 const AGAIN: f64 = 0.12;
 const RATE: f64 = 20_000.0;
+/// So many seconds after somebody has come back, what comes from them is what they did before.
+const SETTLES: f64 = 10.0;
 
 pub struct Shared {
     pub merge: Merge,
@@ -31,6 +34,11 @@ pub struct Shared {
     /// What was told of something that is written or erased here right now, and when more of it is told.
     open: HashSet<Id>,
     next: f64,
+    /// Somebody can hear what is changed here, and what they have not heard yet.
+    pub live: bool,
+    untold: Vec<Parcel>,
+    /// The drawing as it was here before somebody came back who had changed it, too, and how long that may matter.
+    mine: Option<(Box<Picture>, f64)>,
 }
 
 impl Shared {
@@ -43,6 +51,9 @@ impl Shared {
             arrows: HashSet::new(),
             open: HashSet::new(),
             next: 0.0,
+            live: false,
+            untold: Vec::new(),
+            mine: None,
         }
     }
 
@@ -62,13 +73,91 @@ impl Board {
         self.land_change(r)?;
         self.end_typing(r)?;
         let all = self.rest().picture(r).strokes;
-        self.shared = Some(Shared::new(Merge::new(&self.doc, &all), true));
+        let merge = Merge::new(&self.doc, &all);
+        self.shared = Some(Shared::new(merge, true));
         Ok(())
     }
 
     /// From here on it is only here. Who one was among the others stays with the drawing as long as it is open.
     pub fn unshare(&mut self) {
         self.shared = None;
+    }
+
+    /// Goes on with a drawing that was shared before, whoever is there now. It is open already.
+    pub fn resume(
+        &mut self,
+        known: &crate::kept::Known,
+        host: bool,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        let all = self.rest().picture(r).strokes;
+        let (merge, changed) = Merge::resume(self.number(), known, &mut self.doc, &all)?;
+        let mut s = Shared::new(merge, host);
+        let me = self.doc.me;
+        s.changed.extend(changed.into_iter().map(|id| (id, me)));
+        self.shared = Some(s);
+        Ok(())
+    }
+
+    /// What everybody has seen, to go on with it another time. None: it does not fit to the drawing at the moment.
+    pub(super) fn keep(&mut self, r: &TileRenderer) -> Option<crate::kept::State> {
+        if self.is_at_it() || self.shared.as_ref()?.merge.is_waiting() {
+            return None;
+        }
+        let new = self.gather(r);
+        let s = self.shared.as_mut()?;
+        s.untold.extend(new.filter(|_| s.live));
+        Some(s.merge.keep(&self.doc))
+    }
+
+    /// What was changed here, for the others.
+    pub fn news(&mut self, r: &TileRenderer) -> Vec<Parcel> {
+        let new = self.gather(r);
+        let Some(s) = &mut self.shared else {
+            return Vec::new();
+        };
+        s.live = true;
+        let mut all = std::mem::take(&mut s.untold);
+        all.extend(new);
+        all
+    }
+
+    /// Somebody is back who has seen this much. What was changed here since is told already. Returns whether
+    /// there is something, and whether they have changed something as well.
+    pub fn meet_again(&mut self, version: &[(u64, u32)], r: &mut TileRenderer) -> [bool; 2] {
+        let Some(s) = &mut self.shared else {
+            return [false; 2];
+        };
+        s.mine = None;
+        let new = s.merge.meet_again(version);
+        if new[0] {
+            let picture = Box::new(self.rest().picture(r));
+            let until = self.now + SETTLES;
+            if let Some(s) = &mut self.shared {
+                s.mine = Some((picture, until));
+            }
+        }
+        new
+    }
+
+    /// Something that was done here does not count, because the others have made something else of the same. Returns the
+    /// drawing as it was here before that, once.
+    pub fn overruled(&mut self) -> Option<Box<Picture>> {
+        let s = self.shared.as_mut()?;
+        let over = s.mine.as_ref().is_some_and(|m| self.now > m.1) && !s.merge.is_waiting();
+        if !s.merge.overruled && !over {
+            return None;
+        }
+        let mine = s.mine.take().filter(|_| s.merge.overruled);
+        s.merge.have_met();
+        mine.map(|m| m.0)
+    }
+
+    /// Nobody hears it any more. They get it when they come again.
+    pub fn is_alone(&mut self) {
+        if let Some(s) = &mut self.shared {
+            (s.live, s.untold) = (false, Vec::new());
+        }
     }
 
     /// The drawing of somebody else was just opened.
@@ -446,6 +535,7 @@ impl Board {
             .iter()
             .flat_map(|&g| s.merge.leftovers(g, letters_in));
         let bad: Vec<Drawn> = bad.filter_map(|i| self.find(i, r)).collect();
+        s.merge.lose(&bad.iter().map(Drawn::id).collect::<Vec<_>>());
         self.set_right(s, &bad, Vec::new(), r)?;
         let gone: HashSet<Id> = bad.iter().map(Drawn::id).collect();
         let any = |g: Id| s.merge.group(g).any(|d| !gone.contains(&d.id()));

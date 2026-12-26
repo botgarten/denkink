@@ -4,6 +4,7 @@
 //! The identity of this device is made once, and never written over: not by an update, and not if it cannot be read.
 
 use crate::board::Board;
+use crate::kept::{Kept, ShareId};
 use crate::link::{Invitation, Reach};
 use crate::merge::{Reader, list, put};
 pub use crate::presence::Key;
@@ -41,7 +42,7 @@ impl Device {
     #[cfg(not(any(target_os = "macos", target_os = "android")))]
     const OWN: Self = Self::Other;
 
-    fn of(n: u8) -> Self {
+    pub fn of(n: u8) -> Self {
         match n {
             1 => Self::Mac,
             2 => Self::Phone,
@@ -155,6 +156,8 @@ struct Contact {
     blocked: bool,
     /// When one has drawn with them last, in seconds.
     last: u64,
+    /// Both were only guests of somebody, who said that it is them. So they knock when they come, unless one has called.
+    introduced: bool,
 }
 
 struct Book {
@@ -180,6 +183,10 @@ impl Book {
             put(&mut b, c.last);
             list(&mut b, c.name.as_bytes());
         }
+        // Older versions do not read this.
+        let introduced = || self.all.iter().filter(|c| c.introduced);
+        put(&mut b, introduced().count() as u64);
+        introduced().for_each(|c| b.extend(c.key));
         b
     }
 
@@ -198,7 +205,15 @@ impl Book {
                 blocked: blocked != 0,
                 last: r.whole()?,
                 name: clean_name(&r.text(24)?),
+                introduced: false,
             });
+        }
+        for _ in 0..r.whole().unwrap_or(0) {
+            let key: Key = r.array()?;
+            let mut all = all.iter_mut();
+            if let Some(c) = all.find(|c: &&mut Contact| c.key == key) {
+                c.introduced = true;
+            }
         }
         let visible = visible != 0;
         Ok(Self { all, visible })
@@ -261,6 +276,10 @@ pub enum Event {
     Called,
     /// They do not come this time.
     Declined(String),
+    /// Somebody has a copy of this drawing and wants to know whether it is still shared.
+    IsIt(Key, ShareId),
+    /// It is not any more, says who had shared it.
+    ItIsNot(Key, ShareId),
 }
 
 /// What the person wants.
@@ -300,8 +319,13 @@ pub struct Contacts {
     book: Book,
     presence: Option<Presence>,
     here: HashSet<Key>,
-    /// Who is to come, and what they were told.
-    wanted: HashMap<Key, Option<Offer>>,
+    /// Who is to come, and since when.
+    wanted: HashMap<Key, u64>,
+    /// What each of them was told last.
+    told: HashMap<Key, Offer>,
+    /// The drawings that others have open, and who was asked for one.
+    open: HashMap<Key, Offer>,
+    asked_for: HashSet<(Key, ShareId)>,
     inside: HashSet<Key>,
     calls: Vec<(Key, Offer)>,
     /// The last one of each that was declined or taken. It comes again whenever their line does.
@@ -329,6 +353,9 @@ impl Contacts {
             presence: None,
             here: HashSet::new(),
             wanted: HashMap::new(),
+            told: HashMap::new(),
+            open: HashMap::new(),
+            asked_for: HashSet::new(),
             inside: HashSet::new(),
             calls: Vec::new(),
             answered: HashMap::new(),
@@ -377,13 +404,14 @@ impl Contacts {
             }
             self.here.clear();
             self.calls.clear();
+            self.open.clear();
             return;
         }
         let presence = self.presence.get_or_insert_with(|| {
             let wake = self.wake.clone();
             let p = Presence::new(self.reach, me.0.clone(), hello(&self.name), move || wake());
-            for (k, o) in &self.wanted {
-                p.offer(*k, o.clone());
+            for (k, o) in &self.told {
+                p.offer(*k, Some(o.clone()));
             }
             p
         });
@@ -420,21 +448,71 @@ impl Contacts {
         let last = SystemTime::now().duration_since(UNIX_EPOCH);
         let last = last.map_or(0, |t| t.as_secs());
         match self.book.all.iter_mut().find(|c| c.key == key) {
-            Some(c) => (c.name, c.device, c.last) = (name, device, last),
+            Some(c) => {
+                (c.name, c.device, c.last) = (name, device, last);
+                c.introduced = false;
+            }
             None => self.book.all.push(Contact {
                 key,
                 name,
                 device,
                 blocked: false,
                 last,
+                introduced: false,
             }),
         }
         self.keep();
         self.show_oneself();
     }
 
-    /// To be called often. It hears who is there, and tells whoever is wanted where to come.
-    pub fn step(&mut self, session: Option<&mut Session>, title: &str) -> Vec<Event> {
+    /// Another guest of the same host, who has told both of them who the other one is.
+    pub fn introduced(&mut self, key: Key, name: &str, device: Device) {
+        if self.book.all.iter().any(|c| c.key == key) {
+            return;
+        }
+        self.met(key, name, device);
+        if let Some(c) = self.book.all.iter_mut().find(|c| c.key == key) {
+            c.introduced = true;
+            self.keep();
+        }
+    }
+
+    /// How they are called now.
+    pub fn name_of(&self, who: &Key) -> Option<&str> {
+        let c = self.book.all.iter().find(|c| c.key == *who)?;
+        Some(&c.name)
+    }
+
+    /// Where somebody has this drawing open now.
+    pub fn open_at(&self, who: &Key, id: &ShareId) -> Option<Invitation> {
+        let i = Invitation::find(&self.open.get(who)?.invitation)?.ok()?;
+        (i.share.as_ref() == Some(id)).then_some(i)
+    }
+
+    /// Asks once, as long as they are there, whether they still share it.
+    pub fn is_it(&mut self, who: Key, id: ShareId) {
+        if let Some(p) = &self.presence
+            && self.here.contains(&who)
+            && self.asked_for.insert((who, id))
+        {
+            p.is_it(who, id);
+        }
+    }
+
+    pub fn it_is_not(&self, who: Key, id: ShareId) {
+        if let Some(p) = &self.presence {
+            p.it_is_not(who, id);
+        }
+    }
+
+    /// To be called often. It hears who is there, and tells whoever is wanted where to come. `kept`: the drawing that is
+    /// open, if it is shared for good.
+    pub fn step(
+        &mut self,
+        session: Option<&mut Session>,
+        title: &str,
+        kept: Option<&Kept>,
+    ) -> Vec<Event> {
         let mut events = Vec::new();
         for n in self
             .presence
@@ -448,7 +526,11 @@ impl Contacts {
         let mut invitation = None;
         if let Some(s) = session {
             let blocked = self.book.all.iter().filter(|c| c.blocked);
-            s.trust(self.friends(), blocked.map(|c| c.key).collect());
+            let mut friends = self.friends();
+            let known = |k: &Key| self.book.all.iter().find(|c| c.key == *k);
+            let called = |k: &Key| self.wanted.contains_key(k);
+            friends.retain(|k| called(k) || known(k).is_some_and(|c| !c.introduced));
+            s.trust(friends, blocked.map(|c| c.key).collect());
             self.inside.extend(s.with());
             let here = s.invitation().map(Invitation::text);
             // Nobody has to be called to where they are already.
@@ -458,6 +540,11 @@ impl Contacts {
                 invitation = Some(here);
             }
         }
+        // Whoever shares this drawing comes to it without a question.
+        let here = |o: &Offer| Invitation::find(&o.invitation).and_then(|i| i.ok()?.share);
+        self.calls
+            .retain(|c| here(&c.1).is_none() || here(&c.1) != kept.map(|k| k.id));
+        let mut now: HashMap<Key, Offer> = HashMap::new();
         match invitation {
             // It is not shared, or by somebody else.
             None => self.wanted.clear(),
@@ -465,25 +552,24 @@ impl Contacts {
             Some(Some(text)) => {
                 let inside = &self.inside;
                 self.wanted.retain(|k, _| !inside.contains(k));
-                for (k, told) in &mut self.wanted {
-                    if told.as_ref().is_some_and(|o| o.invitation == text) {
-                        continue;
-                    }
-                    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-                    let offer = Offer {
-                        n: now.map_or(0, |t| t.as_micros() as u64),
-                        invitation: text.clone(),
-                        title: title.into(),
-                    };
-                    *told = Some(offer.clone());
-                    if let Some(p) = &self.presence {
-                        p.offer(*k, Some(offer));
-                    }
-                }
+                let offer = |n: u64, quiet| Offer {
+                    n,
+                    invitation: text.clone(),
+                    title: title.into(),
+                    quiet,
+                };
+                let with = kept.iter().filter(|k| k.host).flat_map(|k| &k.with);
+                now.extend(with.map(|m| (m.key, offer(0, true))));
+                now.extend(self.wanted.iter().map(|(k, n)| (*k, offer(*n, false))));
             }
         }
-        if let Some(p) = &self.presence {
-            p.only_offer(|k| self.wanted.contains_key(k));
+        if now != self.told {
+            if let Some(p) = &self.presence {
+                let new = now.iter().filter(|(k, o)| self.told.get(*k) != Some(*o));
+                new.for_each(|(k, o)| p.offer(*k, Some(o.clone())));
+                p.only_offer(|k| now.contains_key(k));
+            }
+            self.told = now;
         }
         events
     }
@@ -507,11 +593,20 @@ impl Contacts {
             }
             News::Gone(k) => {
                 self.here.remove(&k);
+                self.open.remove(&k);
+                self.asked_for.retain(|a| a.0 != k);
                 self.calls.retain(|c| c.0 != k);
             }
             News::Offer(k, what) => {
                 let old = self.calls.iter().any(|c| c.0 == k);
                 self.calls.retain(|c| c.0 != k);
+                // What they have said before may not be so any more.
+                self.asked_for.retain(|a| a.0 != k);
+                match &what {
+                    Some(o) => self.open.insert(k, o.clone()),
+                    None => self.open.remove(&k),
+                };
+                let what = what.filter(|o| !o.quiet);
                 let what = what.filter(|o| self.answered.get(&k) != Some(&o.n));
                 if let Some(o) = what.filter(|_| place(self, &k).is_some()) {
                     self.calls.push((k, o));
@@ -521,14 +616,16 @@ impl Contacts {
                 }
             }
             News::Declined(k, n) => {
-                let this = |o: &Option<Offer>| o.as_ref().is_some_and(|o| o.n == n);
-                if self.wanted.get(&k).is_some_and(this) {
+                if self.wanted.get(&k) == Some(&n) {
                     self.wanted.remove(&k);
                     if let Some(i) = place(self, &k) {
                         events.push(Event::Declined(self.book.all[i].name.clone()));
                     }
                 }
             }
+            News::IsIt(k, id) if place(self, &k).is_some() => events.push(Event::IsIt(k, id)),
+            News::ItIsNot(k, id) => events.push(Event::ItIsNot(k, id)),
+            News::IsIt(..) => {}
             News::Failed(e) => self.trouble = Some(e),
         }
     }
@@ -570,7 +667,9 @@ impl Contacts {
             return;
         }
         if self.wanted.remove(&key).is_none() {
-            self.wanted.insert(key, None);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH);
+            let now = now.map_or(1, |t| t.as_micros() as u64);
+            self.wanted.insert(key, now.max(1));
         }
     }
 
@@ -601,6 +700,7 @@ impl Contacts {
         }
         self.wanted.remove(&key);
         self.here.remove(&key);
+        self.open.remove(&key);
         self.calls.retain(|c| c.0 != key);
         self.keep();
         self.show_oneself();
@@ -765,8 +865,8 @@ mod tests {
                 b.seen()
             );
             std::thread::sleep(Duration::from_millis(20));
-            a.step(None, "");
-            b.step(None, "");
+            a.step(None, "", None);
+            b.step(None, "", None);
         }
         println!("both there after {:.1} s", come.elapsed().as_secs_f64());
         drop(b);
@@ -774,7 +874,7 @@ mod tests {
         while a.seen().all[0].here {
             assert!(gone.elapsed().as_secs() < 45);
             std::thread::sleep(Duration::from_millis(20));
-            a.step(None, "");
+            a.step(None, "", None);
         }
         println!("gone after {:.1} s", gone.elapsed().as_secs_f64());
         drop(a);
@@ -803,8 +903,8 @@ mod tests {
                     b.seen()
                 );
                 std::thread::sleep(Duration::from_millis(10));
-                a.step(None, "");
-                b.step(None, "");
+                a.step(None, "", None);
+                b.step(None, "", None);
             }
         };
         assert!(a.presence.is_none(), "whoever knows nobody talks to nobody");
@@ -836,7 +936,7 @@ mod tests {
         // Ben still knows her, looks for her, and is not told.
         b.look_again();
         std::thread::sleep(Duration::from_millis(300));
-        b.step(None, "");
+        b.step(None, "", None);
         assert!(here(&b) == 0 && b.seen().all.len() == 1);
         drop((a, b));
         [f, g]

@@ -6,6 +6,7 @@
 
 use crate::doc::Doc;
 use crate::file;
+use crate::kept::{Beside, Kept, State};
 use backend_capsule::Drawn;
 use bench_core::{camera::Camera, deep::Place};
 use std::path::{Path, PathBuf};
@@ -37,14 +38,20 @@ pub struct Picture {
     pub at: Place,
     pub cam: Camera,
     pub doc: Doc,
+    /// If it is shared: what everybody has seen of it, if that fits to it now, and how late it is.
+    pub shared: Option<State>,
+    pub time: u32,
 }
 
 impl Picture {
-    fn save(&self, path: &Path) -> anyhow::Result<()> {
-        file::write(
-            path,
-            &file::encode(&self.strokes, &self.at, self.cam, &self.doc),
-        )
+    fn save(&mut self, path: &Path, beside: Option<&Beside>) -> anyhow::Result<()> {
+        let b = file::encode(&self.strokes, &self.at, self.cam, &self.doc);
+        file::write(path, &b)?;
+        if let Some(Err(e)) = beside.map(|a| a.save(&b, self.shared.take(), self.time)) {
+            // The drawing is there, and that counts.
+            eprintln!("what others have seen of it is not saved: {e:#}");
+        }
+        Ok(())
     }
 }
 
@@ -148,7 +155,9 @@ pub struct Store {
     /// Large drawings are saved less often: saving takes at most a tenth of the time.
     pause: Duration,
     last: Option<Instant>,
-    jobs: Sender<(PathBuf, Picture)>,
+    jobs: Sender<(PathBuf, Option<Beside>, Picture)>,
+    /// If the current drawing is shared for good.
+    pub kept: Option<Kept>,
     done: Receiver<Saved>,
     /// Pictures that are still on their way into a file.
     saving: u32,
@@ -160,14 +169,14 @@ pub struct Store {
 
 impl Store {
     pub fn new(folder: PathBuf) -> Self {
-        let (jobs, todo) = channel::<(PathBuf, Picture)>();
+        let (jobs, todo) = channel::<(PathBuf, Option<Beside>, Picture)>();
         let (tell, done) = channel();
         let backups = folder.join(BACKUPS);
         std::thread::spawn(move || {
-            for (path, picture) in todo {
+            for (path, beside, mut picture) in todo {
                 try_back_up(&backups, &path);
                 let start = Instant::now();
-                let result = picture.save(&path);
+                let result = picture.save(&path, beside.as_ref());
                 if tell.send((result, start.elapsed())).is_err() {
                     return;
                 }
@@ -180,6 +189,7 @@ impl Store {
             pause: QUIET,
             last: None,
             jobs,
+            kept: None,
             done,
             saving: 0,
             failed: None,
@@ -266,6 +276,11 @@ impl Store {
             let text: Vec<_> = all.iter().map(|p| p.to_string_lossy()).collect();
             file::write(&self.folder.join("recent"), text.join("\n").as_bytes())?;
         }
+        if let Some(k) = self.kept.as_mut().filter(|_| self.path == path) {
+            k.follow(&to)?;
+        } else {
+            crate::kept::moved(&self.folder, path, Some(&to))?;
+        }
         if self.path == path {
             self.path = to;
             self.remember()?;
@@ -294,6 +309,7 @@ impl Store {
     }
 
     pub fn use_file(&mut self, path: PathBuf) {
+        self.kept = None;
         self.path = path;
         self.changed = None;
     }
@@ -329,6 +345,13 @@ impl Store {
         quiet && self.saving == 0 && self.last.is_none_or(|t| t.elapsed() >= self.pause)
     }
 
+    /// Makes a drawing of its own of this one, called like the one that is open and `more`.
+    pub fn save_beside(&mut self, p: Picture, more: &str) -> PathBuf {
+        let path = self.unused_like(&format!("{}, {more}", title_of(&self.path)));
+        self.saving += u32::from(self.jobs.send((path.clone(), None, p)).is_ok());
+        path
+    }
+
     /// Saves on the other thread.
     pub fn save(&mut self, p: Picture) {
         self.changed = None;
@@ -339,17 +362,25 @@ impl Store {
         {
             eprintln!("the drawing will not be opened again: {e:#}");
         }
-        self.saving += u32::from(self.jobs.send((self.path.clone(), p)).is_ok());
+        self.saving += u32::from(
+            self.jobs
+                .send((self.path.clone(), self.beside(), p))
+                .is_ok(),
+        );
+    }
+
+    fn beside(&self) -> Option<Beside> {
+        self.kept.as_ref().map(Kept::beside)
     }
 
     /// Saves before returning, after whatever is still on its way.
-    pub fn save_now(&mut self, p: &Picture) -> anyhow::Result<()> {
+    pub fn save_now(&mut self, mut p: Picture) -> anyhow::Result<()> {
         self.settle();
         try_back_up(&self.folder.join(BACKUPS), &self.path);
         // Whatever went wrong before, only this one counts, and it is told by itself.
         self.failed = None;
         self.changed.get_or_insert_with(Instant::now);
-        p.save(&self.path)?;
+        p.save(&self.path, self.beside().as_ref())?;
         self.changed = None;
         self.remember()
     }
@@ -386,6 +417,8 @@ mod tests {
                 zoom: 1.0,
             },
             doc: Doc::default(),
+            shared: None,
+            time: 0,
         };
         let mut s = Store::new(dir.clone());
         assert_eq!(s.last(), None);
@@ -393,7 +426,7 @@ mod tests {
         s.note_change();
         assert!(s.has_changes() && !s.due() && !s.is_named());
         s.save(picture());
-        s.save_now(&picture()).unwrap();
+        s.save_now(picture()).unwrap();
         assert_eq!(s.last(), Some(first.clone()));
         let s = Store::new(dir.clone());
         assert_ne!(s.path, first);
@@ -433,6 +466,8 @@ mod tests {
                 zoom: 1.0,
             },
             doc: Doc::default(),
+            shared: None,
+            time: 0,
         };
         let mut s = Store::new(dir.clone());
         let seen = |s: &Store| file::read(&s.path).unwrap().cam.center[0];
@@ -444,7 +479,7 @@ mod tests {
             s.note_change();
             s.save(picture(x + 1.0));
             assert!(!s.due() && !s.has_changes());
-            s.save_now(&picture(x + 2.0)).unwrap();
+            s.save_now(picture(x + 2.0)).unwrap();
             assert_eq!(seen(&s), x + 2.0);
             assert!(s.finished().is_none());
         }
@@ -471,6 +506,8 @@ mod tests {
                 zoom: 1.0,
             },
             doc: Doc::default(),
+            shared: None,
+            time: 0,
         };
         let mut s = Store::new(dir.join("own"));
         // No folder can be made where a file is.
@@ -486,9 +523,9 @@ mod tests {
         assert!(s.finished().is_some_and(|r| r.is_err()) && s.finished().is_none());
         // Neither does the next try hide it.
         s.changed = None;
-        assert!(s.save_now(&picture()).is_err() && s.has_changes());
+        assert!(s.save_now(picture()).is_err() && s.has_changes());
         std::fs::remove_file(dir.join("gone")).unwrap();
-        s.save_now(&picture()).unwrap();
+        s.save_now(picture()).unwrap();
         assert!(!s.has_changes() && s.finished().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -498,7 +535,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("denkink-list-{}", std::process::id()));
         let (own, other) = (dir.join("own"), dir.join("other"));
         let mut s = Store::new(own.clone());
-        let picture = Picture {
+        let picture = || Picture {
             strokes: Vec::new(),
             at: Place::root(),
             cam: Camera {
@@ -506,10 +543,12 @@ mod tests {
                 zoom: 1.0,
             },
             doc: Doc::default(),
+            shared: None,
+            time: 0,
         };
-        s.save_now(&picture).unwrap();
+        s.save_now(picture()).unwrap();
         s.use_file(other.join("Plan.strokes"));
-        s.save_now(&picture).unwrap();
+        s.save_now(picture()).unwrap();
         let names = |s: &Store| {
             let all = s.all().into_iter();
             let mut all: Vec<_> = all.map(|i| title_of(&i.path)).collect();

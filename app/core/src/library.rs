@@ -351,7 +351,7 @@ mod tests {
         b.handle(now, Input::Leave, r).unwrap();
     }
 
-    fn save(b: &Board, r: &mut TileRenderer, path: &Path) {
+    fn save(b: &mut Board, r: &mut TileRenderer, path: &Path) {
         let p = b.picture(r);
         file::write(path, &file::encode(&p.strokes, &p.at, p.cam, &p.doc)).unwrap();
     }
@@ -393,9 +393,9 @@ mod tests {
             .unwrap();
         b.act(Act::ShowLayer(Id::NONE, false), &mut r).unwrap();
         let garden = dir.join("Garten.strokes");
-        save(&b, &mut r, &garden);
+        save(&mut b, &mut r, &garden);
         let open = dir.join("Offen.strokes");
-        save(&b, &mut r, &open);
+        save(&mut b, &mut r, &open);
         std::fs::write(dir.join("Kaputt.strokes"), b"x").unwrap();
 
         let l = Library::new(|| {});
@@ -422,7 +422,7 @@ mod tests {
         let same = |(a, b): (&Arc<Entry>, &Arc<Entry>)| Arc::ptr_eq(a, b);
         assert!(again.len() == 6 && again.iter().zip(&found).all(same));
         write(&mut b, &mut r, [500.0, 400.0], "Neu");
-        save(&b, &mut r, &garden);
+        save(&mut b, &mut r, &garden);
         let later = SystemTime::now() + Duration::from_secs(5);
         let file = std::fs::File::options().write(true).open(&garden).unwrap();
         file.set_modified(later).unwrap();
@@ -450,7 +450,7 @@ mod tests {
         write(&mut b, &mut r, [300.0, 300.0], "Hochbeet");
         b.act(Act::AddLayer, &mut r).unwrap();
         b.act(Act::ShowLayer(Id::NONE, false), &mut r).unwrap();
-        save(&b, &mut r, &path);
+        save(&mut b, &mut r, &path);
         let l = Library::new(|| {});
         l.list(&dir, Path::new(""));
         let found = all(&l);

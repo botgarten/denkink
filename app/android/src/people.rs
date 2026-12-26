@@ -9,10 +9,12 @@ use denkink_core::board::{Act, Seat, Sign, Way};
 use denkink_core::contacts::{self, One};
 use denkink_core::icons;
 use denkink_core::link::Invitation;
-use denkink_core::people::{Line, OWN, Order, Press, call_of, lines, state_of, write_invitation};
+use denkink_core::people::{
+    Line, OWN, Order, Press, call_of, lines, mine_of, state_of, write_invitation,
+};
 use denkink_core::skin::Skin;
 use rune::tok::type_;
-use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row, text};
 
 pub fn order(s: &State, o: Order) {
     let mut l = s.link.borrow_mut();
@@ -24,6 +26,9 @@ pub fn order(s: &State, o: Order) {
     }
     l.wake();
 }
+
+/// How large an invitation is that somebody scans.
+const CODE: f32 = 232.0;
 
 /// The system has opened a link, or one was pasted. False: this is no invitation.
 pub fn invited(s: &State, text: &str) -> bool {
@@ -93,14 +98,14 @@ pub fn said(words: &str, skin: Skin) -> El {
         .color(Color::WHITE);
     row()
         .key("said")
-        .h(40.0)
         .px(16.0)
+        .py(10.0)
         .items_center()
         .radius(20.0)
         .fill(skin.accent())
         .shadow(2.0, 12.0, skin.shade())
         .inert()
-        .child(words.max_lines(1))
+        .child(words.max_lines(3).max_w(310.0))
 }
 
 pub fn panel(l: &Shared, name: &TextEdit, width: f32, skin: Skin) -> El {
@@ -186,6 +191,18 @@ pub fn panel(l: &Shared, name: &TextEdit, width: f32, skin: Skin) -> El {
                 r.h(CELL).child(name.min_w(0.0).grow(1.0)).child(away)
             }
             Line::Contact(o, calls) => contact(r, &o, calls, skin),
+            Line::Code(link) => {
+                let code = denkink_core::qr::pixels(&link);
+                // Black on white, also at night: not every camera reads it the other way round.
+                let code = code.map(|px| {
+                    el().key("people-code")
+                        .label("Invitation, to be scanned")
+                        .size(CODE, CODE)
+                        .radius(8.0)
+                        .pixels_fit(&px, SurfaceFit::Fit)
+                });
+                r.justify_center().children(code)
+            }
             Line::Buttons(all) => r.px(0.0).children(all.into_iter().map(button)),
         }
     };
@@ -311,7 +328,7 @@ fn face(s: &Seat, size: f32, skin: Skin) -> El {
 pub fn button(l: &Shared, skin: Skin) -> El {
     let all = &l.others.seats;
     let on = l.open == Some(Open::People);
-    let shared = l.people.session.is_some();
+    let shared = l.people.session.is_some() || l.people.kept.is_some();
     let inside = match &all[..] {
         [] => bar::sign(skin, on || shared, &icons::PEOPLE),
         [one] => face(one, 28.0, skin),
@@ -339,13 +356,18 @@ pub fn button(l: &Shared, skin: Skin) -> El {
 /// Somebody wants to come in, or wants one to come.
 pub fn knock(l: &Shared, width: f32, skin: Skin) -> Option<El> {
     let (question, yes, meant): (_, _, fn(u64, bool) -> Order);
-    let mut guest = 0;
+    let (mut guest, mut below) = (0, false);
     if let Some((g, name)) = l.people.asks() {
         (guest, question, yes) = (*g, format!("{name} wants to come in"), "Let in");
         meant = Order::LetIn;
-    } else {
-        (question, yes) = call_of(&l.people)?;
+    } else if let Some(call) = call_of(&l.people) {
+        (question, yes) = call;
         meant = |_, yes| Order::Contact(contacts::Order::Answer(yes));
+    } else {
+        // It is longer, so the buttons are below it.
+        (question, yes) = mine_of(&l.people)?;
+        meant = |_, yes| Order::KeepMine(yes);
+        below = true;
     }
     let answer = |key: &'static str, shown: &'static str, yes: bool| {
         let (back, ink) = if yes {
@@ -367,7 +389,19 @@ pub fn knock(l: &Shared, width: f32, skin: Skin) -> Option<El> {
     let words = text(question)
         .font(type_::BODY)
         .color(skin.ink())
-        .max_lines(2);
+        .max_lines(if below { 5 } else { 2 });
+    if below {
+        let no = answer("knock-no", "No", false);
+        let both = row().w_full().gap(8.0).justify_end().child(no);
+        let both = both.child(answer("knock-yes", yes, true));
+        let inside = col()
+            .w(width)
+            .gap(10.0)
+            .padding(6.0)
+            .child(words)
+            .child(both);
+        return Some(bar::float(skin, "knock", inside));
+    }
     let inside = row()
         .w(width)
         .gap(8.0)

@@ -28,6 +28,7 @@ use denkink_core::doc::Doc;
 use denkink_core::gallery::Gallery;
 use denkink_core::input::{Input, Tool};
 use denkink_core::library::Library;
+use denkink_core::link::Invitation;
 use denkink_core::people::{self as people_seen, Order};
 use denkink_core::picture::Painter;
 use denkink_core::search::Search;
@@ -108,6 +109,8 @@ struct Shared {
     /// Where they are kept, and they themselves.
     keeps: Option<PathBuf>,
     contacts: Option<Contacts>,
+    /// Where to go once the own copy of that drawing is open.
+    goes_to: Option<Invitation>,
     others: Scene,
     search: Search,
     /// Knows the other drawings, since the first search.

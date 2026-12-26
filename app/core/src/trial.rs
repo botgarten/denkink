@@ -49,6 +49,9 @@ pub struct Trial {
     out: Vec<Vec<u8>>,
     /// A session takes them instead.
     online: bool,
+    /// Own versions that somebody else has overruled.
+    #[cfg(test)]
+    mine: Vec<(String, Box<crate::store::Picture>)>,
     /// What is told of the stroke that is being drawn. None: nobody looks.
     words: Option<Vec<(Place, Vec<u8>, Instant)>>,
 }
@@ -96,6 +99,8 @@ impl Trial {
             guests: None,
             out: Vec::new(),
             online: false,
+            #[cfg(test)]
+            mine: Vec::new(),
             words: None,
         };
         let me = crate::settings::Settings {
@@ -1263,7 +1268,7 @@ impl Meeting {
         first.b.share(&mut first.r).unwrap();
         first.online = true;
         let number = first.b.number();
-        let s = crate::session::Session::host(Reach::Here, None, name, number, || {});
+        let s = crate::session::Session::host(Reach::Here, None, None, name, number, || {});
         Self {
             all: vec![(first, s)],
             start: Instant::now(),
@@ -1295,7 +1300,11 @@ impl Meeting {
                 &mut t.r,
             ) {
                 match e {
-                    Event::Met(..) | Event::Came(_) => {}
+                    Event::Met(..) | Event::Left(_) => {}
+                    Event::Came(name) => t.said.push(format!("{name} is here")),
+                    Event::Known(key, name, _) => t.said.push(format!("knows {name} {key:?}")),
+                    Event::Back(r) => t.said.push(crate::people::together(&r)),
+                    Event::Overruled(with, p) => t.mine.push((with, p)),
                     Event::Opened(d) => {
                         let rank = |s: &Stroke| d.doc.rank(s.extra().layer);
                         t.r.open_layers(d.strokes, &d.at, rank).unwrap();

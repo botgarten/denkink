@@ -145,6 +145,8 @@ pub fn view(s: &Seen, c: &Controls, skin: Skin) -> El {
         if here {
             inside = inside.border(2.0, skin.accent());
         }
+        // Others have it, too.
+        inside = inside.children(g.shared.contains(&item.path).then(|| shared(skin)));
         let open = path.clone();
         let picture = if leaving {
             question(&item.path, &name, skin)
@@ -272,4 +274,17 @@ pub fn view(s: &Seen, c: &Controls, skin: Skin) -> El {
                 .children(rows)
                 .child(el().h(30.0)),
         )
+}
+
+/// In the corner of a drawing that is shared for good.
+fn shared(skin: Skin) -> El {
+    el().key("shared")
+        .label("Shared with others")
+        .absolute(CARD[0] - 32.0, 6.0)
+        .size(26.0, 26.0)
+        .center()
+        .radius(13.0)
+        .fill(skin.accent())
+        .inert()
+        .child(rune::icon(&crate::icons::PEOPLE, 15.0).color(rune::Color::WHITE))
 }

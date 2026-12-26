@@ -6,9 +6,11 @@ use crate::board::growing::Tail;
 use crate::board::{Board, Handed, signed, signed_again};
 use crate::contacts::{self, Device, Identity, Key};
 use crate::face::{self, Look, View};
+use crate::kept::{Member, ShareId};
 use crate::link::{End, Guest, Hello, Invitation, Kind, Link, News, Reach};
 use crate::merge::{Merge, Name, Parcel, Reader, list, put, put_place};
 use crate::photo;
+use crate::store::Picture;
 use crate::talk::{self, Talk};
 use anyhow::Context as _;
 use backend_capsule::TileRenderer;
@@ -39,6 +41,8 @@ const ASK_AGAIN: f64 = 30.0;
 const AGENT: u8 = 1;
 const SPEAKS: u8 = 2;
 const SHOWS: u8 = 4;
+/// Two bits: how they came, see `Way`.
+const CAME: u8 = 3;
 
 /// How it stands, for the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -100,6 +104,18 @@ pub struct Voice {
     pub face: Option<View>,
 }
 
+/// Two who had the drawing before are together again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Return {
+    /// Who the other one is.
+    pub name: String,
+    /// The drawing is from here, and they have come back to it.
+    pub host: bool,
+    /// Whether something was changed in the meantime, here and there.
+    pub mine: bool,
+    pub theirs: bool,
+}
+
 /// What the window has to do.
 pub enum Event {
     /// A drawing of somebody else has come. It is to be opened as a new one.
@@ -113,6 +129,14 @@ pub enum Event {
     Came(String),
     /// One draws with somebody who has proved who they are.
     Met(Key, String, Device),
+    /// Another guest, says the host.
+    Known(Key, String, Device),
+    /// Two are together again who had the drawing before.
+    Back(Return),
+    /// Somebody who was away has made something else of the same, and that counts. How the drawing was here before.
+    Overruled(String, Box<Picture>),
+    /// Somebody who has proved who they are does not want to be in it any more.
+    Left(Key),
     /// Two have opened a table at the same time, and that of the other one counts. The one here is closed.
     Table(String),
     /// The table that the one here has asked for is open here now, and these agents are to be started again.
@@ -127,6 +151,8 @@ pub enum Event {
 
 pub struct Drawing {
     pub title: String,
+    /// Which one it is, and whose. None: they do not say it, so it is a copy that never comes back.
+    pub kept: Option<(ShareId, Member)>,
     pub merge: Merge,
     pub doc: crate::doc::Doc,
     pub strokes: Vec<(Place, Stroke)>,
@@ -144,6 +170,27 @@ struct Person {
     /// The microphone there is on, and the camera.
     mic: bool,
     cam: bool,
+    came: Way,
+    /// Who they are, as they have proved to the host.
+    contact: Option<(Key, Device)>,
+}
+
+/// How somebody has come in, for the others to hear.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Way {
+    /// Nothing is said about it: the line was only cut for a moment.
+    #[default]
+    Quiet,
+    New,
+    Back,
+    /// And they have changed something in the meantime.
+    BackWithNews,
+}
+
+impl Way {
+    fn of(n: u8) -> Self {
+        [Self::Quiet, Self::New, Self::Back, Self::BackWithNews][usize::from(n & 3)]
+    }
 }
 
 struct Peer {
@@ -156,6 +203,7 @@ struct Peer {
     version: Vec<(u64, u32)>,
     number: u64,
     inside: bool,
+    came: Way,
     people: Vec<Person>,
     /// The table there, signed. Empty: there is none.
     table: Vec<u8>,
@@ -170,6 +218,7 @@ struct Welcome {
     title: String,
     name: String,
     contact: Option<(Key, Device)>,
+    share: Option<ShareId>,
     version: Vec<(u64, u32)>,
     at: Place,
     cam: Camera,
@@ -184,6 +233,18 @@ pub struct Session {
     /// Who comes in without being asked, and who does not even get to ask.
     trusted: HashSet<Key>,
     blocked: HashSet<Key>,
+    /// Which drawing it is.
+    share: Option<ShareId>,
+    /// One has been in it. Before that, whoever comes back only looks for the others.
+    came: bool,
+    /// The invitation is on the screen here, for somebody in the same room.
+    shows: bool,
+    /// But somebody was sent away since it is there, and must not come in again with it.
+    wary: bool,
+    /// Other guests of whom one knows.
+    introduced: HashSet<Key>,
+    /// Who has come back last.
+    returned: String,
     /// An invitation was sent a moment ago, so the next one who has it comes in.
     expects: bool,
     met: Vec<Event>,
@@ -268,6 +329,7 @@ impl Session {
     pub fn host(
         reach: Reach,
         me: Option<Identity>,
+        share: Option<ShareId>,
         name: &str,
         number: u64,
         wake: impl Fn() + Send + Sync + 'static,
@@ -276,7 +338,7 @@ impl Session {
         let w = wake.clone();
         let link = Link::host(reach, move || w());
         let mut s = Self::new(link, true, name, number, wake);
-        s.me = me;
+        (s.me, s.share) = (me, share);
         s
     }
 
@@ -289,12 +351,42 @@ impl Session {
         number: u64,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        Self::go(reach, to, me, name, number, &[], wake)
+    }
+
+    /// Goes back to a drawing that is on the board already, see `Board::resume`.
+    pub fn come_back(
+        reach: Reach,
+        to: Invitation,
+        me: Option<Identity>,
+        name: &str,
+        b: &Board,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        let version = b.shared.as_ref().map(|s| s.merge.version());
+        let version = version.unwrap_or_default();
+        let mut s = Self::go(reach, to, me, name, b.number(), &version, wake);
+        if !version.is_empty() {
+            s.state = State::Away;
+        }
+        s
+    }
+
+    fn go(
+        reach: Reach,
+        to: Invitation,
+        me: Option<Identity>,
+        name: &str,
+        number: u64,
+        version: &[(u64, u32)],
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let w = wake.clone();
         let name = clean_name(name);
         let there = to.host();
         let proof = |here: &Key| me.as_ref().map(|m| m.vouch(here, &there));
-        let hello = |here: &Key| hello(&name, number, &[], proof(here));
+        let hello = |here: &Key| hello(&name, number, version, proof(here));
         let link = Link::join(reach, to.clone(), hello, move || w());
         let mut s = Self::new(link, false, &name, number, wake);
         s.me = me;
@@ -314,6 +406,12 @@ impl Session {
             me: None,
             trusted: HashSet::new(),
             blocked: HashSet::new(),
+            share: None,
+            came: false,
+            shows: false,
+            wary: false,
+            introduced: HashSet::new(),
+            returned: String::new(),
             expects: false,
             met: Vec::new(),
             host,
@@ -350,8 +448,14 @@ impl Session {
         }
     }
 
+    /// The others hear that it goes on another time.
+    pub fn pause(&mut self) {
+        self.link.end_with(End::Paused);
+    }
+
     /// Nobody from elsewhere sits at the board any more.
     pub fn leave(&mut self, b: &mut Board) {
+        b.is_alone();
         self.peers.clear();
         self.sit(b);
         let _ = b.visit_table(None);
@@ -377,6 +481,12 @@ impl Session {
         self.expects = self.host;
     }
 
+    /// Whoever comes while it is on the screen has seen it there.
+    pub fn show_code(&mut self, on: bool) {
+        self.wary &= on;
+        self.shows = on && self.host && !self.wary;
+    }
+
     /// Somebody is no contact any more, so they go. True: one is with them, and has to go oneself.
     pub fn drop_contact(&mut self, who: Key, b: &mut Board) -> bool {
         self.trusted.remove(&who);
@@ -385,6 +495,7 @@ impl Session {
         if !self.host {
             return !all.is_empty();
         }
+        (self.shows, self.wary) = (false, true);
         all.into_iter().for_each(|g| self.send_away(g, b));
         false
     }
@@ -408,7 +519,10 @@ impl Session {
         };
         Seen {
             host: self.host,
-            state: self.state.clone(),
+            state: match &self.state {
+                State::Away if !self.came => State::Calls,
+                state => state.clone(),
+            },
             invitation: (self.invitation.as_ref().filter(|_| self.host)).map(Invitation::text),
             asking: of(false),
             inside: of(true),
@@ -580,6 +694,9 @@ impl Session {
                 s.merge.bring(name, &data);
             }
         }
+        if let Some(p) = b.overruled() {
+            events.push(Event::Overruled(self.returned.clone(), p));
+        }
         self.talk(&mut events);
         self.tell_changes(b, r);
         self.ask_for_images(now, b);
@@ -619,7 +736,8 @@ impl Session {
             return Ok(());
         }
         match n {
-            News::Open(i) => {
+            News::Open(mut i) => {
+                i.share = self.share;
                 self.invitation = Some(i);
                 self.state = State::Open;
             }
@@ -631,6 +749,7 @@ impl Session {
                 let number = u64::from_le_bytes(r2.array()?);
                 let name = clean_name(&r2.text(24)?);
                 let version = version(&mut r2)?;
+                let had = !version.is_empty();
                 // Older versions say nothing of it.
                 let proof = r2.list().unwrap_or_default();
                 let contact = contacts::proven(proof, &key, &self.link.id);
@@ -655,15 +774,16 @@ impl Session {
                     version,
                     number: known.unwrap_or(number),
                     inside: false,
+                    came: Way::Quiet,
                     people: Vec::new(),
                     table: Vec::new(),
                     said: None,
                 });
                 let trusted = contact.is_some_and(|c| self.trusted.contains(&c.0));
                 let back = known.is_some();
-                if back || trusted || std::mem::take(&mut self.expects) {
+                if back || trusted || self.shows || std::mem::take(&mut self.expects) {
                     self.let_in(guest, true, title, b, r);
-                    if let Some(p) = self.peers.last().filter(|_| !back) {
+                    if let Some(p) = self.peers.last().filter(|_| !back && !had) {
                         events.push(Event::Came(p.name.clone()));
                     }
                 } else {
@@ -714,6 +834,13 @@ impl Session {
                 });
             }
             News::Left(guest, why) => {
+                let known = self.peers.iter().find(|p| p.guest == guest && p.inside);
+                if let Some((key, _)) = known.and_then(|p| p.contact)
+                    && self.host
+                    && why == End::Over
+                {
+                    events.push(Event::Left(key));
+                }
                 self.gone(guest, b);
                 if !self.host {
                     self.cut(why, b, events);
@@ -756,7 +883,7 @@ impl Session {
         }
         let p = &mut self.peers[at];
         (p.number, p.inside) = (number, true);
-        self.known.insert(p.key, number);
+        let again = self.known.insert(p.key, number).is_some();
         if let Some((key, device)) = p.contact {
             self.met.push(Event::Met(key, p.name.clone(), device));
         }
@@ -769,7 +896,23 @@ impl Session {
             color: 0,
             mic: false,
             cam: false,
+            came: Way::Quiet,
+            contact: None,
         }];
+        p.came = if again { Way::Quiet } else { Way::New };
+        if !version.is_empty() {
+            let [mine, theirs] = b.meet_again(&version, r);
+            self.returned.clone_from(&p.name);
+            if !again || mine || theirs {
+                p.came = if theirs { Way::BackWithNews } else { Way::Back };
+                self.met.push(Event::Back(Return {
+                    name: p.name.clone(),
+                    host: true,
+                    mine,
+                    theirs,
+                }));
+            }
+        }
         let (at, cam) = (r.place().clone(), b.cam);
         let Some(s) = &mut b.shared else { return };
         let mine = s.merge.version();
@@ -785,6 +928,7 @@ impl Session {
         }
         // Older versions do not read this.
         list(&mut m, &proof.unwrap_or_default());
+        list(&mut m, &self.share.map_or(Vec::new(), |s| s.to_vec()));
         self.link.send(&[guest], Kind::Welcome, m);
         self.link.send_made(guest, Kind::Parcel, move || {
             parcels.into_iter().map(Parcel::encode).collect()
@@ -797,7 +941,7 @@ impl Session {
             return;
         };
         let key = p.key;
-        self.expects = false;
+        (self.expects, self.shows, self.wary) = (false, false, true);
         self.refused.insert(key);
         self.known.remove(&key);
         self.link.close(guest, End::Refused);
@@ -833,9 +977,11 @@ impl Session {
             at: m.place()?,
             cam: m.camera()?,
             contact: None,
+            share: None,
         };
         if let (Some(i), Ok(proof)) = (&self.invitation, m.list()) {
             w.contact = contacts::proven(proof, &i.host(), &self.link.id);
+            w.share = m.list().ok().and_then(|s| s.try_into().ok());
         }
         if let Some((key, device)) = w.contact {
             self.met.push(Event::Met(key, w.name.clone(), device));
@@ -849,14 +995,28 @@ impl Session {
             version: Vec::new(),
             number: 0,
             inside: true,
+            came: Way::Quiet,
             people: Vec::new(),
             table: Vec::new(),
             said: None,
         }];
-        self.tries = 0;
+        let (came, name) = (self.came, w.name.clone());
+        (self.tries, self.came) = (0, true);
         if self.state == State::Away {
             // What was drawn in the meantime.
             self.tell_changes(b, r);
+            let [mine, theirs] = b.meet_again(&w.version, r);
+            self.returned.clone_from(&name);
+            // The line was only cut for a moment, and nothing has happened.
+            if !came || mine || theirs {
+                let host = false;
+                self.met.push(Event::Back(Return {
+                    name,
+                    host,
+                    mine,
+                    theirs,
+                }));
+            }
             self.state = State::Joined;
             if let Some(s) = &mut b.shared {
                 let parcels = s.merge.since(&b.doc, &w.version);
@@ -951,6 +1111,10 @@ impl Session {
                 let strokes = merge.strokes(&doc).into_iter();
                 Drawing {
                     title: w.title,
+                    kept: w.share.zip(w.contact).map(|(id, (key, _))| {
+                        let name = w.name;
+                        (id, Member { key, name })
+                    }),
                     strokes: strokes
                         .map(|d| (d.place.clone(), d.stroke().clone()))
                         .collect(),
@@ -968,7 +1132,12 @@ impl Session {
 
     /// What was changed here goes to all others.
     fn tell_changes(&mut self, b: &mut Board, r: &TileRenderer) {
-        let Some(parcel) = b.gather(r) else { return };
+        for parcel in b.news(r) {
+            self.tell_all(parcel);
+        }
+    }
+
+    fn tell_all(&mut self, parcel: Parcel) {
         let to = match self.state {
             State::Joined | State::Open | State::Opening => self.inside(),
             // It is found again by its time once the line is there.
@@ -1066,9 +1235,20 @@ impl Session {
                 color: color.into(),
                 mic: what & SPEAKS != 0,
                 cam: what & SHOWS != 0,
+                came: Way::of(what >> CAME),
+                contact: None,
             });
         }
         let host = self.host;
+        // Whom the host has let in, and who has shown them who they are.
+        for _ in 0..r.whole().unwrap_or(0).min(500) {
+            let number = u64::from_le_bytes(r.array()?);
+            let who = (r.array()?, Device::of(r.array::<1>()?[0]));
+            let mut all = people.iter_mut();
+            if let Some(p) = all.find(|p| p.number == number && !p.agent && !host) {
+                p.contact = Some(who);
+            }
+        }
         // A guest has only one other end, whatever number it has there.
         let mut peers = self.peers.iter_mut();
         let Some(p) = peers.find(|p| !host || p.guest == guest && p.inside) else {
@@ -1079,9 +1259,42 @@ impl Session {
             people.retain(|q| q.agent || q.number == p.number);
             people.truncate(MOST);
         }
-        p.people = people;
+        let old = std::mem::replace(&mut p.people, people);
+        if !host {
+            self.hear_who_came(&old);
+        }
         self.sit(b);
         Ok(())
+    }
+
+    /// Guests hear from the host who else is there. `old`: who was there before.
+    fn hear_who_came(&mut self, old: &[Person]) {
+        let there = |p: &Person| old.iter().any(|o| o.number == p.number);
+        for p in self.peers.iter().flat_map(|p| &p.people) {
+            if let Some((key, device)) = p.contact
+                && self.introduced.insert(key)
+            {
+                self.met.push(Event::Known(key, p.name.clone(), device));
+            }
+            // Whoever is new here oneself does not hear about each of them.
+            if p.agent || old.is_empty() || there(p) {
+                continue;
+            }
+            let back = |theirs| {
+                Event::Back(Return {
+                    name: p.name.clone(),
+                    host: true,
+                    mine: false,
+                    theirs,
+                })
+            };
+            self.met.extend(match p.came {
+                Way::Quiet => None,
+                Way::New => Some(Event::Came(p.name.clone())),
+                Way::Back => Some(back(false)),
+                Way::BackWithNews => Some(back(true)),
+            });
+        }
     }
 
     fn tell_seats(&mut self, b: &Board) {
@@ -1092,12 +1305,17 @@ impl Session {
             color: 1,
             mic: self.talk.as_ref().is_some_and(Talk::is_on),
             cam: self.look.as_ref().is_some_and(Look::is_on),
+            came: Way::Quiet,
+            contact: None,
         };
         let devices: HashMap<u64, (bool, bool)> = (self.peers.iter().flat_map(|p| &p.people))
             .map(|p| (p.number, (p.mic, p.cam)))
             .collect();
         let here = b.seated().map(|(who, number, name, agent, color)| {
             let (mic, cam) = devices.get(&number).copied().unwrap_or_default();
+            // Only the host knows this, from those who are in.
+            let from = |p: &&Peer| p.inside && p.number == number && !agent;
+            let from = self.peers.iter().find(from).filter(|_| self.host);
             let person = Person {
                 number,
                 name: name.into(),
@@ -1105,6 +1323,8 @@ impl Session {
                 color,
                 mic,
                 cam,
+                came: from.map_or(Way::Quiet, |p| p.came),
+                contact: from.and_then(|p| p.contact),
             };
             (who, person)
         });
@@ -1132,7 +1352,15 @@ impl Session {
                 list(&mut m, q.name.as_bytes());
                 let of = |on: bool, flag: u8| if on { flag } else { 0 };
                 let what = of(q.agent, AGENT) | of(q.mic, SPEAKS) | of(q.cam, SHOWS);
-                m.extend([what, q.color as u8]);
+                m.extend([what | (q.came as u8) << CAME, q.color as u8]);
+            }
+            // Older versions do not read this.
+            let known: Vec<_> = all.iter().filter_map(|q| Some((q, q.contact?))).collect();
+            put(&mut m, known.len() as u64);
+            for (q, (key, device)) in known {
+                m.extend(q.number.to_le_bytes());
+                m.extend(key);
+                m.push(device as u8);
             }
             self.link.send(&[p.guest], Kind::Seats, m);
             self.told.insert(p.guest, all);
@@ -1169,7 +1397,8 @@ impl Session {
         }
     }
 
-    fn is_ready(&self) -> bool {
+    /// One is in it, and the line is there.
+    pub fn is_ready(&self) -> bool {
         matches!(self.state, State::Joined | State::Open | State::Opening)
     }
 

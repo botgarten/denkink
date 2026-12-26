@@ -392,6 +392,8 @@ pub struct Rest {
     /// Strokes of layers that are not shown.
     hidden: Vec<Drawn>,
     landed: bool,
+    /// Of what is shared, see `Merge`.
+    time: u32,
     /// The strokes of the text that is being typed do not know yet that they are one.
     typing: Vec<(HashSet<u64>, Text)>,
 }
@@ -414,6 +416,8 @@ impl Rest {
             at: r.place().clone(),
             cam: self.cam,
             doc: self.doc,
+            shared: None,
+            time: self.time,
         }
     }
 }
@@ -738,13 +742,18 @@ impl Board {
     }
 
     /// For the file.
-    pub fn picture(&self, r: &mut TileRenderer) -> crate::store::Picture {
-        self.rest().picture(r)
+    pub fn picture(&mut self, r: &mut TileRenderer) -> crate::store::Picture {
+        let shared = self.keep(r);
+        crate::store::Picture {
+            shared,
+            ..self.rest().picture(r)
+        }
     }
 
     pub fn rest(&self) -> Rest {
         Rest {
             landed: self.landed.is_some(),
+            time: self.shared.as_ref().map_or(0, |s| s.merge.time()),
             cam: self.cam,
             doc: self.doc.clone(),
             // Whatever happens, what is held is not lost.
@@ -4336,7 +4345,7 @@ mod tests {
         assert_eq!(b.doc.layers.len(), 2);
         stroke(&mut b, &mut r, &[[100.0, 400.0], [300.0, 400.0]]);
         let layer = |b: &Board, r: &mut TileRenderer| -> Vec<Id> {
-            let all = b.picture(r).strokes;
+            let all = b.rest().picture(r).strokes;
             all.iter().map(|d| d.stroke().extra().layer).collect()
         };
         let first = Id::NONE;

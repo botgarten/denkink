@@ -24,6 +24,7 @@ pub mod font;
 pub mod gallery;
 pub mod icons;
 pub mod input;
+pub mod kept;
 pub mod library;
 pub mod link;
 #[cfg(feature = "agents")]
@@ -34,6 +35,7 @@ pub mod photo;
 pub mod picture;
 pub mod presence;
 pub mod pull;
+pub mod qr;
 pub mod search;
 pub mod select;
 pub mod session;

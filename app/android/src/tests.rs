@@ -2,7 +2,6 @@
 
 use super::*;
 use backend_capsule::Drawn;
-use denkink_core::link::Reach;
 use denkink_core::settings::Nib;
 use rune::{Env, Runtime};
 use std::path::Path;
@@ -760,12 +759,8 @@ fn files_from_elsewhere_come_in() {
 fn two_phones_draw_together() {
     let (one, two) = (folder("host"), folder("guest"));
     let mut a = Phone::new(&one);
-    a.canvas().borrow_mut().reach = Reach::Here;
-    a.link().borrow_mut().contacts = None;
     a.draw(&[[60.0, 300.0], [320.0, 300.0]]);
     let mut b = Phone::new(&two);
-    b.canvas().borrow_mut().reach = Reach::Here;
-    b.link().borrow_mut().contacts = None;
     let wait = |a: &mut Phone,
                 b: &mut Phone,
                 what: &str,
@@ -798,6 +793,9 @@ fn two_phones_draw_together() {
         invitation(a).is_some()
     });
     let link = invitation(&a).unwrap();
+    // As long as the code is on the screen, nobody would have to knock.
+    a.link().borrow_mut().close();
+    a.frames(3);
     b.rt.update(|s, tx| on_open_url(s, &link, tx));
     b.frames(3);
     wait(&mut a, &mut b, "a knock", &|a, _| {
@@ -840,11 +838,7 @@ fn contacts_come_together_with_one_tap_each() {
     let named = |f: &Path, name: &str| {
         std::fs::create_dir_all(f).unwrap();
         people_seen::keep_name(f, name).unwrap();
-        // Before the first contact it has not begun to talk to anybody.
-        let p = Phone::new(f);
-        p.canvas().borrow_mut().reach = Reach::Here;
-        p.link().borrow_mut().contacts = None;
-        p
+        Phone::new(f)
     };
     let (mut a, mut b) = (named(&one, "Mia"), named(&two, "Ben"));
     let wait = |a: &mut Phone, b: &mut Phone, what: &str, done: &dyn Fn(&Phone, &Phone) -> bool| {
@@ -883,6 +877,8 @@ fn contacts_come_together_with_one_tap_each() {
         link_of(a).is_some()
     });
     let link = link_of(&a).unwrap();
+    a.link().borrow_mut().close();
+    a.frames(3);
     b.rt.update(|s, tx| on_open_url(s, &link, tx));
     b.frames(3);
     wait(&mut a, &mut b, "a knock", &|a, _| {
@@ -900,6 +896,8 @@ fn contacts_come_together_with_one_tap_each() {
         (&*known(&a).all[0].name, &*known(&b).all[0].name),
         ("Ben", "Mia")
     );
+    a.press("people");
+    a.frames(3);
     a.press("people-Stop sharing");
     wait(&mut a, &mut b, "the end", &|a, b| alone(a) && alone(b));
     b.link().borrow_mut().close();
@@ -947,14 +945,360 @@ fn contacts_come_together_with_one_tap_each() {
     }
 }
 
+/// A drawing that two have shared once goes on by itself whenever both have it open, with all that each of them has drawn
+/// alone. Nobody presses anything for that.
+#[test]
+fn a_shared_drawing_goes_on_by_itself() {
+    use denkink_core::session::State;
+    let folders = [folder("again-mia"), folder("again-ben")];
+    let named = |f: &Path, name: &str| {
+        std::fs::create_dir_all(f).unwrap();
+        people_seen::keep_name(f, name).unwrap();
+        Phone::new(f)
+    };
+    let mut all = [named(&folders[0], "Mia"), named(&folders[1], "Ben")];
+    let wait = |all: &mut [Phone; 2], what: &str, done: &dyn Fn(&mut [Phone; 2]) -> bool| {
+        let since = Instant::now();
+        while !done(all) {
+            let seen = all.each_ref().map(|p| p.link().borrow().people.clone());
+            assert!(since.elapsed().as_secs() < 25, "{what}: {seen:?}");
+            all.iter_mut().for_each(Phone::frame);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let state = |p: &Phone| {
+        p.link()
+            .borrow()
+            .people
+            .session
+            .as_ref()
+            .map(|s| s.state.clone())
+    };
+    let path = |p: &Phone| p.link().borrow().store.as_ref().unwrap().path.clone();
+    let open = |p: &mut Phone, path: &Path| {
+        p.rt.update(|s, _| ask(s, Command::Open(path.into())));
+        p.frames(3);
+    };
+    let new = |p: &mut Phone| {
+        p.rt.update(|s, _| ask(s, Command::New));
+        p.frames(3);
+    };
+    let line = |p: &mut Phone, y: f64| {
+        // Not at the edges, where the buttons are.
+        p.draw(&[[80.0, y], [300.0, y]]);
+        p.frames(10);
+    };
+    let n = |p: &Phone| p.strokes().len();
+    line(&mut all[0], 250.0);
+    all[0].press("people");
+    all[0].press("people-Share this drawing");
+    let link_of = |p: &Phone| {
+        let l = p.link();
+        let l = l.borrow();
+        l.people.session.as_ref().and_then(|s| s.invitation.clone())
+    };
+    wait(&mut all, "an invitation", &|all| link_of(&all[0]).is_some());
+    let link = link_of(&all[0]).unwrap();
+    all[0].link().borrow_mut().close();
+    all[0].frames(3);
+    all[1].rt.update(|s, tx| on_open_url(s, &link, tx));
+    wait(&mut all, "a knock", &|all| {
+        all[0].link().borrow().people.asks().is_some()
+    });
+    all[0].frames(2);
+    all[0].press("knock-yes");
+    let together = |all: &mut [Phone; 2]| {
+        let inside = |p: &Phone| {
+            let l = p.link();
+            let l = l.borrow();
+            l.people
+                .session
+                .as_ref()
+                .is_some_and(|s| s.inside.len() == 1)
+        };
+        state(&all[1]) == Some(State::Joined) && inside(&all[0])
+    };
+    wait(&mut all, "both in it", &together);
+    all.iter().for_each(|p| p.link().borrow_mut().close());
+    let paths = [path(&all[0]), path(&all[1])];
+    // Ben has something else to do for a while, and draws on alone after that, before Mia notices.
+    new(&mut all[1]);
+    wait(&mut all, "he has gone", &|all| {
+        all[0]
+            .link()
+            .borrow()
+            .people
+            .session
+            .as_ref()
+            .is_some_and(|s| s.inside.is_empty())
+    });
+    line(&mut all[0], 300.0);
+    open(&mut all[1], &paths[1]);
+    wait(&mut all, "he is back", &together);
+    wait(&mut all, "what she has drawn", &|all| n(&all[1]) == 2);
+    // Mia closes it. He hears of that, and goes on. So does she, in another window.
+    new(&mut all[0]);
+    wait(&mut all, "she has gone", &|all| state(&all[1]).is_none());
+    let l = all[1].link();
+    assert!(l.borrow().people.kept.is_some() && l.borrow().open.is_none());
+    line(&mut all[1], 350.0);
+    line(&mut all[1], 400.0);
+    // His app begins anew in the meantime.
+    save(&mut all[1].rt.state);
+    all[1] = Phone::new(&folders[1]);
+    assert_eq!((n(&all[1]), path(&all[1])), (3 + 1, paths[1].clone()));
+    line(&mut all[1], 450.0);
+    open(&mut all[0], &paths[0]);
+    line(&mut all[0], 500.0);
+    wait(&mut all, "both back in it", &together);
+    wait(&mut all, "everything", &|all| {
+        n(&all[0]) == 6 && n(&all[1]) == 6
+    });
+    // A call to somebody who has a copy leads to that, and not to another one.
+    new(&mut all[1]);
+    wait(&mut all, "he has gone again", &|all| {
+        all[0]
+            .link()
+            .borrow()
+            .people
+            .session
+            .as_ref()
+            .is_some_and(|s| s.inside.is_empty())
+    });
+    let ben = all[0].link().borrow().people.contacts.all[0].id();
+    all[0].press("people");
+    all[0].press(&format!("contact-{ben}"));
+    wait(&mut all, "a call", &|all| {
+        all[1].link().borrow().people.contacts.call.is_some()
+    });
+    all[1].frames(2);
+    all[1].press("knock-yes");
+    wait(&mut all, "he has come", &together);
+    assert_eq!(path(&all[1]), paths[1]);
+    // A new name comes by itself, also to the drawings that are shared.
+    all[0].link().borrow_mut().people.name = "Maria".into();
+    let kept = |p: &Phone| p.link().borrow().people.kept.clone();
+    wait(&mut all, "a new name", &|all| {
+        kept(&all[1]) == Some(("Maria".into(), false))
+    });
+    // It is marked in both overviews.
+    for p in &mut all {
+        p.link().borrow_mut().close();
+        p.press("drawings");
+        p.frames(3);
+        assert!(p.rt.find("shared").is_some());
+        go_back(&mut p.rt.state);
+        p.frames(3);
+    }
+    // While he looks at something else, she stops it. When he comes back, it is only his.
+    new(&mut all[1]);
+    wait(&mut all, "he has gone once more", &|all| {
+        all[0]
+            .link()
+            .borrow()
+            .people
+            .session
+            .as_ref()
+            .is_some_and(|s| s.inside.is_empty())
+    });
+    all[0].press("people");
+    all[0].press("people-Stop sharing");
+    all[0].frames(3);
+    assert!(all[0].link().borrow().people.kept.is_none());
+    open(&mut all[1], &paths[1]);
+    wait(&mut all, "it is only his", &|all| {
+        all[1].link().borrow().people.kept.is_none()
+    });
+    assert_eq!(n(&all[1]), 6);
+    for f in folders {
+        std::fs::remove_dir_all(f).ok();
+    }
+}
+
+/// Whoever scans the invitation on the screen is in, also the second one. Guests hear of each other, become contacts and
+/// can call each other. Without a call they knock, because only the host has said who they are.
+#[test]
+fn guests_get_to_know_each_other() {
+    use denkink_core::session::State;
+    let names = ["Mia", "Ben", "Kim"];
+    let folders = names.map(|n| folder(&format!("guests-{n}")));
+    let new = |i: usize| {
+        std::fs::create_dir_all(&folders[i]).unwrap();
+        people_seen::keep_name(&folders[i], names[i]).unwrap();
+        Phone::new(&folders[i])
+    };
+    let mut all = [new(0), new(1), new(2)];
+    // What each of them reads, because it goes again after a moment.
+    let read = std::cell::RefCell::new([const { Vec::<String>::new() }; 3]);
+    let wait = |all: &mut [Phone; 3], what: &str, done: &dyn Fn(&mut [Phone; 3]) -> bool| {
+        let since = Instant::now();
+        while !done(all) {
+            let seen = all.each_ref().map(|p| p.link().borrow().people.clone());
+            assert!(since.elapsed().as_secs() < 25, "{what}: {read:?} {seen:?}");
+            for (i, p) in all.iter_mut().enumerate() {
+                p.frame();
+                let said = p.link().borrow().people.said.clone();
+                let mut read = read.borrow_mut();
+                let last = read[i].last().cloned();
+                read[i].extend(said.map(|s| s.1).filter(|s| last.as_ref() != Some(s)));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let joined = |p: &Phone| {
+        let l = p.link();
+        let l = l.borrow();
+        let s = l.people.session.as_ref();
+        s.is_some_and(|s| !s.host && s.state == State::Joined)
+    };
+    let link_of = |p: &Phone| {
+        let l = p.link();
+        let l = l.borrow();
+        l.people.session.as_ref().and_then(|s| s.invitation.clone())
+    };
+    let path = |p: &Phone| p.link().borrow().store.as_ref().unwrap().path.clone();
+    let knows = |p: &Phone, name: &str| {
+        let l = p.link();
+        let l = l.borrow();
+        l.people
+            .contacts
+            .all
+            .iter()
+            .find(|o| o.name == name)
+            .cloned()
+    };
+    all[0].press("people");
+    all[0].press("people-Share this drawing");
+    wait(&mut all, "an invitation", &|all| link_of(&all[0]).is_some());
+    all[0].frames(3);
+    assert!(all[0].rt.find("people-code").is_some());
+    let link = link_of(&all[0]).unwrap();
+    for i in [1, 2] {
+        all[i].rt.update(|s, tx| on_open_url(s, &link, tx));
+        wait(&mut all, "in without a question", &|all| joined(&all[i]));
+    }
+    wait(&mut all, "contacts", &|all| {
+        knows(&all[1], "Kim").is_some_and(|o| o.here)
+            && knows(&all[2], "Ben").is_some_and(|o| o.here)
+    });
+    wait(&mut all, "a word", &|_| {
+        read.borrow()[1].contains(&"Kim is here".to_string())
+    });
+    assert!(!read.borrow()[2].iter().any(|s| s.contains("Ben")));
+    all[0].link().borrow_mut().close();
+    // Ben goes, draws on alone and comes back. Kim hears of it, too.
+    let ben = path(&all[1]);
+    all[1].rt.update(|s, _| ask(s, Command::New));
+    wait(&mut all, "he has gone", &|all| {
+        all[0]
+            .link()
+            .borrow()
+            .people
+            .session
+            .as_ref()
+            .is_some_and(|s| s.inside.len() == 1)
+    });
+    // Before he has it open again nobody can draw in it, so Mia has to be away for a moment.
+    let mia = path(&all[0]);
+    all[0].rt.update(|s, _| ask(s, Command::New));
+    wait(&mut all, "she has gone", &|all| {
+        all[2].link().borrow().people.session.is_none()
+    });
+    all[1].rt.update(|s, _| ask(s, Command::Open(ben)));
+    all[1].frames(5);
+    all[1].draw(&[[80.0, 400.0], [300.0, 400.0]]);
+    all[1].frames(10);
+    save(&mut all[1].rt.state);
+    let ben = path(&all[1]);
+    all[1].rt.update(|s, _| ask(s, Command::New));
+    all[1].frames(5);
+    all[0].rt.update(|s, _| ask(s, Command::Open(mia)));
+    wait(&mut all, "Kim is back", &|all| joined(&all[2]));
+    all[1].rt.update(|s, _| ask(s, Command::Open(ben)));
+    wait(&mut all, "Ben is back", &|all| joined(&all[1]));
+    let words = "Ben is back and has changed something".to_string();
+    wait(&mut all, "both hear of it", &|_| {
+        let read = read.borrow();
+        read[0].contains(&words) && read[2].contains(&words)
+    });
+    // Now Ben shares one of his own. Kim comes with a link and has to knock, but not when he calls.
+    all[1].rt.update(|s, _| ask(s, Command::New));
+    all[2].rt.update(|s, _| ask(s, Command::New));
+    all[1].frames(3);
+    all[1].press("people");
+    all[1].press("people-Share this drawing");
+    wait(&mut all, "his invitation", &|all| {
+        link_of(&all[1]).is_some()
+    });
+    all[1].link().borrow_mut().close();
+    all[1].frames(3);
+    let link = link_of(&all[1]).unwrap();
+    all[2].rt.update(|s, tx| on_open_url(s, &link, tx));
+    wait(&mut all, "a knock", &|all| {
+        all[1].link().borrow().people.asks().is_some()
+    });
+    if all[2].link().borrow().open != Some(Open::People) {
+        all[2].press("people");
+    }
+    all[2].press("people-Leave");
+    wait(&mut all, "nobody knocks", &|all| {
+        all[1].link().borrow().people.asks().is_none()
+    });
+    all[1].press("people");
+    let kim = knows(&all[1], "Kim").unwrap().id();
+    all[1].press(&format!("contact-{kim}"));
+    all[1].link().borrow_mut().close();
+    wait(&mut all, "a call", &|all| {
+        all[2].link().borrow().people.contacts.call.is_some()
+    });
+    all[2].frames(2);
+    all[2].press("knock-yes");
+    wait(&mut all, "she is in", &|all| joined(&all[2]));
+    drop(all);
+    for f in folders {
+        std::fs::remove_dir_all(f).ok();
+    }
+}
+
+/// The own version is there before the question is, stays if one wants it or says nothing, and goes with a no.
+#[test]
+fn an_own_version_can_be_kept() {
+    let folder = folder("mine");
+    let mut p = Phone::new(&folder);
+    p.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    save(&mut p.rt.state);
+    let ask_about_it = |p: &mut Phone| {
+        let (canvas, link) = (p.canvas(), p.link());
+        let picture = canvas.borrow_mut().as_file();
+        let mut l = link.borrow_mut();
+        let l = &mut *l;
+        let store = l.store.as_mut().unwrap();
+        people_seen::overruled(&mut l.people, "Ben".into(), picture, store);
+        store.settle();
+    };
+    ask_about_it(&mut p);
+    p.frames(3);
+    let own = "Drawing 1, my version".to_string();
+    assert!(files(&folder).contains(&own));
+    p.press("knock-no");
+    p.frames(3);
+    assert_eq!(files(&folder), ["Drawing 1"]);
+    assert!(p.rt.find("knock").is_none());
+    ask_about_it(&mut p);
+    p.frames(3);
+    p.press("knock-yes");
+    p.frames(3);
+    assert!(files(&folder).contains(&own) && p.rt.find("knock").is_none());
+    assert!(p.link().borrow().people.said.is_some());
+    std::fs::remove_dir_all(folder).ok();
+}
+
 /// An invitation goes as a file, and opening it is all it takes. That counts for the first one, everybody else knocks.
 #[test]
 fn whoever_opens_the_invitation_first_is_in() {
     let named = |called: &str, name: &str| {
         let f = folder(name);
         let p = Phone::new(&f);
-        p.canvas().borrow_mut().reach = Reach::Here;
-        p.link().borrow_mut().contacts = None;
         p.link().borrow_mut().people.name = called.into();
         p
     };
@@ -979,6 +1323,8 @@ fn whoever_opens_the_invitation_first_is_in() {
     wait(&mut all, "an invitation", &|all| {
         session(&all[0]).is_some_and(|s| s.invitation.is_some())
     });
+    // The panel has grown by the code.
+    all[0].frames(3);
     all[0].press("people-Send invitation");
     all[0].frames(3);
     assert!(all[0].link().borrow().open.is_none());

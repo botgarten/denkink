@@ -2,7 +2,7 @@
 
 use crate::store::Item;
 use rune::Pixels;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -16,6 +16,8 @@ pub struct Gallery {
     /// The paper has changed while they are seen: the old pictures stay until the new ones are there.
     pub changing: bool,
     pub current: PathBuf,
+    /// Those that others have, too.
+    pub shared: HashSet<PathBuf>,
 }
 
 impl Gallery {

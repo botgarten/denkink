@@ -11,8 +11,7 @@ use crate::{State, act, icons};
 pub use denkink_core::around::*;
 use rune::tok::type_;
 use rune::{
-    Color, Cursor, El, Icon, ScrollSpec, TextEdit, Transition, Tx, col, el, icon, row, text,
-    text_input,
+    Color, Cursor, El, Icon, ScrollSpec, Transition, Tx, col, el, icon, row, text, text_input,
 };
 
 /// In the upper right corner.
@@ -157,14 +156,14 @@ fn sign_area(window: [f32; 2], s: &Sign, with: With) -> Rect {
 }
 
 /// All that takes a press.
-pub fn areas(scene: &Scene, with: With, asked: bool, window: [f32; 2]) -> Vec<Rect> {
+pub fn areas(scene: &Scene, with: With, asked: bool, long: bool, window: [f32; 2]) -> Vec<Rect> {
     let all = places(window, scene.seats.len(), with);
     let more = (with.able && scene.has_table()).then_some(all.more);
     let large = with.large.map(|i| large_area(window, all.seats[i]));
     let large = large.into_iter().flat_map(|a| [a, show_area(a)]);
     let signs = scene.signs.iter().map(|s| sign_area(window, s, with));
     let asks = scene.knocking.first().is_some() || scene.loading.is_some() || asked;
-    let knock = asks.then(|| knock_area(window));
+    let knock = asks.then(|| knock_area(window, long));
     let close = scene.words.iter().map(close_area);
     let close = close.chain(scene.questions.iter().map(end_area));
     let back = takes_back(scene).then_some(all.back);
@@ -189,9 +188,11 @@ fn takes_back(scene: &Scene) -> bool {
 }
 
 /// Of a question.
-fn knock_area(window: [f32; 2]) -> Rect {
+/// `long`: it takes more than one line.
+fn knock_area(window: [f32; 2], long: bool) -> Rect {
     let w = 452.0f32.min(window[0] - 2.0 * EDGE);
-    [((window[0] - w) / 2.0).round(), TOP, w, 52.0]
+    let h = if long { 86.0 } else { 52.0 };
+    [((window[0] - w) / 2.0).round(), TOP, w, h]
 }
 
 /// Below the seats for a moment: why somebody has done nothing. Otherwise that looks as if it did not work.
@@ -255,7 +256,7 @@ fn asks(
     skin.surface("knock", area).child(
         row()
             .w_full()
-            .h(40.0)
+            .h(area[3] - 12.0)
             .px(8.0)
             .gap(6.0)
             .items_center()
@@ -263,7 +264,7 @@ fn asks(
                 text(question)
                     .font(type_::BODY)
                     .color(skin.ink())
-                    .max_lines(1)
+                    .max_lines(if area[3] > 52.0 { 4 } else { 1 })
                     .min_w(0.0)
                     .grow(1.0),
             )
@@ -343,7 +344,7 @@ pub fn at_the_edge(s: &Seen, shares: bool, large: Option<u16>, skin: Skin) -> Ve
             .on_press(|s: &mut State| act(s, Act::TakeBack))
     });
     let signs = (scene.signs.iter()).map(|s| sign(s, sign_area(window, s, with), skin));
-    let area = knock_area(window);
+    let area = knock_area(window, false);
     let asks = if let Some(name) = scene.knocking.first() {
         let who = name.clone();
         let answer = move |s: &State, yes| act(s, Act::LetIn(who.clone(), yes));
@@ -372,6 +373,12 @@ pub fn at_the_edge(s: &Seen, shares: bool, large: Option<u16>, skin: Skin) -> Ve
         };
         let question = format!("{name} wants to run the agents");
         Some(asks(question, ["Not now", "Hand over"], answer, area, skin))
+    } else if let Some((question, yes)) = crate::people::mine_of(s.people) {
+        let answer = |s: &State, yes| {
+            crate::order_people(s, crate::people::Order::KeepMine(yes));
+        };
+        let area = knock_area(window, true);
+        Some(asks(question, ["No", yes], answer, area, skin))
     } else if let Some((name, address)) = &scene.loading {
         let from = address.clone();
         let answer = move |s: &State, yes| act(s, Act::MayLoad(from.clone(), yes));
@@ -1470,6 +1477,7 @@ pub fn names(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rune::TextEdit;
 
     #[test]
     fn names_are_completed() {

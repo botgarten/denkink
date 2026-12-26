@@ -5,6 +5,7 @@
 //!
 //! On one stream each message begins with its length as u32 and its kind. Kinds that nobody knows are left out.
 
+use crate::kept::ShareId;
 use crate::link::Reach;
 use crate::merge::{Reader, list, put};
 use anyhow::ensure;
@@ -34,6 +35,9 @@ const HELLO: u8 = 1;
 const OFFER: u8 = 2;
 const NO_OFFER: u8 = 3;
 const DECLINED: u8 = 4;
+/// Whether a drawing is still shared, and the answer if it is not.
+const IS_IT: u8 = 5;
+const IT_IS_NOT: u8 = 6;
 
 /// Somebody shares a drawing and wants one to come.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +47,8 @@ pub struct Offer {
     /// As text, see `link::Invitation`.
     pub invitation: String,
     pub title: String,
+    /// Nobody is called. It only says that a drawing is open that they share.
+    pub quiet: bool,
 }
 
 impl Offer {
@@ -51,6 +57,7 @@ impl Offer {
         put(&mut b, self.n);
         list(&mut b, self.invitation.as_bytes());
         list(&mut b, self.title.as_bytes());
+        b.push(u8::from(self.quiet));
         b
     }
 
@@ -60,6 +67,7 @@ impl Offer {
             n: r.whole()?,
             invitation: r.text(2000)?,
             title: r.text(120)?,
+            quiet: r.array().is_ok_and(|b| b == [1]),
         })
     }
 }
@@ -72,6 +80,9 @@ pub enum News {
     Offer(Key, Option<Offer>),
     /// They do not come this time.
     Declined(Key, u64),
+    /// They want to know whether this drawing is still shared.
+    IsIt(Key, ShareId),
+    ItIsNot(Key, ShareId),
     Failed(String),
 }
 
@@ -184,6 +195,15 @@ impl Presence {
             None => offers.remove(&to),
         };
         self.net.say(&to, &message);
+    }
+
+    /// Whether this drawing is still shared. Only a no is answered.
+    pub fn is_it(&self, to: Key, id: ShareId) {
+        self.net.say(&to, &(IS_IT, id.to_vec()));
+    }
+
+    pub fn it_is_not(&self, to: Key, id: ShareId) {
+        self.net.say(&to, &(IT_IS_NOT, id.to_vec()));
     }
 
     /// All others are not wanted any more.
@@ -402,6 +422,8 @@ async fn talk(
                 }
                 OFFER => net.tell(News::Offer(who, Some(Offer::decode(&b)?))),
                 NO_OFFER => net.tell(News::Offer(who, None)),
+                IS_IT => net.tell(News::IsIt(who, Reader(&b).array()?)),
+                IT_IS_NOT => net.tell(News::ItIsNot(who, Reader(&b).array()?)),
                 DECLINED => net.tell(News::Declined(who, Reader(&b).whole()?)),
                 _ => {}
             }

@@ -7,7 +7,7 @@ use crate::session::{self, State as Is};
 use crate::{State, icons, seats};
 use denkink_core::contacts::One;
 use rune::tok::type_;
-use rune::{Color, Cursor, El, ScrollSpec, TextEdit, col, el, row, text};
+use rune::{Color, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, col, el, row, text};
 
 /// What the system has to allow first.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +23,7 @@ pub use denkink_core::people::*;
 const WIDTH: f32 = 340.0;
 const LINE: f32 = 34.0;
 const GAP: f32 = 6.0;
+const CODE: f32 = 216.0;
 /// Of small letters, and how many of them are in a line at least.
 const HIGH: f32 = 16.0;
 const WIDE: usize = 48;
@@ -30,6 +31,7 @@ const WIDE: usize = 48;
 fn height_of(l: &Line) -> f32 {
     match l {
         Line::Title(_) => 24.0,
+        Line::Code(_) => CODE,
         Line::Words(w) => w.chars().count().div_ceil(WIDE) as f32 * HIGH + 6.0,
         Line::Name | Line::Person(..) | Line::Contact(..) | Line::Buttons(_) => LINE,
     }
@@ -111,6 +113,18 @@ pub fn panel(s: &Seen, c: &Controls, name: &TextEdit, skin: Skin) -> El {
                 line.child(name.min_w(0.0).grow(1.0)).child(away)
             }
             Line::Contact(o, calls) => contact(line, &o, calls, skin),
+            Line::Code(link) => {
+                let code = denkink_core::qr::pixels(&link);
+                // Black on white, also at night: not every camera reads it the other way round.
+                let code = code.map(|px| {
+                    el().key("people-code")
+                        .label("Invitation, to be scanned")
+                        .size(CODE, CODE)
+                        .radius(8.0)
+                        .pixels_fit(&px, SurfaceFit::Fit)
+                });
+                line.justify_center().children(code)
+            }
             Line::Buttons(all) => line.px(0.0).children(all.into_iter().map(button)),
         }
     };
@@ -216,15 +230,18 @@ pub fn button(s: &Seen, [x, y, w, h]: Rect, skin: Skin) -> El {
         Some(_) => "Drawing together",
         None => "Draw together with others (⇧J)",
     };
+    let waits = waits_for(s);
+    let help = waits.clone().unwrap_or_else(|| help.into());
     let (fill, ink) = match (cut, on) {
         (true, _) => (skin.alarm(), Color::WHITE),
         (_, true) => (skin.accent(), Color::WHITE),
+        _ if waits.is_some() => (skin.fill(), skin.accent()),
         _ => (skin.fill(), skin.ink()),
     };
     let e = el()
         .key("people")
         .role("button")
-        .label(help)
+        .label(help.clone())
         .help(help)
         .absolute(x, y)
         .size(w, h)

@@ -12,17 +12,46 @@ Drawings still go from one device to the other. There is no web page and no serv
 | Invite somebody known | share, copy, send with another app, let in | tap their name |
 | Come | copy the link, open the panel, paste, join, wait | tap "Join" |
 | Invite somebody for the first time | as above | the panel, one button, and whoever comes first is in |
-| The next day | everything again | tap their name |
+| The next day | everything again | nothing: open the drawing |
 
 ### Contacts
 
-- Whoever was let in, and whoever let one in, becomes a contact by itself, with their name and what device it is.
+- Whoever draws with one becomes a contact by itself, with their name and what device it is.
 - The panel shows who has Denkink open. A tap on a name shares the drawing, if it is not shared yet, and invites them.
 - At the other end a question comes up at the top of the window. "Join" is all it takes: contacts do not knock.
 - An invitation to somebody who is not there waits, as long as the drawing is shared, and comes up when they are.
 - A contact can be removed: they do not see any more when one is there, leave a session that is on, and have to knock
   again. Blocked, they cannot even knock. They are not told. What was drawn together stays with both.
 - "Appear offline" hides one from all contacts.
+
+### Coming back
+
+- A drawing that was shared once stays shared: it is marked in the overview, and as soon as both have it open, they are
+  together again. Nobody presses anything. Until then each draws on alone, and what they have drawn comes together.
+- "Stop sharing" ends that for everybody, "Leave" for the one who leaves. Both keep their copy. Whoever was not there
+  hears of it the next time. Removing a contact ends it with them as well.
+- Everybody has a file of their own, and beside the drawings, in the folder `Shared`, what is known of the changes on all
+  sides (`app/core/src/kept.rs`). The drawing is written first. If an app ends without a word in between, or somebody
+  puts an old copy of the file there, nothing counts as deleted only because it is missing.
+- When they are together again, both read for a moment whether something has changed ("Ben is back and has changed
+  something"). Where that was, the signs at the edges of the window say.
+- If both have changed the same, one version counts: mostly of the one who has changed more in the meantime. Whoever had
+  the other one finds it as a drawing of its own ("Kitchen, my version") and is asked whether it should stay. It is there
+  before the question, so nothing is lost if nobody answers. Nobody is asked before they meet: what the others have done
+  is only known then, and mostly it does not touch the own changes. Counted are looks, shapes and deleting, not layers,
+  their names, or what is above what.
+- A new name of a contact comes by itself. They are known by their identity and not by their name.
+- Whoever has shared it has to be there. Two guests alone do not find each other.
+
+### In the same room, and among guests
+
+- The panel of a shared drawing shows a QR code (`app/core/src/qr.rs`, made here, without anything from elsewhere). As
+  long as it is on the screen, whoever comes is in without a question. Once somebody was sent away, everybody knocks
+  until the panel is opened anew: they still have the link.
+- Guests of the same host become contacts of each other, if both have shown the host who they are. They can see and call
+  each other. Only the host has said that it is them, so they knock when they come without having been called, until one
+  of them was the guest of the other.
+- Guests hear as well when somebody comes, or comes back and has changed something.
 
 ### The identity of a device
 
@@ -49,6 +78,14 @@ with it is in, and whoever opens it goes there at once, unless a session is on o
 phone hands files of Denkink on, tried with a drawing. The picture in a chat belongs to WhatsApp, so no app can put its
 own there. It said "bin" because Android did not know the type, so the files have types of their own now
 (`application/vnd.denkink.…`). What WhatsApp makes of these has not been seen yet.
+
+The QR code is built. The system of the Mac reads it from pictures of both apps, and 92 others in all sizes. Not tried
+yet: whether the camera of the POCO opens a link of Denkink. If it does not, the app needs a scanner of its own.
+
+Step 4 is built. Tried between two phone apps on one computer, which close the drawing, draw on alone, begin anew and call
+each other, and with random changes, old copies and lost files in between. Not tried yet: between two devices, and the
+whole way in the window of the Mac, which only shares the parts below it with the phone. Saving takes longer for that
+where one draws: 1 ms with 10,000 strokes and 7 ms with 50,000, only in pauses.
 
 1. **Identity and contacts:** the key, the list, who is there, inviting, removing and blocking.
 2. **One tap for the first time:** one button that shares and copies or sends. The first one with an invitation is let in,

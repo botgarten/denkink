@@ -7,11 +7,13 @@ use anyhow::{Context as _, bail, ensure};
 use backend_capsule::{Shot, TileRenderer};
 use denkink_core::board::{Act, Board};
 use denkink_core::contacts::{self, Contacts, Next};
+use denkink_core::kept::{self, Back, Kept};
 use denkink_core::library::Spot;
+use denkink_core::link::End;
 use denkink_core::people::{self, Order, farewell};
 use denkink_core::picture::{Gpu, Job, Painter, Take, To};
 use denkink_core::session::{Drawing, Event, Session};
-use denkink_core::store::{EXTENSION, title_of};
+use denkink_core::store::{EXTENSION, Store, title_of};
 use denkink_core::{desk, file, photo};
 use rune::FileHandle;
 use std::collections::VecDeque;
@@ -96,14 +98,35 @@ pub fn bring(l: &Shared, files: Vec<FileHandle>) {
     });
 }
 
-pub fn end_session(l: &mut Shared, b: &mut Board) {
-    let Some(mut s) = l.session.take() else {
-        return;
-    };
-    s.leave(b);
-    b.unshare();
-    // To say goodbye takes a moment.
-    std::thread::spawn(move || drop(s));
+/// Does something with the drawing that is open, if it is shared for good.
+fn with_kept<T>(l: &mut Shared, what: impl FnOnce(&mut Kept) -> T) -> Option<T> {
+    l.store.as_mut()?.kept.as_mut().map(what)
+}
+
+/// The line to the others ends. `ends`: for good.
+fn part(l: &mut Shared, b: &mut Board, ends: bool) {
+    if let Some(store) = &mut l.store {
+        desk::part(b, &mut l.session, store, ends);
+    }
+}
+
+/// Another try to go somewhere has come to nothing, and the drawing here goes on as before.
+fn go_on(l: &Shared, b: &mut Board, r: &mut TileRenderer) {
+    if let Some(store) = &l.store {
+        desk::go_on(b, store, r);
+    }
+}
+
+/// A few words for a moment.
+fn say(l: &mut Shared, words: String) {
+    let stays = people::stays(&words);
+    l.people.said = Some((Instant::now(), words));
+    let wake = l.waking();
+    std::thread::spawn(move || {
+        std::thread::sleep(stays + Duration::from_millis(20));
+        wake();
+    });
+    l.wake();
 }
 
 fn painter(l: &mut Shared) -> &mut Painter {
@@ -170,7 +193,7 @@ impl Canvas {
         };
         if leaves {
             // What is shared is this drawing, not whatever is looked at here.
-            end_session(l, &mut self.board);
+            part(l, &mut self.board, matches!(c, Command::Delete(_)));
             self.board.land(r);
         }
         let changed = self.board.changes != self.told;
@@ -179,7 +202,7 @@ impl Canvas {
         // is deleted.
         store.settle();
         if store.has_changes() || changed {
-            store.save_now(&self.board.picture(r))?;
+            store.save_now(self.board.picture(r))?;
         }
         match c {
             Command::New => desk::start_new(&mut self.board, store, r),
@@ -200,6 +223,7 @@ impl Canvas {
             Command::Rename(path, name) => store.rename(&path, &name)?,
             Command::Delete(path) => {
                 std::fs::remove_file(&path)?;
+                kept::moved(store.folder(), &path, None)?;
                 if path == here {
                     desk::leave(&mut self.board, store, r);
                 }
@@ -257,6 +281,7 @@ impl Canvas {
             return;
         };
         let dark = self.board.settings.dark;
+        l.gallery.shared = kept::paths(store.folder());
         let missing = l.gallery.set(store.all(), store.path.clone(), dark);
         let Some(gpu) = gpu else { return };
         for path in missing {
@@ -287,8 +312,15 @@ impl Canvas {
         };
         self.greet(l);
         let mut orders = VecDeque::from(std::mem::take(&mut l.orders));
+        self.come_back(l, &mut orders);
         while let Some(mut o) = orders.pop_front() {
             if let Order::Contact(c) = o {
+                if let contacts::Order::Remove(key, _) = &c {
+                    if let Some(store) = &l.store {
+                        kept::without(store.folder(), key);
+                    }
+                    with_kept(l, |k| k.remove(key));
+                }
                 let session = l.session.as_mut();
                 let contacts = l.contacts.as_mut();
                 o = match contacts.and_then(|a| a.obey(c, session, &mut self.board)) {
@@ -306,15 +338,38 @@ impl Canvas {
             }
         }
         let asks = l.open == Some(Open::People);
+        let mut ended = None;
         if let Some(c) = &mut l.contacts {
             if !asks {
                 c.forget_question();
             }
-            for e in c.step(l.session.as_mut(), &title) {
-                if let contacts::Event::Declined(name) = e {
-                    l.note = Some(format!("{name} does not come now."));
+            let kept = l.store.as_ref().and_then(|s| s.kept.as_ref());
+            if let Some(s) = &mut l.session {
+                s.show_code(asks);
+            }
+            for e in c.step(l.session.as_mut(), &title, kept) {
+                match e {
+                    contacts::Event::Called => {}
+                    contacts::Event::Declined(name) => {
+                        l.note = Some(format!("{name} does not come now."));
+                    }
+                    contacts::Event::IsIt(who, id) => {
+                        let folder = l.store.as_ref().map(Store::folder);
+                        if folder.is_some_and(|f| kept::find_id(f, &id).is_none()) {
+                            c.it_is_not(who, id);
+                        }
+                    }
+                    contacts::Event::ItIsNot(who, id) => {
+                        let from = |k: &&Kept| !k.host && k.id == id && k.with[0].key == who;
+                        ended = kept.filter(from).map(Kept::names).or(ended);
+                    }
                 }
             }
+        }
+        if let Some(name) = ended {
+            part(l, &mut self.board, true);
+            l.people.note = Some(farewell(End::Over, Some(&name)));
+            l.show(Open::People);
         }
         let mut events = Vec::new();
         if let Some(s) = &mut l.session {
@@ -323,18 +378,36 @@ impl Canvas {
         for e in events {
             let note = match e {
                 Event::Came(name) => {
-                    l.people.said = Some((Instant::now(), format!("{name} is here")));
-                    let wake = l.waking();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(people::SAID + Duration::from_millis(20));
-                        wake();
-                    });
-                    l.wake();
+                    say(l, format!("{name} is here"));
+                    continue;
+                }
+                Event::Back(r) => {
+                    say(l, people::together(&r));
+                    continue;
+                }
+                Event::Overruled(name, p) => {
+                    if let Some(store) = &mut l.store {
+                        people::overruled(&mut l.people, name, *p, store);
+                        l.wake();
+                    }
+                    continue;
+                }
+                Event::Known(key, name, device) => {
+                    if let Some(c) = &mut l.contacts {
+                        c.introduced(key, &name, device);
+                    }
+                    continue;
+                }
+                Event::Left(key) => {
+                    with_kept(l, |k| k.remove(&key));
                     continue;
                 }
                 Event::Met(key, name, device) => {
                     if let Some(c) = &mut l.contacts {
                         c.met(key, &name, device);
+                    }
+                    if let Some(Err(e)) = with_kept(l, |k| k.add(key, &name)) {
+                        eprintln!("they do not come back by themselves: {e:#}");
                     }
                     continue;
                 }
@@ -344,13 +417,20 @@ impl Canvas {
                     continue;
                 }
                 Event::Over(why) => {
-                    let host = self.host.as_deref().filter(|_| self.board.shared.is_some());
-                    let note = farewell(why, host);
-                    end_session(l, &mut self.board);
-                    note
+                    let host = self.host.clone().filter(|_| self.board.shared.is_some());
+                    let words = farewell(why, host.as_deref());
+                    part(l, &mut self.board, matches!(why, End::Over | End::Refused));
+                    if self.board.shared.is_some() {
+                        // It goes on by itself when they are there again.
+                        say(l, words);
+                        continue;
+                    }
+                    go_on(l, &mut self.board, r);
+                    words
                 }
                 Event::Failed(e) => {
-                    end_session(l, &mut self.board);
+                    part(l, &mut self.board, false);
+                    go_on(l, &mut self.board, r);
                     format!("That did not work: {e}")
                 }
                 // The question is at the top of the screen anyway. The others are about agents and voices, which
@@ -370,6 +450,13 @@ impl Canvas {
             l.people.contacts = known;
             l.wake();
         }
+        let kept = l.store.as_ref().and_then(|s| s.kept.as_ref());
+        let kept = kept.filter(|k| !k.with.is_empty());
+        let kept = kept.map(|k| (k.names(), k.host));
+        if kept != l.people.kept {
+            l.people.kept = kept;
+            l.wake();
+        }
         let now = l.session.as_ref().map(Session::seen);
         if now != l.people.session {
             if let Some(s) = now.as_ref().filter(|s| !s.host) {
@@ -377,6 +464,29 @@ impl Canvas {
             }
             l.people.session = now;
             l.wake();
+        }
+    }
+
+    /// A drawing that is shared for good goes on by itself.
+    fn come_back(&self, l: &mut Shared, orders: &mut VecDeque<Order>) {
+        let Some(store) = &mut l.store else { return };
+        if let (Some(k), Some(c)) = (&mut store.kept, &mut l.contacts) {
+            match k.comes_back(c, l.session.as_ref()) {
+                Some(Back::Share) => orders.push_back(Order::Share),
+                Some(Back::Go(i)) => {
+                    l.people.invited = Some(i);
+                    orders.push_back(Order::Join);
+                }
+                None => {}
+            }
+        }
+        // The copy of a drawing to which somebody has called is open now.
+        if l.commands.is_empty()
+            && let Some(i) = l.goes_to.take()
+            && store.kept.as_ref().is_some_and(|k| Some(k.id) == i.share)
+        {
+            l.people.invited = Some(i);
+            orders.push_back(Order::Join);
         }
     }
 
@@ -405,28 +515,48 @@ impl Canvas {
         let who = l.contacts.as_ref().and_then(Contacts::identity);
         match o {
             Order::Share => {
-                end_session(l, &mut self.board);
-                self.board.share(r)?;
-                l.session = Some(Session::host(
-                    reach,
-                    who,
-                    &name,
-                    self.board.number(),
-                    l.waking(),
-                ));
+                if l.session.is_some() {
+                    part(l, &mut self.board, false);
+                }
+                let store = l.store.as_mut().context("no folder")?;
+                let id = desk::share(&mut self.board, who.is_some(), store, r)?;
+                let number = self.board.number();
+                l.session = Some(Session::host(reach, who, id, &name, number, l.waking()));
                 l.people.note = None;
             }
             Order::Join => {
                 let to = l.people.invited.take().context("there is no invitation")?;
-                end_session(l, &mut self.board);
-                self.host = None;
-                let me = self.settings.me;
-                ensure!(me != 0, "this device has no number yet");
-                l.session = Some(Session::join(reach, to, who, &name, me, l.waking()));
                 l.people.note = None;
+                let store = l.store.as_mut().context("no folder")?;
+                let copy = to.share.and_then(|id| kept::find_id(store.folder(), &id));
+                if copy.as_ref().is_some_and(|c| c.0.host) {
+                    l.people.note = Some(people::OWN.into());
+                    return Ok(());
+                }
+                l.session = Some(match copy {
+                    Some((_, path)) if path != store.path => {
+                        l.commands.push(Command::Open(path));
+                        l.goes_to = Some(to);
+                        l.wake();
+                        return Ok(());
+                    }
+                    Some(_) => {
+                        desk::part(&mut self.board, &mut l.session, store, false);
+                        desk::go_on(&mut self.board, store, r);
+                        Session::come_back(reach, to, who, &name, &self.board, l.waking())
+                    }
+                    None => {
+                        let me = self.settings.me;
+                        ensure!(me != 0, "this device has no number yet");
+                        desk::set_aside(&mut self.board, &mut l.session, store, r)?;
+                        self.host = None;
+                        Session::join(reach, to, who, &name, me, l.waking())
+                    }
+                });
             }
             Order::End => {
-                end_session(l, &mut self.board);
+                part(l, &mut self.board, true);
+                go_on(l, &mut self.board, r);
                 l.close();
             }
             Order::LetIn(guest, yes) => {
@@ -435,6 +565,12 @@ impl Canvas {
                 }
             }
             Order::Forget => l.people.invited = None,
+            Order::KeepMine(yes) => {
+                let store = l.store.as_mut().context("no folder")?;
+                if let Some(words) = people::keep_mine(&mut l.people, yes, store) {
+                    say(l, words);
+                }
+            }
             // Agents, the microphone and the camera are not here.
             Order::AskTable | Order::HandOver(..) | Order::Speak(_) | Order::Show(_) => {}
             Order::Expect => {

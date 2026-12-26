@@ -1400,3 +1400,399 @@ fn a_stroke_of_a_deleted_layer_is_there_once() {
         t.check();
     }
 }
+
+/// Everybody closes the drawing now and then, draws on alone and comes back, or puts an old copy there. In the end all
+/// have the same, and what somebody has drawn is there.
+#[test]
+fn a_drawing_is_shared_for_good() {
+    use crate::store::Store;
+    let first = number("TRIAL_SEED", 1);
+    for seed in first..first + number("TRIALS", 2) {
+        let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let folder = |who: usize| {
+            std::env::temp_dir().join(format!("denkink-kept-{}-{seed}-{who}", std::process::id()))
+        };
+        let mut stores: Vec<Store> = (0..2).map(|i| Store::new(folder(i))).collect();
+        let mut t = Trial::new();
+        (0..5).for_each(|_| anything(&mut t, &mut d));
+        t.settle();
+        let mut m = Meeting::new(t, "Mia");
+        m.come("Ben", 7);
+        m.let_in("Ben");
+        m.until("same drawing", Meeting::same);
+        let id = keep_both(&mut m, &mut stores);
+        // An old copy of each, as somebody might bring it back.
+        let mut old: Vec<Option<Vec<u8>>> = vec![None, None];
+        for round in 0..number("TRIAL_STEPS", 40) / 10 {
+            let mut windows = part(m, &mut stores);
+            for (i, t) in windows.iter_mut().enumerate() {
+                let path = stores[i].path.clone();
+                for _ in 0..d.next(3) {
+                    // Alone, some of the time in another window.
+                    (0..=d.next(4)).for_each(|_| anything(t, &mut d));
+                    t.settle();
+                    stores[i].save_now(t.b.picture(&mut t.r)).unwrap();
+                    if d.next(3) == 0 {
+                        // The app has ended without a word: what was seen is older than the drawing.
+                        something_there(t, &mut d);
+                        t.settle();
+                        let rest = t.b.rest().picture(&mut t.r);
+                        stores[i].save_now(rest).unwrap();
+                    }
+                    *t = opened(t, &path, &mut stores[i]);
+                }
+                let now = std::fs::read(&path).unwrap();
+                if d.next(4) == 0
+                    && let Some(b) = &old[i]
+                {
+                    std::fs::write(&path, b).unwrap();
+                    *t = opened(t, &path, &mut stores[i]);
+                }
+                old[i] = Some(now);
+                assert!(t.b.shared.is_some(), "seed {seed} round {round}");
+            }
+            m = meet_again(windows, id);
+            m.until("the same again", Meeting::same);
+            for i in [0, 1] {
+                something_there(&mut m.all[i].0, &mut d);
+                m.all[i].0.settle();
+            }
+            m.until("the same after that", Meeting::same);
+        }
+        for (t, _) in &mut m.all {
+            t.all();
+            t.check();
+            t.check_file();
+        }
+        drop(m);
+        for i in 0..2 {
+            std::fs::remove_dir_all(folder(i)).ok();
+        }
+    }
+}
+
+fn opened(old: &Trial, path: &std::path::Path, store: &mut crate::store::Store) -> Trial {
+    let mut t = Trial::new();
+    t.b.settings.me = old.b.settings.me;
+    crate::desk::open(&mut t.b, path.into(), store, &mut t.r).unwrap();
+    t.given.clear();
+    t
+}
+
+/// Both remember that they share the drawing.
+fn keep_both(m: &mut Meeting, stores: &mut [crate::store::Store]) -> crate::kept::ShareId {
+    let mut id = [0; 16];
+    use crate::kept::{Kept, Member};
+    for (i, s) in stores.iter_mut().enumerate() {
+        let number = m.all[i].0.b.number();
+        let mia = Member {
+            key: [3; 32],
+            name: "Mia".into(),
+        };
+        let k = match i {
+            0 => Kept::host(s.folder(), &s.path, number).unwrap(),
+            _ => Kept::guest(s.folder(), &s.path, id, number, mia).unwrap(),
+        };
+        id = k.id;
+        s.kept = Some(k);
+    }
+    id
+}
+
+/// Both close the drawing.
+fn part(mut m: Meeting, stores: &mut [crate::store::Store]) -> Vec<Trial> {
+    let mut windows = Vec::new();
+    for (i, (mut t, mut s)) in m.all.drain(..).enumerate() {
+        t.settle();
+        s.pause();
+        s.leave(&mut t.b);
+        drop(s);
+        stores[i].save_now(t.b.picture(&mut t.r)).unwrap();
+        t.online = false;
+        windows.push(t);
+    }
+    windows
+}
+
+/// And both have it open again.
+fn meet_again(mut windows: Vec<Trial>, id: crate::kept::ShareId) -> Meeting {
+    use crate::link::{Invitation, Reach};
+    use crate::session::{Session, State};
+    for t in &mut windows {
+        (t.online, t.now) = (true, Instant::now());
+    }
+    let guest = windows.pop().unwrap();
+    let host = windows.pop().unwrap();
+    let number = host.b.number();
+    let s = Session::host(Reach::Here, None, Some(id), "Mia", number, || {});
+    let mut m = Meeting {
+        all: vec![(host, s)],
+        start: Instant::now(),
+    };
+    m.until("an invitation", |m| m.all[0].1.seen().invitation.is_some());
+    let text = m.all[0].1.seen().invitation.unwrap();
+    let to = Invitation::find(&text).unwrap().unwrap();
+    assert_eq!(to.share, Some(id));
+    let s = Session::come_back(Reach::Here, to, None, "Ben", &guest.b, || {});
+    m.all.push((guest, s));
+    m.until("a question", |m| !m.all[0].1.seen().asking.is_empty());
+    let who = m.all[0].1.seen().asking[0].0;
+    let (t, s) = &mut m.all[0];
+    s.let_in(who, true, "Plan", &mut t.b, &mut t.r);
+    m.until("both there", |m| m.all[1].1.seen().state == State::Joined);
+    m
+}
+
+/// What one has drawn alone is there afterwards, what one has deleted is not, and an old file or an app that has ended
+/// without a word deletes nothing.
+#[test]
+fn nothing_is_lost_in_the_meantime() {
+    use crate::store::Store;
+    let folder = |who: usize| {
+        std::env::temp_dir().join(format!("denkink-lost-{}-{who}", std::process::id()))
+    };
+    let mut stores: Vec<Store> = (0..2).map(|i| Store::new(folder(i))).collect();
+    // Each line is known by how high it is.
+    let line = |t: &mut Trial, y: f64| {
+        t.input(Input::Use(Tool::Brush));
+        t.drag(&[[300.0, y], [600.0, y]]);
+        t.settle();
+    };
+    let erase = |t: &mut Trial, y: f64| {
+        t.input(Input::Use(Tool::Eraser));
+        t.input(Input::Parts(false));
+        t.drag(&[[450.0, y - 12.0], [450.0, y + 12.0]]);
+        t.settle();
+    };
+    let lines = |t: &mut Trial| {
+        let all = t.r.document();
+        let y = |d: &Drawn| (d.stroke().points[0][1] / 50.0).round() as i32 * 50;
+        let mut all: Vec<i32> = all.iter().map(y).collect();
+        all.sort_unstable();
+        all
+    };
+    let mut t = Trial::new();
+    // Coordinates are those of the window, moved to where the drawing begins.
+    line(&mut t, 100.0);
+    let zero = lines(&mut t)[0] - 100;
+    let mut m = Meeting::new(t, "Mia");
+    m.come("Ben", 7);
+    m.let_in("Ben");
+    let id = keep_both(&mut m, &mut stores);
+    line(&mut m.all[1].0, 200.0);
+    m.until("both", Meeting::same);
+    let seen = |m: &mut Meeting, all: &[i32]| {
+        let all: Vec<i32> = all.iter().map(|y| y + zero).collect();
+        m.until("what everybody should have", |m| {
+            m.same() && m.all.iter_mut().all(|a| lines(&mut a.0) == all)
+        });
+    };
+    seen(&mut m, &[100, 200]);
+    // Alone, one deletes and draws, the other one only draws.
+    let mut w = part(m, &mut stores);
+    erase(&mut w[1], 100.0);
+    line(&mut w[1], 300.0);
+    line(&mut w[0], 400.0);
+    for (i, t) in w.iter_mut().enumerate() {
+        let path = stores[i].path.clone();
+        stores[i].save_now(t.b.picture(&mut t.r)).unwrap();
+        *t = opened(t, &path, &mut stores[i]);
+    }
+    let old = std::fs::read(&stores[1].path).unwrap();
+    let mut m = meet_again(w, id);
+    seen(&mut m, &[200, 300, 400]);
+    // Somebody puts a copy back from before that, and has drawn on it.
+    let mut w = part(m, &mut stores);
+    let path = stores[1].path.clone();
+    std::fs::write(&path, old).unwrap();
+    w[1] = opened(&w[1], &path, &mut stores[1]);
+    line(&mut w[1], 500.0);
+    let mut m = meet_again(w, id);
+    seen(&mut m, &[200, 300, 400, 500]);
+    // An app ends without a word: what it has told the other one is in no file here.
+    let kept = || {
+        let all = std::fs::read_dir(folder(1).join("Shared")).unwrap();
+        let mut all: Vec<_> = all.map(|f| f.unwrap().path()).collect();
+        all.push(path.clone());
+        all.into_iter()
+            .map(|p| (p.clone(), std::fs::read(p).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let t = &mut m.all[1].0;
+    stores[1].save_now(t.b.picture(&mut t.r)).unwrap();
+    let before = kept();
+    line(&mut m.all[1].0, 600.0);
+    seen(&mut m, &[200, 300, 400, 500, 600]);
+    let mut w = part(m, &mut stores);
+    before
+        .iter()
+        .for_each(|(p, b)| std::fs::write(p, b).unwrap());
+    for again in [700, 800] {
+        w[1] = opened(&w[1], &path, &mut stores[1]);
+        line(&mut w[1], f64::from(again));
+        let t = &mut w[1];
+        stores[1].save_now(t.b.picture(&mut t.r)).unwrap();
+    }
+    let mut m = meet_again(w, id);
+    seen(&mut m, &[200, 300, 400, 500, 600, 700, 800]);
+    drop(m);
+    for i in 0..2 {
+        std::fs::remove_dir_all(folder(i)).ok();
+    }
+}
+
+/// Whoever comes back is told whether something is new, and so are those who were there. If both have made something else
+/// of the same, one version counts, and whoever had the other one gets it as a drawing. If they have not, nobody is asked.
+#[test]
+fn an_own_version_is_not_lost() {
+    use crate::store::Store;
+    let folder = |who: usize| {
+        std::env::temp_dir().join(format!("denkink-mine-{}-{who}", std::process::id()))
+    };
+    let mut stores: Vec<Store> = (0..2).map(|i| Store::new(folder(i))).collect();
+    let mut t = Trial::new();
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[300.0, 100.0], [600.0, 100.0]]);
+    t.drag(&[[300.0, 200.0], [600.0, 200.0]]);
+    text(&mut t, [300.0, 400.0], "Milk");
+    t.settle();
+    let mut m = Meeting::new(t, "Mia");
+    m.come("Ben", 7);
+    m.let_in("Ben");
+    let id = keep_both(&mut m, &mut stores);
+    m.until("the same", Meeting::same);
+    let colored = |t: &mut Trial, y: f64, color: u8| {
+        t.input(Input::Use(Tool::Select));
+        t.tap([450.0, y]);
+        t.input(Input::Color(color));
+        t.input(Input::Leave);
+        t.settle();
+    };
+    let written = |t: &mut Trial, s: &str| {
+        t.input(Input::Use(Tool::Text));
+        t.tap([310.0, 400.0]);
+        t.act(Act::Type(s.into(), s.len(), s.len()));
+        t.act(Act::EndTyping);
+        t.settle();
+    };
+    let erase = |t: &mut Trial, y: f64| {
+        t.input(Input::Use(Tool::Eraser));
+        t.input(Input::Parts(false));
+        t.drag(&[[450.0, y - 12.0], [450.0, y + 12.0]]);
+        t.settle();
+    };
+    let draw = |t: &mut Trial, y: f64| {
+        t.input(Input::Use(Tool::Brush));
+        t.drag(&[[300.0, y], [600.0, y]]);
+        t.settle();
+    };
+    // Returns who has got their version, and how it looks.
+    let mut back = |m: Meeting, what: &dyn Fn(&mut [Trial])| {
+        let mut w = part(m, &mut stores);
+        for t in &mut w {
+            t.said.clear();
+            t.mine.clear();
+        }
+        what(&mut w);
+        let own: Vec<_> = w.iter_mut().map(same_everywhere).collect();
+        let mut m = meet_again(w, id);
+        m.until("the same again", Meeting::same);
+        for _ in 0..30 {
+            m.frame();
+        }
+        let mut seen: Vec<usize> = Vec::new();
+        for (i, (t, _)) in m.all.iter_mut().enumerate() {
+            let all = std::mem::take(&mut t.mine);
+            assert!(all.len() < 2);
+            for (with, p) in all {
+                assert_eq!(with, ["Ben", "Mia"][i]);
+                assert_eq!(p.strokes.len(), own[i][0].len());
+                seen.push(i);
+            }
+        }
+        let said: Vec<String> = (m.all.iter())
+            .map(|a| {
+                a.0.said
+                    .iter()
+                    .find(|s| s.contains("Ben is") || s.contains("Together"))
+            })
+            .map(|s| s.cloned().unwrap_or_default())
+            .collect();
+        (m, seen, said)
+    };
+    let (m, seen, said) = back(m, &|_| {});
+    assert_eq!(
+        (seen, &said[..]),
+        (
+            vec![],
+            &["Ben is back".into(), "Together with Mia again".into()][..]
+        )
+    );
+    // Different things.
+    let (m, seen, said) = back(m, &|w| {
+        draw(&mut w[0], 600.0);
+        colored(&mut w[1], 100.0, 3);
+    });
+    assert!(seen.is_empty(), "{seen:?}");
+    assert!(
+        said.iter().all(|s| s.ends_with("All changes are in")),
+        "{said:?}"
+    );
+    let (m, seen, said) = back(m, &|w| draw(&mut w[1], 640.0));
+    assert!(seen.is_empty(), "{seen:?}");
+    assert_eq!(
+        said,
+        [
+            "Ben is back and has changed something",
+            "Together with Mia again. Your changes are in"
+        ]
+    );
+    // The same line. Whoever has changed more counts.
+    let (m, seen, _) = back(m, &|w| {
+        colored(&mut w[0], 100.0, 1);
+        draw(&mut w[1], 660.0);
+        colored(&mut w[1], 100.0, 2);
+    });
+    assert_eq!(seen, [0]);
+    let (m, seen, _) = back(m, &|w| {
+        colored(&mut w[1], 100.0, 1);
+        draw(&mut w[0], 680.0);
+        colored(&mut w[0], 100.0, 4);
+    });
+    assert_eq!(seen, [1]);
+    // Both have done the same.
+    let (m, seen, _) = back(m, &|w| {
+        colored(&mut w[0], 100.0, 5);
+        colored(&mut w[1], 100.0, 5);
+    });
+    assert!(seen.is_empty(), "{seen:?}");
+    // What one has changed the other one has deleted.
+    let (m, seen, _) = back(m, &|w| {
+        colored(&mut w[0], 200.0, 2);
+        erase(&mut w[1], 200.0);
+    });
+    assert_eq!(seen, [0]);
+    // The same text.
+    let (mut m, seen, _) = back(m, &|w| {
+        written(&mut w[0], "Milk and bread");
+        draw(&mut w[1], 700.0);
+        written(&mut w[1], "Milk and eggs");
+    });
+    assert_eq!(seen, [0]);
+    let contents = |t: &mut Trial| {
+        let all = t.r.document();
+        let mut all: Vec<String> = (all.iter())
+            .filter_map(|d| Some(d.stroke().extra().text.as_ref()?.content.to_string()))
+            .collect();
+        all.sort();
+        all.dedup();
+        all
+    };
+    for (t, _) in &mut m.all {
+        assert_eq!(contents(t), ["Milk and eggs"]);
+    }
+    drop(m);
+    for i in 0..2 {
+        std::fs::remove_dir_all(folder(i)).ok();
+    }
+}

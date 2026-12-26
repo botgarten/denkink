@@ -83,7 +83,12 @@ impl Canvas {
             settings: Settings::default(),
             told: 0,
             host: None,
-            reach: Reach::World,
+            // Tests stay on this computer.
+            reach: if cfg!(test) {
+                Reach::Here
+            } else {
+                Reach::World
+            },
             busy: true,
             aside: Aside::default(),
             ticking: Default::default(),
@@ -118,8 +123,8 @@ impl Canvas {
             self.board.blank = Some(self.board.cam);
             return;
         };
-        match desk::open(&mut self.board, &path, r) {
-            Ok(()) => store.use_file(path),
+        match desk::open(&mut self.board, path, store, r) {
+            Ok(()) => {}
             // A drawing that cannot be read stays as it is, and a new one begins.
             Err(e) => l.note = Some(format!("Could not open the last drawing: {e:#}")),
         }
@@ -354,6 +359,11 @@ impl Canvas {
     }
 
     #[cfg(test)]
+    pub fn as_file(&mut self) -> denkink_core::store::Picture {
+        self.board.picture(self.r.as_mut().expect("a renderer"))
+    }
+
+    #[cfg(test)]
     pub fn strokes(&mut self) -> Vec<backend_capsule::Drawn> {
         self.r.as_mut().expect("a renderer").document()
     }
@@ -387,7 +397,11 @@ impl Canvas {
         self.settings = self.board.settings;
         self.settings.save(store.folder())?;
         self.told = self.board.changes;
-        desk::save_now(&self.board.rest(), store, r)
+        if store.path.exists() || store.has_changes() || self.board.rest().landed() {
+            // With what the others have seen, because this may be the last word.
+            store.save_now(self.board.picture(r))?;
+        }
+        Ok(())
     }
 }
 

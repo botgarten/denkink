@@ -3,13 +3,14 @@
 use crate::board::Board;
 use crate::doc::Doc;
 use crate::file;
+use crate::kept::{self, Kept, ShareId};
 use crate::session::{Drawing, Session};
 use crate::settings::Settings;
 use crate::store::Store;
 use anyhow::Context as _;
 use backend_capsule::TileRenderer;
 use bench_core::{Id, WORLD_H, WORLD_W, camera::Camera};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub const HOME: Camera = Camera {
@@ -58,13 +59,46 @@ pub fn texture(d: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) 
     })
 }
 
-pub fn open(b: &mut Board, path: &Path, r: &mut TileRenderer) -> anyhow::Result<()> {
-    let d = file::read(path)?;
+/// Opens a drawing. If it is shared for good, it goes on where it was left, whoever is there now.
+pub fn open(
+    b: &mut Board,
+    path: PathBuf,
+    store: &mut Store,
+    r: &mut TileRenderer,
+) -> anyhow::Result<()> {
+    let bytes = std::fs::read(&path)?;
+    let d = file::decode(&bytes)?;
     let doc = d.doc;
+    let kept = kept::find(store.folder(), &path);
     r.open_layers(d.strokes, &d.at, |s| doc.rank(s.extra().layer))?;
-    b.as_number = None;
+    b.as_number = kept.as_ref().map(|k| k.number);
     b.reset(d.cam, doc, r);
+    store.use_file(path);
+    if let Some(k) = kept {
+        let known = k.known(&bytes);
+        match known.and_then(|known| b.resume(&known, k.host, r)) {
+            Ok(()) => store.kept = Some(k),
+            // The drawing is there anyway.
+            Err(e) => eprintln!("it is not shared any more: {e:#}"),
+        }
+    }
     Ok(())
+}
+
+/// The same for the drawing that is open, after something else was on the way.
+pub fn go_on(b: &mut Board, store: &Store, r: &mut TileRenderer) {
+    let Some(k) = store.kept.as_ref().filter(|_| b.shared.is_none()) else {
+        return;
+    };
+    let bytes = std::fs::read(&store.path).unwrap_or_default();
+    let known = k.known(&bytes).map(|known| kept::Known {
+        // It is this one, whatever was drawn since it was saved.
+        sealed: true,
+        ..known
+    });
+    if let Err(e) = known.and_then(|known| b.resume(&known, k.host, r)) {
+        eprintln!("it is not shared any more: {e:#}");
+    }
 }
 
 pub fn change_to(
@@ -73,8 +107,7 @@ pub fn change_to(
     store: &mut Store,
     r: &mut TileRenderer,
 ) -> anyhow::Result<()> {
-    open(b, &path, r)?;
-    store.use_file(path);
+    open(b, path, store, r)?;
     store.remember()
 }
 
@@ -88,6 +121,69 @@ pub fn start_new(b: &mut Board, store: &mut Store, r: &mut TileRenderer) {
         ..Doc::default()
     };
     b.reset(HOME, doc, r);
+}
+
+/// The line to the others ends, and the drawing goes on alone. If it is shared for good, only until they meet again.
+/// `ends`: not even then.
+pub fn part(b: &mut Board, session: &mut Option<Session>, store: &mut Store, ends: bool) {
+    // Whoever has shared it with nobody has not shared it.
+    let alone = |k: &Kept| k.host && k.with.is_empty();
+    // One only wanted to go somewhere else, and this drawing has nothing to do with that.
+    let elsewhere = session.is_some() && b.shared.is_none();
+    let ends = !elsewhere && (ends || store.kept.as_ref().is_none_or(alone));
+    if let Some(mut s) = session.take() {
+        if !ends {
+            s.pause();
+        }
+        s.leave(b);
+        // To say goodbye takes a moment.
+        std::thread::spawn(move || drop(s));
+    }
+    if ends {
+        b.unshare();
+        if let Some(k) = store.kept.take() {
+            k.forget();
+        }
+    }
+}
+
+/// Before one goes to the drawing of somebody else: what everybody has seen of this one is saved.
+pub fn set_aside(
+    b: &mut Board,
+    session: &mut Option<Session>,
+    store: &mut Store,
+    r: &mut TileRenderer,
+) -> anyhow::Result<()> {
+    part(b, session, store, false);
+    if store.kept.is_some() && b.shared.is_some() {
+        store.settle();
+        store.save_now(b.picture(r))?;
+    }
+    b.unshare();
+    Ok(())
+}
+
+/// Makes this drawing one that others can have for good. Returns which one it is.
+pub fn share(
+    b: &mut Board,
+    known: bool,
+    store: &mut Store,
+    r: &mut TileRenderer,
+) -> anyhow::Result<Option<ShareId>> {
+    if store.kept.as_ref().is_some_and(|k| k.host) && b.shared.is_some() {
+        return Ok(store.kept.as_ref().map(|k| k.id));
+    }
+    b.share(r)?;
+    if let Some(k) = store.kept.take() {
+        k.forget();
+    }
+    // Without an identity here, nobody could know this device again.
+    if known {
+        let path = store.path.clone();
+        store.kept = Some(Kept::host(store.folder(), &path, b.number())?);
+        store.note_change();
+    }
+    Ok(store.kept.as_ref().map(|k| k.id))
 }
 
 /// The file of the drawing is gone. Goes on with the latest of the others, or an empty one.
@@ -122,6 +218,10 @@ pub fn open_shared(
 ) -> anyhow::Result<()> {
     r.open_layers(d.strokes, &d.at, |s| d.doc.rank(s.extra().layer))?;
     store.use_file(store.unused_like(&d.title));
+    if let Some((id, host)) = d.kept {
+        let new = Kept::guest(store.folder(), &store.path, id, d.number, host);
+        store.kept = Some(new?);
+    }
     b.as_number = Some(d.number);
     b.reset(d.cam, d.doc, r);
     b.joined(d.merge, r);
@@ -143,7 +243,7 @@ pub fn save_now(
     if store.path.exists() || store.has_changes() || rest.landed() {
         let picture = rest.clone().picture(r);
         store
-            .save_now(&picture)
+            .save_now(picture)
             .with_context(|| store.path.display().to_string())?;
     }
     Ok(())

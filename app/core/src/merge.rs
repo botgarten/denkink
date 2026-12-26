@@ -11,7 +11,7 @@
 //! Nothing here knows the network or the window. `Board` tells what was changed here with `gather`, puts what
 //! came with `take` into the drawing when there is time and nobody holds it, and says so with `placed`.
 
-use crate::change::{ORDER, PLACE_BITS, SHAPE, THERE, differs, mixed};
+use crate::change::{LOOK, ORDER, PLACE_BITS, SHAPE, THERE, differs, mixed};
 use crate::doc::{Doc, Layer, MOST_LAYERS, Mark, Participant};
 use crate::file;
 use anyhow::{Context as _, bail, ensure};
@@ -167,6 +167,9 @@ pub struct Parcel {
     images: Vec<(usize, Name)>,
 }
 
+/// How many changes can be told before they are saved, and more.
+const LEAP: u32 = 1 << 12;
+
 /// So many strokes go into one message.
 const MOST: usize = 2000;
 
@@ -202,6 +205,13 @@ pub struct Merge {
     images: HashMap<Name, Weak<ImageData>>,
     names: HashMap<usize, (Weak<ImageData>, Name)>,
     lacking: HashMap<Name, HashSet<Id>>,
+    /// Up to which time everything that was done here is really here. After an app has ended without a word, others can
+    /// know of more. None: nobody does.
+    sure: Option<u32>,
+    /// What was done here after this time, somebody who is back has not seen while they changed the drawing, too.
+    apart: Option<u32>,
+    /// And something of that does not count, because of what they did.
+    pub overruled: bool,
 }
 
 /// What becomes of a stroke here.
@@ -246,6 +256,9 @@ impl Merge {
             images: HashMap::new(),
             names: HashMap::new(),
             lacking: HashMap::new(),
+            sure: None,
+            apart: None,
+            overruled: false,
         };
         m.know(doc);
         // What was there before anybody shared it is the oldest there is.
@@ -292,6 +305,184 @@ impl Merge {
         m.doc = doc.clone();
         m.new_doc = false;
         Ok((m, doc))
+    }
+
+    /// All that is known, to go on with it another time.
+    pub fn keep(&mut self, doc: &Doc) -> crate::kept::State {
+        crate::kept::State {
+            parcels: self.since(doc, &[]),
+            time: self.time,
+            sure: self.sure,
+        }
+    }
+
+    pub fn time(&self) -> u32 {
+        self.time
+    }
+
+    /// Somebody is back who has seen this much, and what they have changed comes now. Returns whether something
+    /// was changed here that they do not know, and the other way round.
+    pub fn meet_again(&mut self, version: &[(u64, u32)]) -> [bool; 2] {
+        let me = self.numbers[usize::from(self.me)];
+        let known = version.iter().rfind(|v| v.0 == me).map_or(0, |v| v.1);
+        let own = self.seen.get(&self.me).is_some_and(|t| *t > known);
+        let new = own && !version.is_empty();
+        self.apart = new.then_some(known);
+        self.overruled = false;
+        let theirs = version.iter().any(|&(who, time)| {
+            let at = self.numbers.iter().position(|n| *n == who);
+            let seen = at.and_then(|at| self.seen.get(&(at as u16)));
+            who != me && time > seen.copied().unwrap_or(0)
+        });
+        [new, theirs]
+    }
+
+    /// They have seen it all by now.
+    pub fn have_met(&mut self) {
+        (self.apart, self.overruled) = (None, false);
+    }
+
+    /// How a stroke looks was changed here while they could not see it.
+    fn changed_apart(&self, e: &Entry, part: usize) -> bool {
+        let s = e.stamps[part];
+        s.who == self.me && self.apart.is_some_and(|t| s.time > t)
+    }
+
+    /// These go, because what somebody else has made of them counts.
+    pub fn lose(&mut self, ids: &[Id]) {
+        let own = |i: &Id| {
+            self.all
+                .get(i)
+                .is_some_and(|e| self.changed_apart(e, SHAPE))
+        };
+        self.overruled |= ids.iter().any(own);
+    }
+
+    /// Goes on with that. `doc` and `all` are the drawing as it is here now, bottom first. Returns what may have been
+    /// changed here in the meantime.
+    ///
+    /// If the drawing is not `sealed`, it is older than what is known. So what is known counts, and only what nobody
+    /// knows is new.
+    pub fn resume(
+        number: u64,
+        known: &crate::kept::Known,
+        doc: &mut Doc,
+        all: &[Drawn],
+    ) -> anyhow::Result<(Self, Vec<Id>)> {
+        let (mut m, was) = Self::join(number, &known.messages)?;
+        for (i, p) in was.people.iter().enumerate() {
+            match doc.people.get_mut(i) {
+                Some(own) => {
+                    ensure!(own.number == p.number, "this is another drawing");
+                    // No id is given twice.
+                    own.count = own.count.max(p.count);
+                }
+                None => doc.people.push(*p),
+            }
+        }
+        doc.me = m.me;
+        ensure!(
+            doc.people[usize::from(doc.me)].number == number,
+            "somebody else has drawn here"
+        );
+        m.know(doc);
+        for i in all.iter().filter_map(|d| d.stroke().image()) {
+            let name = m.name(&i.data);
+            m.bring(name, &i.data);
+        }
+        (m.queue, m.waiting) = (Vec::new(), HashMap::new());
+        let in_order = m.still_in_order(all);
+        let mut changed = Vec::new();
+        for d in all {
+            let id = d.id();
+            let Some(e) = m.all.get_mut(&id) else {
+                changed.push(id);
+                continue;
+            };
+            let stays = in_order.contains(&id);
+            // Another key says that it is somewhere else now.
+            let key = if stays { d.key } else { d.key ^ 1 };
+            e.is = e.is.take().map(|o| o.with_key(key));
+            let same = |o: &Drawn| differs(o, d) == 0;
+            let same = !e.gone && e.is.as_ref().is_some_and(same);
+            let order = e.order.clone();
+            if stays {
+                m.settle(id, d.stroke().extra().layer, d.key & PLACE_BITS, order);
+            }
+            if same {
+                continue;
+            }
+            if known.sealed {
+                changed.push(id);
+            } else {
+                m.waiting.insert(id, Some(d.clone()));
+                m.queue.push(id);
+            }
+        }
+        let here: HashSet<Id> = all.iter().map(Drawn::id).collect();
+        let gone = |(id, e): &(&Id, &Entry)| !e.gone && !here.contains(id);
+        let mut missing: Vec<(Id, bool)> = (m.all.iter())
+            .filter(gone)
+            .map(|(id, e)| (*id, e.is.as_ref().is_none_or(lacks)))
+            .collect();
+        missing.sort_unstable();
+        for (id, lacks) in missing {
+            if known.sealed && !lacks {
+                changed.push(id);
+                continue;
+            }
+            m.waiting.insert(id, None);
+            // Otherwise its image calls for it.
+            if !lacks {
+                m.queue.push(id);
+            }
+        }
+        if !known.sealed {
+            (m.doc, m.new_doc) = (doc.clone(), true);
+        }
+        let own = m.seen.get(&m.me).copied().unwrap_or(0);
+        m.sure = Some(known.sure.map_or(own, |s| s.min(own)));
+        // If the app has ended without a word, others can have seen more than was saved. Nothing new has their times.
+        m.time = m.time.max(known.time).saturating_add(LEAP);
+        ensure!(m.time < LATEST, "it was shared too often");
+        // And nothing new has the id of something that only others know.
+        for p in &mut doc.people {
+            p.count = p.count.saturating_add(LEAP);
+        }
+        Ok((m, changed))
+    }
+
+    /// Those that follow each other here as they do in what is known: as many as possible.
+    fn still_in_order(&self, all: &[Drawn]) -> HashSet<Id> {
+        let mut layers: HashMap<Id, Vec<(&Order, Id)>> = HashMap::new();
+        for d in all {
+            let layer = d.stroke().extra().layer;
+            let e = self.all.get(&d.id()).filter(|e| !e.gone);
+            let of = |d: &Drawn| d.stroke().extra().layer;
+            if let Some(e) = e.filter(|e| e.is.as_ref().is_some_and(|o| of(o) == layer)) {
+                layers.entry(layer).or_default().push((&e.order, d.id()));
+            }
+        }
+        let mut out = HashSet::new();
+        for all in layers.into_values() {
+            // The last one of the best row of each length, and what comes before each in its row.
+            let mut last: Vec<usize> = Vec::new();
+            let mut before: Vec<Option<usize>> = Vec::with_capacity(all.len());
+            for (i, a) in all.iter().enumerate() {
+                let n = last.partition_point(|&l| all[l] < *a);
+                before.push(n.checked_sub(1).map(|n| last[n]));
+                match last.get_mut(n) {
+                    Some(l) => *l = i,
+                    None => last.push(i),
+                }
+            }
+            let mut at = last.last().copied();
+            while let Some(i) = at {
+                out.insert(all[i].1);
+                at = before[i];
+            }
+        }
+        out
     }
 
     /// Everything that can be shown already, to open it. Bottom first.
@@ -747,10 +938,17 @@ impl Merge {
 
     /// Up to which time everything of whom is here.
     pub fn version(&self) -> Vec<(u64, u32)> {
-        let of = |s: (&u16, &u32)| (self.numbers[usize::from(*s.0)], *s.1);
+        let sure = self.sure.unwrap_or(u32::MAX);
+        let own = |who: u16, time: u32| if who == self.me { time.min(sure) } else { time };
+        let of = |s: (&u16, &u32)| (self.numbers[usize::from(*s.0)], own(*s.0, *s.1));
         let mut all: Vec<_> = self.seen.iter().map(of).collect();
         all.push((0, 0));
         all.sort_unstable();
+        // What was really done here comes first, so that they know whether there is something new. The last one counts.
+        let own = self.seen.get(&self.me).copied().unwrap_or(0);
+        if own > sure {
+            all.insert(0, (self.numbers[usize::from(self.me)], own));
+        }
         all
     }
 
@@ -783,6 +981,10 @@ impl Merge {
                 self.at_it.insert(who);
             } else if self.at_it.remove(&who) {
                 self.done.insert(who);
+            }
+            if who == self.me && self.sure.is_some_and(|s| s <= time) {
+                // They have told all that they know of what was done here.
+                self.sure = None;
             }
             self.time = self.time.max(time);
             let seen = self.seen.entry(who).or_default();
@@ -829,6 +1031,16 @@ impl Merge {
         for i in 0..4 {
             parts |= u8::from(self.later(r.stamps[i], e.stamps[i])) << i;
         }
+        // Something else was made of it here in the meantime, and that does not count.
+        let lost = !e.gone
+            && [LOOK, SHAPE].iter().any(|&i| {
+                let other = || match (&e.is, &is) {
+                    (Some(o), Some(n)) => differs(o, &n.clone().with_key(o.key)) >> i & 1 != 0,
+                    _ => false,
+                };
+                let goes = r.gone && parts >> THERE & 1 != 0;
+                self.changed_apart(e, i) && (goes || parts >> i & 1 != 0 && other())
+            });
         let shown = e.is.clone().filter(|_| !e.gone);
         // What only one has that is gone here is taken as it is.
         let new = match (&e.is, is) {
@@ -847,6 +1059,7 @@ impl Merge {
             return;
         }
         let whole = new.is_some() || parts & 14 == 0;
+        self.overruled |= lost;
         let e = self.all.get_mut(&r.id).expect("just seen");
         for i in (0..4).filter(|i| parts >> i & 1 != 0 && (whole || *i == THERE)) {
             e.stamps[i] = r.stamps[i];

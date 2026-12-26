@@ -161,6 +161,9 @@ fn card(l: &Shared, i: usize, item: &Item, edit: &TextEdit, size: [f32; 2], skin
         if item.path == l.gallery.current {
             inside = inside.border(2.0, skin.accent());
         }
+        if l.gallery.shared.contains(&item.path) {
+            inside = inside.child(shared(size, skin));
+        }
         let path = item.path.clone();
         inside = inside
             .key(format!("drawing-{i}"))
@@ -203,6 +206,19 @@ fn card(l: &Shared, i: usize, item: &Item, edit: &TextEdit, size: [f32; 2], skin
         .child(label.grow(1.0).min_w(0.0))
         .children((!named).then_some(more));
     col().w(size[0]).child(inside).child(line)
+}
+
+/// In the corner of a drawing that others have, too.
+fn shared(size: [f32; 2], skin: Skin) -> El {
+    el().key("shared")
+        .label("Shared with others")
+        .absolute(size[0] - 34.0, 6.0)
+        .size(28.0, 28.0)
+        .center()
+        .radius(14.0)
+        .fill(skin.accent())
+        .inert()
+        .child(icon(&icons::PEOPLE, 16.0).color(rune::Color::WHITE))
 }
 
 /// What can be done with a drawing, in the place of its picture.

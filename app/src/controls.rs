@@ -532,7 +532,10 @@ impl Controls {
         let asked = people.asks().is_some()
             || people.table_asked().is_some()
             || people::call_of(people).is_some();
-        self.seats = seats::areas(scene, with, asked, window.map(|v| v as f32));
+        // It comes after the others, and is longer.
+        let long = !asked && scene.knocking.is_empty() && people::mine_of(people).is_some();
+        let asked = asked || long;
+        self.seats = seats::areas(scene, with, asked, long, window.map(|v| v as f32));
         let there = match self.open {
             Some(Open::Crew) => scene.has_table(),
             Some(Open::Helper(i)) => i < crew.helpers.len(),
@@ -1255,7 +1258,18 @@ mod tests {
         rt.update(|_, _| {});
         rt.frame(108.0);
         assert_eq!(press(&mut rt, "knock-yes"), "[Contact(Answer(true))]");
-        show(&|p| p.contacts.call = None);
+        show(&|p| {
+            p.contacts.call = None;
+            p.mine = Some(crate::people::Mine {
+                path: "/a/Boats, my version.strokes".into(),
+                with: "Ben".into(),
+            });
+        });
+        rt.update(|_, _| {});
+        rt.frame(109.0);
+        assert_eq!(press(&mut rt, "knock-yes"), "[KeepMine(true)]");
+        assert_eq!(press(&mut rt, "knock-no"), "[KeepMine(false)]");
+        show(&|p| p.mine = None);
         // Somebody wants the table that is here, and then the one here wants that of somebody else.
         let wish = session::Seen {
             asking: Vec::new(),
