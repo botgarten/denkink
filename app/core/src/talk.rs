@@ -5,6 +5,8 @@
 //! The microphone and the echo in it are the business of the system: it takes away what comes out of the
 //! loudspeaker, and steady noise. As long as somebody only listens, their microphone is not opened at all.
 
+mod clean;
+
 use crate::link::{Air, Sound};
 use rune::{AudioOutput, AudioOutputSpec, SampleFormat, Voice, VoiceMic, VoiceSpeaker, VoiceSpec};
 use rune_audio::opus::OpusDecoder;
@@ -16,6 +18,8 @@ use std::time::{Duration, Instant};
 /// Samples in a second, and in a piece of a fiftieth of a second.
 const RATE: u32 = 48_000;
 const PIECE: usize = 960;
+/// Bits in a second of speech.
+const BITS: u32 = 48_000;
 /// So much is always given to the loudspeaker ahead of time, and with what it is about to fetch never more than that.
 const AHEAD: usize = 2 * PIECE;
 const FULL: usize = 8 * PIECE;
@@ -150,6 +154,8 @@ struct Speaker {
     /// How loud they usually speak, and what they are multiplied with.
     loud: f32,
     gain: f32,
+    /// For how many pieces it has been much quieter than that.
+    quiet: u32,
     meter: Meter,
     heard: Instant,
     #[cfg(test)]
@@ -171,6 +177,7 @@ impl Speaker {
             kept: 0,
             loud: LOUD,
             gain: 1.0,
+            quiet: 0,
             meter: Meter::default(),
             heard: Instant::now(),
             #[cfg(test)]
@@ -310,13 +317,22 @@ impl Speaker {
 
     /// Makes everybody about as loud.
     fn level(&mut self, piece: &mut [f32]) {
+        /// After so many quiet pieces it is a pause, and not the end of a word.
+        const PAUSE: u32 = 10;
         let now = strength(piece);
         if now > 0.01 {
             self.loud += (now - self.loud) * 0.03;
         }
-        let to = (LOUD / self.loud).clamp(0.5, 4.0);
+        self.quiet = if now > self.loud * 0.15 {
+            0
+        } else {
+            self.quiet.saturating_add(1)
+        };
+        // What is left in a pause is noise. Making that louder helps nobody.
+        let most = if self.quiet > PAUSE { 1.0 } else { 4.0 };
+        let to = (LOUD / self.loud).clamp(0.5, most);
         let from = self.gain;
-        self.gain += (to - from) * 0.1;
+        self.gain += (to - from) * if self.quiet == 0 { 0.25 } else { 0.1 };
         let n = piece.len() as f32;
         for (i, v) in piece.iter_mut().enumerate() {
             *v *= from + (self.gain - from) * i as f32 / n;
@@ -522,6 +538,7 @@ impl Talk {
             on: false,
             off_since: Instant::now(),
             encoder: None,
+            clean: None,
             device: None,
             store: Store::new(Instant::now()),
             broken: None,
@@ -591,6 +608,7 @@ struct Talks {
     on: bool,
     off_since: Instant,
     encoder: Option<opus::Encoder>,
+    clean: Option<clean::Clean>,
     device: Option<Device>,
     store: Store,
     /// When the loudspeaker could not be opened. It is tried again a little later.
@@ -643,6 +661,8 @@ impl Talks {
         self.off_since = Instant::now();
         (self.hang, self.own) = (0, Meter::default());
         self.before.clear();
+        // Those who speak in tests are tones, and that is no voice.
+        self.clean = (on && !cfg!(test)).then(clean::Clean::new);
         if on && self.encoder.is_none() {
             match opus::Encoder::new() {
                 Ok(e) => self.encoder = Some(e),
@@ -711,9 +731,12 @@ impl Talks {
 
     /// What the microphone hears goes to the others.
     fn listen(&mut self) {
-        while let Some(piece) = self.device.as_mut().and_then(Device::hear) {
+        while let Some(mut piece) = self.device.as_mut().and_then(Device::hear) {
             if !self.on {
                 continue;
+            }
+            if let Some(c) = &mut self.clean {
+                c.clean(&mut piece);
             }
             self.at = self.at.wrapping_add(1);
             let now = strength(&piece);
@@ -973,6 +996,28 @@ pub mod tests {
         let rate = (given - before) as f32 / then.elapsed().as_secs_f32();
         println!("microphone {mic}: {rate:.0} samples a second, {most} waited at the most");
         assert!(rate > RATE as f32 * 0.97, "{rate}");
+    }
+
+    #[test]
+    fn the_noise_in_a_pause_is_not_made_louder() {
+        let mut s = Speaker::new().unwrap();
+        let mut say = |loud: f32, n: usize| {
+            let mut out = 0.0;
+            for i in 0..n {
+                let mut p = tone(300.0, loud, i * PIECE, PIECE);
+                s.level(&mut p);
+                out = strength(&p) / strength(&tone(300.0, loud, i * PIECE, PIECE));
+            }
+            out
+        };
+        // Somebody speaks quietly, and is made louder.
+        assert!(say(0.03, 300) > 3.0);
+        // The end of a word and a short stop are as they were.
+        assert!(say(0.002, 8) > 3.0);
+        assert!(say(0.03, 50) > 3.0);
+        // A pause gets quiet, and the next word is as loud as the last one again after a tenth of a second.
+        assert!(say(0.002, 60) < 1.1);
+        assert!(say(0.03, 6) > 2.6);
     }
 
     /// Counts what is missing after the first half second, and says how much waited at the most.

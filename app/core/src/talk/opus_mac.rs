@@ -1,6 +1,6 @@
 //! Writes speech down. The system has all that is needed for it.
 
-use super::{PIECE, RATE};
+use super::{BITS, PIECE, RATE};
 use anyhow::ensure;
 use std::ffi::c_void;
 use std::ptr::null_mut;
@@ -101,7 +101,7 @@ impl Encoder {
         // SAFETY: both formats live during the call, as in AudioConverter.h.
         let done = unsafe { AudioConverterNew(&from, &to, &mut c) };
         ensure!(done == 0 && !c.is_null(), "speech cannot be sent ({done})");
-        let rate = 32_000u32;
+        let rate = BITS;
         // Without that it takes what the system finds right.
         // SAFETY: the property is one u32.
         unsafe { AudioConverterSetProperty(c, BIT_RATE, 4, (&raw const rate).cast()) };

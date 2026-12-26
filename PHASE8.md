@@ -142,6 +142,31 @@ With silence, both loudspeakers get enough now: the one of the Mac plays 48,004 
 open, and on the POCO nothing is missing after the beginning. In the next conversation between the two, the sound was
 good.
 
+### Noise
+
+The systems take away echo and some of the noise. What is left goes through one more filter before it is sent, on the
+Mac and on the phone: [clean.rs](app/core/src/talk/clean.rs) with RNNoise, a small network that knows voices, in Rust
+(`nnnoiseless`, BSD-3-Clause: whoever gets the app has to get its license as well). It computes on the device.
+
+A filter also changes the voice, so it does as little as it can:
+
+- It listens how loud it is while nobody speaks. In a quiet room nothing is changed.
+- In a pause a tenth of the noise stays, and a third while somebody speaks, because a voice covers noise.
+- Whoever speaks quietly is made louder, up to four times, but not the noise in their pauses any more.
+- Speech has 48 kbit/s instead of 32.
+
+Measured with a voice of the computer and made-up noise. "Voice" is how far it is above all that differs from it:
+
+| | Pauses before | Pauses after | Voice before | Voice after |
+|---|---|---|---|---|
+| Fan | -38 dB | -51 dB | 20.9 dB | 18.6 dB |
+| Street | -40 dB | -53 dB | 23.3 dB | 19.5 dB |
+| Keys | -39 dB | -44 dB | 22.9 dB | 20.0 dB |
+| Loud fan | -26 dB | -40 dB | 8.8 dB | 11.5 dB |
+
+So a little noise costs a little of the voice, and with much noise the voice gets better. Real rooms have not been
+tried yet. Two devices in the same room hear each other directly, and no filter for echo helps against that.
+
 ## Steps
 
 Each step ends with something that can be tried, and none begins before the one before it holds.

@@ -58,7 +58,8 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
 - **Off means that nothing is sent.** The microphone itself is given back half a minute later, so that it is there at
   once if one goes on. Until then macOS shows that it is in use.
 - Echo and steady noise are taken away by macOS, all are made about as loud, and several at once do not break the sound.
-- Speech goes as Opus with about 32 kbit/s, in pieces of 20 ms that may be lost, and only while somebody speaks. The one
+  What is left of the noise is taken away before it is sent, see PHASE8.
+- Speech goes as Opus with about 48 kbit/s, in pieces of 20 ms that may be lost, and only while somebody speaks. The one
   who shares passes it on, and nobody can speak for somebody else. It does not go through the window, so it goes on while
   that is covered.
 - A piece that is missing is guessed from the last wave of the voice. How much is gathered before it is played, from 60 to

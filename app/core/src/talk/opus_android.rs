@@ -1,6 +1,6 @@
 //! Writes speech down. The system has all that is needed for it, from Android 10 on: see `media/NdkMediaCodec.h`.
 
-use super::{PIECE, RATE};
+use super::{BITS, PIECE, RATE};
 use crate::media::{Codec, Format};
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -16,7 +16,7 @@ impl Encoder {
         let how = Format::new("audio/opus")
             .with("sample-rate", RATE as i32)
             .with("channel-count", 1)
-            .with("bitrate", 32_000)
+            .with("bitrate", BITS as i32)
             .with("max-input-size", 2 * PIECE as i32);
         Ok(Self {
             codec: Codec::encoder(&how, "speech cannot be sent")?,
