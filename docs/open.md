@@ -11,6 +11,7 @@
 - Numbers from the phone: frames, and the way from finger to line.
 - Clearing up the sessions of Claude Code after a real agent of opencode.
 - Another phone, with another graphics chip.
+- Joining a shared drawing, and deleting the one that is open, still read a large drawing without the logo, and the window waits.
 
 ## Not built yet
 

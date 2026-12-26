@@ -133,7 +133,7 @@ struct Shared {
     /// Something went wrong, in words for the person.
     note: Option<String>,
     /// A drawing is on its way.
-    opens: Option<opens::Opens>,
+    opens: Option<denkink_core::opens::Opens>,
     /// The place that was visited last.
     place: Option<Id>,
     scale: f64,
@@ -505,7 +505,12 @@ fn finger(s: &State, (id, phase): (u64, TouchPhase), at: [f64; 2], time: f64) {
 /// To the next place or the one before, and says which one it is.
 fn turn(l: &mut Shared, next: bool) {
     match l.doc.mark_beside(l.at_place(), next) {
-        Some(to) => l.go_to_place(to),
+        Some(to) => {
+            let marks = &l.doc.marks;
+            let words = format!("{} · {} of {}", marks[to].name, to + 1, marks.len());
+            l.go_to_place(to);
+            desk::say(l, words);
+        }
         None => desk::say(
             l,
             "There are no places yet. Remember one below ⋯, Places.".into(),

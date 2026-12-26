@@ -1894,8 +1894,7 @@ fn three_fingers_go_from_place_to_place() {
         assert!((cam(&p).zoom / views[to].zoom - 1.0).abs() < 1e-3);
         assert_eq!(place(&p), Some(to));
     }
-    p.press("which-place");
-    assert!(p.link().borrow().open == Some(Open::Places));
+    assert!(said(&p).ends_with(" · 2 of 3"));
     std::fs::remove_dir_all(folder).ok();
 }
 
@@ -2025,7 +2024,12 @@ fn the_arrows_for_places_have_their_own_place() {
         // The microphone and the camera begin there once somebody else is here.
         let end = if lies { LIES.0 } else { PHONE.0 } - 12.0 - bar::surface_height(2);
         assert!(arrows[1].0 + bar::CELL / 2.0 < end, "{arrows:?}");
-        assert!(arrows[0].0 >= bar::CELL / 2.0);
+        assert!(arrows[1].0 - arrows[0].0 >= 30.0, "{arrows:?}");
+        if !lies {
+            // No row of its own.
+            let y = p.rt.find("more").unwrap().1;
+            assert!(arrows.iter().all(|a| (a.1 - y).abs() < 1.0));
+        }
         for key in [
             "drawings", "people", "undo", "redo", "more", "pen-tool", "eraser",
         ] {

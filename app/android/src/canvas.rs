@@ -1,12 +1,12 @@
 //! What is drawn below the controls: the board, its renderer, and the file that both are kept in.
 
-use crate::opens::Coming;
 use crate::{Link, SLOT, Shared, State};
 use backend_capsule::{Kit, TileRenderer};
 use bench_core::camera::Camera;
 use denkink_core::board::{Board, Rest};
 use denkink_core::desk::{self, HOME};
 use denkink_core::link::Reach;
+use denkink_core::opens::Coming;
 use denkink_core::picture::Gpu;
 use denkink_core::settings::Settings;
 use rune::compose::{Compositor, DeviceKey, Frame};
@@ -386,7 +386,7 @@ impl Canvas {
         let mut r = self.r.take().expect("made above");
         (self.board.size, self.board.scale, l.scale) = (size, scale, scale);
         if !self.watches {
-            self.wait_for_it();
+            self.coming.iter_mut().for_each(Coming::wait);
         }
         self.step(l, &mut r, now).expect("a picture");
         r.frame(self.board.cam).expect("a picture");

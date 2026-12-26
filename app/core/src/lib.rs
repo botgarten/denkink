@@ -33,6 +33,7 @@ pub mod mcp;
 #[cfg(target_os = "android")]
 mod media;
 pub mod merge;
+pub mod opens;
 pub mod people;
 pub mod photo;
 pub mod picture;

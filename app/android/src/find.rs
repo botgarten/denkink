@@ -7,12 +7,9 @@ use denkink_core::board::Act;
 use denkink_core::icons;
 use denkink_core::library::{Library, News, Spot};
 use denkink_core::search::{Hit, Kind};
-use denkink_core::skin::Skin;
+use denkink_core::skin::{PADDING, Skin};
 use rune::tok::type_;
 use rune::{Color, El, ScrollSpec, Span, TextEdit, Tx, col, el, icon, row, text};
-
-/// The buttons for the microphone and the camera have to fit beside it.
-const NAME: f32 = 116.0;
 
 /// With what was looked for last, marked, so that typing replaces it.
 pub fn open(s: &mut State, tx: &mut Tx) {
@@ -160,43 +157,46 @@ pub fn panel(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
 }
 
 /// Views one has remembered, in the order they were made.
-/// To go from place to place with the thumb: the one before, which one it is, and the next.
-pub fn turns(l: &Shared, skin: Skin) -> Option<El> {
+/// To go from place to place with the thumb, as small as it can be: the left half goes to the one before, the right half
+/// to the next. Between them is which one it is.
+pub fn turns(l: &Shared, wide: f32, skin: Skin) -> Option<El> {
     let count = l.doc.marks.len();
     if count < 2 {
         return None;
     }
+    let inside = wide - 2.0 * PADDING;
     let way = |key: &'static str, name, i, next: bool| {
-        button(skin, key, name, false, sign(skin, false, i))
+        let sign = icon(i, 20.0).color(skin.ink());
+        let half = skin.button(key, [name, ""], false, el());
+        let half = half.size(inside / 2.0, CELL).radius(13.0);
+        let sign = sign.absolute(if next { inside / 2.0 - 20.0 } else { 0.0 }, 14.0);
+        half.child(sign)
             .on_press(move |s: &mut State| crate::turn(&mut s.link.borrow_mut(), next))
     };
-    let name = match l.at_place() {
-        Some(i) => format!("{} · {} of {count}", l.doc.marks[i].name, i + 1),
-        None => format!("{count} places"),
+    let which = match l.at_place() {
+        Some(i) => text(format!("{}/{count}", i + 1))
+            .font(type_::LABEL)
+            .color(skin.ink())
+            .max_lines(1),
+        // Nobody was at one yet, so it says what the arrows are for.
+        None => icon(&icons::PLACE, 18.0).color(skin.pale()),
     };
-    let words = text(name.clone())
-        .font(type_::LABEL)
-        .color(skin.ink())
-        .max_lines(1);
-    let list = row()
-        .key("which-place")
-        .role("button")
-        .label(format!("Places: {name}"))
-        .h(CELL)
-        .max_w(NAME)
+    let which = row()
+        .absolute(0.0, 0.0)
+        .size(inside, CELL)
+        .justify_center()
         .items_center()
-        .on_press(|s: &mut State| s.link.borrow_mut().show(Open::Places))
-        .child(words);
+        .inert()
+        .child(which);
     let all = row()
-        .items_center()
         .child(way(
             "place-before",
             "The place before",
             &icons::BEFORE,
             false,
         ))
-        .child(list)
-        .child(way("place-next", "The next place", &icons::NEXT, true));
+        .child(way("place-next", "The next place", &icons::NEXT, true))
+        .child(which);
     Some(float(skin, "turns", all))
 }
 

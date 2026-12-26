@@ -14,7 +14,7 @@ use denkink_core::people::{self, Order, farewell};
 use denkink_core::picture::{Gpu, Job, Painter, Take, To};
 use denkink_core::session::{Drawing, Event, Session};
 use denkink_core::store::{EXTENSION, Store, title_of};
-use denkink_core::{desk, file, photo};
+use denkink_core::{desk, file, opens, photo};
 use rune::FileHandle;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -218,7 +218,7 @@ impl Canvas {
                 if path != here {
                     desk::change_to(&mut self.board, path, store, r)?;
                 }
-                self.visit(&name, &spot, l, r)?;
+                opens::visit(&mut self.board, &(name, spot), store, r)?;
             }
             Command::List => {}
             Command::Rename(path, name) => store.rename(&path, &name)?,

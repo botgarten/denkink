@@ -1,32 +1,15 @@
-//! Opening a drawing. Reading a large one takes a second or more, so another thread does it with a renderer of its own,
-//! while the logo shows that something happens.
+//! Opening a drawing, see `denkink_core::opens`.
 
 use crate::Shared;
 use crate::canvas::{Canvas, tile_memory};
 use anyhow::Context as _;
 use backend_capsule::TileRenderer;
-use denkink_core::desk::{self, Read};
 use denkink_core::library::Spot;
-use denkink_core::picture::Gpu;
-use denkink_core::store::title_of;
+use denkink_core::opens::{self, Coming};
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::time::Instant;
 
-/// What the page shows of it.
-#[derive(Clone)]
-pub struct Opens {
-    pub name: String,
-    pub since: Instant,
-    /// The app has just begun, so there is nothing else to be seen.
-    pub first: bool,
-}
-
-pub struct Coming {
-    path: PathBuf,
-    then: Option<(String, Spot)>,
-    first: bool,
-    done: Receiver<anyhow::Result<(TileRenderer, Read)>>,
+fn memory(size: [f64; 2]) -> u64 {
+    tile_memory(size.map(|v| v as u32).into())
 }
 
 impl Canvas {
@@ -39,33 +22,11 @@ impl Canvas {
         l: &mut Shared,
     ) -> anyhow::Result<()> {
         let gpu = self.gpu.clone().context("there is no graphics card")?;
-        let format = self.format;
-        let size = self.board.size.map(|v| v as u32);
-        let (tell, done) = channel();
-        let (wake, of) = (l.waking(), path.clone());
-        std::thread::spawn(move || {
-            let read = || {
-                let Gpu { device, queue, kit } = &gpu;
-                let size = (size[0].max(1), size[1].max(1));
-                let mut r = desk::renderer(device, queue, format, size, tile_memory(size), kit)?;
-                let read = desk::read(of, &mut r)?;
-                Ok((r, read))
-            };
-            // If nobody waits for it any more, it is not needed.
-            let _ = tell.send(read());
-            wake();
-        });
-        l.opens = Some(Opens {
-            name: title_of(&path),
-            since: Instant::now(),
-            first,
-        });
-        self.coming = Some(Coming {
-            path,
-            then,
-            first,
-            done,
-        });
+        let size = self.board.size;
+        let mut c = Coming::begin(gpu, self.format, size, memory(size), path, l.waking());
+        (c.then, c.first) = (then, first);
+        l.opens = Some(c.shown());
+        self.coming = Some(c);
         l.wake();
         Ok(())
     }
@@ -81,18 +42,20 @@ impl Canvas {
     /// Shows the drawing once it is there. True: one is still on its way.
     pub fn still_opens(&mut self, l: &mut Shared, r: &mut TileRenderer) -> bool {
         let Some(c) = &self.coming else { return false };
-        let done = match c.done.try_recv() {
-            Ok(done) => done,
-            Err(TryRecvError::Empty) => {
-                // The logo moves.
-                l.wake();
-                return true;
-            }
-            Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("reading it has failed")),
-        };
+        // Until then the logo moves, and after that the drawing is there.
+        l.wake();
+        let Some(done) = c.look() else { return true };
         let c = self.coming.take().expect("seen above");
         l.opens = None;
-        if let Err(e) = done.and_then(|(new, read)| self.take(new, read, c.then, l, r)) {
+        let size = self.board.size;
+        let b = &mut self.board;
+        let took = done.and_then(|new| {
+            let store = l.store.as_mut().context("no folder")?;
+            // The phone may have been turned meanwhile.
+            opens::take(b, new, size, memory(size), store, r)?;
+            c.then.map_or(Ok(()), |to| opens::visit(b, &to, store, r))
+        });
+        if let Err(e) = took {
             // What was here before is still here. A drawing that cannot be read stays as it is.
             l.note = Some(if c.first {
                 format!("Could not open the last drawing: {e:#}")
@@ -103,57 +66,6 @@ impl Canvas {
         self.told = self.board.changes;
         let gpu = self.gpu.clone();
         self.list(l, gpu.as_ref());
-        l.wake();
         false
-    }
-
-    fn take(
-        &mut self,
-        new: TileRenderer,
-        read: Read,
-        then: Option<(String, Spot)>,
-        l: &mut Shared,
-        r: &mut TileRenderer,
-    ) -> anyhow::Result<()> {
-        let store = l.store.as_mut().context("no folder")?;
-        *r = new;
-        // The phone may have been turned meanwhile.
-        let size = self.board.size.map(|v| v as u32);
-        r.resize(size[0], size[1]);
-        r.limit_tiles(tile_memory((size[0], size[1])));
-        desk::seat(&mut self.board, read, store, r);
-        self.board.show_paper(r);
-        store.remember()?;
-        match then {
-            Some((name, spot)) => self.visit(&name, &spot, l, r),
-            None => Ok(()),
-        }
-    }
-
-    pub fn visit(
-        &mut self,
-        name: &str,
-        spot: &Spot,
-        l: &mut Shared,
-        r: &mut TileRenderer,
-    ) -> anyhow::Result<()> {
-        let before = self.board.changes;
-        self.board.visit(name, spot, r)?;
-        // A layer that was hidden is shown now.
-        if let Some(store) = l.store.as_mut().filter(|_| self.board.changes != before) {
-            store.note_change();
-        }
-        Ok(())
-    }
-
-    /// Tests have the time.
-    #[cfg(test)]
-    pub fn wait_for_it(&mut self) {
-        if let Some(c) = &mut self.coming {
-            let done = c.done.recv().expect("a drawing");
-            let (tell, again) = channel();
-            tell.send(done).expect("nobody else has it");
-            c.done = again;
-        }
     }
 }
