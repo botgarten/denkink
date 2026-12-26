@@ -5,9 +5,10 @@ use crate::bar::{self, CELL};
 use crate::{Naming, Open, Shared, State, act, field};
 use denkink_core::around::{pen, sign_of};
 use denkink_core::board::{Act, Seat, Sign, Way};
+use denkink_core::contacts::{self, One};
 use denkink_core::icons;
 use denkink_core::link::Invitation;
-use denkink_core::people::{Line, Order, Press, lines};
+use denkink_core::people::{Line, Order, Press, call_of, lines, state_of};
 use denkink_core::skin::Skin;
 use rune::tok::type_;
 use rune::{Color, El, ScrollSpec, Share, TextEdit, Tx, col, el, icon, row, text};
@@ -149,6 +150,7 @@ pub fn panel(l: &Shared, name: &TextEdit, width: f32, skin: Skin) -> El {
                 let name = text(name).font(type_::BODY).color(skin.ink()).max_lines(1);
                 r.h(CELL).child(name.min_w(0.0).grow(1.0)).child(away)
             }
+            Line::Contact(o, calls) => contact(r, &o, calls, skin),
             Line::Buttons(all) => r.px(0.0).children(all.into_iter().map(button)),
         }
     };
@@ -161,6 +163,53 @@ pub fn panel(l: &Shared, name: &TextEdit, width: f32, skin: Skin) -> El {
         })
         .children(lines(&l.people, true).into_iter().map(line))
         .children(seats)
+}
+
+/// A press anywhere on the line calls them, and the cross asks whether they are to go.
+fn contact(line: El, o: &One, calls: bool, skin: Skin) -> El {
+    let (shown, does) = state_of(o);
+    let id = o.id();
+    let dot = if o.here { skin.good() } else { skin.edge() };
+    let ink = if o.blocked { skin.pale() } else { skin.ink() };
+    let word = if o.here || o.blocked {
+        skin.accent()
+    } else {
+        skin.pale()
+    };
+    let name = text(o.name.clone())
+        .font(type_::BODY)
+        .color(ink)
+        .max_lines(1);
+    let device = text(o.device.name()).font(type_::LABEL).color(skin.pale());
+    let inside = row()
+        .h(CELL)
+        .min_w(0.0)
+        .grow(1.0)
+        .px(4.0)
+        .gap(10.0)
+        .items_center()
+        .child(el().size(10.0, 10.0).radius(5.0).fill(dot))
+        .child(name.min_w(0.0))
+        .child(device)
+        .child(el().grow(1.0));
+    let inside = if calls {
+        let word = text(shown).font(type_::BODY).color(word).max_lines(1);
+        inside
+            .key(format!("contact-{id}"))
+            .role("button")
+            .label(format!("{} {shown}", o.name))
+            .on_press(move |s: &mut State| order(s, Order::Contact(does.clone())))
+            .child(word)
+    } else {
+        inside
+    };
+    let key = o.key;
+    let cross = bar::sign(skin, false, &icons::CLOSE).opacity(0.5);
+    let away = bar::button(skin, format!("remove-{id}"), "Remove", false, cross);
+    let away = away.on_press(move |s: &mut State| {
+        order(s, Order::Contact(contacts::Order::Ask(Some(key))));
+    });
+    line.px(0.0).child(inside).child(away)
 }
 
 /// Somebody who is there. A press goes to where they are.
@@ -252,9 +301,17 @@ pub fn button(l: &Shared, skin: Skin) -> El {
     })
 }
 
-/// Somebody wants to come in.
+/// Somebody wants to come in, or wants one to come.
 pub fn knock(l: &Shared, width: f32, skin: Skin) -> Option<El> {
-    let (guest, name) = l.people.asks()?.clone();
+    let (question, yes, meant): (_, _, fn(u64, bool) -> Order);
+    let mut guest = 0;
+    if let Some((g, name)) = l.people.asks() {
+        (guest, question, yes) = (*g, format!("{name} wants to come in"), "Let in");
+        meant = Order::LetIn;
+    } else {
+        (question, yes) = call_of(&l.people)?;
+        meant = |_, yes| Order::Contact(contacts::Order::Answer(yes));
+    }
     let answer = |key: &'static str, shown: &'static str, yes: bool| {
         let (back, ink) = if yes {
             (skin.accent(), Color::WHITE)
@@ -269,10 +326,10 @@ pub fn knock(l: &Shared, width: f32, skin: Skin) -> Option<El> {
             .center()
             .radius(12.0)
             .fill(back)
-            .on_press(move |s: &mut State| order(s, Order::LetIn(guest, yes)))
+            .on_press(move |s: &mut State| order(s, meant(guest, yes)))
             .child(text(shown).font(type_::BODY).color(ink))
     };
-    let words = text(format!("{name} wants to come in"))
+    let words = text(question)
         .font(type_::BODY)
         .color(skin.ink())
         .max_lines(2);
@@ -283,7 +340,7 @@ pub fn knock(l: &Shared, width: f32, skin: Skin) -> Option<El> {
         .pl(6.0)
         .child(words.min_w(0.0).grow(1.0))
         .child(answer("knock-no", "No", false))
-        .child(answer("knock-yes", "Let in", true));
+        .child(answer("knock-yes", yes, true));
     Some(bar::float(skin, "knock", inside))
 }
 

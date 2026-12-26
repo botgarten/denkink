@@ -10,6 +10,7 @@ pub mod around;
 pub mod board;
 pub mod brand;
 pub mod change;
+pub mod contacts;
 #[cfg(feature = "agents")]
 pub mod crew;
 pub mod crowd;
@@ -31,6 +32,7 @@ pub mod merge;
 pub mod people;
 pub mod photo;
 pub mod picture;
+pub mod presence;
 pub mod pull;
 pub mod search;
 pub mod select;

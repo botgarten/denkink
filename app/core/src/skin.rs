@@ -80,6 +80,10 @@ impl Skin {
     }
 
     /// Behind what takes something away.
+    pub fn good(self) -> Color {
+        color(brand::PENS[3])
+    }
+
     pub fn alarm(self) -> Color {
         color([214, 44, 62])
     }

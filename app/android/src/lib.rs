@@ -23,6 +23,7 @@ use bench_core::Id;
 use canvas::{Canvas, Shown};
 use denkink_core::around;
 use denkink_core::board::{Act, Look, Scene};
+use denkink_core::contacts::Contacts;
 use denkink_core::doc::Doc;
 use denkink_core::gallery::Gallery;
 use denkink_core::input::{Input, Tool};
@@ -39,7 +40,7 @@ use rune::{
     Tx, Waker, el,
 };
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -104,6 +105,9 @@ struct Shared {
     session: Option<Session>,
     people: people_seen::Seen,
     orders: Vec<Order>,
+    /// Where they are kept, and they themselves.
+    keeps: Option<PathBuf>,
+    contacts: Option<Contacts>,
     others: Scene,
     search: Search,
     /// Knows the other drawings, since the first search.
@@ -203,12 +207,22 @@ fn begin(folder: PathBuf) -> Rc<RefCell<Canvas>> {
     {
         let mut l = link.borrow_mut();
         l.people.name = people_seen::name_in(&folder);
+        l.keeps = Some(private(&folder));
         (l.store, l.scale) = (Some(Store::new(folder)), 1.0);
     }
     let canvas = Rc::new(RefCell::new(Canvas::new(link.clone())));
     // The system can begin a second time in the same process. Nothing of the first one is used again.
     BEGUN.set(Some((link, canvas.clone())));
     canvas
+}
+
+/// Two phones with the same identity would be in each other's way, so it is where Android makes no backup of.
+fn private(folder: &Path) -> PathBuf {
+    #[cfg(target_os = "android")]
+    if let Some(own) = folder.parent().and_then(Path::parent) {
+        return own.join("no_backup");
+    }
+    folder.into()
 }
 
 pub fn run(folder: PathBuf) {
@@ -280,7 +294,14 @@ fn on_open_url(s: &mut State, url: &str, _: &mut Tx) {
 
 /// Not `El::on_window_focus`, which waits for the next picture: there may never be one.
 fn on_focus(s: &mut State, here: bool, _: &mut Tx) {
-    if !here {
+    if here {
+        // While the app was away, it slept.
+        s.link
+            .borrow()
+            .contacts
+            .iter()
+            .for_each(Contacts::look_again);
+    } else {
         save(s);
     }
 }

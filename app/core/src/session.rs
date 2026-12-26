@@ -4,6 +4,7 @@
 
 use crate::board::growing::Tail;
 use crate::board::{Board, Handed, signed, signed_again};
+use crate::contacts::{self, Device, Identity, Key};
 use crate::face::{self, Look, View};
 use crate::link::{End, Guest, Hello, Invitation, Kind, Link, News, Reach};
 use crate::merge::{Merge, Name, Parcel, Reader, list, put, put_place};
@@ -68,6 +69,8 @@ pub struct Seen {
     pub asking: Vec<(Guest, String)>,
     /// Who is in. Only the host can send them away.
     pub inside: Vec<(Guest, String)>,
+    /// Who of them has proved who they are, see `contacts`.
+    pub with: Vec<Key>,
     /// Who wants to have the table that is here, by their number, and whether one has asked for that of somebody else.
     pub table_asked: Vec<(u64, String)>,
     pub wants_table: bool,
@@ -106,6 +109,8 @@ pub enum Event {
     Failed(String),
     /// Somebody wants to come in.
     Asks,
+    /// One draws with somebody who has proved who they are.
+    Met(Key, String, Device),
     /// Two have opened a table at the same time, and that of the other one counts. The one here is closed.
     Table(String),
     /// The table that the one here has asked for is open here now, and these agents are to be started again.
@@ -141,7 +146,9 @@ struct Person {
 
 struct Peer {
     guest: Guest,
+    /// Of this line.
     key: [u8; 32],
+    contact: Option<(Key, Device)>,
     name: String,
     /// What they had when they came.
     version: Vec<(u64, u32)>,
@@ -160,6 +167,7 @@ struct Welcome {
     count: usize,
     title: String,
     name: String,
+    contact: Option<(Key, Device)>,
     version: Vec<(u64, u32)>,
     at: Place,
     cam: Camera,
@@ -169,6 +177,12 @@ type Ready<T> = Arc<Mutex<Vec<T>>>;
 
 pub struct Session {
     link: Link,
+    /// Who the one here is. None: that is not known here, and nobody becomes a contact.
+    me: Option<Identity>,
+    /// Who comes in without being asked, and who does not even get to ask.
+    trusted: HashSet<Key>,
+    blocked: HashSet<Key>,
+    met: Vec<Event>,
     host: bool,
     name: String,
     /// The one here, as the others know them.
@@ -236,10 +250,12 @@ fn version(r: &mut Reader) -> anyhow::Result<Vec<(u64, u32)>> {
     Ok(all)
 }
 
-fn hello(name: &str, number: u64, v: &[(u64, u32)]) -> Hello {
+/// Older versions do not read the proof at the end.
+fn hello(name: &str, number: u64, v: &[(u64, u32)], proof: Option<Vec<u8>>) -> Hello {
     let mut b = number.to_le_bytes().to_vec();
     list(&mut b, name.as_bytes());
     put_version(&mut b, v);
+    list(&mut b, &proof.unwrap_or_default());
     Hello(b)
 }
 
@@ -247,6 +263,7 @@ impl Session {
     /// Shares the drawing on the board, which `Board::share` was called for.
     pub fn host(
         reach: Reach,
+        me: Option<Identity>,
         name: &str,
         number: u64,
         wake: impl Fn() + Send + Sync + 'static,
@@ -254,13 +271,16 @@ impl Session {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let w = wake.clone();
         let link = Link::host(reach, move || w());
-        Self::new(link, true, name, number, wake)
+        let mut s = Self::new(link, true, name, number, wake);
+        s.me = me;
+        s
     }
 
     /// Asks somebody to be let in. The drawing on the board stays until theirs has come.
     pub fn join(
         reach: Reach,
         to: Invitation,
+        me: Option<Identity>,
         name: &str,
         number: u64,
         wake: impl Fn() + Send + Sync + 'static,
@@ -268,8 +288,12 @@ impl Session {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let w = wake.clone();
         let name = clean_name(name);
-        let link = Link::join(reach, to.clone(), hello(&name, number, &[]), move || w());
+        let there = to.host();
+        let proof = |here: &Key| me.as_ref().map(|m| m.vouch(here, &there));
+        let hello = |here: &Key| hello(&name, number, &[], proof(here));
+        let link = Link::join(reach, to.clone(), hello, move || w());
         let mut s = Self::new(link, false, &name, number, wake);
+        s.me = me;
         s.invitation = Some(to);
         s
     }
@@ -283,6 +307,10 @@ impl Session {
     ) -> Self {
         Self {
             link,
+            me: None,
+            trusted: HashSet::new(),
+            blocked: HashSet::new(),
+            met: Vec::new(),
             host,
             name: clean_name(name),
             number,
@@ -324,6 +352,33 @@ impl Session {
         let _ = b.visit_table(None);
     }
 
+    pub fn is_host(&self) -> bool {
+        self.host
+    }
+
+    /// Who is in and has proved who they are.
+    pub fn with(&self) -> impl Iterator<Item = Key> {
+        let inside = self.peers.iter().filter(|p| p.inside);
+        inside.filter_map(|p| Some(p.contact?.0))
+    }
+
+    /// Who may come in without being asked, and who does not even get to ask.
+    pub fn trust(&mut self, all: HashSet<Key>, blocked: HashSet<Key>) {
+        (self.trusted, self.blocked) = (all, blocked);
+    }
+
+    /// Somebody is no contact any more, so they go. True: one is with them, and has to go oneself.
+    pub fn drop_contact(&mut self, who: Key, b: &mut Board) -> bool {
+        self.trusted.remove(&who);
+        let of = |p: &&Peer| p.contact.is_some_and(|c| c.0 == who);
+        let all: Vec<_> = self.peers.iter().filter(of).map(|p| p.guest).collect();
+        if !self.host {
+            return !all.is_empty();
+        }
+        all.into_iter().for_each(|g| self.send_away(g, b));
+        false
+    }
+
     pub fn invitation(&self) -> Option<&Invitation> {
         self.invitation.as_ref()
     }
@@ -347,6 +402,7 @@ impl Session {
             invitation: (self.invitation.as_ref().filter(|_| self.host)).map(Invitation::text),
             asking: of(false),
             inside: of(true),
+            with: self.with().collect(),
             table_asked: self.table_asked(),
             wants_table: self.wants_table(),
             talk: self.voices(),
@@ -499,6 +555,7 @@ impl Session {
                 eprintln!("what came from somebody: {e:#}");
             }
         }
+        events.append(&mut self.met);
         for d in std::mem::take(&mut *self.drawing.lock().expect("a drawing")) {
             match d {
                 Ok(d) => events.push(Event::Opened(Box::new(d))),
@@ -564,8 +621,12 @@ impl Session {
                 let number = u64::from_le_bytes(r2.array()?);
                 let name = clean_name(&r2.text(24)?);
                 let version = version(&mut r2)?;
+                // Older versions say nothing of it.
+                let proof = r2.list().unwrap_or_default();
+                let contact = contacts::proven(proof, &key, &self.link.id);
+                let blocked = contact.is_some_and(|c| self.blocked.contains(&c.0));
                 let waiting = self.peers.iter().filter(|p| !p.inside).count();
-                if self.refused.contains(&key) || waiting >= WAITING {
+                if blocked || self.refused.contains(&key) || waiting >= WAITING {
                     self.link.close(guest, End::Refused);
                     return Ok(());
                 }
@@ -579,6 +640,7 @@ impl Session {
                 self.peers.push(Peer {
                     guest,
                     key,
+                    contact,
                     name,
                     version,
                     number: known.unwrap_or(number),
@@ -587,7 +649,8 @@ impl Session {
                     table: Vec::new(),
                     said: None,
                 });
-                if known.is_some() {
+                let trusted = contact.is_some_and(|c| self.trusted.contains(&c.0));
+                if known.is_some() || trusted {
                     self.let_in(guest, true, title, b, r);
                 } else {
                     events.push(Event::Asks);
@@ -661,11 +724,7 @@ impl Session {
             return;
         };
         if !yes {
-            let key = self.peers[at].key;
-            self.refused.insert(key);
-            self.known.remove(&key);
-            self.link.close(guest, End::Refused);
-            self.gone(guest, b);
+            self.send_away(guest, b);
             return;
         }
         // What is new here goes to those who are in already.
@@ -684,6 +743,10 @@ impl Session {
         let p = &mut self.peers[at];
         (p.number, p.inside) = (number, true);
         self.known.insert(p.key, number);
+        if let Some((key, device)) = p.contact {
+            self.met.push(Event::Met(key, p.name.clone(), device));
+        }
+        let proof = self.me.as_ref().map(|m| m.vouch(&self.link.id, &p.key));
         let (name, version) = (p.name.clone(), std::mem::take(&mut p.version));
         p.people = vec![Person {
             number,
@@ -706,11 +769,24 @@ impl Session {
         for v in [cam.center[0], cam.center[1], cam.zoom] {
             m.extend(v.to_le_bytes());
         }
+        // Older versions do not read this.
+        list(&mut m, &proof.unwrap_or_default());
         self.link.send(&[guest], Kind::Welcome, m);
         self.link.send_made(guest, Kind::Parcel, move || {
             parcels.into_iter().map(Parcel::encode).collect()
         });
         self.sit(b);
+    }
+
+    fn send_away(&mut self, guest: Guest, b: &mut Board) {
+        let Some(p) = self.peers.iter().find(|p| p.guest == guest) else {
+            return;
+        };
+        let key = p.key;
+        self.refused.insert(key);
+        self.known.remove(&key);
+        self.link.close(guest, End::Refused);
+        self.gone(guest, b);
     }
 
     fn gone(&mut self, guest: Guest, b: &mut Board) {
@@ -733,7 +809,7 @@ impl Session {
         r: &mut TileRenderer,
     ) -> anyhow::Result<()> {
         let mut m = Reader(m);
-        let w = Welcome {
+        let mut w = Welcome {
             number: u64::from_le_bytes(m.array()?),
             count: usize::try_from(m.whole()?)?,
             title: m.text(120)?,
@@ -741,11 +817,19 @@ impl Session {
             version: version(&mut m)?,
             at: m.place()?,
             cam: m.camera()?,
+            contact: None,
         };
+        if let (Some(i), Ok(proof)) = (&self.invitation, m.list()) {
+            w.contact = contacts::proven(proof, &i.host(), &self.link.id);
+        }
+        if let Some((key, device)) = w.contact {
+            self.met.push(Event::Met(key, w.name.clone(), device));
+        }
         // On a way there is only the other end.
         self.peers = vec![Peer {
             guest,
             key: [0; 32],
+            contact: w.contact,
             name: w.name.clone(),
             version: Vec::new(),
             number: 0,
@@ -800,7 +884,9 @@ impl Session {
         };
         let pause = Duration::from_millis(400) * (1 << self.tries.min(5));
         self.tries += 1;
-        let hello = hello(&self.name, self.number, &version);
+        let proof = self.me.as_ref();
+        let proof = proof.map(|m| m.vouch(&self.link.id, &to.host()));
+        let hello = hello(&self.name, self.number, &version, proof);
         self.link
             .again(to, hello, pause.min(Duration::from_secs(15)));
     }

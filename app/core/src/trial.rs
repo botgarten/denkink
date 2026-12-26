@@ -1263,7 +1263,7 @@ impl Meeting {
         first.b.share(&mut first.r).unwrap();
         first.online = true;
         let number = first.b.number();
-        let s = crate::session::Session::host(Reach::Here, name, number, || {});
+        let s = crate::session::Session::host(Reach::Here, None, name, number, || {});
         Self {
             all: vec![(first, s)],
             start: Instant::now(),
@@ -1277,7 +1277,8 @@ impl Meeting {
         let mut t = Trial::new();
         t.b.settings.me = number;
         t.online = true;
-        let s = crate::session::Session::join(crate::link::Reach::Here, to, name, number, || {});
+        let s =
+            crate::session::Session::join(crate::link::Reach::Here, to, None, name, number, || {});
         self.all.push((t, s));
     }
 
@@ -1294,6 +1295,7 @@ impl Meeting {
                 &mut t.r,
             ) {
                 match e {
+                    Event::Met(..) => {}
                     Event::Opened(d) => {
                         let rank = |s: &Stroke| d.doc.rank(s.extra().layer);
                         t.r.open_layers(d.strokes, &d.at, rank).unwrap();

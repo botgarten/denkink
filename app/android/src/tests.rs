@@ -755,9 +755,11 @@ fn two_phones_draw_together() {
     let (one, two) = (folder("host"), folder("guest"));
     let mut a = Phone::new(&one);
     a.canvas().borrow_mut().reach = Reach::Here;
+    a.link().borrow_mut().contacts = None;
     a.draw(&[[60.0, 300.0], [320.0, 300.0]]);
     let mut b = Phone::new(&two);
     b.canvas().borrow_mut().reach = Reach::Here;
+    b.link().borrow_mut().contacts = None;
     let wait = |a: &mut Phone,
                 b: &mut Phone,
                 what: &str,
@@ -821,6 +823,122 @@ fn two_phones_draw_together() {
     assert_eq!(b.strokes().len(), 2);
     b.draw(&[[60.0, 650.0], [320.0, 650.0]]);
     assert_eq!((a.strokes().len(), b.strokes().len()), (2, 3));
+    for f in [one, two] {
+        std::fs::remove_dir_all(f).ok();
+    }
+}
+
+/// Once two have drawn together, one tap calls and one tap comes. Somebody who was removed has to knock again.
+#[test]
+fn contacts_come_together_with_one_tap_each() {
+    let (one, two) = (folder("mia"), folder("ben"));
+    let named = |f: &Path, name: &str| {
+        std::fs::create_dir_all(f).unwrap();
+        people_seen::keep_name(f, name).unwrap();
+        // Before the first contact it has not begun to talk to anybody.
+        let p = Phone::new(f);
+        p.canvas().borrow_mut().reach = Reach::Here;
+        p.link().borrow_mut().contacts = None;
+        p
+    };
+    let (mut a, mut b) = (named(&one, "Mia"), named(&two, "Ben"));
+    let wait = |a: &mut Phone, b: &mut Phone, what: &str, done: &dyn Fn(&Phone, &Phone) -> bool| {
+        let since = Instant::now();
+        while !done(a, b) {
+            assert!(
+                since.elapsed().as_secs() < 25,
+                "{what}: {:?} {:?}",
+                a.link().borrow().people,
+                b.link().borrow().people
+            );
+            a.frame();
+            b.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let known = |p: &Phone| p.link().borrow().people.contacts.clone();
+    let there = |p: &Phone| known(p).all.first().is_some_and(|o| o.here);
+    let joined = |p: &Phone| {
+        let l = p.link();
+        let l = l.borrow();
+        let s = l.people.session.as_ref();
+        s.is_some_and(|s| !s.host && s.state == denkink_core::session::State::Joined)
+    };
+    let link_of = |p: &Phone| {
+        let l = p.link();
+        let l = l.borrow();
+        l.people.session.as_ref().and_then(|s| s.invitation.clone())
+    };
+    let alone = |p: &Phone| p.link().borrow().people.session.is_none();
+    // The first time, with a link.
+    a.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    a.press("people");
+    a.press("people-Share this drawing");
+    wait(&mut a, &mut b, "an invitation", &|a, _| {
+        link_of(a).is_some()
+    });
+    let link = link_of(&a).unwrap();
+    b.rt.update(|s, tx| on_open_url(s, &link, tx));
+    b.frames(3);
+    b.press("people-Join");
+    wait(&mut a, &mut b, "a knock", &|a, _| {
+        a.link().borrow().people.asks().is_some()
+    });
+    assert!(
+        known(&a).all.is_empty(),
+        "whoever only knocks is no contact"
+    );
+    a.press("knock-yes");
+    wait(&mut a, &mut b, "both there", &|a, b| {
+        joined(b) && there(a) && there(b)
+    });
+    assert_eq!(
+        (&*known(&a).all[0].name, &*known(&b).all[0].name),
+        ("Ben", "Mia")
+    );
+    a.press("people-Stop sharing");
+    wait(&mut a, &mut b, "the end", &|a, b| alone(a) && alone(b));
+    b.link().borrow_mut().close();
+    // From now on a tap shares the drawing and calls, and another one comes.
+    let ben = known(&a).all[0].id();
+    a.press("people");
+    a.press(&format!("contact-{ben}"));
+    wait(&mut a, &mut b, "a call", &|_, b| known(b).call.is_some());
+    b.frames(3);
+    b.press("knock-no");
+    wait(&mut a, &mut b, "a no", &|a, _| !known(a).all[0].invited);
+    a.link().borrow_mut().note = None;
+    a.press(&format!("contact-{ben}"));
+    wait(&mut a, &mut b, "another call", &|_, b| {
+        known(b).call.is_some()
+    });
+    b.frames(3);
+    b.press("knock-yes");
+    wait(&mut a, &mut b, "no knocking", &|a, b| {
+        joined(b) && known(a).all[0].inside
+    });
+    assert!(a.link().borrow().people.asks().is_none() && known(&b).call.is_none());
+    // Removed, he has to go, and with the same link he knocks.
+    a.frames(3);
+    let link = link_of(&a).unwrap();
+    a.rt.update(|s, _| {
+        let key = s.link.borrow().people.contacts.all[0].key;
+        crate::people::order(
+            s,
+            Order::Contact(denkink_core::contacts::Order::Ask(Some(key))),
+        );
+    });
+    a.frames(3);
+    a.press("people-Remove");
+    wait(&mut a, &mut b, "he is gone", &|a, b| {
+        known(a).all.is_empty() && alone(b) && !there(b)
+    });
+    b.rt.update(|s, tx| on_open_url(s, &link, tx));
+    b.frames(3);
+    b.press("people-Join");
+    wait(&mut a, &mut b, "a knock again", &|a, _| {
+        a.link().borrow().people.asks().is_some()
+    });
     for f in [one, two] {
         std::fs::remove_dir_all(f).ok();
     }

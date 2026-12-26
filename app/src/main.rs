@@ -62,8 +62,8 @@ mod warm;
 #[cfg(test)]
 use denkink_core::trial;
 use denkink_core::{
-    agents, board, brand, crew, crowd, cursor, desk, doc, face, font, icons, input, library, link,
-    mcp, photo, picture, search, session, settings, skin, smooth, soft, store, talk,
+    agents, board, brand, contacts, crew, crowd, cursor, desk, doc, face, font, icons, input,
+    library, link, mcp, photo, picture, search, session, settings, skin, smooth, soft, store, talk,
 };
 
 use anyhow::Context as _;
@@ -71,6 +71,7 @@ use backend_capsule::{Drawn, Shot, TileRenderer};
 use bench_core::camera::{Cameras, Scenario};
 use bench_core::{Id, Stroke, workload};
 use board::{Act, Board, Look, Rest, Scene};
+use contacts::{Contacts, Next};
 use controls::{Controls, Goes, Naming, Open, Seen};
 use crowd::Crowd;
 use desk::HOME;
@@ -89,6 +90,7 @@ use search::Kind;
 use settings::{Nib, Settings};
 use smooth::Filter;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::io::IsTerminal;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
@@ -310,6 +312,7 @@ struct Shared {
     session: Option<session::Session>,
     people: people::Seen,
     people_orders: Vec<people::Order>,
+    contacts: Option<Contacts>,
     /// What the system says to the microphone, once it has said it.
     answers: Arc<Mutex<Vec<(Device, bool)>>>,
     /// The app says hello on paper with nothing on it: since when, until somebody begins.
@@ -1961,6 +1964,14 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         push(state, Input::Also(Also::No));
         save_when_left(&state.0);
     }
+    if matches!(e, WindowEvent::Focused(true)) {
+        state
+            .0
+            .borrow()
+            .contacts
+            .iter()
+            .for_each(Contacts::look_again);
+    }
     if matches!(e, WindowEvent::Focused(true)) && state.0.borrow().pad.wanted {
         use_pad(state, true, tx);
         return true;
@@ -2418,21 +2429,37 @@ impl Canvas {
             ));
             show_people(shared);
         }
-        for o in std::mem::take(&mut shared.people_orders) {
+        let mut orders = VecDeque::from(std::mem::take(&mut shared.people_orders));
+        while let Some(o) = orders.pop_front() {
             let (due, waker) = (shared.due.clone(), shared.waker.clone());
             let wake = move || {
                 due.store(true, Ordering::Relaxed);
                 waker.iter().for_each(|w| w());
             };
             let (reach, name) = (link::Reach::World, shared.people.name.clone());
+            let who = shared.contacts.as_ref().and_then(Contacts::identity);
             let session = &mut shared.session;
             match o {
+                people::Order::Contact(o) => {
+                    let Some(c) = &mut shared.contacts else {
+                        continue;
+                    };
+                    orders.extend(match c.obey(o, session.as_mut(), &mut self.board) {
+                        Some(Next::Share) => Some(people::Order::Share),
+                        Some(Next::Join(i)) => {
+                            shared.people.invited = Some(i);
+                            Some(people::Order::Join)
+                        }
+                        Some(Next::End) => Some(people::Order::End),
+                        None => None,
+                    });
+                }
                 people::Order::Share => {
                     end_session(session, &mut self.board);
                     match self.board.share(r) {
                         Ok(()) => {
                             let number = self.board.number();
-                            let new = session::Session::host(reach, &name, number, wake);
+                            let new = session::Session::host(reach, who, &name, number, wake);
                             *session = Some(with_devices(new));
                         }
                         Err(e) => shared.title = format!("Not shared: {e:#}"),
@@ -2445,7 +2472,7 @@ impl Canvas {
                     };
                     end_session(session, &mut self.board);
                     let me = shared.settings.me;
-                    let new = session::Session::join(reach, to, &name, me, wake);
+                    let new = session::Session::join(reach, to, who, &name, me, wake);
                     *session = Some(with_devices(new));
                     shared.people.note = None;
                 }
@@ -2487,12 +2514,35 @@ impl Canvas {
             }
         }
         let mut events = Vec::new();
+        let mut show = false;
+        if let Some(c) = &mut shared.contacts {
+            c.use_name(&shared.people.name);
+            if shared.controls.open != Some(Open::People) {
+                c.forget_question();
+            }
+            for e in c.step(shared.session.as_mut(), &title) {
+                match e {
+                    contacts::Event::Called => {
+                        #[cfg(target_os = "macos")]
+                        photo::mac::call();
+                    }
+                    contacts::Event::Declined(name) => {
+                        shared.people.note = Some(format!("{name} does not come now."));
+                        show = true;
+                    }
+                }
+            }
+        }
         if let Some(s) = &mut shared.session {
             events = s.step(&title, self.board.time(), &mut self.board, r);
         }
-        let mut show = false;
         for e in events {
             match e {
+                session::Event::Met(key, name, device) => {
+                    if let Some(c) = &mut shared.contacts {
+                        c.met(key, &name, device);
+                    }
+                }
                 session::Event::Opened(d) => {
                     shared.commands.push(Command::Joined(d));
                     shared.controls.close();
@@ -2536,6 +2586,12 @@ impl Canvas {
                     show = true;
                 }
             }
+        }
+        let known = shared.contacts.as_ref().map(Contacts::seen);
+        let known = known.unwrap_or_default();
+        if known != shared.people.contacts {
+            shared.people.contacts = known;
+            see_people(shared);
         }
         let now = shared.session.as_ref().map(session::Session::seen);
         if now != shared.people.session {
@@ -2865,6 +2921,13 @@ impl Canvas {
                 Some(n) => session::clean_name(n),
                 None => people::name_in(store.folder()),
             };
+            let (due, waker) = (state.due.clone(), state.waker.clone());
+            let wake = move || {
+                due.store(true, Ordering::Relaxed);
+                waker.iter().for_each(|w| w());
+            };
+            let (name, world) = (&state.people.name, link::Reach::World);
+            state.contacts = Some(Contacts::open(store.folder(), name, world, wake));
             if self.args.share {
                 state.people_orders.push(people::Order::Share);
             }

@@ -529,7 +529,9 @@ impl Controls {
         self.keeps = crew.helpers.iter().map(crew::Helper::lines).collect();
         self.people = people::height(people);
         let with = seats::With::new(scene, crew, people, self.shares, self.face);
-        let asked = people.asks().is_some() || people.table_asked().is_some();
+        let asked = people.asks().is_some()
+            || people.table_asked().is_some()
+            || people::call_of(people).is_some();
         self.seats = seats::areas(scene, with, asked, window.map(|v| v as f32));
         let there = match self.open {
             Some(Open::Crew) => scene.has_table(),
@@ -1179,6 +1181,7 @@ mod tests {
             invitation: Some("denkink://join/x".into()),
             asking: vec![(4, "Ben".into())],
             inside: vec![(3, "Kim".into())],
+            with: Vec::new(),
             table_asked: Vec::new(),
             wants_table: false,
             talk: None,
@@ -1214,6 +1217,43 @@ mod tests {
         assert_eq!(press(&mut rt, "knock-no"), "[LetIn(4, false)]");
         assert_eq!(press(&mut rt, "send-away-3"), "[LetIn(3, false)]");
         assert_eq!(press(&mut rt, "people-Stop sharing"), "[End]");
+        // A contact is called by a press on their name, and only goes after a question.
+        let kim = denkink_core::contacts::One {
+            key: [7; 32],
+            name: "Kim".into(),
+            device: denkink_core::contacts::Device::Phone,
+            here: true,
+            invited: false,
+            inside: false,
+            blocked: false,
+        };
+        let id = kim.id();
+        show(&|p| p.contacts.all = vec![kim.clone()]);
+        rt.update(|_, _| {});
+        rt.frame(106.0);
+        let called = press(&mut rt, &format!("contact-{id}"));
+        assert!(called.starts_with("[Contact(Invite("), "{called}");
+        let asked = press(&mut rt, &format!("remove-{id}"));
+        assert!(asked.starts_with("[Contact(Ask(Some("), "{asked}");
+        show(&|p| p.contacts.asked = Some([7; 32]));
+        rt.update(|_, _| {});
+        rt.frame(107.0);
+        assert!(rt.find("people-Block").is_some() && rt.find("people-Copy invitation").is_none());
+        let gone = press(&mut rt, "people-Remove");
+        assert!(gone.starts_with("[Contact(Remove("), "{gone}");
+        show(&|p| {
+            (p.contacts.all, p.contacts.asked) = (Vec::new(), None);
+            p.session.as_mut().unwrap().asking.clear();
+            p.contacts.call = Some(denkink_core::contacts::Call {
+                key: [7; 32],
+                name: "Kim".into(),
+                title: "Boats".into(),
+            });
+        });
+        rt.update(|_, _| {});
+        rt.frame(108.0);
+        assert_eq!(press(&mut rt, "knock-yes"), "[Contact(Answer(true))]");
+        show(&|p| p.contacts.call = None);
         // Somebody wants the table that is here, and then the one here wants that of somebody else.
         let wish = session::Seen {
             asking: Vec::new(),

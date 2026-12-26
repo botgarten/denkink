@@ -1019,7 +1019,7 @@ fn somebody_comes_and_listens() {
     (t.b.settings.me, t.online) = (4711, true);
     let (head, open) = Head::new(600.0);
     head.loud.store(0, std::sync::atomic::Ordering::Relaxed);
-    let s = crate::session::Session::join(crate::link::Reach::World, to, "Ben", 4711, || {});
+    let s = crate::session::Session::join(crate::link::Reach::World, to, None, "Ben", 4711, || {});
     // Shows a made-up face, and says what comes from the other camera without keeping it.
     #[cfg(target_os = "macos")]
     let (s, eye) = {

@@ -6,6 +6,7 @@ use crate::{Open, Shared};
 use anyhow::{Context as _, ensure};
 use backend_capsule::{Shot, TileRenderer};
 use denkink_core::board::{Act, Board};
+use denkink_core::contacts::{self, Contacts, Next};
 use denkink_core::library::Spot;
 use denkink_core::people::{Order, farewell};
 use denkink_core::picture::{Gpu, Job, Painter, Take, To};
@@ -13,6 +14,7 @@ use denkink_core::session::{Drawing, Event, Session};
 use denkink_core::store::{EXTENSION, title_of};
 use denkink_core::{desk, file, photo};
 use rune::FileHandle;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
 /// Where other apps' files are put for this one, and where pictures wait to be sent. Below the folder of the drawings.
@@ -264,9 +266,35 @@ impl Canvas {
         let Some(title) = l.store.as_ref().map(|s| title_of(&s.path)) else {
             return;
         };
-        for o in std::mem::take(&mut l.orders) {
+        self.greet(l);
+        let mut orders = VecDeque::from(std::mem::take(&mut l.orders));
+        while let Some(mut o) = orders.pop_front() {
+            if let Order::Contact(c) = o {
+                let session = l.session.as_mut();
+                let contacts = l.contacts.as_mut();
+                o = match contacts.and_then(|a| a.obey(c, session, &mut self.board)) {
+                    Some(Next::Share) => Order::Share,
+                    Some(Next::Join(i)) => {
+                        l.people.invited = Some(i);
+                        Order::Join
+                    }
+                    Some(Next::End) => Order::End,
+                    None => continue,
+                };
+            }
             if let Err(e) = self.order(o, &title, l, r) {
                 l.people.note = Some(format!("That did not work: {e:#}"));
+            }
+        }
+        let asks = l.open == Some(Open::People);
+        if let Some(c) = &mut l.contacts {
+            if !asks {
+                c.forget_question();
+            }
+            for e in c.step(l.session.as_mut(), &title) {
+                if let contacts::Event::Declined(name) = e {
+                    l.note = Some(format!("{name} does not come now."));
+                }
             }
         }
         let mut events = Vec::new();
@@ -275,6 +303,12 @@ impl Canvas {
         }
         for e in events {
             let note = match e {
+                Event::Met(key, name, device) => {
+                    if let Some(c) = &mut l.contacts {
+                        c.met(key, &name, device);
+                    }
+                    continue;
+                }
                 Event::Opened(d) => {
                     l.commands.push(Command::Joined(d));
                     l.close();
@@ -302,6 +336,11 @@ impl Canvas {
             l.people.note = Some(note);
             l.show(Open::People);
         }
+        let known = l.contacts.as_ref().map(Contacts::seen).unwrap_or_default();
+        if known != l.people.contacts {
+            l.people.contacts = known;
+            l.wake();
+        }
         let now = l.session.as_ref().map(Session::seen);
         if now != l.people.session {
             if let Some(s) = now.as_ref().filter(|s| !s.host) {
@@ -309,6 +348,16 @@ impl Canvas {
             }
             l.people.session = now;
             l.wake();
+        }
+    }
+
+    /// The contacts are there from the first picture on, once the window can be woken.
+    fn greet(&self, l: &mut Shared) {
+        let name = &l.people.name;
+        if let Some(c) = &mut l.contacts {
+            c.use_name(name);
+        } else if let Some(folder) = &l.keeps {
+            l.contacts = Some(Contacts::open(folder, name, self.reach, l.waking()));
         }
     }
 
@@ -324,11 +373,18 @@ impl Canvas {
             true => "Guest".to_string(),
             false => l.people.name.clone(),
         };
+        let who = l.contacts.as_ref().and_then(Contacts::identity);
         match o {
             Order::Share => {
                 end_session(l, &mut self.board);
                 self.board.share(r)?;
-                l.session = Some(Session::host(reach, &name, self.board.number(), l.waking()));
+                l.session = Some(Session::host(
+                    reach,
+                    who,
+                    &name,
+                    self.board.number(),
+                    l.waking(),
+                ));
                 l.people.note = None;
             }
             Order::Join => {
@@ -337,7 +393,7 @@ impl Canvas {
                 self.host = None;
                 let me = self.settings.me;
                 ensure!(me != 0, "this device has no number yet");
-                l.session = Some(Session::join(reach, to, &name, me, l.waking()));
+                l.session = Some(Session::join(reach, to, who, &name, me, l.waking()));
                 l.people.note = None;
             }
             Order::End => {
@@ -352,6 +408,8 @@ impl Canvas {
             Order::Forget => l.people.invited = None,
             // Agents, the microphone and the camera are not here.
             Order::AskTable | Order::HandOver(..) | Order::Speak(_) | Order::Show(_) => {}
+            // Done before.
+            Order::Contact(_) => {}
         }
         Ok(())
     }

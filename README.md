@@ -104,7 +104,7 @@ python3 trace.py traces/*.csv                              # what a recording co
 Drawings are in `~/Library/Application Support/Denkink`, with a copy for each day on which one changed
 in `Backups` (the last 10). Messages of the installed app go to `~/Library/Logs/Denkink.log`.
 [PHASE5.md](PHASE5.md) has the plan for the week of real use, [PHASE6.md](PHASE6.md) is about agents at the canvas,
-and [PHASE7.md](PHASE7.md) about drawing together with people at other computers, over iroh.
+and [PHASE7.md](PHASE7.md) about drawing together with people at other computers, over iroh, and [PHASE9.md](PHASE9.md) about contacts, who come with one tap.
 
 `app/android` is the app for Android phones, on the same core. It runs on one phone so far:
 [PHASE8.md](PHASE8.md).

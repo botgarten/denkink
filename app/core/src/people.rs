@@ -1,6 +1,7 @@
 //! Drawing together with people at other computers, as every window shows it: what one can ask for, and what is said
 //! about it. What happens behind it is in `session`.
 
+use crate::contacts::{self, One};
 use crate::face::View;
 use crate::link::{End, Guest, Invitation};
 use crate::session::{self, State as Is};
@@ -26,6 +27,7 @@ pub enum Order {
     Speak(bool),
     /// The camera on or off.
     Show(bool),
+    Contact(contacts::Order),
 }
 
 /// What the window knows of all this.
@@ -39,6 +41,7 @@ pub struct Seen {
     pub note: Option<String>,
     /// The invitation is on the clipboard since then. Kept only for as long as that is said.
     pub copied: Option<Instant>,
+    pub contacts: contacts::Seen,
 }
 
 impl Seen {
@@ -144,6 +147,8 @@ pub enum Line {
     /// The own one.
     Name,
     Person(Guest, String),
+    /// Whether one can be called to this drawing by a press.
+    Contact(One, bool),
     /// The second one is the one that is meant.
     Buttons(Vec<(&'static str, bool, Press)>),
 }
@@ -156,10 +161,53 @@ pub enum Press {
     Paste,
 }
 
+fn trouble(s: &contacts::Seen) -> Option<Line> {
+    let why = s.trouble.as_ref()?;
+    Some(Line::Words(format!("No contacts now: {why}.")))
+}
+
+/// What a press on a contact does, and the word for how it stands with them.
+pub fn state_of(o: &One) -> (&'static str, contacts::Order) {
+    let invite = contacts::Order::Invite(o.key);
+    match () {
+        () if o.blocked => ("Unblock", contacts::Order::Unblock(o.key)),
+        () if o.invited && o.here => ("Called…", invite),
+        () if o.invited => ("Called, once there", invite),
+        () if o.here => ("Invite", invite),
+        () => ("Offline", invite),
+    }
+}
+
+/// The question at the top of the window when somebody calls.
+pub fn call_of(s: &Seen) -> Option<(String, &'static str)> {
+    let c = s.contacts.call.as_ref()?;
+    let yes = if s.session.is_some() {
+        "Leave and join"
+    } else {
+        "Join"
+    };
+    Some((format!("{} calls you to “{}”", c.name, c.title), yes))
+}
+
 /// What the panel says and offers now. `sends`: the invitation goes to another app at once, and not to the clipboard.
 pub fn lines(s: &Seen, sends: bool) -> Vec<Line> {
-    use Line::{Buttons, Name, Person, Title, Words};
+    use Line::{Buttons, Contact, Name, Person, Title, Words};
     let mut all = Vec::new();
+    let known = &s.contacts;
+    if let Some(o) = known.asked() {
+        all.push(Title("Remove this contact?"));
+        all.push(Words(format!(
+            "{} does not see any more when you are here, and has to knock again. Blocked, they cannot even do that. They are not told, and keep what you have drawn together.",
+            o.name
+        )));
+        let button = |shown, meant, o| (shown, meant, Press::Order(Order::Contact(o)));
+        all.push(Buttons(vec![
+            button("Cancel", false, contacts::Order::Ask(None)),
+            button("Block", false, contacts::Order::Remove(o.key, true)),
+            button("Remove", true, contacts::Order::Remove(o.key, false)),
+        ]));
+        return all;
+    }
     if s.invited.is_some() {
         all.push(Title("Join a shared drawing?"));
         let left = match s.session.as_ref().map(|s| s.host) {
@@ -180,17 +228,34 @@ pub fn lines(s: &Seen, sends: bool) -> Vec<Line> {
     all.extend(s.note.clone().map(Words));
     let Some(now) = &s.session else {
         all.push(Title("Draw together"));
-        all.push(Words(
-            "Others see this whole drawing on their computer and can change everything in it. You decide who comes in. They keep a copy.".into(),
-        ));
+        if known.all.is_empty() {
+            all.push(Words(
+                "Others see this whole drawing on their computer and can change everything in it. You decide who comes in. They keep a copy.".into(),
+            ));
+        } else {
+            all.push(Words(
+                "A tap on a name shares this drawing and calls them.".into(),
+            ));
+            all.extend(known.all.iter().map(|o| Contact(o.clone(), true)));
+        }
+        all.extend(trouble(known));
         all.push(Name);
         all.push(Buttons(vec![
             ("Paste invitation", false, Press::Paste),
             ("Share this drawing", true, Press::Order(Order::Share)),
         ]));
-        all.push(Words(
-            "It goes encrypted from computer to computer. To find each other, they use public servers of iroh, which see addresses, but nothing of the drawing.".into(),
-        ));
+        if known.all.is_empty() {
+            all.push(Words(
+                "It goes encrypted from computer to computer. To find each other, they use public servers of iroh, which see addresses, but nothing of the drawing.".into(),
+            ));
+        } else {
+            let (shown, on) = match known.visible {
+                true => ("Appear offline", false),
+                false => ("Show contacts that I am here", true),
+            };
+            let order = Order::Contact(contacts::Order::BeVisible(on));
+            all.push(Buttons(vec![(shown, on, Press::Order(order))]));
+        }
         return all;
     };
     let names: Vec<&str> = now.inside.iter().map(|p| &p.1[..]).collect();
@@ -229,6 +294,8 @@ pub fn lines(s: &Seen, sends: bool) -> Vec<Line> {
         all.push(Buttons(vec![(copy, true, Press::Copy)]));
     }
     all.extend(now.inside.iter().map(|(g, n)| Person(*g, n.clone())));
+    let others = known.all.iter().filter(|o| !o.inside && !o.blocked);
+    all.extend(others.map(|o| Contact(o.clone(), now.state == Is::Open)));
     all.push(Buttons(vec![(
         "Stop sharing",
         false,

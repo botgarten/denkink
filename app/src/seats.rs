@@ -356,6 +356,15 @@ pub fn at_the_edge(s: &Seen, shares: bool, large: Option<u16>, skin: Skin) -> Ve
         };
         let question = format!("{name} wants to draw with you");
         Some(asks(question, ["Not now", "Let in"], answer, area, skin))
+    } else if let Some((question, yes)) = crate::people::call_of(s.people) {
+        let answer = |s: &State, yes| {
+            use crate::people::Order;
+            crate::order_people(
+                s,
+                Order::Contact(denkink_core::contacts::Order::Answer(yes)),
+            );
+        };
+        Some(asks(question, ["Not now", yes], answer, area, skin))
     } else if let Some((number, name)) = s.people.table_asked() {
         let number = *number;
         let answer = move |s: &State, yes| {

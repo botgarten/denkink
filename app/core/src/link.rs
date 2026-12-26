@@ -138,6 +138,11 @@ pub struct Invitation {
 pub const SCHEME: &str = "denkink://join/";
 
 impl Invitation {
+    /// The key of whoever shares, on this line.
+    pub fn host(&self) -> [u8; 32] {
+        *self.to.id.as_bytes()
+    }
+
     pub fn text(&self) -> String {
         let mut b = vec![1];
         b.extend(self.to.id.as_bytes());
@@ -490,7 +495,7 @@ impl Net {
 }
 
 /// Where computers meet.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Reach {
     /// Anywhere. Helpers of iroh tell where a computer is, and pass on what is encrypted where no direct way is
     /// found.
@@ -502,6 +507,8 @@ pub enum Reach {
 
 /// It ends when this is dropped.
 pub struct Link {
+    /// The key of this end. It is a new one each time.
+    pub id: [u8; 32],
     orders: UnboundedSender<Order>,
     net: Arc<Net>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -510,22 +517,22 @@ pub struct Link {
 impl Link {
     /// Waits for guests. `wake` is called whenever there is news.
     pub fn host(reach: Reach, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        Self::new(reach, None, wake)
+        Self::new(reach, None::<(_, fn(&[u8; 32]) -> Hello)>, wake)
     }
 
     /// Goes to somebody who shares a drawing.
     pub fn join(
         reach: Reach,
         to: Invitation,
-        hello: Hello,
+        hello: impl FnOnce(&[u8; 32]) -> Hello,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        Self::new(reach, Some((to, hello.0)), wake)
+        Self::new(reach, Some((to, hello)), wake)
     }
 
     fn new(
         reach: Reach,
-        to: Option<(Invitation, Vec<u8>)>,
+        to: Option<(Invitation, impl FnOnce(&[u8; 32]) -> Hello)>,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Self {
         let (orders, inbox) = unbounded_channel();
@@ -540,8 +547,10 @@ impl Link {
         });
         let own = net.clone();
         let is_host = to.is_none();
+        let key = SecretKey::generate();
+        let id = *key.public().as_bytes();
         if let Some((to, hello)) = to {
-            let _ = orders.send(Order::Join(to, hello, Duration::ZERO));
+            let _ = orders.send(Order::Join(to, hello(&id).0, Duration::ZERO));
         }
         let run = move || {
             let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -550,7 +559,7 @@ impl Link {
                 .enable_all()
                 .build();
             let done = runtime.map_err(anyhow::Error::from).and_then(|r| {
-                let done = r.block_on(run(own.clone(), reach, is_host, inbox));
+                let done = r.block_on(run(own.clone(), reach, is_host, key, inbox));
                 r.shutdown_timeout(Duration::from_millis(200));
                 done
             });
@@ -560,6 +569,7 @@ impl Link {
         };
         let thread = std::thread::Builder::new().name("link".into()).spawn(run);
         Self {
+            id,
             orders,
             net,
             thread: thread.ok(),
@@ -650,6 +660,7 @@ async fn run(
     net: Arc<Net>,
     reach: Reach,
     is_host: bool,
+    key: SecretKey,
     mut orders: UnboundedReceiver<Order>,
 ) -> anyhow::Result<()> {
     let config = QuicTransportConfig::builder()
@@ -658,7 +669,6 @@ async fn run(
         .max_concurrent_uni_streams(8u32.into())
         .max_concurrent_bidi_streams(1u32.into())
         .build();
-    let key = SecretKey::generate();
     let builder = match reach {
         Reach::World => Endpoint::builder(presets::N0),
         Reach::Here => Endpoint::builder(presets::Minimal)

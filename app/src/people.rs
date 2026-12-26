@@ -5,8 +5,9 @@ use crate::controls::{Controls, Naming, Open, PADDING, Rect};
 use crate::panels::{Skin, name_or_field};
 use crate::session::{self, State as Is};
 use crate::{State, icons, seats};
+use denkink_core::contacts::One;
 use rune::tok::type_;
-use rune::{Color, Cursor, El, TextEdit, col, el, row, text};
+use rune::{Color, Cursor, El, ScrollSpec, TextEdit, col, el, row, text};
 use std::time::Duration;
 
 /// What the system has to allow first.
@@ -31,7 +32,7 @@ fn height_of(l: &Line) -> f32 {
     match l {
         Line::Title(_) => 24.0,
         Line::Words(w) => w.chars().count().div_ceil(WIDE) as f32 * HIGH + 6.0,
-        Line::Name | Line::Person(..) | Line::Buttons(_) => LINE,
+        Line::Name | Line::Person(..) | Line::Contact(..) | Line::Buttons(_) => LINE,
     }
 }
 
@@ -109,11 +110,71 @@ pub fn panel(s: &Seen, c: &Controls, name: &TextEdit, skin: Skin) -> El {
                 let name = text(name).font(type_::BODY).color(skin.ink()).max_lines(1);
                 line.child(name.min_w(0.0).grow(1.0)).child(away)
             }
+            Line::Contact(o, calls) => contact(line, &o, calls, skin),
             Line::Buttons(all) => line.px(0.0).children(all.into_iter().map(button)),
         }
     };
     let all = lines(s, false).into_iter().map(line);
-    col().w_full().h_full().gap(GAP).children(all)
+    col()
+        .w_full()
+        .h_full()
+        .gap(GAP)
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
+        .children(all)
+}
+
+/// A press anywhere on the line calls them, and the cross asks whether they are to go.
+fn contact(line: El, o: &One, calls: bool, skin: Skin) -> El {
+    let (shown, order) = state_of(o);
+    let id = o.id();
+    let dot = if o.here { skin.good() } else { skin.edge() };
+    let ink = if o.blocked { skin.pale() } else { skin.ink() };
+    let word = if o.here || o.blocked {
+        skin.accent()
+    } else {
+        skin.pale()
+    };
+    let name = text(o.name.clone())
+        .font(type_::BODY)
+        .color(ink)
+        .max_lines(1);
+    let device = text(o.device.name()).font(type_::LABEL).color(skin.pale());
+    let inside = row()
+        .h_full()
+        .min_w(0.0)
+        .grow(1.0)
+        .px(4.0)
+        .gap(8.0)
+        .items_center()
+        .radius(8.0)
+        .child(el().size(8.0, 8.0).radius(4.0).fill(dot))
+        .child(name.min_w(0.0))
+        .child(device)
+        .child(el().grow(1.0));
+    let inside = if calls {
+        let word = text(shown).font(type_::LABEL).color(word).max_lines(1);
+        inside
+            .key(format!("contact-{id}"))
+            .role("button")
+            .label(format!("{} {shown}", o.name))
+            .cursor(Cursor::Default)
+            .hover(skin.quiet())
+            .on_press(move |s: &mut State| {
+                crate::order_people(s, Order::Contact(order.clone()));
+            })
+            .child(word)
+    } else {
+        inside
+    };
+    let key = o.key;
+    let away = skin.small(format!("remove-{id}"), ["Remove", ""], &icons::CLOSE);
+    let away = away.on_press(move |s: &mut State| {
+        let ask = denkink_core::contacts::Order::Ask(Some(key));
+        crate::order_people(s, Order::Contact(ask));
+    });
+    line.px(0.0).child(inside).child(away)
 }
 
 /// How long the window says that the invitation was copied.
