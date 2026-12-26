@@ -22,7 +22,6 @@ use bench_core::Id;
 use canvas::{Canvas, Shown};
 use denkink_core::around;
 use denkink_core::board::{Act, Look, Scene};
-use denkink_core::cursor::{ERASER, ERASERS_PT};
 use denkink_core::doc::Doc;
 use denkink_core::gallery::Gallery;
 use denkink_core::input::{Input, Tool};
@@ -35,8 +34,8 @@ use denkink_core::skin::Skin;
 use denkink_core::store::{Store, TITLE};
 use desk::{Arrived, CAME, Command};
 use rune::{
-    App, AppSpec, Color, Cx, Drag, El, Phase, Share, TextEdit, TouchEvent, TouchPhase, Tx, Waker,
-    el,
+    App, AppSpec, Color, ColorScheme, Cx, Drag, El, Phase, Share, TextEdit, TouchEvent, TouchPhase,
+    Tx, Waker, el,
 };
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -46,8 +45,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 const SLOT: u32 = 1;
-/// Points, of the ring around the finger.
-const RING: f32 = 72.0;
 /// Points: what a phone has, for the window on the Mac and for tests.
 pub const PHONE: (f32, f32) = (385.0, 836.0);
 
@@ -120,6 +117,8 @@ struct Shared {
     /// Above, right, below and left of what the system does not cover, and how high the keyboard is. Points.
     safe: [f32; 4],
     keyboard: f32,
+    /// What nothing covers while one types: its upper left and lower right corner. Points.
+    free: [[f64; 2]; 2],
 }
 
 impl Shared {
@@ -169,6 +168,8 @@ struct State {
     name: TextEdit,
     /// What is looked for.
     find: TextEdit,
+    /// The system draws the time and its buttons for dark paper. None: nobody has told it anything.
+    dusk: Option<bool>,
 }
 
 thread_local! {
@@ -186,6 +187,7 @@ fn state() -> State {
         told: RefCell::default(),
         name: TextEdit::default(),
         find: TextEdit::default(),
+        dusk: None,
     }
 }
 
@@ -230,6 +232,14 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let sends = s.link.borrow_mut().sends.take_if(|p| p.exists());
     if let Some(path) = sends {
         share(Share::new().title(TITLE).file(path), tx);
+    }
+    let dusk = s.link.borrow().look.dusk > 0.5;
+    if s.dusk.replace(dusk) != Some(dusk) {
+        tx.set_color_scheme(if dusk {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        });
     }
     s.link.borrow().due.swap(false, Ordering::Relaxed)
 }
@@ -391,6 +401,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     {
         let mut l = s.link.borrow_mut();
         (l.safe, l.keyboard) = (cx.safe_area(), cx.keyboard_inset());
+        l.free = bar::free(&l, cx.window_size().into(), &s.text);
     }
     let l = s.link.borrow();
     let [r, g, b, _] = l.look.shown([255; 4]);
@@ -441,7 +452,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         |s: &State, group| act(s, Act::CloseWord(group)),
         skin,
     ));
-    page = page.children(ring(&l));
     page.children(bar::view(
         &l,
         cx.window_size().into(),
@@ -486,24 +496,6 @@ fn go_back(s: &mut State) {
         l.queue.push((Instant::now(), Input::Leave));
         l.wake();
     }
-}
-
-/// Around the finger that draws, which hides what it does: how wide the line is, or what is erased.
-fn ring(l: &Shared) -> Option<El> {
-    let [x, y] = l.fingers.draws()?.map(|v| v as f32);
-    let (width, color) = match l.look.tool {
-        Tool::Brush => (l.look.width_pt(), l.look.shown(l.look.color)),
-        Tool::Eraser => (ERASERS_PT[l.look.eraser], ERASER),
-        _ => return None,
-    };
-    // Wider than a fingertip, or it would not be seen.
-    let across = (width as f32).max(RING);
-    let color = Color::srgba_u8(color[0], color[1], color[2], 150);
-    let line = (width as f32 * 0.4).clamp(1.5, 5.0);
-    let ring = el()
-        .absolute(x - across / 2.0, y - across / 2.0)
-        .size(across, across);
-    Some(ring.key("ring").radius(across / 2.0).border(line, color))
 }
 
 /// Where drawings are kept: the app's own folder, which nobody else can read.

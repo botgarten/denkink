@@ -320,6 +320,8 @@ pub struct Look {
     pub by: By,
     /// Strokes are chosen, in one group, and locked.
     pub chosen: bool,
+    /// And they were moved since: nothing is shown that they can be changed with.
+    pub folded: bool,
     pub grouped: bool,
     pub locked: bool,
     /// What is inside of a chosen shape, if it is one, with the color that is seen.
@@ -359,6 +361,7 @@ impl Default for Look {
             thorough: false,
             by: By::Claude,
             chosen: false,
+            folded: false,
             grouped: false,
             locked: false,
             fill: None,
@@ -756,6 +759,7 @@ impl Board {
         let pen = s.pens[l.pen()];
         (l.width, l.color) = (pen.width, pen.color);
         l.chosen = !self.select.keys.is_empty() && l.tool != Tool::Hand && !held;
+        l.folded = l.chosen && self.select.folded;
         l.holding =
             l.tool == Tool::Hand && (self.held.is_some() || self.select.dragging() || self.panning);
         l.grouped = self.select.grouped;
@@ -2614,6 +2618,7 @@ impl Board {
                 if tool != self.look.tool {
                     self.use_tool(tool, r)?;
                 }
+                self.select.folded = false;
             }
             Input::Pan(on) => self.panning = on,
             Input::Scroll(d) => self.pan_by(d.map(|d| d * self.scale)),
@@ -3887,10 +3892,28 @@ mod tests {
         let moved = [[150, 120], [150, 220], [100, 300]];
         assert_eq!(begins(&b, &mut r), moved);
         assert_eq!(b.select.keys, [r.key_of(0), r.key_of(1)], "still chosen");
+        assert!(b.look.chosen && b.look.folded);
         play(&mut b, &mut r, &[Input::Undo]);
         assert_eq!(begins(&b, &mut r), [[100, 100], [100, 200], [100, 300]]);
         play(&mut b, &mut r, &[Input::Redo]);
         assert_eq!(begins(&b, &mut r), moved);
+        // What can be done with them comes back when it is asked for, and when nothing was moved after all.
+        assert!(b.look.folded);
+        play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
+        assert!(b.look.chosen && !b.look.folded);
+        let away = [
+            Input::Move([200.0, 170.0]),
+            Input::Primary(true),
+            Input::Move([260.0, 190.0]),
+        ];
+        play(&mut b, &mut r, &away);
+        assert!(b.look.folded, "already on the way");
+        play(&mut b, &mut r, &[Input::Cancel, Input::Primary(false)]);
+        assert!(b.look.chosen && !b.look.folded);
+        stroke(&mut b, &mut r, &[[250.0, 170.0], [200.0, 150.0]]);
+        assert!(b.look.folded);
+        stroke(&mut b, &mut r, &[[150.0, 104.0]]);
+        assert!(b.look.chosen && !b.look.folded, "a tap on one of them");
         // Outside: nothing is chosen any more.
         stroke(&mut b, &mut r, &[[600.0, 500.0]]);
         assert!(!b.look.chosen);

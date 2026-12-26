@@ -96,7 +96,8 @@ pub fn view(
         Some(Open::Tool) => panel(look, skin),
         Some(_) => None,
         None => {
-            (look.tool == Tool::Select && look.chosen && !look.typing).then(|| chosen(look, skin))
+            let shows = look.tool == Tool::Select && look.chosen && !look.folded;
+            (shows && !look.typing).then(|| chosen(look, skin))
         }
     };
     if let Some((rows, inside)) = panel {
@@ -140,6 +141,16 @@ pub fn view(
         all.push(told(note, window, below, skin));
     }
     all
+}
+
+/// What is left for the canvas while one types, between the top, the keyboard and what is above that: its upper left
+/// and lower right corner.
+pub fn free(l: &Shared, window: [f32; 2], edit: &TextEdit) -> [[f64; 2]; 2] {
+    let rows = if shows_names(l, edit) { 2.0 } else { 1.0 };
+    let bar = rows * (surface_height(1) + APART);
+    let low = window[1] - (l.safe[2] + EDGE).max(l.keyboard + APART) - bar;
+    let (left, right) = (l.safe[3] + EDGE, window[0] - l.safe[1] - EDGE);
+    [[left, l.safe[0] + APART], [right, low]].map(|p| p.map(f64::from))
 }
 
 /// Of so many rows of buttons.
@@ -210,7 +221,7 @@ fn choose(s: &mut State, tool: Tool, look: Look) {
         l.open = shows.then_some(Open::Tool);
         l.wake();
     }
-    if !again {
+    if !again || look.folded {
         push(s, Input::Use(tool));
     }
 }
@@ -259,11 +270,15 @@ fn typing(l: &Shared, edit: &TextEdit, skin: Skin) -> El {
     colors(l.look, skin).child(end.on_press(crate::end_typing))
 }
 
+fn shows_names(l: &Shared, edit: &TextEdit) -> bool {
+    let asks = l.look.asks || is_said(&edit.text, &l.others) || edit.text.contains('@');
+    asks && !l.others.names.is_empty()
+}
+
 /// Who can be asked, above the letters. Only where somebody else has a table with agents.
 fn names(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> Option<El> {
     let all = &l.others.names;
-    if !(l.look.asks || is_said(&edit.text, &l.others) || edit.text.contains('@')) || all.is_empty()
-    {
+    if !shows_names(l, edit) {
         return None;
     }
     let several = (all.len() > 1).then(|| "all".to_string());

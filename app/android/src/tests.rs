@@ -9,7 +9,13 @@ use std::path::Path;
 use std::time::Duration;
 
 /// As large as a phone's glass, in pixels, but coarser, so that the tests do not take long.
-const TEST_SCALE: f64 = 1.0;
+/// `PHONE_SCALE`: as fine as a certain phone, to run on it.
+static TEST_SCALE: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| set("PHONE_SCALE", 1.0));
+
+fn set<T: std::str::FromStr>(name: &str, or: T) -> T {
+    let v = std::env::var(name).ok();
+    v.and_then(|v| v.parse().ok()).unwrap_or(or)
+}
 
 pub(crate) struct Phone {
     pub rt: Runtime<State>,
@@ -20,7 +26,7 @@ pub(crate) struct Phone {
 impl Phone {
     pub fn new(folder: &Path) -> Self {
         begin(folder.into());
-        let mut rt = Runtime::new(state(), view, PHONE, Env::new(true, TEST_SCALE as f32));
+        let mut rt = Runtime::new(state(), view, PHONE, Env::new(true, *TEST_SCALE as f32));
         rt.set_safe_area([32.0, 0.0, 20.0, 0.0]);
         rt.frame(0.0);
         let mut p = Self {
@@ -45,10 +51,10 @@ impl Phone {
         self.time += 1.0 / 120.0;
         let now = self.begun + Duration::from_secs_f64(self.time);
         let (canvas, link) = (self.canvas(), self.link());
-        let size = [f64::from(PHONE.0), f64::from(PHONE.1)].map(|v| v * TEST_SCALE);
+        let size = [f64::from(PHONE.0), f64::from(PHONE.1)].map(|v| v * *TEST_SCALE);
         canvas
             .borrow_mut()
-            .without_window(&mut link.borrow_mut(), size, TEST_SCALE, now);
+            .without_window(&mut link.borrow_mut(), size, *TEST_SCALE, now);
         self.rt.update(|s, tx| {
             poll(s, 0.0, tx);
         });
@@ -98,6 +104,11 @@ impl Phone {
     pub fn look(&self) -> Look {
         self.canvas().borrow().board.look
     }
+
+    /// The canvas without the controls, as it was drawn last.
+    pub fn pixels(&self) -> Vec<u8> {
+        self.canvas().borrow().pixels()
+    }
 }
 
 pub(crate) fn folder(name: &str) -> PathBuf {
@@ -137,7 +148,7 @@ fn the_canvas_sticks_to_two_fingers() {
     let world = |p: &Phone, at: [f64; 2]| {
         let c = p.canvas();
         let b = &c.borrow().board;
-        [0, 1].map(|i| (at[i] * TEST_SCALE - b.size[i] / 2.0) / b.cam.zoom + b.cam.center[i])
+        [0, 1].map(|i| (at[i] * *TEST_SCALE - b.size[i] / 2.0) / b.cam.zoom + b.cam.center[i])
     };
     p.touch(1, TouchPhase::Started, [100.0, 300.0]);
     p.touch(2, TouchPhase::Started, [200.0, 300.0]);
@@ -199,6 +210,73 @@ fn tools_are_chosen_with_the_thumb() {
     std::fs::remove_dir_all(folder).ok();
 }
 
+/// While something chosen is moved, the picture below it is made anew. Nobody may see that.
+#[test]
+fn nothing_flashes_when_it_is_moved() {
+    for dark in [false, true] {
+        let folder = folder(&format!("flash-{dark}"));
+        let mut p = Phone::new(&folder);
+        if dark {
+            p.press("more");
+            p.press("Dark paper");
+            p.frames(60);
+        }
+        for i in 0..12 {
+            let y = 200.0 + 40.0 * f64::from(i);
+            p.draw(&[[40.0, y], [200.0, y + 60.0], [340.0, y]]);
+        }
+        p.press("select");
+        p.tap([200.0, 260.0]);
+        assert!(p.look().chosen);
+        p.frames(60);
+        let bright = |p: &Phone| {
+            let px = p.pixels();
+            let all: u64 = px.iter().map(|&v| u64::from(v)).sum();
+            all as f64 / px.len() as f64
+        };
+        let before = bright(&p);
+        p.touch(1, TouchPhase::Started, [200.0, 260.0]);
+        let mut all = vec![bright(&p)];
+        for i in 0..60 {
+            p.touch(1, TouchPhase::Moved, [200.0 + f64::from(i), 260.0]);
+            all.push(bright(&p));
+        }
+        p.touch(1, TouchPhase::Ended, [260.0, 260.0]);
+        for _ in 0..30 {
+            p.frame();
+            all.push(bright(&p));
+        }
+        let far = all.iter().map(|v| (v - before).abs());
+        assert!(far.fold(0.0, f64::max) < 1.0, "{dark}: {before} {all:.1?}");
+        std::fs::remove_dir_all(folder).ok();
+    }
+}
+
+/// What can be done with something is not in the way while that is moved, and comes back with a tap.
+#[test]
+fn a_move_folds_the_panel() {
+    let folder = folder("folds");
+    let mut p = Phone::new(&folder);
+    p.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    p.press("select");
+    p.tap([200.0, 300.0]);
+    assert!(p.rt.find("delete").is_some());
+    p.touch(1, TouchPhase::Started, [200.0, 300.0]);
+    p.touch(1, TouchPhase::Moved, [200.0, 340.0]);
+    p.frames(2);
+    assert!(p.rt.find("delete").is_none(), "in the way");
+    p.touch(1, TouchPhase::Ended, [200.0, 340.0]);
+    p.frames(3);
+    assert!(p.look().chosen && p.rt.find("delete").is_none());
+    p.tap([200.0, 340.0]);
+    assert!(p.rt.find("delete").is_some());
+    p.draw(&[[200.0, 340.0], [200.0, 300.0]]);
+    assert!(p.rt.find("delete").is_none());
+    p.press("select");
+    assert!(p.look().chosen && p.rt.find("delete").is_some());
+    std::fs::remove_dir_all(folder).ok();
+}
+
 /// Android ends an app without a word. What was drawn before it left the screen is there again.
 #[test]
 fn nothing_is_lost_when_the_app_is_ended() {
@@ -257,38 +335,91 @@ fn a_thumb_can_hit_everything() {
     std::fs::remove_dir_all(folder).ok();
 }
 
-/// A text is written where the finger was, and stays in sight of whoever types when the keyboard comes.
+/// A text is written where the finger was. While the keyboard is there, all of it can be seen, also a card, and then the
+/// view is where it was.
 #[test]
-fn text_stays_above_the_keyboard() {
-    let folder = folder("text");
+fn what_is_typed_stays_above_the_keyboard() {
+    for (tool, at) in [
+        ("text", [80.0, 700.0]),
+        ("text", [340.0, 700.0]),
+        ("card", [80.0, 690.0]),
+        ("card", [300.0, 400.0]),
+        ("card", [80.0, 150.0]),
+    ] {
+        let folder = folder(&format!("text-{tool}-{at:?}"));
+        let mut p = Phone::new(&folder);
+        let cam = |p: &Phone| p.canvas().borrow().board.cam;
+        let from = cam(&p);
+        p.press("text");
+        if tool == "card" {
+            // The second press shows what else it can be, and the third one hides that.
+            for key in ["text", "card", "text"] {
+                p.press(key);
+            }
+        }
+        p.tap(at);
+        assert!(p.look().typing);
+        let sees = |p: &Phone, what: &str| {
+            let (c, l) = (p.canvas(), p.link());
+            let [a, b] = c.borrow().board.typed_pt().expect("a text");
+            let [low, high] = l.borrow().free;
+            let inside = (0..2).all(|i| a[i] >= low[i] - 0.5 && b[i] <= high[i] + 0.5);
+            assert!(
+                inside,
+                "{tool} {at:?} {what}: {a:?} {b:?} in {low:?} {high:?}"
+            );
+        };
+        for i in 1..=10 {
+            p.rt.set_keyboard_inset(32.0 * i as f32);
+            p.frames(1);
+        }
+        p.frames(3);
+        sees(&p, "empty");
+        assert!(p.link().borrow().free[1][1] < f64::from(PHONE.1) - 320.0 - 60.0);
+        for c in "Hallo du".chars() {
+            let mods = rune::Mods::default();
+            let key = rune::Key::Text(c.to_string());
+            p.rt.key(rune::KeyEvent { key, mods });
+            p.frames(3);
+        }
+        sees(&p, "written");
+        p.press("done");
+        assert!(!p.look().typing);
+        for i in (0..10).rev() {
+            p.rt.set_keyboard_inset(32.0 * i as f32);
+            p.frames(2);
+        }
+        let to = cam(&p);
+        let far = |i: usize| (from.center[i] - to.center[i]).abs();
+        assert!(
+            far(0) < 0.01 && far(1) < 0.01,
+            "{tool} {at:?}: {from:?} {to:?}"
+        );
+        let texts = p.strokes().into_iter().filter_map(|d| {
+            let t = d.stroke().extra().text.clone()?;
+            Some(t.content.to_string())
+        });
+        assert_eq!(texts.collect::<Vec<_>>().first().unwrap(), "Hallo du");
+        std::fs::remove_dir_all(folder).ok();
+    }
+}
+
+/// Somebody who moves the canvas while typing stays there, also when the keyboard has gone.
+#[test]
+fn a_view_that_is_chosen_while_typing_stays() {
+    let folder = folder("stays");
     let mut p = Phone::new(&folder);
     p.press("text");
     p.tap([80.0, 700.0]);
     p.rt.set_keyboard_inset(320.0);
     p.frames(5);
-    assert!(p.look().typing);
-    for c in "Hallo".chars() {
-        p.rt.key(rune::KeyEvent {
-            key: rune::Key::Text(c.to_string()),
-            mods: rune::Mods::default(),
-        });
-        p.frames(3);
-    }
-    let caret = p.link().borrow().caret.expect("a caret");
-    assert!(caret[1] < f64::from(PHONE.1) - 320.0, "{caret:?}");
+    p.draw(&[[200.0, 300.0], [200.0, 380.0]]);
+    p.frames(60);
+    let cam = p.canvas().borrow().board.cam;
     p.press("done");
     p.rt.set_keyboard_inset(0.0);
-    p.frames(3);
-    assert!(!p.look().typing);
-    let all = p.strokes();
-    let words = all.iter().find_map(|d| {
-        d.stroke()
-            .extra()
-            .text
-            .as_ref()
-            .map(|t| t.content.to_string())
-    });
-    assert_eq!(words.as_deref(), Some("Hallo"));
+    p.frames(5);
+    assert_eq!(p.canvas().borrow().board.cam, cam);
     std::fs::remove_dir_all(folder).ok();
 }
 

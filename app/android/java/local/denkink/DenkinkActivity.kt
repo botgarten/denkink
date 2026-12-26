@@ -17,6 +17,9 @@ class DenkinkActivity : RuneActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         useContext(applicationContext)
+        // The paper goes on below the system's buttons, without a bar of another color.
+        window.isStatusBarContrastEnforced = false
+        window.isNavigationBarContrastEnforced = false
     }
 
     /** For the network, which asks the system for the servers of names. Only the first call counts. */

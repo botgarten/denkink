@@ -820,6 +820,7 @@ impl TileRenderer {
         });
         let mut data = [0u32; SCREEN_BYTES as usize / 4];
         data[..2].copy_from_slice(&[target.width, target.height].map(|v| (v as f32).to_bits()));
+        data[2] = u32::from(self.look.dark);
         for b in [&size, &plain] {
             target.queue.write_buffer(b, 0, bytemuck::cast_slice(&data));
         }
@@ -2248,6 +2249,18 @@ impl TileRenderer {
         }
         self.look = look;
         self.rest = 0;
+        self.write_plain();
+    }
+
+    /// For the picture that is kept while something changes: paper without its pattern.
+    fn write_plain(&self) {
+        let (Some(g), Some((plain, _))) = (&self.lod.gpu, &self.plain) else {
+            return;
+        };
+        let size = self.size().map(|v| (v as f32).to_bits());
+        let data = [size[0], size[1], u32::from(self.look.dark)];
+        let bytes = bytemuck::cast_slice(&data);
+        g.target.queue.write_buffer(plain, 0, bytes);
     }
 
     fn write_screen(&self, center: [f64; 2], zoom: f64) {
@@ -3403,11 +3416,9 @@ impl TileRenderer {
         };
         (g.target.width, g.target.height) = (width, height);
         let data = [width as f32, height as f32];
-        for b in [Some(size), self.plain.as_ref().map(|p| &p.0)] {
-            let b = b.expect("init");
-            let bytes = bytemuck::cast_slice(&data);
-            g.target.queue.write_buffer(b, 0, bytes);
-        }
+        let bytes = bytemuck::cast_slice(&data);
+        g.target.queue.write_buffer(size, 0, bytes);
+        self.write_plain();
     }
 
     /// Overrides how much memory the levels may take.

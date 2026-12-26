@@ -155,6 +155,11 @@ pub struct Select {
     drag: Option<Drag>,
     /// The pointer has left the place of the press.
     moved: bool,
+    /// They were moved since they were chosen, so whatever can be done with them is not in the way until it is asked
+    /// for again.
+    pub folded: bool,
+    /// The same before the press.
+    was_folded: bool,
     /// What the next choice does with this one.
     pub also: Also,
     /// When this frame came, in seconds.
@@ -213,6 +218,7 @@ impl Select {
 
     pub fn set(&mut self, keys: Vec<u64>, r: &TileRenderer) {
         self.since = self.now;
+        self.folded = false;
         self.keys = keys;
         self.angle = 0.0;
         self.look(r);
@@ -305,6 +311,7 @@ impl Select {
         }
         if let Some(m) = self.motion().filter(|_| self.moved) {
             if first {
+                (self.was_folded, self.folded) = (self.folded, true);
                 r.pick(&self.keys, &self.along, m.pivot);
             }
             r.transform(m.rotation, m.scale, m.shift);
@@ -397,6 +404,9 @@ impl Select {
     /// Everything as before the press.
     pub fn cancel(&mut self, r: &mut TileRenderer) {
         if self.drag.take().is_some() {
+            if std::mem::take(&mut self.moved) {
+                self.folded = self.was_folded;
+            }
             r.unpick();
         }
     }

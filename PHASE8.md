@@ -1,8 +1,7 @@
 # Phase 8: Denkink on Android (plan)
 
-Step 1 is done. Steps 2 to 5 are written and tested on the Mac, but **nothing has run on a phone yet**, so none of them is
-finished in the sense of the table below, and the trial (step 0) is still open. The branch is `android`. What is marked
-"checked" was read in the source of this project, of Rune (the pinned revision d7902064) or of iroh 1.7.
+Step 1 is done. Steps 2 to 5 are written, and since December 26, 2026 they run on the POCO F8 Pro. What was seen there is
+under "On the phone". The trial (step 0) is answered in part. The branch is `android`. What is marked "checked" was read in the source of this project, of Rune (the pinned revision d7902064) or of iroh 1.7.
 
 ## What it is
 
@@ -71,8 +70,8 @@ app/android/    new: touch and pen, the controls for it, a small Kotlin part
 
 **Pen and finger**
 
-- One finger draws. The line begins above nothing: a finger hides what it draws, so the ring of the brush stands around
-  it, large enough to be seen, and small things are drawn by zooming in, which is what this canvas is good at.
+- One finger draws. A finger hides what it draws, so small things are drawn by zooming in, which is what this canvas is
+  good at. A ring around the finger was tried on the phone, and is gone again: it looked like something that lags behind.
 - Later, with a pen: as soon as one was used, the pen draws and a finger moves the paper.
 - Two fingers move and zoom, always. If the second finger comes just after the first, what the first began is taken back.
 - A finger has no pressure worth the name. Width follows the speed instead, if that turns out to look good.
@@ -160,7 +159,7 @@ phone, that is where the work goes on, and the controls stay as they are.
 with another color than the line. The hotkeys, cut, the rings of the pointer and hiding the controls are left out on purpose.
 A table of its own is left out because the phone has no agents.
 
-**How it was tested**, all of it on the Mac:
+**How it was tested** before there was a phone:
 
 - 20 tests press the real controls with made-up touches, without a graphics card. One lets two phones share a drawing, over
   iroh on this computer.
@@ -170,9 +169,31 @@ A table of its own is left out because the phone has no agents.
   draws the right pixels.
 - Everything that can be pressed is at least 48 dp large and inside the safe area.
 
-**Only a phone can show:** the five questions below, how it feels under a finger, whether the keyboard and the edges of the
-screen are where Rune says, and all that goes through Kotlin: emojis, files and photos of other apps, the share sheet, and
-the way back.
+### On the phone
+
+A POCO F8 Pro (Android 17, Adreno, 1156 × 2510 at 120 Hz), connected over Wi-Fi. Xiaomi lets nobody install or touch
+anything from the computer, so a person does both.
+
+- The renderer draws the right thing at first sight, also the pen that glows. Drawing is smooth, says who uses it. About
+  115 MB, 33 to 34 °C, and next to nothing to do while nothing changes.
+- The tests also run there, on its own graphics chip and as fine as its glass (`PHONE_SCALE=3`), without the app: 21 of 22,
+  all but the one that needs the NDK.
+- Together with the Mac: come in by link, lines both ways, a text, something of the Mac moved by the phone. After a minute
+  in flight mode it came back by itself, with what was drawn in between.
+
+What was wrong, and is not any more:
+
+- On dark paper the screen flashed when something chosen was moved. The picture that is kept meanwhile had white where
+  nothing is drawn. The Mac had the same mistake.
+- The time and the buttons of the system could not be read on dark paper.
+- The keyboard hid what was typed at the lower edge. The view goes aside now while one types, and comes back.
+- What can be done with something chosen was in the way when it was moved. It folds now, on the Mac as well, until that is
+  tapped or the tool is pressed again.
+- Whoever watched somebody turn something further than half round saw it whirl back.
+
+Still open: numbers for frames and for the way from finger to line, the mobile network, both drawing while the line is cut,
+emojis, files and photos of other apps, and the share sheet. When the app starts, the driver says two or three times that it
+"failed to link shaders". Our renderer alone does not cause that, and nothing is missing in the picture.
 
 ### The five questions of the trial
 

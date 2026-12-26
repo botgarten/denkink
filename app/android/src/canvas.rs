@@ -2,6 +2,7 @@
 
 use crate::{Link, SLOT, Shared, State};
 use backend_capsule::TileRenderer;
+use bench_core::camera::Camera;
 use denkink_core::board::{Board, Rest};
 use denkink_core::desk::{self, HOME};
 use denkink_core::link::Reach;
@@ -12,8 +13,38 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-/// Points between what is typed and what covers it.
-const ABOVE: f64 = 28.0;
+/// Points around the caret that are kept free.
+const LINE: f64 = 24.0;
+
+type P = [f64; 2];
+
+/// How the view makes room for what is typed.
+#[derive(Default)]
+struct Aside {
+    /// So many points the view is away from where it was, to the right and down.
+    by: P,
+    /// The same when it was typed last, and how high the keyboard was.
+    from: (P, f32),
+    /// The view after the last picture. Another one was chosen by somebody.
+    cam: Option<Camera>,
+    /// What it has made room for: the corners of what is typed, the caret, and the corners of what is free.
+    seen: Option<[P; 5]>,
+}
+
+/// How far the view has to go, along one side. `typed`, `caret`: where they are if it does not. `free`: where they can
+/// be seen. `now`: where it is.
+fn aside(typed: P, caret: f64, free: P, now: f64) -> f64 {
+    let room = free[1] - free[0];
+    if room <= 0.0 {
+        return now;
+    }
+    if typed[1] - typed[0] <= room {
+        return 0.0_f64.clamp(typed[1] - free[1], typed[0] - free[0]);
+    }
+    // Not all of it can be seen, but the line that is written can.
+    let line = LINE.min(room / 2.0);
+    now.clamp(caret + line - free[1], caret - line - free[0])
+}
 
 pub struct Canvas {
     link: Link,
@@ -32,6 +63,7 @@ pub struct Canvas {
     pub host: Option<String>,
     pub reach: Reach,
     busy: bool,
+    aside: Aside,
     /// Threads will wake the window: to see if something has to be saved or is not needed any more, to tell where one
     /// points, and because a pointer rests.
     ticking: [Arc<AtomicBool>; 3],
@@ -51,6 +83,7 @@ impl Canvas {
             host: None,
             reach: Reach::World,
             busy: true,
+            aside: Aside::default(),
             ticking: Default::default(),
         }
     }
@@ -171,7 +204,7 @@ impl Canvas {
         self.meet(l, r);
         self.board.let_others(r);
         self.keep(l, r);
-        self.keep_caret_in_view(l);
+        self.step_aside(l);
         if let Some(entries) = self.board.entries.take() {
             l.search.begin(entries);
             // It looks again for what is in its field.
@@ -206,18 +239,54 @@ impl Canvas {
             .map(|s| Duration::from_secs_f64(s + 0.02));
         self.look_again(1, points, l);
         self.look_again(2, rests, l);
+        self.aside.cam = Some(self.board.cam);
         self.rest = Some(self.board.rest());
         Ok(())
     }
 
-    /// The keyboard takes nearly half of the glass, and what is typed must not be behind it.
-    fn keep_caret_in_view(&mut self, l: &Shared) {
-        let Some([_, y]) = self.board.caret_pt().filter(|_| l.keyboard > 0.0) else {
-            return;
-        };
-        let bottom = self.board.size[1] / self.board.scale - f64::from(l.keyboard) - ABOVE;
-        if y > bottom && !self.board.pressed() {
-            self.board.cam.center[1] += (y - bottom) * self.board.scale / self.board.cam.zoom;
+    /// The keyboard takes nearly half of the glass. The view goes aside while one types, so that all of the text or its
+    /// card can be seen, and comes back with the keyboard's going.
+    fn step_aside(&mut self, l: &Shared) {
+        let (b, a) = (&mut self.board, &mut self.aside);
+        // Whoever moves the canvas wants to be there.
+        let taken = b.pressed() || a.cam != Some(b.cam);
+        if taken {
+            (a.by, a.from) = Default::default();
+        }
+        let before = a.by;
+        let per_pt = b.scale / b.cam.zoom;
+        if let (Some([from, to]), Some(caret)) = (b.typed_pt(), b.caret_pt()) {
+            // Where things are on the canvas, which does not change when the view goes aside.
+            let c = b.cam.center.map(|v| v / per_pt);
+            let all = [from, to, caret].map(|p| [p[0] + c[0], p[1] + c[1]]);
+            let now = [all[0], all[1], all[2], l.free[0], l.free[1]];
+            let same = |s: [P; 5]| {
+                let mut each = s.iter().flatten().zip(now.iter().flatten());
+                each.all(|(a, b)| (a - b).abs() < 0.1)
+            };
+            if !taken && !a.seen.is_some_and(same) {
+                a.by = [0, 1].map(|i| {
+                    let [from, to, caret] = [from, to, caret].map(|p| p[i] + before[i]);
+                    aside([from, to], caret, [l.free[0][i], l.free[1][i]], before[i])
+                });
+            }
+            (a.seen, a.from) = (Some(now), (a.by, l.keyboard));
+        } else if a.by != [0.0; 2] {
+            a.seen = None;
+            let (by, high) = a.from;
+            if high <= 0.0 {
+                // Nothing goes that it could go with.
+                a.by = [0.0; 2];
+                return;
+            }
+            let left = f64::from((l.keyboard / high).clamp(0.0, 1.0));
+            // Not away again: another keyboard may come, for something else.
+            a.by = [0, 1].map(|i| by[i].signum() * (by[i] * left).abs().min(a.by[i].abs()));
+        } else {
+            a.seen = None;
+        }
+        for i in 0..2 {
+            b.cam.center[i] += (a.by[i] - before[i]) * per_pt;
         }
     }
 
@@ -274,6 +343,12 @@ impl Canvas {
         r.frame(self.board.cam).expect("a picture");
         r.finish();
         self.r = Some(r);
+    }
+
+    #[cfg(test)]
+    pub fn pixels(&self) -> Vec<u8> {
+        let r = self.r.as_ref().expect("a renderer");
+        r.read_pixels().expect("a picture")
     }
 
     #[cfg(test)]

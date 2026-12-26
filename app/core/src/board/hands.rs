@@ -13,6 +13,7 @@ use anyhow::ensure;
 use backend_capsule::{Drawn, Growth, Motion, TileRenderer};
 use bench_core::{Id, Stroke, deep::Place};
 use std::collections::{HashMap, HashSet};
+use std::f64::consts::TAU;
 
 /// Seconds until something is told again although nothing has changed.
 const AGAIN: f64 = 0.5;
@@ -266,13 +267,21 @@ impl Holds {
         self.known == self.ids.len()
     }
 
+    /// How far it still has to turn, the short way round: whole turns are not told, so the angle that is told jumps
+    /// back somewhere on the way.
+    fn turns(&self) -> f64 {
+        let far = self.to.rotation - self.at.rotation;
+        far - TAU * (far / TAU).round()
+    }
+
     fn follow(&mut self, now: f64) {
         let step = (now - self.seen).clamp(0.0, 0.1);
         self.seen = now;
         let part = 1.0 - (-step / FOLLOW).exp();
+        let turns = self.turns();
         let (a, b) = (&mut self.at, &self.to);
         let to = |a: &mut f64, b: f64| *a += (b - *a) * part;
-        to(&mut a.rotation, b.rotation);
+        a.rotation += turns * part;
         to(&mut a.scale, b.scale);
         (0..2).for_each(|i| to(&mut a.shift[i], b.shift[i]));
         a.pivot = b.pivot;
@@ -283,7 +292,7 @@ impl Holds {
         let (a, b) = (&self.at, &self.to);
         let far = (a.shift[0] - b.shift[0]).hypot(a.shift[1] - b.shift[1]);
         far < 0.2 * pt
-            && (a.rotation - b.rotation).abs() < 2e-4
+            && self.turns().abs() < 2e-4
             && (a.scale / b.scale - 1.0).abs() < 2e-4
             && !self.bent.iter().any(Grows::moves)
     }
@@ -851,6 +860,28 @@ pub(super) fn growth(g: &(u64, Place, Stroke, usize)) -> Growth<'_> {
 mod tests {
     use super::*;
     use crate::crowd::Dice;
+
+    /// Three times round and back again, told as the one who turns it knows it. Whoever looks on sees the same.
+    #[test]
+    fn others_see_it_turn_round_and_round() {
+        let mut h = Holds::new(1, &Place::root(), 0.0);
+        let there = (0..=1080).chain((0..1080).rev());
+        let begins = 200.0_f64;
+        let mut before = 0.0;
+        for (i, degrees) in there.enumerate() {
+            let real = f64::from(degrees).to_radians();
+            let [from, to] = [begins.to_radians(), begins.to_radians() + real];
+            h.to.rotation = to.sin().atan2(to.cos()) - from.sin().atan2(from.cos());
+            h.follow(i as f64 / 120.0);
+            let step = h.at.rotation - before;
+            before = h.at.rotation;
+            assert!(step.abs() < 0.03, "{degrees}: it jumps by {step}");
+            assert!((before - real).abs() < 0.2, "{degrees}: it is at {before}");
+        }
+        // It also comes to rest a whole turn away from the number that was told last.
+        (h.at.rotation, h.to.rotation) = (TAU + 0.1, 0.1);
+        assert!(h.is_there(1.0));
+    }
 
     #[test]
     fn a_hand_is_read_as_it_was_told() {

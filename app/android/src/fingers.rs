@@ -180,14 +180,6 @@ impl Fingers {
         out
     }
 
-    /// Where the pointer is while it presses, in points.
-    pub fn draws(&self) -> Option<P> {
-        let Doing::Draws(id) = self.doing else {
-            return None;
-        };
-        self.down.iter().find(|f| f.id == id).map(|f| f.at)
-    }
-
     /// Forgets all fingers, as if the system had taken them: something comes over the canvas in the middle of a line.
     pub fn leave(&mut self) -> Vec<Input> {
         let draws = matches!(self.doing, Doing::Draws(_));
@@ -360,7 +352,7 @@ mod tests {
                 let phase = [Started, Moved, Moved, Moved, Ended, Cancelled][dice(6) as usize];
                 let at = [dice(400) as f64, dice(800) as f64];
                 let pressed = check(f.touch((dice(4), phase), at, time, 3.0, taps));
-                assert_eq!(pressed, f.draws().is_some());
+                assert_eq!(pressed, matches!(f.doing, Doing::Draws(_)));
                 if dice(50) == 0 {
                     assert!(!check(f.leave()));
                 }

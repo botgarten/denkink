@@ -96,6 +96,9 @@ pub fn tools(look: Look, skin: Skin) -> El {
                 if look.tool != tool || look.typing {
                     s.0.borrow_mut().controls.close();
                     push(s, Input::Use(tool));
+                } else if look.folded {
+                    // Shows again what can be done with what is chosen.
+                    push(s, Input::Use(tool));
                 } else if !matches!(tool, Tool::Select | Tool::Hand) {
                     s.0.borrow_mut().controls.toggle(Open::Tool);
                 }

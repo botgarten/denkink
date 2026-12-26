@@ -369,7 +369,7 @@ impl Panel {
 impl Controls {
     /// What is shown above the bar.
     fn panel(&self, look: Look, pad: bool) -> Option<Panel> {
-        let of_choice = look.chosen.then_some(if look.locked {
+        let of_choice = (look.chosen && !look.folded).then_some(if look.locked {
             Panel::Locked
         } else {
             Panel::Chosen
@@ -994,6 +994,16 @@ mod tests {
         ] {
             assert_eq!(press(&mut rt, key), [does]);
         }
+        // Not in the way of a move, until the tool is pressed again.
+        {
+            let look = &mut shared.borrow_mut().look;
+            (look.tool, look.folded) = (Tool::Select, true);
+        }
+        assert_eq!(press(&mut rt, "select"), [Input::Use(Tool::Select)]);
+        assert!(rt.find("delete").is_none());
+        shared.borrow_mut().look.folded = false;
+        assert_eq!(press(&mut rt, "select"), []);
+        assert!(rt.find("delete").is_some());
         // What is inside is only asked where there is an inside, and its color only if it has one.
         assert!(rt.find("fill").is_none());
         shared.borrow_mut().look.fill = Some(None);

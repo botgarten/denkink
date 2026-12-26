@@ -106,11 +106,11 @@ in `Backups` (the last 10). Messages of the installed app go to `~/Library/Logs/
 [PHASE5.md](PHASE5.md) has the plan for the week of real use, [PHASE6.md](PHASE6.md) is about agents at the canvas,
 and [PHASE7.md](PHASE7.md) about drawing together with people at other computers, over iroh.
 
-`app/android` is the app for Android phones, on the same core. It is built, but has not run on a phone yet:
+`app/android` is the app for Android phones, on the same core. It runs on one phone so far:
 [PHASE8.md](PHASE8.md).
 
 ```
-sh app/android/build.sh --install                          # needs the NDK, see PHASE8.md, and a phone by cable
+sh app/android/build.sh --install                          # needs the NDK, see PHASE8.md, and a phone with USB debugging
 ```
 
 `./phase3-2.sh` repeats the offscreen measurement (7 minutes), `./phase3-3.sh` the one in the window

@@ -999,6 +999,33 @@ impl Board {
         }))
     }
 
+    /// The box around all that is typed, or around its card: its upper left and lower right corner, in points of the
+    /// window.
+    pub fn typed_pt(&self) -> Option<[P; 2]> {
+        let t = self.typing.as_ref()?;
+        let corners = match &t.card {
+            Some(c) => {
+                let [w, h] = t.sizes(c, [true, t.text.contains('\n')]).size;
+                [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]].map(|[x, y]| c.form.at(x, y))
+            }
+            None => {
+                let b = &t.blocks[0];
+                let [w, h] = b.layout.size;
+                let (top, low) = (-1.0, h + 0.4);
+                [[0.0, top], [w, top], [0.0, low], [w, low]].map(|p| b.place(p))
+            }
+        };
+        let pt = corners.map(|p| {
+            [0, 1].map(|i| {
+                ((p[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0) / self.scale
+            })
+        });
+        let ends = |f: fn(f64, f64) -> f64| {
+            [0, 1].map(|i| pt.iter().map(|p| p[i]).reduce(f).expect("four corners"))
+        };
+        Some([ends(f64::min), ends(f64::max)])
+    }
+
     /// Moves the caret to the pointer. False: that is not in what is typed.
     pub(super) fn point_caret(&mut self) -> bool {
         let p = self.world(self.pointer);
