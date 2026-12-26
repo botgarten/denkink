@@ -298,7 +298,8 @@ impl Board {
         };
         let left = (since + still).max(w.called + self.apart_of(agent)) - self.now;
         // Whoever writes or draws has not finished.
-        Some(if self.drawing() { left.max(1.0) } else { left })
+        let busy = self.drawing() || self.others_are_at_it();
+        Some(if busy { left.max(1.0) } else { left })
     }
 
     /// The same for all of them.

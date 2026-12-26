@@ -5,6 +5,7 @@
 //! them is not a part of the drawing, and it is neither saved nor taken back.
 
 use super::growing::Grows;
+use super::hands::{Holds, Top};
 use super::writing::{Block, Typing};
 use super::{Board, P, Question, ROOM_PT, Tab, groups_of, keys_of, picture, with};
 use crate::change::{SHAPE, Step};
@@ -79,6 +80,11 @@ pub(super) struct Somebody {
     pointer: Option<Pointer>,
     /// What they are drawing.
     pub(super) grows: Vec<Grows>,
+    /// What they hold in their hand, and up to which one it is empty again.
+    pub(super) holds: Vec<Holds>,
+    pub(super) emptied: u32,
+    /// The last one whose change has come, and when.
+    pub(super) done: (u32, f64),
 }
 
 struct Pointer {
@@ -100,6 +106,8 @@ struct New {
     around: [f64; 4],
     /// When it was first seen. None: it was not in view yet.
     seen: Option<f64>,
+    /// It is only a step on the way, so it is not worth a light if one can see it.
+    step: bool,
 }
 
 #[derive(Default)]
@@ -114,6 +122,8 @@ pub struct Others {
     /// The time of the last frame, and whether something changes on its own.
     now: f64,
     pub(super) moves: bool,
+    /// The table of one of them while it is moved.
+    pub(super) top: Option<Top>,
     /// Nobody wants to see them at the moment.
     pub hidden: bool,
     /// Who has changed something, one after the other.
@@ -217,6 +227,11 @@ pub struct Scene {
 }
 
 impl Others {
+    /// All who are there besides the person here.
+    pub(super) fn who(&self) -> impl Iterator<Item = u16> {
+        self.all.iter().map(|s| s.who)
+    }
+
     pub(super) fn color(&self, who: u16) -> usize {
         self.all
             .iter()
@@ -235,12 +250,15 @@ impl Others {
         let all = self.all.iter().filter_map(|s| s.pointer.as_ref());
         let grows = self.all.iter().flat_map(|s| &s.grows);
         let all = all.map(left).chain(grows.map(|g| g.left(self.now)));
+        let holds = self.all.iter().flat_map(|s| &s.holds);
+        let all = all.chain(holds.map(|h| h.left(self.now)));
         let all = all.filter(|l| *l > 0.0);
         all.reduce(f64::min).filter(|_| !self.hidden)
     }
 
     /// Remembers what `who` has changed, to show it.
-    pub fn tell(&mut self, who: u16, strokes: &[Drawn]) {
+    /// `step`: they are not done with it yet.
+    pub fn tell(&mut self, who: u16, strokes: &[Drawn], step: bool) {
         let Some((place, around)) = around(strokes) else {
             return;
         };
@@ -256,6 +274,7 @@ impl Others {
             place,
             around,
             seen: None,
+            step,
         });
         self.moves = true;
     }
@@ -365,6 +384,9 @@ impl Board {
             agent,
             pointer: None,
             grows: Vec::new(),
+            holds: Vec::new(),
+            emptied: 0,
+            done: (0, 0.0),
         });
         who
     }
@@ -726,7 +748,7 @@ impl Board {
         }
         self.drop_along(who, &mut step, r)?;
         let new: Vec<Drawn> = step.strokes(1).cloned().collect();
-        self.others.tell(who, &new);
+        self.others.tell(who, &new, false);
         self.note_of(who, step, r);
         self.others.did.push(who);
         if self.others.did.len() > DEEDS {
@@ -887,6 +909,7 @@ impl Board {
 
     /// What the window shows of others in this frame.
     pub fn scene(&mut self, r: &TileRenderer) -> Scene {
+        let glides = self.follow_top();
         let table = self.table_on_screen(r);
         let tab = self.table_tab(r);
         let (words, questions) = (self.words(r), self.questions(r));
@@ -898,7 +921,7 @@ impl Board {
         let o = &mut self.others;
         let step = (self.now - o.now).clamp(0.0, 0.1);
         o.now = self.now;
-        o.moves = false;
+        o.moves = glides;
         let mut scene = Scene {
             count: o.all.len(),
             loading,
@@ -919,7 +942,7 @@ impl Board {
         }
         for s in &mut o.all {
             let mut way = None;
-            o.moves |= s.grows.iter().any(Grows::moves);
+            o.moves |= s.grows.iter().any(Grows::moves) || s.holds.iter().any(Holds::moves);
             if let Some(p) = &mut s.pointer {
                 // The pen is where its line ends.
                 let tip = s.grows.last().and_then(|g| g.tip(p.since));
@@ -981,7 +1004,9 @@ impl Board {
             let large = (to[0] - from[0]).max(to[1] - from[1]);
             let (way, middle) = eye.way([from[0], from[1], to[0], to[1]], large);
             let color = o.color(n.who);
-            if way == Way::Here {
+            if way == Way::Here && n.step {
+                n.seen = Some(f64::NEG_INFINITY);
+            } else if way == Way::Here {
                 let since = *n.seen.get_or_insert(now);
                 let left = (1.0 - (now - since - SHINE) / DIM).clamp(0.0, 1.0);
                 let ([x, y], [right, bottom]) = (eye.points(from), eye.points(to));

@@ -471,6 +471,28 @@ impl Worlds {
         hidden
     }
 
+    /// So many strokes were removed until now.
+    pub fn removals(&self) -> usize {
+        self.removed.len()
+    }
+
+    /// Of which stroke something hidden is a copy, or that itself. None: it was removed.
+    pub fn hidden_source(&self, id: u32) -> Option<u32> {
+        let source = self.source[id as usize].0;
+        (!self.removed.contains(&source)).then_some(source)
+    }
+
+    /// The same, without those that were deleted or changed in the meantime. Returns where the others are.
+    pub fn show_again(&mut self, hidden: &[(u32, [f32; 4])]) -> Vec<[f32; 4]> {
+        let there = |h: &&(u32, [f32; 4])| {
+            let gone = self.removed.contains(&self.source[h.0 as usize].0);
+            !gone && !self.here().shows(h.0)
+        };
+        let back: Vec<_> = hidden.iter().filter(there).copied().collect();
+        self.show(&back);
+        back.into_iter().map(|h| h.1).collect()
+    }
+
     pub fn show(&mut self, hidden: &[(u32, [f32; 4])]) {
         for &(id, b) in hidden {
             let key = self.key(id);

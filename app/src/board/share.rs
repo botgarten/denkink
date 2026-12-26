@@ -15,6 +15,9 @@ use std::time::Instant;
 
 /// So many strokes of others come at once.
 const MANY: usize = 400;
+/// Seconds between two times that something is told that is not finished, and so many points in a second at most.
+const AGAIN: f64 = 0.12;
+const RATE: f64 = 20_000.0;
 
 pub struct Shared {
     pub merge: Merge,
@@ -25,6 +28,9 @@ pub struct Shared {
     /// Groups that others have changed, and arrows among that.
     untidy: HashSet<Id>,
     arrows: HashSet<Id>,
+    /// What was told of something that is written or erased here right now, and when more of it is told.
+    open: HashSet<Id>,
+    next: f64,
 }
 
 impl Shared {
@@ -35,13 +41,18 @@ impl Shared {
             changed: HashMap::new(),
             untidy: HashSet::new(),
             arrows: HashSet::new(),
+            open: HashSet::new(),
+            next: 0.0,
         }
     }
 
     /// Something has still to go out or to come in, or to be set right.
     #[cfg(test)]
     pub fn is_busy(&self) -> bool {
-        self.merge.is_waiting() || !self.changed.is_empty() || !self.untidy.is_empty()
+        self.merge.is_waiting()
+            || !self.changed.is_empty()
+            || !self.untidy.is_empty()
+            || !self.open.is_empty()
     }
 }
 
@@ -69,24 +80,91 @@ impl Board {
     /// What was changed here since the last time, for the others.
     pub fn gather(&mut self, r: &TileRenderer) -> Option<Parcel> {
         let mut shared = self.shared.take()?;
-        // What the eraser has cut is only done when it is lifted.
-        let mut now = Vec::with_capacity(shared.changed.len());
-        if self.erasing.is_none() {
-            shared.changed.retain(|&id, &mut by| {
-                let d = self.find(id, r);
-                let held = match &d {
-                    Some(d) => self.in_hand(d),
-                    None => self.is_away(&[id]),
-                };
-                if !held {
-                    now.push((id, d, by));
-                }
-                held
-            });
+        let open = self.is_at_it();
+        let due = open && self.now >= shared.next;
+        let mut ends = false;
+        if !shared.open.is_empty() && (due || !open) {
+            // What is not worked on any more is how it is now, however that has ended. It is told at once, also if it
+            // is already in the hand again: half of a text would be taken for something that is left over.
+            let still = self.worked_on();
+            let me = self.doc.me;
+            for id in shared.open.extract_if(|i| !still.contains(i)) {
+                shared.changed.entry(id).or_insert(me);
+                ends = true;
+            }
         }
-        let out = shared.merge.gather(&self.doc, now);
+        let mut now = Vec::with_capacity(shared.changed.len());
+        shared.changed.retain(|&id, &mut by| {
+            let d = self.find(id, r);
+            let held = match &d {
+                Some(d) => self.in_hand(d),
+                None => self.is_away(&[id]),
+            };
+            let bent = self.held.as_ref().map(|h| &h.old);
+            if !held {
+                now.push((id, d, by));
+            } else if ends && !open {
+                let bent = bent.filter(|d| d.id() == id).cloned();
+                now.push((id, bent.or(d), by));
+            }
+            held && !(ends && !open)
+        });
+        if due {
+            let all = self.unfinished(r);
+            let points = |d: &Drawn| d.stroke().points.len();
+            let points: usize = all.iter().filter_map(|a| a.1.as_ref()).map(points).sum();
+            shared.next = self.now + AGAIN.max(points as f64 / RATE);
+            shared.open.extend(all.iter().map(|a| a.0));
+            now.extend(all.into_iter().map(|(id, d)| (id, d, self.doc.me)));
+        }
+        let out = shared.merge.gather(&self.doc, now, open);
         self.shared = Some(shared);
         out
+    }
+
+    /// Something is being written or erased here, and others can already see how far that is.
+    fn is_at_it(&self) -> bool {
+        self.typing.is_some() || self.erasing.as_ref().is_some_and(|e| !e.gone.is_empty())
+    }
+
+    /// The ids of all of that, also of what is not there any more.
+    fn worked_on(&self) -> HashSet<Id> {
+        let erased = self
+            .erasing
+            .iter()
+            .flat_map(|e| e.left.iter().chain(&e.gone));
+        let before = self.typing.iter().flat_map(|t| t.before());
+        let typed = self.typing.iter().flat_map(|t| t.ids());
+        erased.chain(before).map(Drawn::id).chain(typed).collect()
+    }
+
+    /// All of that as it is at the moment. None: it is not there any more.
+    fn unfinished(&self, r: &TileRenderer) -> Vec<(Id, Option<Drawn>)> {
+        let (mut there, mut before) = (Vec::new(), Vec::new());
+        if let Some(e) = &self.erasing {
+            there.extend(e.left.iter().cloned());
+            before.extend(&e.gone);
+        }
+        if let Some(t) = &self.typing {
+            there.extend(t.as_drawn(r));
+            before.extend(t.before());
+        }
+        let ids: HashSet<Id> = there.iter().map(Drawn::id).collect();
+        let gone = before.into_iter().map(Drawn::id);
+        let gone = gone.filter(|i| !ids.contains(i)).map(|i| (i, None));
+        let mut all: Vec<_> = gone.collect();
+        all.extend(there.into_iter().map(|d| (d.id(), Some(d))));
+        all
+    }
+
+    /// Somebody else is writing or erasing: what comes from them will not stay like that.
+    pub fn others_are_at_it(&self) -> bool {
+        let shared = self.shared.as_ref();
+        shared.is_some_and(|s| self.any_at_it(s))
+    }
+
+    fn any_at_it(&self, s: &Shared) -> bool {
+        self.others.who().any(|who| s.merge.is_at_it(who))
     }
 
     /// Puts into the drawing what others have changed, as much as there is time for.
@@ -207,7 +285,7 @@ impl Board {
         }
         let (mut before, mut after) = (Vec::new(), Vec::new());
         let mut told: Vec<(u16, Vec<Drawn>)> = Vec::new();
-        let mut by: HashSet<u16> = HashSet::new();
+        let (mut by, mut calm): (HashSet<u16>, HashSet<u16>) = Default::default();
         for (c, now) in all {
             let new = c.new.map(|d| {
                 let key = keys.get(&c.id).copied().unwrap_or(d.key & PLACE_BITS);
@@ -240,9 +318,16 @@ impl Board {
                 }
             }
             by.extend(new.is_some().then_some(c.by));
+            if self.has_come(c.by, c.id) {
+                calm.insert(c.by);
+            }
             before.extend(now);
             after.extend(new);
         }
+        let done = match s.merge.is_waiting() {
+            true => s.merge.done.clone(),
+            false => std::mem::take(&mut s.merge.done),
+        };
         if before.is_empty() && after.is_empty() {
             return Ok(left);
         }
@@ -251,7 +336,10 @@ impl Board {
             self.others.acted.insert(who, self.changes);
         }
         for (who, strokes) in told {
-            self.others.tell(who, &strokes);
+            // One could see how it became like that.
+            let seen = s.merge.is_at_it(who) || done.contains(&who);
+            let step = calm.contains(&who) || seen;
+            self.others.tell(who, &strokes, step);
         }
         Ok(left)
     }
@@ -329,7 +417,7 @@ impl Board {
     /// Two have changed what belongs together, without knowing it from each other. Only the computer that the drawing
     /// is from sees to it, so that it is not done twice.
     fn tidy(&mut self, s: &mut Shared, r: &mut TileRenderer) -> anyhow::Result<()> {
-        if s.merge.is_waiting() || self.drawing() || r.gathers() {
+        if s.merge.is_waiting() || self.drawing() || r.gathers() || self.any_at_it(s) {
             return Ok(());
         }
         let groups = std::mem::take(&mut s.untidy);

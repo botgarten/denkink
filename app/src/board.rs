@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 mod asking;
 mod cards;
 pub mod growing;
+mod hands;
 mod others;
 mod share;
 mod table;
@@ -97,6 +98,8 @@ pub struct Board {
     drawn: usize,
     /// What the others know of it.
     making: growing::Making,
+    /// The same of what is held.
+    hand: hands::Hand,
     /// The live stroke goes on from one that became too long.
     goes_on: bool,
     /// What everybody did, to take it back.
@@ -607,6 +610,7 @@ impl Board {
             start: Instant::now(),
             drawn: 0,
             making: Default::default(),
+            hand: Default::default(),
             goes_on: false,
             history: History::default(),
             changes: 0,
@@ -933,7 +937,7 @@ impl Board {
                 self.turn_frame(&new, step.angles[to]);
             } else {
                 self.take_in(&t.old, &new, r)?;
-                self.others.tell(who, &new);
+                self.others.tell(who, &new, false);
             }
             self.hidden.extend(hidden);
             if self.history.is_shared() || self.shared.is_some() {
@@ -1904,9 +1908,23 @@ impl Board {
         let Some(m) = self.select.moving() else {
             return Vec::new();
         };
-        if self.along.is_empty() || !r.selection_shown() {
+        if !r.selection_shown() {
             return Vec::new();
         }
+        let line = |a: &Along| {
+            let s = self.arrow_along(a, &m, r.place());
+            let p: Vec<P> = s.points.iter().map(|p| p.map(f64::from)).collect();
+            Lines {
+                runs: vec![shapes::shaft(&s), vec![p[2], p[1], p[4]]],
+                width: f64::from(s.width),
+                color: s.color,
+            }
+        };
+        self.along.iter().map(line).collect()
+    }
+
+    /// One of them if what it holds on to has moved like this, in the coordinates of `here`.
+    fn arrow_along(&self, a: &Along, m: &Motion, here: &Place) -> Stroke {
         let moved = |b: [f64; 4]| {
             let c = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(|p| m.at(p));
             let edge = |i: usize, f: fn(f64, f64) -> f64| c.iter().map(|p| p[i]).reduce(f);
@@ -1914,29 +1932,21 @@ impl Board {
             let most = [0, 1].map(|i| edge(i, f64::max).expect("four"));
             [least[0], least[1], most[0], most[1]]
         };
-        let line = |a: &Along| {
-            let s = a.arrow.stroke();
-            let map = a.arrow.place.to(r.place());
-            let ends = [0, 1].map(|i| {
-                let (b, moves) = a.ends[i];
-                let b = b.map(|b| if moves { moved(b) } else { b });
-                (map.at(s.points[i].map(f64::from)), b)
-            });
-            let bend = Bend::of(s);
-            let (points, handles) = self.pointed(ends, bend, f64::from(s.width) * map.scale);
-            let p: Vec<P> = points.iter().map(|p| p.map(f64::from)).collect();
-            let shaft = shapes::shaft(&Stroke {
-                points,
-                handles,
-                ..s.clone()
-            });
-            Lines {
-                runs: vec![shaft, vec![p[2], p[1], p[4]]],
-                width: f64::from(s.width) * map.scale,
-                color: s.color,
-            }
-        };
-        self.along.iter().map(line).collect()
+        let s = a.arrow.stroke();
+        let map = a.arrow.place.to(here);
+        let ends = [0, 1].map(|i| {
+            let (b, moves) = a.ends[i];
+            let b = b.map(|b| if moves { moved(b) } else { b });
+            (map.at(s.points[i].map(f64::from)), b)
+        });
+        let width = f64::from(s.width) * map.scale;
+        let (points, handles) = self.pointed(ends, Bend::of(s), width);
+        Stroke {
+            points,
+            handles,
+            width: width as f32,
+            ..s.clone()
+        }
     }
 
     // --- What is inside of shapes ---

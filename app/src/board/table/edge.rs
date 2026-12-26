@@ -93,6 +93,11 @@ fn side_at([x, y, w, h]: Rect, [a, b]: [f32; 2]) -> Option<Grip> {
 
 impl Table {
     /// Where it is while the hand has it.
+    /// Where it lies, and whether it is in the hand.
+    pub(in crate::board) fn top(&self, here: &Place) -> (Edges, bool) {
+        (self.shown(here), self.held.is_some())
+    }
+
     fn shown(&self, here: &Place) -> Edges {
         let Some(h) = self.held.as_ref().filter(|h| h.moved) else {
             return self.area;
@@ -137,6 +142,8 @@ impl Board {
     pub fn table_on_screen(&self, r: &TileRenderer) -> Option<Rect> {
         let Some(t) = &self.table else {
             let (place, area) = self.table_top()?;
+            // Whoever has it may be moving it.
+            let area = self.others.top.as_ref().map_or(area, |t| &t.at);
             return Some(self.on_screen(area, place, r));
         };
         Some(self.on_screen(&t.shown(r.place()), &t.place, r))

@@ -87,7 +87,7 @@ impl Board {
     }
 
     /// Where the table lies, whoever has it.
-    pub(super) fn table_top(&self) -> Option<(&Place, &Edges)> {
+    pub(in crate::board) fn table_top(&self) -> Option<(&Place, &Edges)> {
         let own = self.table.as_ref().map(|t| (&t.place, &t.area));
         own.or_else(|| self.visit.as_ref().map(|v| (&v.place, &v.area)))
     }
@@ -143,7 +143,7 @@ impl Board {
         if self.visit.as_ref().is_some_and(|v| v.told == m) {
             return Ok(false);
         }
-        self.visit = None;
+        let before = self.visit.take().map(|v| (v.number, v.area));
         let mut r = Reader(m);
         let number = u64::from_le_bytes(r.array()?);
         let name = r.text(24)?;
@@ -155,6 +155,14 @@ impl Board {
         let pt = r.f64()?;
         let good = area[0] < area[2] && area[1] < area[3] && pt > 0.0;
         ensure!(good, "a table without a size");
+        match before {
+            Some((n, a)) if n == number => {
+                if a != area {
+                    self.others.top.iter_mut().for_each(|t| t.goes_to(area));
+                }
+            }
+            _ => self.others.top = None,
+        }
         let mut agents = Vec::new();
         for _ in 0..r.whole()?.min(50) {
             agents.push(u64::from_le_bytes(r.array()?));

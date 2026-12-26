@@ -332,7 +332,7 @@ impl Session {
     pub fn waits(&self, b: &Board, r: &TileRenderer) -> Option<Duration> {
         let moved = || self.last_point.as_ref() != Some(&b.pointed_at(r));
         let waits = b.shared.is_some() && self.peers.iter().any(|p| p.inside);
-        let waits = waits && (b.is_making() || moved());
+        let waits = waits && (b.is_making() || b.is_holding() || moved());
         waits.then_some(Duration::from_secs_f64(POINT))
     }
 
@@ -618,7 +618,7 @@ impl Session {
             }
             News::Message(..) => {}
             News::Point(guest, m) => {
-                self.point(guest, &m, b)?;
+                self.point(guest, &m, b, r)?;
                 if self.host {
                     let mut others = self.inside();
                     others.retain(|g| *g != guest);
@@ -1131,7 +1131,9 @@ impl Session {
         let (place, at, reach) = &here;
         let word = say(self.number, place, *at, *reach);
         // Whoever knows only pointers does not mind that something follows.
-        let tails = b.tell_making(WORD.saturating_sub(word.len()));
+        let room = WORD.saturating_sub(word.len());
+        let mut tails = b.tell_making(room);
+        tails.extend(b.tell_hand(room, r));
         if !tails.is_empty() || self.last_point.as_ref() != Some(&here) {
             if tails.is_empty() {
                 self.link.point(to.clone(), word);
@@ -1155,7 +1157,13 @@ impl Session {
         }
     }
 
-    fn point(&mut self, guest: Guest, m: &[u8], b: &mut Board) -> anyhow::Result<()> {
+    fn point(
+        &mut self,
+        guest: Guest,
+        m: &[u8],
+        b: &mut Board,
+        renderer: &TileRenderer,
+    ) -> anyhow::Result<()> {
         let mut r = Reader(m);
         let number = u64::from_le_bytes(r.array()?);
         let place = r.place()?;
@@ -1169,8 +1177,10 @@ impl Session {
         let own = from.people.iter().any(|p| p.number == number);
         if let Some(&who) = self.seated.get(&number).filter(|_| own && reach > 0.0) {
             b.point(who, &place, at, reach);
-            if let Some(t) = Tail::read(&mut r)? {
-                b.grows(who, &place, t);
+            match Tail::read(&mut r)? {
+                Some(Tail::Held(h)) => b.holds(who, &place, h, renderer),
+                Some(t) => b.grows(who, &place, t),
+                None => {}
             }
         }
         Ok(())

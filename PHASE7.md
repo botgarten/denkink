@@ -100,6 +100,29 @@ drawing: it is not saved, cannot be chosen and is no step that can be taken back
 
 The renderer has 16 places for them besides the own live stroke. They keep nobody from zooming.
 
+## What somebody writes, erases and moves
+
+Everybody sees this while it is done, too. There are two ways, because the two things are different.
+
+**Writing and erasing** change the strokes themselves, so they go on the safe way as real changes, about eight times a
+second, and less often if there is much of it. Each message says whether there is more to come. As long as there is,
+agents at the table wait, and the one who shares puts nothing right: half of a text is not something left over. However
+it ends, all that was told is told once more as it stays, at once, even if it is already in the hand again. For whoever
+writes it is still one step.
+
+**Moving, turning, scaling and bending** change nothing before one lets go. Only which strokes they are and how they
+move is told, in packets that may get lost, as with strokes that are being drawn. The others hide these strokes and show
+them where they are held, on top of everything, and arrows follow. Up to twelve arrows are told. The table moves in the
+same way, with what lies on it, and also while it is made larger. When it is let go, the change comes on the safe way,
+and the tiles take over once they can show it. If nothing has come of it, everything glides back. If nothing is heard of
+a hand for five seconds, it counts as empty.
+
+What is in the hand here is never moved by somebody else: whoever takes it here has it here, and at the end the later
+change counts, as always. The renderer shows up to six such hands at once. Of more, one sees only the result.
+
+Older versions of the app read these messages and see what they saw before. Of writing and erasing they see more, but
+without knowing that it is not finished. That follows from how they read messages and has not been tried with one.
+
 ## Who sees what
 
 Everything is encrypted from one computer to the other. To find each other, and where no direct way is found, iroh uses
@@ -125,6 +148,7 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 | What was changed on the board, what comes, putting right | [share.rs](app/src/board/share.rs) |
 | Who is there, welcome, coming back, images, pointers | [session.rs](app/src/session.rs) |
 | Strokes that are being drawn | [growing.rs](app/src/board/growing.rs) |
+| What somebody holds in their hand | [hands.rs](app/src/board/hands.rs) |
 | The table and what is said to agents, for everybody | [common.rs](app/src/board/table/common.rs) |
 | Handing it over | [handover.rs](app/src/session/handover.rs), [handover.rs](app/src/board/table/handover.rs) |
 | iroh, invitations, limits | [link.rs](app/src/link.rs) |
@@ -157,6 +181,12 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 - Three people who draw over real connections, the host and guests, with pen, marker and arrow: both others see it before
   it is finished, no drawing has it before, and in no frame it is gone. A neat shape, one that is given up, and somebody
   who leaves while they draw. Lost, overtaken and damaged packets, also in the random runs with three copies.
+- Three people, the host and guests, who write, erase, move a card with its arrow and bend a line: both others see it
+  before it is done, no drawing has the move before, and in no frame something is missing or there twice. Each of them
+  taken back in the middle, and somebody who leaves with something in their hand. The table moved by a guest.
+- The same without any rest in between, so that a text is moved in the moment in which it is finished. A try in a real
+  window had shown that half of the text got lost then.
+- Eight mistakes built in on purpose, such as a late packet that fills an empty hand again. The tests noticed each.
 - A real window with the real camera, and a guest that only measured how bright the pictures were. The button gave the
   camera back.
 - A real window with a real microphone and loudspeaker, and a guest that only measures. A tone that came out of the
@@ -173,12 +203,12 @@ On the Mac of phase 6, both ends in one program, the profile `quick`:
 | 100,000 | 49 ms | 22 ms | 3.3 s | 12 ms |
 
 A guest who draws all the time costs the window of the host about 15 % of one core, not more than their pointer alone.
+One who writes, moves a card and erases all the time costs between 6 and 15 %, and at rest it is between 1 and 5 %.
 
 Over the internet the way between the computers comes on top. That has not been measured between two places.
 
 ## Not yet
 
-- What somebody erases, moves or writes comes when it is let go, not while it is done.
 - Real agents in a shared drawing. The tests play them, and so did a try with two windows.
 - Only looking, without changing.
 - Going on with the same shared drawing after the app was quit. A guest who comes again gets a new copy.

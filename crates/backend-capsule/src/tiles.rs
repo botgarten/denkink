@@ -81,6 +81,9 @@ const DROP_PART: usize = 128;
 /// The last cameras of a frame belong to the selection and the frozen picture.
 const SELECTION_CAMERA: u64 = CAMERAS - 1;
 const FROZEN_CAMERA: u64 = CAMERAS - 2;
+/// So many others can hold something at the same time. Each has a camera before those.
+const CARRIES: usize = 6;
+const CARRY_CAMERA: u64 = FROZEN_CAMERA - CARRIES as u64;
 /// The uniform `Screen` in tiles.wgsl.
 const SCREEN_BYTES: u64 = 48;
 /// The lines of a pattern are at least this many points apart, and less than twice that.
@@ -360,6 +363,18 @@ struct Guest {
     groups: Vec<Group>,
 }
 
+/// Something that somebody else moves.
+struct Carried {
+    name: u64,
+    /// So many keys were asked for.
+    count: usize,
+    held: Selection,
+    /// It is in the tiles again, or will be with the next ones.
+    back: bool,
+    /// So many strokes had been removed when it was looked at last.
+    removals: usize,
+}
+
 impl Guest {
     fn new(name: u64) -> Self {
         Self {
@@ -380,6 +395,8 @@ struct Shown {
     runs: Vec<(u32, std::ops::Range<u32>)>,
     direct: Option<Vec<Group>>,
     selected: Option<Vec<Group>>,
+    /// What others hold, each with its camera.
+    carried: Vec<(u64, Vec<Group>)>,
 }
 
 /// A stroke of the document and the world it was drawn in.
@@ -574,6 +591,8 @@ pub struct TileRenderer {
     live: Vec<Group>,
     /// What others are drawing.
     guests: Vec<Guest>,
+    /// What they hold in their hands.
+    carried: Vec<Carried>,
     /// What `above` shows.
     above: Vec<Group>,
     /// So many of them at the end belong to the drawing.
@@ -669,6 +688,7 @@ impl TileRenderer {
             live: Vec::new(),
             above: Vec::new(),
             guests: Vec::new(),
+            carried: Vec::new(),
             own_above: 0,
             live_above: false,
             selection: None,
@@ -960,6 +980,7 @@ impl TileRenderer {
         self.fade = None;
         self.live.clear();
         self.guests.clear();
+        self.carried.clear();
         self.bake.clear();
         self.clear_cache();
     }
@@ -1510,9 +1531,22 @@ impl TileRenderer {
     /// The box around what these strokes show here.
     pub fn bounds(&self, keys: &[u64]) -> Option<[f64; 4]> {
         let here = self.worlds.here();
-        let ids = keys.iter().filter_map(|&k| self.worlds.id(k));
-        ids.flat_map(|i| here.parts(i))
-            .map(|i| here.bbox(i).map(f64::from))
+        let ids: Vec<u32> = keys.iter().filter_map(|&k| self.worlds.id(k)).collect();
+        // What somebody else holds is still there for the document.
+        let held = self.carried.iter().filter(|c| !c.back);
+        let held = held.flat_map(|c| &c.held.hidden);
+        let mut held: Vec<_> = held
+            .filter_map(|&(i, b)| Some((self.worlds.hidden_source(i)?, b)))
+            .collect();
+        if !held.is_empty() {
+            let ids: HashSet<u32> = ids.iter().copied().collect();
+            held.retain(|h| ids.contains(&h.0));
+        }
+        ids.iter()
+            .flat_map(|&i| here.parts(i))
+            .map(|i| here.bbox(i))
+            .chain(held.into_iter().map(|h| h.1))
+            .map(|b| b.map(f64::from))
             .reduce(|a, b| {
                 [
                     a[0].min(b[0]),
@@ -1576,6 +1610,8 @@ impl TileRenderer {
     pub fn pick(&mut self, keys: &[u64], also: &[u64], pivot: [f64; 2]) {
         self.finish_drop();
         self.unpick();
+        // What the person here takes is theirs.
+        self.keep_carries(&[]);
         self.freeze(None);
         let sources =
             |keys: &[u64]| -> Vec<u32> { keys.iter().filter_map(|&k| self.worlds.id(k)).collect() };
@@ -1596,6 +1632,101 @@ impl TileRenderer {
             shown: self.held.is_none(),
             cost: None,
         });
+    }
+
+    /// Shows strokes as somebody else holds them, in every frame. The document stays as it is. `also`: these are only
+    /// hidden, and there may be more of them later. False: they are still where they were, because the picture without
+    /// them is not ready.
+    pub fn carry(&mut self, name: u64, keys: &[u64], also: &[u64], m: &Motion) -> bool {
+        let mut at = self.carried.iter().position(|c| c.name == name);
+        let removals = self.worlds.removals();
+        if let Some(c) = at.map(|i| &mut self.carried[i])
+            && !c.back
+            && c.removals != removals
+        {
+            c.removals = removals;
+            let is_there = |h: &(u32, [f32; 4])| self.worlds.hidden_source(h.0).is_some();
+            if !c.held.hidden.iter().all(is_there) {
+                // Somebody has changed something of it. It is taken anew.
+                self.put_back(name);
+                self.carried.retain(|c| c.name != name);
+                at = None;
+            }
+        }
+        let count = keys.len() + also.len();
+        if at.is_none_or(|i| self.carried[i].count != count) {
+            if self.dropping.is_some() || at.is_none() && self.carried.len() == CARRIES {
+                return false;
+            }
+            let sources = |keys: &[u64]| -> Vec<u32> {
+                keys.iter().filter_map(|&k| self.worlds.id(k)).collect()
+            };
+            let (moving, also) = (sources(keys), sources(also));
+            let mut hidden = Vec::new();
+            if at.is_none() {
+                self.freeze(None);
+                hidden = self.worlds.hide(&moving);
+            }
+            let ids: Vec<u32> = hidden.iter().map(|h| h.0).collect();
+            hidden.extend(self.worlds.hide(&also));
+            let here = self.worlds.here();
+            self.bake.retain(|&i| here.shows(i));
+            self.invalidate(&hidden.iter().map(|h| h.1).collect::<Vec<_>>());
+            if let Some(i) = at {
+                let c = &mut self.carried[i];
+                c.held.hidden.extend(hidden);
+                c.count = count;
+            } else {
+                self.carried.push(Carried {
+                    name,
+                    count,
+                    held: Selection {
+                        ids,
+                        hidden,
+                        pivot: m.pivot,
+                        rotation: 0.0,
+                        scale: 1.0,
+                        shift: [0.0; 2],
+                        shown: self.held.is_none(),
+                        cost: None,
+                    },
+                    back: false,
+                    removals: self.worlds.removals(),
+                });
+            }
+        }
+        let c = self.carried.iter_mut().find(|c| c.name == name);
+        let Some(s) = c.map(|c| &mut c.held) else {
+            return false;
+        };
+        (s.pivot, s.rotation, s.scale, s.shift) = (m.pivot, m.rotation, m.scale, m.shift);
+        s.shown
+    }
+
+    /// Whether somebody holds something here under this name.
+    pub fn carries(&self, name: u64) -> bool {
+        self.carried.iter().any(|c| c.name == name)
+    }
+
+    /// It was let go: the tiles show all of it that is still in the document. What `carry` has shown stays on top
+    /// until `keep_carries` lets it go. That is for when `is_current` says that nobody sees the difference.
+    pub fn put_back(&mut self, name: u64) {
+        let c = self.carried.iter_mut().find(|c| c.name == name && !c.back);
+        let Some(c) = c else { return };
+        c.back = true;
+        let boxes = self.worlds.show_again(&c.held.hidden);
+        self.invalidate(&boxes);
+    }
+
+    /// Lets go of all others.
+    pub fn keep_carries(&mut self, names: &[u64]) {
+        let gone = |c: &Carried| !names.contains(&c.name);
+        let gone: Vec<u64> = (self.carried.iter())
+            .filter(|c| gone(c))
+            .map(|c| c.name)
+            .collect();
+        gone.iter().for_each(|&n| self.put_back(n));
+        self.carried.retain(|c| !gone.contains(&c.name));
     }
 
     pub fn unpick(&mut self) {
@@ -1952,6 +2083,7 @@ impl TileRenderer {
                 runs,
                 direct: None,
                 selected,
+                carried: Vec::new(),
             },
         );
         // Where something looks like paper, see `Brief::pale`.
@@ -2169,6 +2301,7 @@ impl TileRenderer {
     }
 
     fn show_selection(&mut self) {
+        self.carried.iter_mut().for_each(|c| c.held.shown = true);
         if let Some(s) = &mut self.selection {
             s.shown = true;
         }
@@ -2384,6 +2517,8 @@ impl TileRenderer {
 
     fn enter(&mut self, place: &Place) {
         self.finish_drop();
+        // Whoever carries them has to say so again, for the copies that are there.
+        self.keep_carries(&[]);
         self.release();
         self.spare = self.frozen.take().map(|f| f.page).or(self.spare.take());
         // The tiles of this world get these strokes when they are rendered again.
@@ -2631,6 +2766,7 @@ impl TileRenderer {
         let selected = selected.map(|s| s.0);
         let waiting = self.dropping.is_some() || self.held.is_some();
         info.sharp = exact && info.missing == 0 && coarse == 0 && !waiting;
+        let carried = self.carried_groups(center, zoom, size);
         self.write_quads(&quads);
         self.write_screen(center, zoom);
         self.write_fade(center, zoom);
@@ -2639,6 +2775,7 @@ impl TileRenderer {
             runs,
             direct,
             selected,
+            carried,
         };
         info.held_bytes =
             (u64::from(self.held_slots()) - self.free.len() as u64) * self.tile_bytes();
@@ -2670,6 +2807,9 @@ impl TileRenderer {
             self.lod.draw(pass, SELECTION_CAMERA, groups);
         }
         if on_screen {
+            for (camera, groups) in &self.shown.carried {
+                self.lod.draw(pass, *camera, groups);
+            }
             for g in &self.guests {
                 self.lod.draw(pass, 0, &g.groups);
             }
@@ -2773,7 +2913,7 @@ impl TileRenderer {
                 continue;
             }
             // More cameras than a frame has: leave the rest to the normal way.
-            if k.scale != raster || *camera >= CAMERAS - 65 {
+            if k.scale != raster || *camera >= CARRY_CAMERA - 63 {
                 stale.push(k);
                 continue;
             }
@@ -2928,7 +3068,7 @@ impl TileRenderer {
         }
         let mut queue = todo.iter().enumerate();
         let mut waiting = 0;
-        while *camera < FROZEN_CAMERA {
+        while *camera < CARRY_CAMERA {
             if self.work.is_none() {
                 let next = queue.find(|(_, k)| self.outdated(k));
                 let Some((i, &key)) = next else { break };
@@ -3073,6 +3213,11 @@ impl TileRenderer {
             self.lod.want(level, &s.ids, &EVERYWHERE);
             all &= self.lod.complete(level, &s.ids, &EVERYWHERE);
         }
+        for s in self.carried.iter().map(|c| &c.held) {
+            let level = level_for(zoom * s.scale);
+            self.lod.want(level, &s.ids, &EVERYWHERE);
+            all &= self.lod.complete(level, &s.ids, &EVERYWHERE);
+        }
         all
     }
 
@@ -3196,6 +3341,29 @@ impl TileRenderer {
                 }
             }
         }
+    }
+
+    fn carried_groups(
+        &mut self,
+        center: [f64; 2],
+        zoom: f64,
+        size: [f64; 2],
+    ) -> Vec<(u64, Vec<Group>)> {
+        let paper = self.paper();
+        let mut all = Vec::new();
+        for (c, camera) in self.carried.iter().zip(CARRY_CAMERA..) {
+            let s = &c.held;
+            if !s.shown || s.ids.is_empty() {
+                continue;
+            }
+            self.lod
+                .write_camera(camera, &s.camera(center, zoom, size, paper));
+            let z = zoom * s.scale;
+            let level = level_for(z);
+            self.lod.want(level, &s.ids, &EVERYWHERE);
+            all.push((camera, self.lod.groups(level, z, &s.ids, &EVERYWHERE).0));
+        }
+        all
     }
 
     fn selection_groups(
@@ -3448,6 +3616,158 @@ mod tests {
         assert!(differ(&empty, &shot(&mut r)) > 1000);
         r.draw_guests(&[]);
         assert_eq!(differ(&empty, &shot(&mut r)), 0);
+    }
+
+    /// While somebody else moves strokes, and also when they are let go or put back, one sees the same as if they were
+    /// where they are shown. In no frame anything is missing.
+    #[test]
+    fn others_carry_strokes() {
+        let new = || {
+            let mut r = TileRenderer::new(512, [Duration::from_micros(300); 2], 64 << 20);
+            r.init(1000, 700).unwrap();
+            r
+        };
+        let cam = Camera {
+            center: [500.0, 350.0],
+            zoom: 1.0,
+        };
+        let line = |i: usize| {
+            let (x, y) = ((i % 10) as f32 * 40.0, (i / 10) as f32 * 40.0);
+            Stroke {
+                points: vec![[60.0 + x, 60.0 + y], [85.0 + x, 80.0 + y]],
+                width: 6.0,
+                color: [20, 30, 60, 255],
+                pressure: Vec::new(),
+                curve: false,
+                handles: Vec::new(),
+                id: Id::NONE,
+                extra: None,
+            }
+        };
+        let root = Place::root();
+        let all: Vec<_> = (0..100).map(|i| (root.clone(), line(i))).collect();
+        let frame = |r: &mut TileRenderer| {
+            r.frame(cam).unwrap();
+            r.finish();
+            r.read_pixels().unwrap()
+        };
+        let settle = |r: &mut TileRenderer| {
+            while !r.frame(cam).unwrap().sharp {
+                r.finish();
+            }
+            r.finish();
+            r.read_pixels().unwrap()
+        };
+        // All ink together, wherever it lies between the pixels.
+        let dark = |px: &[u8]| -> f64 { px.chunks_exact(4).map(|p| 255.0 - f64::from(p[1])).sum() };
+        let same = |a: &[u8], b: &[u8]| {
+            let far = |(a, b): (&u8, &u8)| a.abs_diff(*b) > 40;
+            a.iter().zip(b).filter(|&p| far(p)).count() < 40
+        };
+        let mut r = new();
+        r.open(all.clone(), &root).unwrap();
+        let begin = settle(&mut r);
+        let full = dark(&begin);
+        let there: Vec<Drawn> = r.document();
+        let keys: Vec<u64> = there.iter().take(30).map(|d| d.key).collect();
+        let motion = |t: f64| Motion {
+            // Beside all others before it turns, so that nothing is hidden by something else.
+            pivot: [240.0, 120.0],
+            rotation: (t - 0.9).max(0.0) * 4.0,
+            scale: 1.0 + (t - 0.9).max(0.0),
+            shift: [t * 480.0, 0.0],
+        };
+        // As it would be if these strokes were there already.
+        let moved = |r: &TileRenderer, m: &Motion| {
+            let mut fresh = new();
+            let after = r.moved(&keys, m);
+            let rest = there.iter().filter(|d| !keys.contains(&d.key));
+            let all = rest.chain(&after);
+            let all = all.map(|d| (d.place.clone(), d.stroke().clone()));
+            fresh.open(all.collect(), &root).unwrap();
+            settle(&mut fresh)
+        };
+        for lets_go in [true, false] {
+            let mut shown = false;
+            for i in 0..40 {
+                let m = motion(f64::from(i) / 39.0);
+                shown = r.carry(1, &keys, &[], &m);
+                assert!(shown || i < 30);
+                let px = frame(&mut r);
+                assert!(dark(&px) > full * 0.99, "{} in frame {i}", dark(&px) / full);
+            }
+            assert!(shown && r.carries(1));
+            let m = motion(1.0);
+            assert!(same(&settle(&mut r), &moved(&r, &m)));
+            // The document knows nothing of it.
+            assert_eq!(r.document().len(), 100);
+            let last = if lets_go { m } else { motion(0.0) };
+            let right = if lets_go {
+                moved(&r, &m)
+            } else {
+                begin.clone()
+            };
+            if lets_go {
+                let after = r.moved(&keys, &m);
+                r.take_in(&keys, &after).unwrap();
+            }
+            r.put_back(1);
+            for i in 0.. {
+                r.carry(1, &keys, &[], &last);
+                if r.is_current() {
+                    r.keep_carries(&[]);
+                }
+                let px = frame(&mut r);
+                assert!(dark(&px) > full * 0.99, "{} in frame {i}", dark(&px) / full);
+                if !r.carries(1) {
+                    break;
+                }
+                assert!(i < 200);
+            }
+            let end = settle(&mut r);
+            assert!(same(&end, &right));
+            if lets_go {
+                r.replace(&keys, &there[..30]).unwrap();
+                assert!(same(&settle(&mut r), &begin));
+            }
+        }
+        // Somebody changes the color of something that another one holds.
+        let m = motion(0.5);
+        r.carry(1, &keys, &[], &m);
+        settle(&mut r);
+        let lies = |r: &TileRenderer| r.bounds(&keys);
+        let (was, lay) = (there[0].clone(), lies(&r));
+        assert!(lay.is_some());
+        let red = was.changed(|s| s.color = [200, 0, 0, 255]);
+        r.replace(&keys[..1], std::slice::from_ref(&red)).unwrap();
+        r.carry(1, &keys, &[], &m);
+        let seen = settle(&mut r);
+        r.carry(1, &keys, &[], &m);
+        assert!(r.carries(1) && lies(&r) == lay);
+        let mut fresh = new();
+        let all = r.moved(&keys, &m);
+        let all = there[30..].iter().chain(&all);
+        let all = all.map(|d| (d.place.clone(), d.stroke().clone()));
+        fresh.open(all.collect(), &root).unwrap();
+        assert!(same(&seen, &settle(&mut fresh)));
+        r.keep_carries(&[]);
+        assert!(lies(&r) == lay);
+        r.replace(&keys[..1], std::slice::from_ref(&was)).unwrap();
+        assert!(same(&settle(&mut r), &begin));
+        // Somebody here takes what another one holds, and somebody deletes it.
+        r.carry(1, &keys, &[], &motion(0.5));
+        frame(&mut r);
+        r.pick(&keys[..5], &[], [240.0; 2]);
+        assert!(!r.carries(1));
+        r.unpick();
+        assert!(same(&settle(&mut r), &begin));
+        r.carry(1, &keys, &[], &motion(0.0));
+        frame(&mut r);
+        r.take_in(&keys[..10], &[]).unwrap();
+        r.keep_carries(&[]);
+        settle(&mut r);
+        assert_eq!(r.document().len(), 90);
+        assert!((dark(&settle(&mut r)) / full - 0.9).abs() < 0.01);
     }
 
     #[test]

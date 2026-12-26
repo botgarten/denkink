@@ -43,7 +43,7 @@ pub struct Trial {
     /// A session takes them instead.
     online: bool,
     /// What is told of the stroke that is being drawn. None: nobody looks.
-    words: Option<Vec<(Place, Vec<u8>)>>,
+    words: Option<Vec<(Place, Vec<u8>, Instant)>>,
 }
 
 impl Trial {
@@ -118,8 +118,10 @@ impl Trial {
         }
         if let Some(w) = &mut self.words {
             let place = self.r.place().clone();
-            let tails = self.b.tell_making(300).into_iter();
-            w.extend(tails.map(|t| (place.clone(), t)));
+            let mut tails = self.b.tell_making(300);
+            tails.extend(self.b.tell_hand(300, &self.r));
+            let now = self.now;
+            w.extend(tails.into_iter().map(|t| (place.clone(), t, now)));
         }
         if let Some(mut g) = self.guests.take() {
             g.disturb(self);
@@ -5758,10 +5760,14 @@ struct Together {
     /// Images that were sent.
     images: usize,
     /// Words about strokes that are being drawn, for whom and from whom. They may be lost or overtake each other.
-    words: Vec<(usize, u64, Place, Vec<u8>)>,
+    words: Vec<(usize, u64, Place, Vec<u8>, Instant)>,
     dice: Dice,
-    /// So many times one was seen.
+    /// So many times one was seen, and something in the hand of somebody else.
     grown: usize,
+    held: usize,
+    /// The hands that were full at somebody, and those of them that are not any more.
+    full: Vec<(usize, u16, u32)>,
+    emptied: HashSet<(usize, u16, u32)>,
 }
 
 impl Together {
@@ -5796,9 +5802,13 @@ impl Together {
             words: Vec::new(),
             dice: Dice(number("TRIAL_SEED", 1) * 77 + 1),
             grown: 0,
+            held: 0,
+            full: Vec::new(),
+            emptied: HashSet::new(),
         };
         (1..count).for_each(|i| g.bring(i, 0));
         g.settle();
+        g.look();
         g
     }
 
@@ -5814,28 +5824,59 @@ impl Together {
         }
     }
 
+    /// A hand that was empty again is never filled by a late word.
+    fn look_at_hands(&mut self) {
+        let mut full = Vec::new();
+        for (i, t) in self.all.iter().enumerate() {
+            full.extend(t.b.full_hands().into_iter().map(|(who, n)| (i, who, n)));
+        }
+        let gone = self.full.iter().filter(|h| !full.contains(h));
+        self.emptied.extend(gone.copied());
+        // Unless they still hold it, and what had come was a change from before.
+        let holds = |&(i, who, n): &(usize, u16, u32)| {
+            let number = self.all[i].b.seated().find(|s| s.0 == who).map(|s| s.1);
+            let theirs = self.all.iter().find(|t| Some(t.b.number()) == number);
+            theirs.and_then(|t| t.b.own_hand()) == Some(n)
+        };
+        let again = full.iter().find(|h| self.emptied.contains(h) && !holds(h));
+        assert_eq!(again, None, "a hand is full again");
+        self.full = full;
+    }
+
     /// The words of all come to all others, or not.
     fn whisper(&mut self) {
+        self.look_at_hands();
         for i in 0..self.all.len() {
             let number = self.all[i].b.number();
             let words = self.all[i].words.as_mut().map(std::mem::take);
-            for (place, w) in words.unwrap_or_default() {
+            let now = self.all[i].now;
+            let mut words = words.unwrap_or_default();
+            words.retain(|w| now - w.2 < Duration::from_millis(200));
+            for (place, w, _) in words {
                 for to in (0..self.all.len()).filter(|k| *k != i) {
                     if self.dice.next(3) > 0 {
-                        self.words.push((to, number, place.clone(), w.clone()));
+                        let now = self.all[to].now;
+                        self.words.push((to, number, place.clone(), w.clone(), now));
                     }
                 }
             }
         }
         while !self.words.is_empty() && self.dice.next(40) > 0 {
             let first = self.dice.next(self.words.len().min(3) as u64) as usize;
-            let (to, from, place, w) = self.words.remove(first);
-            let b = &mut self.all[to].b;
+            let (to, from, place, w, sent) = self.words.remove(first);
+            // No word is on its way for longer than that.
+            if self.all[to].now - sent > Duration::from_millis(400) {
+                continue;
+            }
+            let Trial { b, r, .. } = &mut self.all[to];
             let who = b.seated().find(|s| s.1 == from).map(|s| s.0).unwrap();
             let tail = crate::board::growing::Tail::read(&mut crate::merge::Reader(&w));
             let ids = |b: &Board| b.growing().iter().map(|g| g.0).collect::<Vec<_>>();
             let before = ids(b);
-            b.grows(who, &place, tail.unwrap().unwrap());
+            match tail.unwrap().unwrap() {
+                crate::board::growing::Tail::Held(h) => b.holds(who, &place, h, r),
+                t => b.grows(who, &place, t),
+            }
             // Late words bring nothing back that is done.
             let new = ids(b).into_iter().filter(|i| !before.contains(i));
             let r = &self.all[to].r;
@@ -5843,6 +5884,9 @@ impl Together {
             new.for_each(|i| assert!(b.find_shown(i, r).is_none(), "{i} again"));
         }
         self.grown += self.all.iter().map(|t| t.b.growing().len()).sum::<usize>();
+        let held = self.all.iter().map(|t| t.b.in_other_hands().len());
+        self.held += held.sum::<usize>();
+        self.look_at_hands();
     }
 
     /// What was changed at one of them goes on its way.
@@ -6034,7 +6078,7 @@ fn same_everywhere(t: &mut Trial) -> [Vec<String>; 2] {
 #[test]
 fn all_copies_become_the_same() {
     let first = number("TRIAL_SEED", 1);
-    let (mut messages, mut images, mut grown) = (0, 0, 0);
+    let (mut messages, mut images, mut grown, mut held) = (0, 0, 0, 0);
     for seed in first..first + number("TRIALS", 3) {
         let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let mut t = Trial::new();
@@ -6044,7 +6088,6 @@ fn all_copies_become_the_same() {
         (0..6).for_each(|_| anything(&mut t, &mut d));
         t.settle();
         let mut g = Together::new(t, 3);
-        g.look();
         g.check(seed);
         for step in 0..number("TRIAL_STEPS", 25) {
             let i = d.next(3) as usize;
@@ -6074,18 +6117,24 @@ fn all_copies_become_the_same() {
         g.check(seed);
         images += g.images;
         grown += g.grown;
+        held += g.held;
         for t in &mut g.all {
             // Of a stroke that was given up, that may have been lost.
             t.words = None;
             t.now += Duration::from_secs(6);
             t.frame();
+            t.now += Duration::from_secs(2);
+            t.frame();
             assert_eq!(t.b.growing(), [], "seed {seed}");
+            assert_eq!(t.b.in_other_hands(), [], "seed {seed}");
             t.all();
             t.check();
             t.check_file();
         }
     }
-    println!("{messages} messages, {images} images, {grown} strokes seen while they were drawn");
+    println!(
+        "{messages} messages, {images} images, {grown} strokes seen while they were drawn, {held} while they were held"
+    );
 }
 
 /// Where something is on the screen, once the view has gone there.
@@ -6199,7 +6248,13 @@ fn nothing_is_left_of_a_card_that_two_change() {
             g.check(seed);
             fits_together(&mut g.all[0], seed);
         }
-        g.all[2].check();
+        // The word that a hand is empty may have been lost.
+        let t = &mut g.all[2];
+        for wait in [6, 2] {
+            t.now += Duration::from_secs(wait);
+            t.frame();
+        }
+        t.check();
     }
     println!("{did:?}");
 }
@@ -6613,6 +6668,273 @@ fn others_see_how_one_draws() {
     assert_eq!(count(&mut m), [before[0] + 1; 2]);
 }
 
+/// Others see how one writes, erases, moves and bends something, and nothing flickers when it is let go.
+#[test]
+fn others_see_what_one_does() {
+    let mut t = Trial::new();
+    let card = |t: &mut Trial, at: P, say: &str| {
+        t.input(Input::Use(Tool::Card));
+        t.tap(at);
+        t.act(Act::Type(say.into(), 0, say.len()));
+        t.act(Act::EndTyping);
+    };
+    card(&mut t, [150.0, 150.0], "One");
+    card(&mut t, [150.0, 520.0], "Two");
+    t.input(Input::Use(Tool::Arrow));
+    t.drag(&[[200.0, 200.0], [200.0, 560.0]]);
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[700.0, 720.0], [1000.0, 720.0]]);
+    t.settle();
+    let mut m = Meeting::new(t, "Mia");
+    for (i, name) in ["Ben", "Kim"].into_iter().enumerate() {
+        m.come(name, 7 + i as u64);
+        m.let_in(name);
+    }
+    m.until("seats", |m| {
+        m.all.iter().all(|a| a.0.b.seated().count() == 2) && m.same()
+    });
+    let say = |m: &mut Meeting, i: usize, e: Input| {
+        let (t, _) = &mut m.all[i];
+        t.b.handle(Instant::now(), e, &mut t.r).unwrap();
+        m.frame();
+    };
+    let act = |m: &mut Meeting, i: usize, a: Act| {
+        let (t, _) = &mut m.all[i];
+        t.b.act(a, &mut t.r).unwrap();
+        m.frame();
+    };
+    let all = |t: &mut Trial| t.b.rest().picture(&mut t.r).strokes;
+    let has = |t: &mut Trial, say: &str| {
+        let all = all(t);
+        let mut texts = all.iter().filter_map(|d| d.stroke().extra().text.clone());
+        texts.any(|t| &*t.content == say)
+    };
+    // In no frame anything is missing: as dark as before, or nearly so.
+    let ink = |t: &Trial| {
+        let px = t.r.read_pixels().unwrap();
+        px.chunks_exact(4).filter(|p| p[1] < 140).count() as f64
+    };
+    let steady =
+        |m: &mut Meeting, others: [usize; 2], what: &str, is: &dyn Fn(&mut Meeting) -> bool| {
+            let mut seen: Vec<Vec<f64>> = others.iter().map(|&i| vec![ink(&m.all[i].0)]).collect();
+            let start = Instant::now();
+            let mut done = 0;
+            while done < 20 {
+                m.frame();
+                for (seen, &i) in seen.iter_mut().zip(&others) {
+                    seen.push(ink(&m.all[i].0));
+                }
+                done += u32::from(is(m));
+                assert!(start.elapsed().as_secs() < 8, "no {what}");
+            }
+            // An arrow may become shorter on the way, but nothing is there twice or not at all.
+            // For one frame the tiles and the hand show the same, which makes soft edges a little darker.
+            for seen in seen {
+                let ends = [seen[0], seen[seen.len() - 1]];
+                let (least, most) = (ends[0].min(ends[1]) * 0.96, ends[0].max(ends[1]) * 1.08);
+                let off = seen.iter().position(|v| !(least..most).contains(v));
+                assert_eq!(off, None, "{what}: {seen:?}");
+            }
+        };
+    for (i, others) in [(1, [0, 2]), (0, [1, 2])] {
+        m.until("no light of what was before", |m| {
+            let dark = |t: &mut Trial| t.b.scene(&t.r).shines.is_empty();
+            m.all.iter_mut().all(|a| dark(&mut a.0))
+        });
+        // Written letter by letter, and not done.
+        say(&mut m, i, Input::Use(Tool::Text));
+        say(&mut m, i, Input::Move([600.0, 150.0 + 80.0 * i as f64]));
+        say(&mut m, i, Input::Primary(true));
+        say(&mut m, i, Input::Primary(false));
+        let undo = m.all[i].0.b.look.can_undo;
+        for text in ["H", "Ha", "Hal", "Hall"] {
+            act(&mut m, i, Act::Type(text.into(), text.len(), text.len()));
+        }
+        assert!(m.all[i].0.b.look.typing);
+        m.until("letters", |m| {
+            others.iter().all(|&k| has(&mut m.all[k].0, "Hall"))
+        });
+        act(&mut m, i, Act::Type("Hallo".into(), 5, 5));
+        m.until("one more", |m| {
+            others.iter().all(|&k| has(&mut m.all[k].0, "Hallo"))
+        });
+        assert_eq!(m.all[i].0.b.look.can_undo, undo);
+        // Nobody is told that it is new as long as they can see it.
+        assert!(others.iter().all(|&k| {
+            let (t, _) = &mut m.all[k];
+            t.b.scene(&t.r).shines.is_empty()
+        }));
+        act(&mut m, i, Act::EndTyping);
+        m.until("the same", Meeting::same);
+        // It is one step.
+        say(&mut m, i, Input::Undo);
+        m.until("nothing of it", |m| {
+            m.same() && !has(&mut m.all[others[0]].0, "Hallo")
+        });
+
+        // A card is moved, and its arrow follows.
+        say(&mut m, i, Input::Use(Tool::Select));
+        say(&mut m, i, Input::Move([300.0, 520.0]));
+        let place = |m: &mut Meeting, k: usize| {
+            let t = &mut m.all[k].0;
+            let two = group_of(&all(t), "Two");
+            look_at(t, two).unwrap()
+        };
+        let at = place(&mut m, i);
+        for on in [true, false] {
+            say(&mut m, i, Input::Move(at));
+            say(&mut m, i, Input::Primary(on));
+        }
+        let keep = i == 1;
+        let before: Vec<P> = others.iter().map(|&k| place(&mut m, k)).collect();
+        say(&mut m, i, Input::Primary(true));
+        for k in 1..=30 {
+            say(&mut m, i, Input::Move([at[0] + f64::from(k) * 10.0, at[1]]));
+        }
+        m.until("the hand", |m| {
+            others.iter().all(|&k| {
+                let held = m.all[k].0.b.in_other_hands();
+                held.len() == 1 && held[0].1 >= 3 && (held[0].2.shift[0] - 300.0).abs() < 1.0
+            })
+        });
+        // It is not in the drawing yet, but one sees it there, and nothing where it was.
+        for (&k, was) in others.iter().zip(&before) {
+            assert_eq!(place(&mut m, k), *was);
+            let (t, _) = &m.all[k];
+            let px = t.r.read_pixels().unwrap();
+            let dark = |x: f64| {
+                (0..60).any(|d| {
+                    (0..40).any(|e| {
+                        at_px(&px, [x - 30.0 + f64::from(d), was[1] - 20.0 + f64::from(e)]) < 140
+                    })
+                })
+            };
+            assert!(dark(was[0] + 300.0) && !dark(was[0]), "at {k}");
+        }
+        if keep {
+            say(&mut m, i, Input::Primary(false));
+        } else {
+            say(&mut m, i, Input::Cancel);
+        }
+        steady(&mut m, others, "end of the hand", &|m| {
+            others
+                .iter()
+                .all(|&k| m.all[k].0.b.in_other_hands().is_empty())
+        });
+        m.until("the same", Meeting::same);
+        for (&k, was) in others.iter().zip(&before) {
+            let far = place(&mut m, k)[0] - was[0];
+            assert!((far - if keep { 300.0 } else { 0.0 }).abs() < 2.0, "{far}");
+        }
+
+        // Something is erased, and that is taken back before it is done.
+        let count = |m: &mut Meeting, k: usize| all(&mut m.all[k].0).len();
+        let before = count(&mut m, i);
+        // The arrow to it is not lost meanwhile, although it points at nothing for a moment.
+        say(&mut m, i, Input::Parts(false));
+        say(&mut m, i, Input::Use(Tool::Eraser));
+        let two = group_of(&all(&mut m.all[i].0), "Two");
+        let at = place(&mut m, i);
+        say(&mut m, i, Input::Move(at));
+        say(&mut m, i, Input::Primary(true));
+        (1..20).for_each(|k| say(&mut m, i, Input::Move([at[0], at[1] + f64::from(k) * 4.0])));
+        m.until("no card", |m| {
+            let there = |k: &usize| {
+                let all = all(&mut m.all[*k].0);
+                all.iter().any(|d| d.stroke().extra().group == two)
+            };
+            !others.iter().any(there)
+        });
+        assert!(others.iter().all(|&k| m.all[k].0.b.others_are_at_it()));
+        (0..30).for_each(|_| m.frame());
+        say(&mut m, i, Input::Cancel);
+        m.until("the card", |m| {
+            m.same() && others.iter().all(|&k| count(m, k) == before)
+        });
+        assert!(others.iter().all(|&k| !m.all[k].0.b.others_are_at_it()));
+
+        say(&mut m, i, Input::Parts(true));
+        say(&mut m, i, Input::Use(Tool::Eraser));
+        say(&mut m, i, Input::Move([850.0, 600.0]));
+        say(&mut m, i, Input::Primary(true));
+        (0..20).for_each(|k| say(&mut m, i, Input::Move([850.0, 600.0 + f64::from(k) * 10.0])));
+        // Its own window erases when it draws a frame.
+        m.until("two pieces", |m| {
+            others.iter().all(|&k| count(m, k) == before + 1)
+        });
+        say(&mut m, i, Input::Cancel);
+        m.until("all of it", |m| {
+            m.same() && others.iter().all(|&k| count(m, k) == before)
+        });
+
+        // A line is bent.
+        say(&mut m, i, Input::Use(Tool::Hand));
+        say(&mut m, i, Input::Move([850.0, 720.0]));
+        say(&mut m, i, Input::Primary(true));
+        (1..20).for_each(|k| say(&mut m, i, Input::Move([850.0, 720.0 - f64::from(k) * 5.0])));
+        m.until("a bent line", |m| {
+            others.iter().all(|&k| {
+                let (t, _) = &m.all[k];
+                let px = t.r.read_pixels().unwrap();
+                t.b.in_other_hands().len() == 1
+                    && (610..645).any(|y| at_px(&px, [850.0, f64::from(y)]) < 140)
+            })
+        });
+        assert!(others.iter().all(|&k| count(&mut m, k) == before));
+        say(&mut m, i, Input::Primary(false));
+        m.until("the bent line", |m| {
+            m.same()
+                && others
+                    .iter()
+                    .all(|&k| m.all[k].0.b.in_other_hands().is_empty())
+        });
+        for k in 0..3 {
+            let (t, _) = &mut m.all[k];
+            t.online = false;
+            t.check();
+            t.online = true;
+        }
+        say(&mut m, i, Input::Undo);
+        m.until("the straight line", Meeting::same);
+    }
+    // Somebody leaves with something in their hand: it stays where it was.
+    say(&mut m, 2, Input::Use(Tool::Select));
+    let two = group_of(&all(&mut m.all[2].0), "Two");
+    let at = look_at(&mut m.all[2].0, two).unwrap();
+    for on in [true, false, true] {
+        say(&mut m, 2, Input::Move(at));
+        say(&mut m, 2, Input::Primary(on));
+    }
+    (1..20).for_each(|k| say(&mut m, 2, Input::Move([at[0], at[1] - f64::from(k) * 5.0])));
+    m.until("the hand", |m| {
+        (0..2).all(|k| m.all[k].0.b.in_other_hands().len() == 1)
+    });
+    drop(m.all.remove(2));
+    m.until("no hand", |m| {
+        (0..2).all(|k| m.all[k].0.b.in_other_hands().is_empty())
+    });
+    for (t, _) in &mut m.all {
+        t.check();
+    }
+}
+
+fn at_px(px: &[u8], p: P) -> i32 {
+    let inside = (0..2).all(|i| p[i] >= 0.0 && p[i] < f64::from(SIZE[i]));
+    if inside { at(px, p)[1] } else { 255 }
+}
+
+/// The group of the text that says this.
+fn group_of(all: &[Drawn], say: &str) -> Id {
+    let is = |d: &&Drawn| {
+        d.stroke()
+            .extra()
+            .text
+            .as_ref()
+            .is_some_and(|t| &*t.content == say)
+    };
+    all.iter().find(is).unwrap().stroke().extra().group
+}
+
 /// People talk while they draw. The host passes on what guests say, but nothing of somebody who is not in.
 #[test]
 fn people_talk_with_each_other() {
@@ -6877,6 +7199,7 @@ fn people_see_each_other() {
 /// Comes with `DENKINK_INVITATION` into a real window, listens there for `DENKINK_SECONDS`, and says how much came.
 /// `DENKINK_FACE=1`: a made-up camera is on as well.
 /// `DENKINK_DRAW=1`: draws all the time, and `2`: only from the middle of the time on.
+/// `3`: writes, moves and erases instead, one after the other.
 /// `DENKINK_TONE`: how loud it whistles in the second half, in thousandths. That tells whether its echo is taken away.
 #[test]
 #[ignore = "needs a window that shares a drawing"]
@@ -6905,10 +7228,13 @@ fn somebody_comes_and_listens() {
     let (seconds, tone) = (number("DENKINK_SECONDS", 20), number("DENKINK_TONE", 0));
     let (mut told, mut whistles) = (0, false);
     let (draw, mut pressed) = (number("DENKINK_DRAW", 0), false);
+    let mut hands = (0, 0);
     while m.start.elapsed().as_secs() < seconds.into() {
         m.frame();
         let (t, s) = &mut m.all[0];
-        if draw > 0 && s.seen().state == crate::session::State::Joined {
+        if draw == 3 && s.seen().state == crate::session::State::Joined {
+            busy_hands(t, m.start.elapsed().as_secs_f64(), &mut hands);
+        } else if draw > 0 && s.seen().state == crate::session::State::Joined {
             // Each time four seconds long, and then a short rest.
             let now = m.start.elapsed().as_secs_f64();
             let (row, at) = ((now / 4.5).floor(), now % 4.5);
@@ -6962,6 +7288,122 @@ fn somebody_comes_and_listens() {
             }
         }
     }
+}
+
+/// Writes on a card for four seconds, moves it for four, and erases a line for four. `done`: the step it was in last,
+/// and how many letters it has written.
+fn busy_hands(t: &mut Trial, now: f64, done: &mut (u32, usize)) {
+    let (step, at) = ((now / 4.0) as u32 + 1, now % 4.0);
+    let new = done.0 != step;
+    let say = |t: &mut Trial, e| t.b.handle(Instant::now(), e, &mut t.r).unwrap();
+    let press = |t: &mut Trial, p: P, on: bool| {
+        say(t, Input::Move(p));
+        say(t, Input::Primary(on));
+    };
+    let card = [250.0, 200.0];
+    if new {
+        // Whatever it held goes back to where it was, so that it finds it again.
+        say(t, Input::Cancel);
+        t.b.act(Act::EndTyping, &mut t.r).unwrap();
+        *done = (step, 0);
+    }
+    match step % 3 {
+        1 => {
+            if new {
+                say(t, Input::Use(Tool::Card));
+                press(t, card, true);
+                press(t, card, false);
+            }
+            let text = "Written letter by letter, and everybody can read along";
+            let n = ((at * 14.0) as usize).min(text.len());
+            if n > done.1 {
+                done.1 = n;
+                let a = Act::Type(text[..n].into(), n, n);
+                t.b.act(a, &mut t.r).unwrap();
+            }
+        }
+        2 => {
+            if new {
+                say(t, Input::Use(Tool::Select));
+                for on in [true, false, true] {
+                    press(t, card, on);
+                }
+            }
+            let (sin, cos) = (at * 2.5).sin_cos();
+            say(
+                t,
+                Input::Move([card[0] + 250.0 * (1.0 - cos), card[1] + 180.0 * sin.abs()]),
+            );
+        }
+        _ => {
+            if new {
+                say(t, Input::Use(Tool::Brush));
+                press(t, [250.0, 600.0], true);
+                press(t, [1000.0, 600.0], false);
+                say(t, Input::Parts(true));
+                say(t, Input::Use(Tool::Eraser));
+                press(t, [300.0, 540.0], true);
+            }
+            say(
+                t,
+                Input::Move([300.0 + at * 170.0, 600.0 + 60.0 * (at * 9.0).sin()]),
+            );
+        }
+    }
+}
+
+/// Without any rest in between: a text that is just finished is moved at once, and what is erased is written anew.
+/// Nobody loses anything of it, and all see the same picture.
+#[test]
+fn hands_that_never_rest() {
+    let mut m = Meeting::new(Trial::new(), "Mia");
+    for (name, number) in [("Ben", 7), ("Kim", 8)] {
+        m.come(name, number);
+        m.let_in(name);
+    }
+    m.until("seats", |m| {
+        m.all.iter().all(|a| a.0.b.seated().count() == 2) && m.same()
+    });
+    let (start, mut hands, mut seen) = (Instant::now(), (0, 0), [0; 3]);
+    let mut moved = Instant::now();
+    while start.elapsed().as_secs_f64() < 9.0 {
+        // Three times as fast as in a window.
+        let now = start.elapsed().as_secs_f64() * 3.0;
+        let step = hands.0;
+        busy_hands(&mut m.all[1].0, now, &mut hands);
+        if hands.0 != step {
+            moved = Instant::now();
+        }
+        m.frame();
+        // The first part of each step is on its way for a moment.
+        if moved.elapsed().as_secs_f64() < 0.7 || hands.0 % 3 != 2 {
+            continue;
+        }
+        let ben = m.all[1].0.r.document().len();
+        for i in [0, 2] {
+            let t = &mut m.all[i].0;
+            assert_eq!(t.r.document().len(), ben, "strokes at {i}");
+            let held = t.b.in_other_hands();
+            assert!(held.len() == 1 && held[0].1 > 50, "at {i}: {held:?}");
+            // All that they write can be seen. What is chosen has a blue frame there, which does not count.
+            let ink = |t: &Trial| {
+                let px = t.r.read_pixels().unwrap();
+                px.chunks_exact(4).filter(|p| p[2] < 140).count() as f64
+            };
+            let part = ink(&m.all[i].0) / ink(&m.all[1].0);
+            assert!((0.8..1.2).contains(&part), "at {i}: {part}");
+            let (t, _) = &mut m.all[i];
+            assert!(t.b.scene(&t.r).shines.is_empty(), "a light at {i}");
+            seen[i] += 1;
+        }
+    }
+    assert!(seen[0] > 20 && seen[2] > 20, "{seen:?}");
+    let ben = &mut m.all[1].0;
+    ben.b
+        .handle(Instant::now(), Input::Cancel, &mut ben.r)
+        .unwrap();
+    ben.b.act(Act::EndTyping, &mut ben.r).unwrap();
+    m.until("the same", Meeting::same);
 }
 
 /// Whoever loses the line draws on, and gets the rest once it is back. Whoever is sent away stays away.
@@ -7587,6 +8029,49 @@ fn there_is_one_table_for_all() {
     });
     // Through Mia, who shares the drawing, to Ben.
     m.until("the card", |m| cards(&mut m.all[2].0).len() == 1);
+    // One sees how Ben moves it, before it is let go.
+    let edge = |m: &Meeting, i: usize| {
+        let (t, _) = &m.all[i];
+        t.b.table_on_screen(&t.r).unwrap()[0]
+    };
+    let say = |m: &mut Meeting, e: Input| {
+        let (t, _) = &mut m.all[1];
+        t.b.handle(Instant::now(), e, &mut t.r).unwrap();
+        m.frame();
+    };
+    for keep in [false, true] {
+        let was = [0, 2].map(|i| edge(&m, i));
+        let cards_at = [0, 2].map(|i| cards(&mut m.all[i].0)[0].1);
+        let ben = &m.all[1].0;
+        let tab = ben.b.table_tab(&ben.r).unwrap().area;
+        let at = [0, 1].map(|i| f64::from(tab[i] + tab[i + 2] / 2.0) * ben.b.scale);
+        say(&mut m, Input::Move(at));
+        say(&mut m, Input::Primary(true));
+        (1..=20).for_each(|k| say(&mut m, Input::Move([at[0] - f64::from(k) * 5.0, at[1]])));
+        let far = 100.0 / m.all[1].0.b.scale as f32;
+        m.until("the table on its way", |m| {
+            let there = |k: usize, i: usize| (edge(m, i) - was[k] + far).abs() < 1.0;
+            there(0, 0) && there(1, 2)
+        });
+        let hands = |m: &Meeting, i: usize| m.all[i].0.b.in_other_hands().len();
+        assert_eq!([0, 2].map(|i| hands(&m, i)), [1, 1]);
+        assert_eq!([0, 2].map(|i| cards(&mut m.all[i].0)[0].1), cards_at);
+        say(
+            &mut m,
+            if keep {
+                Input::Primary(false)
+            } else {
+                Input::Cancel
+            },
+        );
+        let gone = if keep { far } else { 0.0 };
+        m.until("the table where it stays", |m| {
+            let there = |k: usize, i: usize| (edge(m, i) - was[k] + gone).abs() < 0.1;
+            there(0, 0) && there(1, 2) && m.same() && hands(m, 0) + hands(m, 2) == 0
+        });
+        let moved = [0, 2].map(|i| cards(&mut m.all[i].0)[0].1);
+        assert_eq!(moved == cards_at, !keep);
+    }
     ask_at(&mut m.all[2].0, [500.0, 400.0], "@all was fehlt?");
     m.until("a question of Kim", |m| {
         let ben = &mut m.all[1].0;

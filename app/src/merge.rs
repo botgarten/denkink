@@ -172,6 +172,11 @@ const MOST: usize = 2000;
 
 pub struct Merge {
     me: u16,
+    /// What was told last is not finished, here and by whom.
+    open: bool,
+    at_it: HashSet<u16>,
+    /// Who has just finished that.
+    pub done: HashSet<u16>,
     tag: Tag,
     time: u32,
     /// The numbers of all participants.
@@ -215,6 +220,9 @@ impl Merge {
         let number = doc.people[usize::from(doc.me)].number;
         let hash = number.wrapping_mul(0x9e37_79b9_7f4a_7c15).to_be_bytes();
         let mut m = Self {
+            open: false,
+            at_it: HashSet::new(),
+            done: HashSet::new(),
             me: doc.me,
             tag: [hash[0], hash[1], hash[2]].map(|v| v.max(1)),
             time: 0,
@@ -517,7 +525,13 @@ impl Merge {
     // --- What was changed here ---
 
     /// `now`: what may have changed here, as it is now, and by whom. None if nothing has.
-    pub fn gather(&mut self, doc: &Doc, now: Vec<(Id, Option<Drawn>, u16)>) -> Option<Parcel> {
+    /// `open`: something of it is not finished yet, see `is_at_it`.
+    pub fn gather(
+        &mut self,
+        doc: &Doc,
+        now: Vec<(Id, Option<Drawn>, u16)>,
+        open: bool,
+    ) -> Option<Parcel> {
         self.know(doc);
         let stamp = Stamp {
             time: self.time + 1,
@@ -595,11 +609,14 @@ impl Merge {
         self.order(moved);
         self.whole_texts(&shaped, stamp, &mut told);
         let notes = self.note_doc(doc, stamp);
-        if told.is_empty() && notes.is_empty() {
+        let closes = self.open && !open;
+        if told.is_empty() && notes.is_empty() && !closes {
             return None;
         }
+        self.open = open;
         self.tick();
-        let cover = vec![(self.me, self.time)];
+        // Told twice, it says that there is more to come. Older versions do not mind that.
+        let cover = vec![(self.me, self.time); 1 + usize::from(open)];
         let told = (told.into_iter())
             .map(|id| self.record(id, more.contains(&id)))
             .collect();
@@ -761,12 +778,22 @@ impl Merge {
         for r in p.records {
             self.take_one(r);
         }
-        for (who, time) in p.cover {
+        for (i, &(who, time)) in p.cover.iter().enumerate() {
+            if p.cover[..i].iter().any(|c| c.0 == who) {
+                self.at_it.insert(who);
+            } else if self.at_it.remove(&who) {
+                self.done.insert(who);
+            }
             self.time = self.time.max(time);
             let seen = self.seen.entry(who).or_default();
             *seen = time.max(*seen);
         }
         Ok(())
+    }
+
+    /// Somebody writes or erases at the moment, and what is known of that is not how it will stay.
+    pub fn is_at_it(&self, who: u16) -> bool {
+        self.at_it.contains(&who)
     }
 
     /// New orders are above and below all that are known.

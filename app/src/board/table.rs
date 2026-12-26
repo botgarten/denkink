@@ -984,7 +984,8 @@ impl Board {
 
     /// So many seconds until something that is seen of others changes on its own.
     pub fn rests_for(&self, r: &TileRenderer) -> Option<f64> {
-        let all = [self.others.rests_for(), self.deaf_in(r)];
+        let top = self.top_left().filter(|l| *l > 0.0);
+        let all = [self.others.rests_for(), self.deaf_in(r), top];
         all.into_iter().flatten().reduce(f64::min)
     }
 

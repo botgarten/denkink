@@ -5,12 +5,14 @@
 //! saved, cannot be chosen or taken back, and goes as soon as the finished one with this id is there. If that never
 //! comes, it goes on its own.
 
+use super::hands::{Held, growth};
 use super::{Board, MAX_POINTS, P};
 use crate::merge::{Reader, put};
 use anyhow::ensure;
-use backend_capsule::{Growth, TileRenderer};
+use backend_capsule::{Drawn, Growth, TileRenderer};
 use bench_core::{Id, Stroke, deep::Place};
 use std::borrow::Cow;
+use std::ops::Range;
 
 /// Seconds until something is told again although nothing has changed, and until one who tells nothing any more has
 /// stopped.
@@ -88,6 +90,8 @@ pub enum Tail {
     Part(Box<Part>),
     /// It was given up.
     Gone(u32),
+    /// Something that is held.
+    Held(Held),
 }
 
 /// Some points of a stroke.
@@ -108,9 +112,46 @@ pub struct Part {
 }
 
 impl Part {
-    fn encode(&self) -> Vec<u8> {
+    /// These points of a stroke that is there already, and only looks different.
+    pub(super) fn of(s: &Stroke, n: u32, count: u32, part: Range<usize>) -> Self {
+        let mut stroke = Stroke {
+            points: s.points[part.clone()].to_vec(),
+            pressure: s.pressure.get(part.clone()).unwrap_or(&[]).to_vec(),
+            handles: s.handles.get(part.clone()).unwrap_or(&[]).to_vec(),
+            width: s.width,
+            color: s.color,
+            curve: s.curve,
+            id: Id::NONE,
+            extra: None,
+        };
+        stroke.set_extra(|e| e.glow = s.extra().glow);
+        Self {
+            n,
+            count,
+            round: 0,
+            whole: true,
+            layer: None,
+            total: s.points.len(),
+            from: part.start,
+            stroke,
+        }
+    }
+
+    /// So many points of this stroke fit into so many bytes.
+    pub(super) fn points_in(s: &Stroke, room: usize) -> usize {
+        let size = |on: bool, n: usize| if on { n } else { 0 };
+        let each = 8 + size(!s.pressure.is_empty(), 1) + size(!s.handles.is_empty(), 16);
+        room.saturating_sub(64) / each
+    }
+
+    pub(super) fn number(&self) -> u32 {
+        self.n
+    }
+
+    /// After the byte that says what comes.
+    pub(super) fn encode(&self) -> Vec<u8> {
+        let mut b = Vec::new();
         let s = &self.stroke;
-        let mut b = vec![PART];
         put(&mut b, self.n.into());
         b.extend(self.count.to_le_bytes());
         let flag = |on: bool, f: u8| if on { f } else { 0 };
@@ -138,7 +179,7 @@ impl Part {
         b
     }
 
-    fn decode(r: &mut Reader) -> anyhow::Result<Self> {
+    pub(super) fn decode(r: &mut Reader) -> anyhow::Result<Self> {
         let n = u32::try_from(r.whole()?)?;
         let count = u32::from_le_bytes(r.array()?);
         let [round, flags] = r.array()?;
@@ -210,7 +251,7 @@ impl Tail {
         Ok(match r.array()? {
             [PART] => Some(Self::Part(Box::new(Part::decode(r)?))),
             [GONE] => Some(Self::Gone(u32::try_from(r.whole()?)?)),
-            _ => None,
+            [kind] => Held::read(kind, r)?.map(Self::Held),
         })
     }
 }
@@ -239,6 +280,13 @@ pub(super) struct Grows {
     landed: Option<f64>,
     /// It was in view, so nobody has to be told that it is new.
     pub watched: bool,
+    /// So many points it has.
+    total: usize,
+    /// It takes the place of a stroke that is there, and still glides from how that looks to what is told.
+    instead: bool,
+    glides: bool,
+    /// As it is in the drawing.
+    home: Option<Drawn>,
 }
 
 /// `n` steps from `a` to `b`, without both of them.
@@ -297,16 +345,114 @@ impl Grows {
             at: now,
             landed: None,
             watched: false,
+            total: p.total,
+            glides: false,
+            instead: false,
+            home: None,
         }
     }
 
-    fn take(&mut self, place: &Place, p: Part, now: f64) {
+    /// One that looks different while somebody holds it. `base`: as it is here.
+    pub(super) fn instead(id: Id, place: &Place, p: &Part, base: Option<Drawn>, now: f64) -> Self {
+        let mut g = Self::new(id, None, place, p, now);
+        let s = &p.stroke;
+        let alike = |d: &Drawn| {
+            let o = d.stroke();
+            let same = |a: bool, b: bool| a == b;
+            d.place == *place
+                && o.points.len() == p.total
+                && same(o.pressure.is_empty(), s.pressure.is_empty())
+                && same(o.handles.is_empty(), s.handles.is_empty())
+        };
+        g.home = base;
+        if let Some(d) = g.home.as_ref().filter(|d| alike(d)) {
+            g.all = Stroke {
+                points: d.stroke().points.clone(),
+                pressure: d.stroke().pressure.clone(),
+                handles: d.stroke().handles.clone(),
+                ..g.all
+            };
+            g.shown.clone_from(&g.all);
+        }
+        (g.glides, g.instead) = (true, true);
+        g
+    }
+
+    /// Something of every part of it has come.
+    pub(super) fn is_whole(&self) -> bool {
+        self.first == 0 && self.all.points.len() == self.total
+    }
+
+    pub(super) fn place(&self) -> &Place {
+        &self.place
+    }
+
+    pub(super) fn shown(&self) -> &Stroke {
+        &self.shown
+    }
+
+    /// Nothing has come of it. False: it was never in the drawing here.
+    pub(super) fn goes_home(&mut self) -> bool {
+        let Some(d) = &self.home else { return false };
+        if self.place != d.place {
+            self.place = d.place.clone();
+            self.shown = d.stroke().clone();
+        }
+        self.all = d.stroke().clone();
+        self.total = self.all.points.len();
+        self.first = 0;
+        self.glides = true;
+        true
+    }
+
+    /// It is where it was told to be.
+    pub(super) fn arrives(&mut self) {
+        self.shown.clone_from(&self.all);
+        self.glides = false;
+        self.same = 0;
+    }
+
+    /// Lets all points glide to where they were told to be. Returns as `grow`.
+    pub(super) fn follow(&mut self, now: f64, long: f64) -> usize {
+        let step = (now - self.at).clamp(0.0, 0.1);
+        self.at = now;
+        let (all, s) = (&self.all, &mut self.shown);
+        let n = all.points.len();
+        if s.points.len() != n || s.handles.len() != all.handles.len() {
+            s.clone_from(all);
+            self.glides = false;
+            return 0;
+        }
+        if !self.glides {
+            return n;
+        }
+        let part = 1.0 - (-step / long).exp() as f32;
+        let mut far = 0f32;
+        let points = s.points.iter_mut().flatten();
+        let handles = s.handles.iter_mut().flatten();
+        let to = all.points.iter().flatten();
+        let to = to.chain(all.handles.iter().flatten());
+        for (a, b) in points.chain(handles).zip(to) {
+            far = far.max((*a - b).abs());
+            *a += (b - *a) * part;
+        }
+        s.pressure.clone_from(&all.pressure);
+        if far < all.width * 0.02 {
+            s.clone_from(all);
+            self.glides = false;
+        }
+        0
+    }
+
+    pub(super) fn take(&mut self, place: &Place, p: Part, now: f64) {
         self.heard = now;
         // One that was overtaken tells something old. What it had comes again.
         if self.count >= p.count || self.landed.is_some() {
             return;
         }
         self.count = p.count;
+        self.total = p.total;
+        self.glides = self.instead;
         let s = p.stroke;
         let same_kind = self.place == *place
             && self.all.pressure.is_empty() == s.pressure.is_empty()
@@ -365,7 +511,8 @@ impl Grows {
 
     /// The next frame looks different.
     pub fn moves(&self) -> bool {
-        self.landed.is_some() || self.length < self.known() as f64
+        let grows = !self.instead && self.length < self.known() as f64;
+        self.landed.is_some() || self.glides || grows
     }
 
     /// So many seconds until nobody believes in it any more.
@@ -460,9 +607,7 @@ impl Board {
         let active = self.doc.active;
         let people = &self.doc.people;
         let layer = (active.is_some()).then(|| (people[usize::from(active.who)].number, active.n));
-        let size = |on: bool, n: usize| if on { n } else { 0 };
-        let each = 8 + size(!s.pressure.is_empty(), 1) + size(!s.handles.is_empty(), 16);
-        let per = room.saturating_sub(64) / each;
+        let per = Part::points_in(&s, room);
         let total = s.points.len();
         let again = self.now - m.told >= AGAIN;
         if whole && (m.shape != s.points || again) {
@@ -479,29 +624,13 @@ impl Board {
         let mut tell = |from: usize| {
             m.count += 1;
             let part = from..(from + per).min(total);
-            let some = |v: &[f32]| v.get(part.clone()).unwrap_or(&[]).to_vec();
-            let mut stroke = Stroke {
-                points: s.points[part.clone()].to_vec(),
-                pressure: some(&s.pressure),
-                handles: s.handles.get(part.clone()).unwrap_or(&[]).to_vec(),
-                width: s.width,
-                color: s.color,
-                curve: s.curve,
-                id: Id::NONE,
-                extra: None,
-            };
-            stroke.set_extra(|e| e.glow = s.extra().glow);
             let part = Part {
-                n: id.n,
-                count: m.count,
                 round: m.round,
                 whole,
                 layer,
-                total,
-                from,
-                stroke,
+                ..Part::of(&s, id.n, m.count, part)
             };
-            out.push(part.encode());
+            out.push([&[PART], &part.encode()[..]].concat());
         };
         // As much of what they know as there is room for: something of it may have been lost.
         let mut from = m.same.min(total.saturating_sub(per));
@@ -536,6 +665,7 @@ impl Board {
                 self.others.moves = true;
                 return;
             }
+            Tail::Held(_) => return,
             // The finished one was faster.
             Tail::Part(p) if known(p.n) => return,
             Tail::Part(p) => *p,
@@ -574,13 +704,14 @@ impl Board {
 
     /// Hands them to the renderer, in every frame.
     pub(super) fn show_growing(&mut self, r: &mut TileRenderer) {
+        let held = self.show_holds(r);
         let now = self.now;
         let (doc, others) = (&self.doc, &mut self.others);
         let landed = |g: &Grows| g.landed.is_some();
         let any = others.all.iter().flat_map(|s| &s.grows).any(landed);
         // It stays until the finished one can be seen.
         let current = any && r.is_current();
-        let mut all = Vec::new();
+        let mut all: Vec<Growth> = held.iter().map(growth).collect();
         for s in &mut others.all {
             s.grows.retain(|g| match g.landed {
                 Some(t) => !current && now - t < STAYS,
@@ -660,7 +791,7 @@ mod tests {
         for (pressed, handles) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut p = cut(&line(90, pressed, handles), 5, 20, 30);
             p.stroke.set_extra(|e| e.glow = pressed);
-            let b = p.encode();
+            let b = [&[PART], &p.encode()[..]].concat();
             let read = Tail::read(&mut Reader(&b)).unwrap().unwrap();
             assert_eq!(read, Tail::Part(Box::new(p)));
             // What is cut off or damaged is an error or something else, but nothing worse.

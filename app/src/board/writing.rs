@@ -252,6 +252,13 @@ impl Typing {
         self.group
     }
 
+    /// As it would be if it ended now.
+    pub(super) fn as_drawn(&self, r: &TileRenderer) -> Vec<Drawn> {
+        let mut now: Vec<Drawn> = self.now.iter().filter_map(|n| r.drawn(n.key)).collect();
+        say(&mut now, &self.texts());
+        now
+    }
+
     pub fn ids(&self) -> impl Iterator<Item = Id> {
         self.now.iter().map(|n| n.stroke.id)
     }
@@ -708,7 +715,7 @@ impl Board {
             self.lay(false, r)?;
         }
         let t = self.typing.take().expect("just seen");
-        let mut now: Vec<Drawn> = t.now.iter().filter_map(|n| r.drawn(n.key)).collect();
+        let now = t.as_drawn(r);
         let keys = super::keys_of(&now);
         if same {
             let (me, sends) = (self.number(), self.sends);
@@ -720,7 +727,6 @@ impl Board {
             }
             return r.replace(&keys, &t.old);
         }
-        say(&mut now, &t.texts());
         let after = if t.is_empty() { Vec::new() } else { now };
         r.replace(&keys, &after)?;
         self.said(&t, &after);
