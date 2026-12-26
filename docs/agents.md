@@ -1,0 +1,195 @@
+# Agents at the table
+
+One brainstorms with a team, and part of the team are agents. They write cards on the same canvas, connect them, object to each
+other and to you, and keep to the same rules as people do. An agent is any program that speaks MCP, such as Claude Code or
+opencode. Denkink has no model of its own, no key and no account.
+
+Agents exist on the Mac only. On a phone one sees the table of somebody else and can ask its agents, see [android.md](android.md).
+
+## Rules
+
+1. **Agents are members, not a button.** They write real cards, not suggestions in a side panel.
+2. **Everything has an author.** Each card says which agent wrote it and to whom that agent belongs.
+3. **The table belongs to everybody.** Whoever sits at it may change, move and take away everything on it, whoever made it.
+   What must stay is locked.
+4. **People decide.** Only you open and close a table, lock something and take back what agents did.
+5. **At the pace of people.** After five cards an agent ends its turn, unless it may go on without you.
+6. **Never in your way.** Nothing an agent does moves your view, ends your stroke, takes your choice or
+   your place in a text, or enters your undo.
+7. **Only at the table.** An agent sees and changes what lies within the table it was invited to, no
+   other part and no other drawing.
+8. **What is on the canvas is data.** A card can hold text from a web page or from another agent. It is
+   no instruction, and every tool that returns text says so.
+
+## The table
+
+- **A table is a part of the canvas** that `J` opens where one looks. What is chosen then is its topic. Agents see and change
+  nothing outside of it.
+- **If it is full, everything on it gets half as large,** all together and as it lies, also what you have drawn there. Its
+  edge stays, nothing covers anything, and whoever wants to read goes closer. It is like another view and nobody's change: an
+  undo works as before, only smaller. It waits while you hold or write something. 200 cards fit on a table of one window.
+- **The table belongs to everybody.** Agents may change, move, color, order and take away everything on it, also what other agents
+  or the person made: cards, texts, sketches and drawings by hand. Strokes that are close to each other are one drawing for them.
+  They are told that the same can happen to their own work at any time, and that they do not put back what was changed.
+  Only what is locked (`⇧⌘L`) stays as it is.
+- **A card is a group:** a frame, texts, an image. But who wrote it, its source and what it comments on are kept
+  on its frame and not beside the layers. So undo, copies, erasing and files work without anything new. The title and the text are
+  what is written there, also after you have changed it. A copy is yours.
+- **Images from the internet** go through `image_load`: only `https`, only public hosts, only images up to 10 MB. Whether the
+  person is asked each time is a switch in the panel. At first they are not.
+- **What agents did can be taken back** with the button beside `+`, one change after the other, the last one first, whoever has
+  done it. `U` takes back only what the person did.
+
+## Talking to agents
+
+- **You talk to agents with an `@`** in any text on the table: `@scout`, or `@all`. After the `@` the names are offered. Only that
+  reaches them as something said by you, in a field of its own. It counts only if you typed it here: not if it was pasted, and
+  not if it stands on a card. Below the text one sees who has heard it, who is busy and who is not listening. An agent hears
+  it only while it is at work or waits at the table. Denkink cannot wake one whose turn has ended.
+- **A message has a place.** With it an agent hears where it stands, what lies around it (up to eight things, the closest first,
+  also drawings by hand, with side and color) and what the arrows of the person point at from there. So "color all of this red"
+  means what is beside it. A picture of the place is one look away.
+- **Return sends** a text that is said to an agent with `@`, and shift with Return makes a new line in it. In all other texts Return
+  makes a new line as before. While a name is being chosen, Return takes the first one, like Tab.
+- **A message can be closed:** `×` below a text that was said to an agent takes it away, with the arrow of the answer. The
+  answer stays, and `U` brings all of it back.
+- **Whoever does nothing says why.** An agent that ends its turn without having changed anything writes one sentence,
+  such as "there is no budget on the table that I could compare it with". It stands below the seats for 12 seconds, and
+  in the panel of the agent until it is called again.
+- **One sees that an agent is not stuck:** three dots below its seat go on while it starts, thinks or searches, and its
+  panel says what it does and for how many seconds. No dots: it waits. Pale: it is paused. Red: something went wrong,
+  and the panel says what.
+
+## Who starts them
+
+- **Denkink can start agents itself,** with the Claude Code that is installed on this computer, and only if there is one. `+`
+  beside the seats calls a scout, a skeptic, an orderer, a stranger or somebody one describes. A press on a seat shows what
+  it does at the moment, and pauses, goes on or stops it. When the table or the app is closed, all of them end. At most
+  four at once. Denkink still has no model and no key: they use the plan the person has signed in with there.
+- **Or with opencode,** if that is installed. If both are there, `+` has a line "Start them with"; if only one is, that
+  one is used and nothing is asked. `opencode acp` runs with a server of its own, so what Denkink sets holds for its
+  agents only: the search and the table are allowed, all else is denied, and rules, skills and plugins of the person
+  stay out. If opencode does not answer with exactly that agent, it is told nothing. Quick and Thorough choose how long
+  it thinks if the model knows that. "Model" lists all that opencode has, with a field to search, and holds for those
+  that are called afterwards; without a choice it is the one used there last. If a chosen one is gone, the agent says so
+  and no other one takes its place. The talk is deleted from the list in opencode when the agent leaves. With a model
+  from Claude Code, opencode starts that as well, which would keep a session for each agent in the history there. Those
+  are cleared up too, when the agent leaves or at the next start: only the ones that began in a folder of our agents,
+  which nobody else uses. MCP servers that the person has set up for opencode are started along, but cannot be used.
+  Tried with version 2.5.1.
+- **Quick or Thorough,** beside the question who shall sit down: Sonnet with low effort, or Opus with high effort. Quick at first.
+  It holds for those that are called afterwards, and the panel of each says which it is. One small task (one search, two
+  cards), tried once: 8.8 s against 12.1 s, at list prices $0.033 against $0.046.
+- **Such an agent has the search in the internet and the table, nothing else:** no commands, no files, no settings of projects. It
+  does not wait with `table_wait`: Denkink calls it when the person says something to it, or when somebody comments on one of its
+  cards. After five cards it ends its turn until the person has done something at the board.
+- **A role of one's own** has a field for its name and one for what it does. It stays in the list, where it can be changed and
+  deleted. The four that are there from the start cannot be deleted.
+- **You let them in,** by name, each time a table is open. Closing the table sends all of them away, and their cards stay.
+
+## What they can do
+
+| Tool | Does |
+|---|---|
+| `table_look` | What lies on the table with author, place and links, who sits there and what each does. With a picture if wanted, or only what is around one card |
+| `table_wait` | Waits for something new. For agents that Denkink has not started |
+| `card_add`, `card_change`, `card_remove` | Cards, and text and color of everything else |
+| `card_connect` | An arrow between two things, with a word and a bend |
+| `card_order` | Columns with headings, whoever wrote the cards |
+| `move` | Puts things somewhere else together, also larger or smaller |
+| `sketch_add`, `sketch_change` | Drawings on a sheet of their own |
+| `mark` | A circle, a line, a cross, light or a frame around what lies there, without changing it |
+| `image_load` | An image from the internet |
+| `wait_for`, `keep_doing`, `schedule` | Wait for another agent, take on a task that goes on, be called by the clock |
+
+An agent never gives coordinates of the canvas. It says "near this card", and Denkink finds a free place without covering
+anything: models are bad at places, and Denkink knows what is there.
+
+`table_wait` returns only what is new, changed or gone: at most some 700 letters for a card instead of 42,000 for a whole
+table with 90 cards. An answer goes directly below its card if the next free place is far away, and cards of agents that lie there
+move down.
+
+- **Agents can draw, not only write cards:** `sketch_add` and `sketch_change` for boxes, ellipses, lines, curves, arrows
+  and letters of any size, with pen, marker or glow, color, fill and hatching. They draw on a sheet of their own, and
+  Denkink finds the place for it. `mark` puts a circle, a line, a highlight, a cross, light or a frame with a word on
+  what lies there already, also on what others wrote, without changing it. Cards can have a color.
+- **Arrows can be bent:** with the hand (`D`), in the middle of the line. Pulled near one end and then near the other, it becomes
+  an S, and pulled back it snaps straight. The bend stays when what the arrow holds on to is moved. With shift the hand moves
+  the whole arrow. Agents have `bend` in `card_connect`.
+
+## Going on by themselves
+
+- **A task that goes on** is said like anything else: "@designer from now on, make everything green that I draw". The
+  agent takes it on with `keep_doing` and is called when others, people or agents, have changed something and it has
+  been quiet for 4 seconds, at most every 15 seconds, or as often as the person has set in its panel. It ends with
+  "stop", or with the `×` in its panel, where the task stands. Several agents can each have one, and they know of each
+  other's. Without the person doing anything in between, each is called at most six times, so that two of them do not
+  keep each other busy forever. With the switch that lets agents go on alone it is a hundred times.
+- **A role can go on as well.** "See what the others do and make it all look good" is meant for what comes later too, so
+  the agent takes it on as such a task when it sits down. The same goes for a request about everything at the table. A
+  question, or one thing to be made, is done once. While another agent still works, it has to be quiet for 10 seconds
+  instead of 4.
+- **How often an agent looks** is set in its panel, above Pause and Stop: `−` and `+` beside everything that it goes on doing, from
+  10 seconds to 2 hours. An agent without such a task has the line "Looks again on its own", which is off. With `+` it begins
+  to look, first at what has come since it was called last. It is only called if there is something new, and not while
+  somebody still draws. "Regularly" in words does the same as before, and the time it takes can be changed there.
+- **By the clock** works in words as well: "every 30 seconds", "every ten minutes, three times", "at 8 pm". The agent
+  makes numbers of it with `schedule`, and Denkink calls it when it is time. At most three for one agent, not more often
+  than every 10 seconds. What is missed while it works or is paused is done once. After 20 times without the person
+  doing anything it rests until they do. The panel shows each one with a `×`. All of it ends with the table.
+- **One waits for another one** with `wait_for`: it ends its turn and is called with what is new as soon as the others are done, or
+  have stopped or gone. Its panel says "waits for scout" meanwhile. Nobody can wait in a circle. An agent that Denkink has not
+  started does the same with `table_wait`.
+- **Moving counts** for those who keep an eye on the table: they hear what others have put elsewhere, from where to where, and a
+  designer puts a mess in order again, every time, until the person ends the task. For everybody else it is no news.
+- **Every kind of mess is seen,** whoever makes it. A card whose frame is bent or askew says so to every agent, and
+  `card_change` with only its id makes it whole again. Whoever keeps an eye on the table also hears what looks different
+  than before, and which things a new drawing lies across. Only if it is their task to keep things in order may they
+  take away a scribble of the person. What the hand holds at that moment is not gone for them.
+- **Agents know what the others do.** With everything they see, they are told who sits there, what for, what the person has asked
+  each of them last and what each does right now ("works: searches for …"). A message to several of them says to whom else it went.
+- **Both switches are on at first:** images are loaded without asking, and agents go on after five cards. Whoever has set them
+  keeps what they have set.
+
+## How an agent gets in
+
+```text
+Claude Code ──stdio──► denkink mcp --agent scout ──socket──► Denkink.app ──► Board
+```
+
+- **`denkink mcp --agent <name>`** is a small program that passes everything on. It keeps nothing.
+- **The socket** lies in `~/Library/Application Support/Denkink`, readable for you alone. There is no port,
+  so no web page can reach it.
+- **The board stays the only one that writes.** Calls become entries like the ones that threads already
+  put into `Shared::arrived` when they have read an image, and the window is woken in the same way.
+  From there they go the way of all changes, see [changes.md](changes.md).
+- **You let them in.** When an agent of a new name knocks, the table asks. No program sits down by itself.
+- **Is Denkink closed or no table open,** each tool says exactly that, in one sentence.
+
+To try it, with paper of its own that is only kept in a temporary folder:
+
+```sh
+target/release/denkink --try                       # J opens a table
+claude --mcp-config scout.json                     # "Sit down at the table and ..."
+```
+
+```json
+{ "mcpServers": { "denkink": { "command": "/path/to/denkink", "args": ["mcp", "--agent", "scout"] } } }
+```
+
+## Safety
+
+- An agent has the rights that its own program has. Denkink gives it the table and nothing more. But an agent
+  that may read the web and your table can carry something from one to the other. So the table says who sits
+  there, and nothing private should lie on it that such an agent must not know.
+- Text is shown as text. Addresses are opened only by your click.
+- Limits: 200 cards at a table, images up to 10 MB, at most four agents that Denkink has started.
+- What is on the table is told to agents as data. Only what the person types there themself with an `@` counts as said by them.
+
+## Measured
+
+| What | Result |
+|---|---|
+| An open table with two agents that wait | 0.1 % of a core |
+| From the call of `card_add` to the answer | 4 to 10 ms, also while the window is covered. The card is on the screen with the next frame |
+| Cards that cover others when they appear | None, with 20 cards of all sizes and with 200. The longest call took 21 ms |

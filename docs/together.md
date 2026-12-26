@@ -1,8 +1,10 @@
-# Phase 7: people at one canvas
+# Drawing together
 
-Somebody shares the drawing that is open, sends an invitation, and lets the others in. From then on everybody draws
-on the same canvas, from their own Mac, together with the agents of phase 6. The computers talk to each other
-over [iroh](https://www.iroh.computer), and there is no server of ours.
+Somebody shares the drawing that is open, and others come in with an invitation or because they are contacts. From then on
+everybody draws on the same canvas, on a Mac or a phone, together with the agents at the table. The devices talk to each other
+over [iroh](https://www.iroh.computer). There is no server and no web page of ours.
+
+The measure: **as few steps as possible.** Whoever has drawn together once needs no link, no clipboard and no knocking any more.
 
 ## How it is used
 
@@ -10,8 +12,9 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
   away, stop sharing.
 - An invitation is a link, `denkink://join/…`. It can be pasted anywhere on a canvas (⌘V), and the installed app also
   opens it with a click.
-- Whoever has an invitation can only ask. The one who shares sees "Ben wants to draw with you" and decides. If the app is
-  behind others, its icon in the Dock jumps once.
+- The first one who comes with an invitation is in, and so are contacts who were called. Everybody else knocks: the one who
+  shares sees "Ben wants to draw with you" and decides. If the app is behind others, its icon in the Dock jumps once.
+- An invitation can also be sent as a file (`Mia invites you.denkink`), or be read as a QR code.
 - The shared drawing opens as a new one. What one had open is kept.
 - Everybody sees the pointers, names and seats of the others, and of their agents. What is new from others shines for a
   moment in their color, unless one has seen how it was drawn.
@@ -25,9 +28,78 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
   another drawing, or quit. The guests keep what they have as their own copy.
 - **Everybody who is in can change everything.** There is no "only look" yet.
 - **Layers, places and paper are shared.** Which layers one sees, which one is drawn on, and where one looks are not.
-- **If the line breaks, one draws on.** It is tried again for ten to twenty minutes, and once it is back both sides get what they have
-  missed. Nobody has to be let in twice.
+- **If the line breaks, one draws on.** It is tried again for ten to twenty minutes, and once it is back both sides get
+  what they have missed. Nobody has to be let in twice.
 - **Undo takes back one's own changes only**, as with agents.
+
+## Contacts
+
+- Whoever draws with one becomes a contact by itself, with their name and what device it is.
+- The panel shows who has Denkink open. A tap on a name shares the drawing, if it is not shared yet, and invites them.
+- At the other end a question comes up at the top of the window. "Join" is all it takes: contacts do not knock.
+- An invitation to somebody who is not there waits, as long as the drawing is shared, and comes up when they are.
+- A contact can be removed: they do not see any more when one is there, leave a session that is on, and have to knock
+  again. Blocked, they cannot even knock. They are not told. What was drawn together stays with both.
+- "Appear offline" hides one from all contacts.
+
+### In the same room, and among guests
+
+- The panel of a shared drawing shows a QR code (`app/core/src/qr.rs`, made here, without anything from elsewhere). As
+  long as it is on the screen, whoever comes is in without a question. Once somebody was sent away, everybody knocks
+  until the panel is opened anew: they still have the link.
+- Guests of the same host become contacts of each other, if both have shown the host who they are. They can see and call
+  each other. Only the host has said that it is them, so they knock when they come without having been called, until one
+  of them was the guest of the other.
+- Guests hear as well when somebody comes, or comes back and has changed something.
+
+### The identity of a device
+
+- A key of its own, made once. It is in a file beside the drawings on the Mac, outside of the app. On Android it is where
+  the system never makes a backup of, because two phones with the same key would be in each other's way.
+- An update never touches it. If the file cannot be read, nothing is written over it, and the panel says so.
+- Only one Denkink at a time uses it. A second one on the same computer has no contacts.
+- The key of a session stays another one, new each time. Within the session, both ends prove who they are by signing the
+  keys of the line with it. So nobody can pass for a contact, and the identity goes to nobody without an invitation.
+
+## Coming back
+
+- A drawing that was shared once stays shared: it is marked in the overview, and as soon as both have it open, they are
+  together again. Nobody presses anything. Until then each draws on alone, and what they have drawn comes together.
+- "Stop sharing" ends that for everybody, "Leave" for the one who leaves. Both keep their copy. Whoever was not there
+  hears of it the next time. Removing a contact ends it with them as well.
+- Everybody has a file of their own, and beside the drawings, in the folder `Shared`, what is known of the changes on all
+  sides (`app/core/src/kept.rs`). The drawing is written first. If an app ends without a word in between, or somebody
+  puts an old copy of the file there, nothing counts as deleted only because it is missing.
+- When they are together again, both read for a moment whether something has changed ("Ben is back and has changed
+  something"). Where that was, the signs at the edges of the window say.
+- If both have changed the same, one version counts: mostly of the one who has changed more in the meantime. Whoever had
+  the other one finds it as a drawing of its own ("Kitchen, my version") and is asked whether it should stay. It is there
+  before the question, so nothing is lost if nobody answers. Nobody is asked before they meet: what the others have done
+  is only known then, and mostly it does not touch the own changes. Counted are looks, shapes and deleting, not layers,
+  their names, or what is above what.
+- A new name of a contact comes by itself. They are known by their identity and not by their name.
+- Whoever has shared it has to be there. Two guests alone do not find each other.
+
+Saving takes longer for a shared drawing: 1 ms with 10,000 strokes and 7 ms with 50,000, only in pauses.
+
+## Writing in the same text
+
+Several can write in one text or on one card at the same time. Everybody sees each letter as it is written, also of a
+word that the keyboard of a phone is still at, and the carets of the others in their colors. Their names are at them
+for three seconds after they have written something; later they would only hide the line above.
+
+- Every letter has a place between two others that stays the same for all ([script.rs](../app/core/src/script.rs)). So
+  it does not matter in which order letters arrive, and nothing that somebody writes takes away what somebody else
+  writes.
+- The host knows who writes in which text. One of the writers holds the pen: only their strokes go into the drawing,
+  and they say what the whole text looks like. When they end, the pen goes to the next one.
+- If the line breaks, each goes on alone, and what both have written comes together when it is back. If whoever holds the
+  pen is gone for good, the host finishes the text.
+- The field on a phone takes what others write once the keyboard has finished its word. Until then it is only on the
+  canvas, or the keyboard would lose the word.
+
+It needs the new version on both sides. With an older one it is as before: the last one who writes wins. Taking back what
+several have written is up to whoever held the pen at the end. Questions to agents are written by one person alone.
 
 ## One table for all
 
@@ -41,10 +113,10 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
   one they heard of first. The other one is closed, and its window says so.
 - **If that person leaves or their line breaks**, the agents are gone for the others and the cards stay. Somebody else
   can open a table then. If nobody has, it is there again as soon as the line is back.
-- **The table can be handed over.** Whoever has Claude Code or opencode sees "Take over" beside its name. The one who has the table is
-  asked "Ben wants to run the agents" and decides. The agents start anew at the other computer, with their names, what they
-  are for, what they go on doing and what they have heard. What one was working on, it is asked again there. Agents of
-  one's own go along in words, but they are not added to the list of the other one.
+- **The table can be handed over.** Whoever has Claude Code or opencode sees "Take over" beside its name. The one who
+  has the table is asked "Ben wants to run the agents" and decides. The agents start anew at the other computer, with
+  their names, what they are for, what they go on doing and what they have heard. What one was working on, it is asked
+  again there. Agents of one's own go along in words, but they are not added to the list of the other one.
 - What agents can do is not more than before: the canvas, and searching the web. Whether an image may be loaded is
   asked where the table was opened.
 
@@ -58,12 +130,39 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
 - **Off means that nothing is sent.** The microphone itself is given back half a minute later, so that it is there at
   once if one goes on. Until then macOS shows that it is in use.
 - Echo and steady noise are taken away by macOS, all are made about as loud, and several at once do not break the sound.
-  What is left of the noise is taken away before it is sent, see PHASE8.
+  What is left of the noise is taken away before it is sent.
 - Speech goes as Opus with about 48 kbit/s, in pieces of 20 ms that may be lost, and only while somebody speaks. The one
   who shares passes it on, and nobody can speak for somebody else. It does not go through the window, so it goes on while
   that is covered.
 - A piece that is missing is guessed from the last wave of the voice. How much is gathered before it is played, from 60 to
   280 ms, depends on how unevenly pieces have come in the last ten seconds.
+- **A loudspeaker says how much it needs.** Systems fetch between 240 and 4,096 samples at once, so what is ready grows with the
+  time since the last time something was fetched (`Store` in [talk.rs](../app/core/src/talk.rs)).
+
+### Noise
+
+The systems take away echo and some of the noise. What is left goes through one more filter before it is sent, on the
+Mac and on the phone: [clean.rs](../app/core/src/talk/clean.rs) with RNNoise, a small network that knows voices, in Rust
+(`nnnoiseless`, BSD-3-Clause: whoever gets the app has to get its license as well). It computes on the device.
+
+A filter also changes the voice, so it does as little as it can:
+
+- It listens how loud it is while nobody speaks. In a quiet room nothing is changed.
+- In a pause a tenth of the noise stays, and a third while somebody speaks, because a voice covers noise.
+- Whoever speaks quietly is made louder, up to four times, but not the noise in their pauses any more.
+- Speech has 48 kbit/s instead of 32.
+
+Measured with a voice of the computer and made-up noise. "Voice" is how far it is above all that differs from it:
+
+| | Pauses before | Pauses after | Voice before | Voice after |
+|---|---|---|---|---|
+| Fan | -38 dB | -51 dB | 20.9 dB | 18.6 dB |
+| Street | -40 dB | -53 dB | 23.3 dB | 19.5 dB |
+| Keys | -39 dB | -44 dB | 22.9 dB | 20.0 dB |
+| Loud fan | -26 dB | -40 dB | 8.8 dB | 11.5 dB |
+
+So a little noise costs a little of the voice, and with much noise the voice gets better. Real rooms have not been
+tried yet. Two devices in the same room hear each other directly, and no filter for echo helps against that.
 
 ## Faces
 
@@ -131,32 +230,30 @@ public servers of its makers (n0). They see which addresses talk to each other, 
 that others see is the first name of the account until one changes it in the panel. The key of a sharing is
 new each time, so old invitations open nothing.
 
-## How copies become the same
+The identity of a device stays the same, so these servers could recognise it. Nothing of it is sent as long as there are no
+contacts, or while one appears offline. Somebody who was removed and has changed their app could still find out that a device is
+reachable, but nothing else.
 
-No library, as tried before in [trials/crdt](trials/crdt/README.md). Each stroke has four parts: whether it is there, its
-place in the order, its look, and its shape. Each part has a stamp: a counter that goes on with everything one hears,
-and who made it. The later stamp counts, and with equal counters the higher number. So two people can color and move
-the same stroke at once, and both stay. A text or a card is one unit in this: whoever writes in it says how all of it is.
+## Where it is in the code
 
-What the rules cannot see is put right by the one who shares alone: letters of a card that is gone, arrows that point at
-nothing, strokes of a deleted layer.
-
-Images go once, by the hash of their file, on a way of their own, so that no stroke waits for a photo.
+How copies become the same is in [changes.md](changes.md#how-copies-become-the-same).
 
 | Part | File |
 |---|---|
-| Stamps, messages, merging | [merge.rs](app/core/src/merge.rs) |
-| What was changed on the board, what comes, putting right | [share.rs](app/core/src/board/share.rs) |
-| Who is there, welcome, coming back, images, pointers | [session.rs](app/core/src/session.rs) |
-| Strokes that are being drawn | [growing.rs](app/core/src/board/growing.rs) |
-| What somebody holds in their hand | [hands.rs](app/core/src/board/hands.rs) |
-| The table and what is said to agents, for everybody | [common.rs](app/core/src/board/table/common.rs) |
-| Handing it over | [handover.rs](app/core/src/session/handover.rs), [handover.rs](app/core/src/board/table/handover.rs) |
-| iroh, invitations, limits | [link.rs](app/core/src/link.rs) |
-| Microphone, loudspeaker, mixing | [talk.rs](app/core/src/talk.rs) |
-| Faces: lost pictures, thin lines, on and off | [face.rs](app/core/src/face.rs) |
-| Camera and H.264 of macOS | [mac.rs](app/core/src/face/mac.rs) |
-| Panel and questions | [people.rs](app/src/people.rs) |
+| Stamps, messages, merging | [merge.rs](../app/core/src/merge.rs) |
+| What was changed on the board, what comes, putting right | [share.rs](../app/core/src/board/share.rs) |
+| Who is there, welcome, coming back, images, pointers | [session.rs](../app/core/src/session.rs) |
+| Strokes that are being drawn | [growing.rs](../app/core/src/board/growing.rs) |
+| What somebody holds in their hand | [hands.rs](../app/core/src/board/hands.rs) |
+| The table and what is said to agents, for everybody | [common.rs](../app/core/src/board/table/common.rs) |
+| Handing it over | [handover.rs](../app/core/src/session/handover.rs), [handover.rs](../app/core/src/board/table/handover.rs) |
+| iroh, invitations, limits | [link.rs](../app/core/src/link.rs) |
+| Microphone, loudspeaker, mixing | [talk.rs](../app/core/src/talk.rs) |
+| Faces: lost pictures, thin lines, on and off | [face.rs](../app/core/src/face.rs) |
+| Camera and H.264 of macOS | [mac.rs](../app/core/src/face/mac.rs) |
+| Panel and questions | [people.rs](../app/src/people.rs) |
+| Contacts and identity | [contacts.rs](../app/core/src/contacts.rs), [people.rs](../app/core/src/people.rs) |
+| What is known of a shared drawing | [kept.rs](../app/core/src/kept.rs) |
 
 ## Tests
 
@@ -195,7 +292,7 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 
 ## Measured
 
-On the Mac of phase 6, both ends in one program, the profile `quick`:
+On an M1 Max, both ends in one program, the profile `quick`:
 
 | Strokes | Sharing | The host stands still to let in | The guest has all | A new stroke is there |
 |---:|---:|---:|---:|---:|
@@ -207,12 +304,3 @@ A guest who draws all the time costs the window of the host about 15 % of one co
 One who writes, moves a card and erases all the time costs between 6 and 15 %, and at rest it is between 1 and 5 %.
 
 Over the internet the way between the computers comes on top. That has not been measured between two places.
-
-## Not yet
-
-- Real agents in a shared drawing. The tests play them, and so did a try with two windows.
-- Only looking, without changing.
-- Going on with the same shared drawing after the app was quit. A guest who comes again gets a new copy.
-- Going on while the one who shares is away.
-- Two Macs in two networks have not been tried yet. How a conversation sounds to people has not been judged either.
-- Faces over a line that is really thin. The tests lose packets, but all of them run on one Mac.
