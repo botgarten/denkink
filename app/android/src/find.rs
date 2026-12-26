@@ -224,6 +224,12 @@ pub fn places(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
             .color(skin.pale());
         row().w_full().h(CELL).px(12.0).items_center().child(hint)
     });
+    let swipe = (l.doc.marks.len() > 1).then(|| {
+        let hint = text("Swipe with three fingers to go on to the next.")
+            .font(type_::LABEL)
+            .color(skin.pale());
+        row().w_full().px(12.0).py(8.0).child(hint)
+    });
     // Only there if the system is set to reduce motion.
     let fly = l.look.flies.map(|on| {
         let knob = el().size(20.0, 20.0).radius(10.0).fill(Color::WHITE);
@@ -253,5 +259,6 @@ pub fn places(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
         .child(title)
         .children(l.doc.marks.iter().enumerate().map(one))
         .children(hint)
+        .children(swipe)
         .children(fly)
 }

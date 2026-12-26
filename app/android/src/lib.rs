@@ -131,6 +131,8 @@ struct Shared {
     searches: bool,
     /// Something went wrong, in words for the person.
     note: Option<String>,
+    /// The place that was visited last.
+    place: Option<Id>,
     scale: f64,
     /// Above, right, below and left of what the system does not cover, and how high the keyboard is. Points.
     safe: [f32; 4],
@@ -383,6 +385,9 @@ fn save(s: &mut State) {
 
 fn act(s: &State, a: Act) {
     let mut l = s.link.borrow_mut();
+    if let Act::GoToMark(i) = a {
+        l.place = l.doc.marks.get(i).map(|m| m.id);
+    }
     l.acts.push(a);
     l.wake();
 }
@@ -477,7 +482,24 @@ fn finger(s: &State, (id, phase): (u64, TouchPhase), at: [f64; 2], time: f64) {
     let now = Instant::now();
     let all = l.fingers.touch((id, phase), at, time, l.scale, taps);
     l.queue.extend(all.into_iter().map(|i| (now, i)));
+    if let Some(next) = l.fingers.turned() {
+        turn(l, next);
+    }
     l.wake();
+}
+
+/// To the next place or the one before, and says which one it is.
+fn turn(l: &mut Shared, next: bool) {
+    let marks = &l.doc.marks;
+    let from = marks.iter().position(|m| Some(m.id) == l.place);
+    let words = if let Some(to) = l.doc.mark_beside(from, next) {
+        l.place = Some(marks[to].id);
+        l.acts.push(Act::GoToMark(to));
+        format!("{} · {} of {}", marks[to].name, to + 1, marks.len())
+    } else {
+        "There are no places yet. Remember one below ⋯, Places.".into()
+    };
+    desk::say(l, words);
 }
 
 /// Tells the canvas what is in the field for typing.

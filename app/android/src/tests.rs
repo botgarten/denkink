@@ -1834,6 +1834,60 @@ fn everything_is_found_again() {
     std::fs::remove_dir_all(folder).ok();
 }
 
+/// Three fingers to the left lead to the next place and to the right to the one before, round and round.
+#[test]
+fn three_fingers_go_from_place_to_place() {
+    let folder = folder("swipe");
+    let mut p = Phone::new(&folder);
+    let swipe = |p: &mut Phone, by: f64| {
+        let at = |i: u64, k: f64| [90.0 + 70.0 * i as f64 + by * k, 400.0];
+        (0..3).for_each(|i| p.touch(i, TouchPhase::Started, at(i, 0.0)));
+        for k in 1..=6 {
+            (0..3).for_each(|i| p.touch(i, TouchPhase::Moved, at(i, f64::from(k) / 6.0)));
+        }
+        (0..3).for_each(|i| p.touch(i, TouchPhase::Ended, at(i, 1.0)));
+        p.frames(200);
+    };
+    let said = |p: &Phone| {
+        let l = p.link();
+        let l = l.borrow();
+        l.people.said.as_ref().map(|s| s.1.clone()).unwrap()
+    };
+    let cam = |p: &Phone| p.canvas().borrow().board.cam;
+    // There is nothing yet to go to.
+    let before = cam(&p);
+    swipe(&mut p, -100.0);
+    assert!(said(&p).contains("no places yet") && cam(&p) == before);
+    let mut views = Vec::new();
+    for zoom in [0.0, 0.7, 1.4] {
+        push(&p.rt.state, Input::Pinch(zoom));
+        p.frames(3);
+        act(&p.rt.state, denkink_core::board::Act::AddMark);
+        p.frames(3);
+        views.push(cam(&p));
+    }
+    let names: Vec<String> = {
+        let l = p.link();
+        let l = l.borrow();
+        l.doc.marks.iter().map(|m| m.name.clone()).collect()
+    };
+    for (by, to) in [
+        (-100.0, 0),
+        (-100.0, 1),
+        (-100.0, 2),
+        (-100.0, 0),
+        (100.0, 2),
+        (100.0, 1),
+    ] {
+        swipe(&mut p, by);
+        let (now, then) = (cam(&p), views[to]);
+        assert!((now.zoom / then.zoom - 1.0).abs() < 1e-3, "{to}: {now:?}");
+        assert_eq!(said(&p), format!("{} · {} of 3", names[to], to + 1));
+        assert!(p.strokes().is_empty());
+    }
+    std::fs::remove_dir_all(folder).ok();
+}
+
 #[test]
 fn places_are_remembered() {
     let folder = folder("places");

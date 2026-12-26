@@ -118,7 +118,7 @@ fn go_on(l: &Shared, b: &mut Board, r: &mut TileRenderer) {
 }
 
 /// A few words for a moment.
-fn say(l: &mut Shared, words: String) {
+pub fn say(l: &mut Shared, words: String) {
     let stays = people::stays(&words);
     l.people.said = Some((Instant::now(), words));
     let wake = l.waking();

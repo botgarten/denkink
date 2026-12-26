@@ -1660,19 +1660,11 @@ fn add_to(state: &mut State, list: Open, tx: &mut Tx) {
 
 /// Flies to the next or the previous place, round and round.
 fn fly_on(state: &mut State, next: bool, tx: &mut Tx) -> bool {
-    let (n, mark) = {
+    let to = {
         let s = state.0.borrow();
-        (s.doc.marks.len(), s.controls.mark)
+        s.doc.mark_beside(s.controls.mark, next)
     };
-    if n == 0 {
-        return false;
-    }
-    let to = match (mark.filter(|&m| m < n), next) {
-        (Some(m), true) => (m + 1) % n,
-        (Some(m), false) => (m + n - 1) % n,
-        (None, true) => 0,
-        (None, false) => n - 1,
-    };
+    let Some(to) = to else { return false };
     act(state, Act::GoToMark(to));
     tx.scroll_into_view(format!("mark-{to}"));
     true
