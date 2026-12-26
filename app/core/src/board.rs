@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 mod asking;
 mod cards;
+pub mod cowriting;
 pub mod growing;
 mod hands;
 mod others;
@@ -159,6 +160,8 @@ pub struct Board {
     /// A text was opened, which the window has to put into its field, and the byte that the caret is
     /// before.
     pub opened: Option<(String, usize)>,
+    /// Texts in which several write.
+    pub cowriting: cowriting::Cowriting,
     arrow: Option<Pull>,
     flight: Option<Flight>,
     /// All arrows that there were since the drawing was opened. Some may be gone.
@@ -494,6 +497,8 @@ pub enum Act {
     Dark(bool),
     /// The text in the field, the other end of what is marked, and the caret.
     Type(String, usize, usize),
+    /// The field has taken what others have written, see `script::Retyped`.
+    Took(u32),
     /// At the pointer, or in the middle.
     Image(Arc<ImageData>, bool),
     PasteText(String, bool),
@@ -658,6 +663,7 @@ impl Board {
             entries: None,
             now: 0.0,
             opened: None,
+            cowriting: Default::default(),
             arrow: None,
             flight: None,
             arrows: HashSet::new(),
@@ -1148,7 +1154,12 @@ impl Board {
     /// The next frame will look different without anybody doing something.
     pub fn moving(&self) -> bool {
         let soft = self.fade.is_some() || self.flight.is_some();
-        self.pressed() || soft || self.select.appears() || self.glows() || self.others.moving()
+        self.pressed()
+            || soft
+            || self.select.appears()
+            || self.glows()
+            || self.others.moving()
+            || self.names_carets()
     }
 
     /// Canvas units per point.
@@ -2344,7 +2355,7 @@ impl Board {
 
     pub fn act(&mut self, a: Act, r: &mut TileRenderer) -> anyhow::Result<()> {
         self.land_change(r)?;
-        if !matches!(a, Act::Type(..) | Act::NextCard | Act::Ask) {
+        if !matches!(a, Act::Type(..) | Act::Took(_) | Act::NextCard | Act::Ask) {
             self.end_typing(r)?;
         }
         if self.pressed() {
@@ -2453,6 +2464,11 @@ impl Board {
             Act::AgentsTalk(on) => self.settings.talk = on,
             Act::AgentsThorough(on) => self.settings.thorough = on,
             Act::AgentsBy(by) => self.settings.by = by,
+            Act::Took(n) => {
+                if let Some(s) = self.typing.as_mut().and_then(|t| t.shared.as_mut()) {
+                    s.took(n);
+                }
+            }
             Act::EndTyping => self.end_typing(r)?,
             Act::Ask => self.send_question(r)?,
             Act::Question(text) => self.ask_agents(&text, r)?,

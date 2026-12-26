@@ -36,6 +36,7 @@ pub mod picture;
 pub mod presence;
 pub mod pull;
 pub mod qr;
+pub mod script;
 pub mod search;
 pub mod select;
 pub mod session;

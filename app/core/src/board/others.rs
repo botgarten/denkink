@@ -226,6 +226,8 @@ pub struct Scene {
     pub loading: Option<(String, String)>,
     /// Boxes around what is new, with the color of who made it and how strong they are.
     pub shines: Vec<([f32; 4], usize, f32)>,
+    /// Of those who write in the same text.
+    pub carets: Vec<super::cowriting::Caret>,
 }
 
 impl Others {
@@ -655,6 +657,9 @@ impl Board {
         if let Err(e) = self.bring_in(r) {
             eprintln!("what others did: {e:#}");
         }
+        if let Err(e) = self.finish_texts(r) {
+            eprintln!("a text that was written together: {e:#}");
+        }
         if self.others.waiting.is_empty() {
             return;
         }
@@ -920,6 +925,7 @@ impl Board {
         let knocking = self.table.as_ref().map(|t| t.knocking.clone());
         let (from, names) = (self.table_from().map(String::from), self.table_names());
         let eye = self.eye(r.place());
+        let carets = self.carets();
         let table_here = self.table.as_ref();
         let o = &mut self.others;
         let step = (self.now - o.now).clamp(0.0, 0.1);
@@ -937,6 +943,7 @@ impl Board {
             from,
             names,
             knocking: knocking.unwrap_or_default(),
+            carets,
             ..Scene::default()
         };
         if o.hidden {

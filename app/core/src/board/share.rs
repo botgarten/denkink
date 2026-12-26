@@ -3,6 +3,7 @@
 //! waits for the hand, as with all others.
 
 use super::others::TIME;
+use super::writing::Typing;
 use super::writing::letters_in;
 use super::{Board, GAP_PT, keys_of, with, words_beside};
 use crate::change::{ORDER, PLACE_BITS, SHAPE, THERE, differs};
@@ -33,6 +34,8 @@ pub struct Shared {
     arrows: HashSet<Id>,
     /// What was told of something that is written or erased here right now, and when more of it is told.
     open: HashSet<Id>,
+    /// Texts that several have written, and that are here as all of them have made them.
+    pub(super) whole: HashSet<Id>,
     next: f64,
     /// Somebody can hear what is changed here, and what they have not heard yet.
     pub live: bool,
@@ -50,6 +53,7 @@ impl Shared {
             untidy: HashSet::new(),
             arrows: HashSet::new(),
             open: HashSet::new(),
+            whole: HashSet::new(),
             next: 0.0,
             live: false,
             untold: Vec::new(),
@@ -67,6 +71,14 @@ impl Shared {
     }
 }
 
+impl Shared {
+    /// These are not changed by anybody here any more.
+    pub(super) fn forget(&mut self, ids: &HashSet<Id>) {
+        self.changed.retain(|i, _| !ids.contains(i));
+        self.open.retain(|i| !ids.contains(i));
+    }
+}
+
 impl Board {
     /// From here on others can have this drawing, too.
     pub fn share(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
@@ -80,6 +92,7 @@ impl Board {
 
     /// From here on it is only here. Who one was among the others stays with the drawing as long as it is open.
     pub fn unshare(&mut self) {
+        self.write_alone();
         self.shared = None;
     }
 
@@ -158,6 +171,7 @@ impl Board {
         if let Some(s) = &mut self.shared {
             (s.live, s.untold) = (false, Vec::new());
         }
+        self.write_alone();
     }
 
     /// The drawing of somebody else was just opened.
@@ -172,16 +186,24 @@ impl Board {
         let open = self.is_at_it();
         let due = open && self.now >= shared.next;
         let mut ends = false;
+        // Only told while they were not finished.
+        let mut halves = HashSet::new();
         if !shared.open.is_empty() && (due || !open) {
             // What is not worked on any more is how it is now, however that has ended. It is told at once, also if it
             // is already in the hand again: half of a text would be taken for something that is left over.
             let still = self.worked_on();
             let me = self.doc.me;
             for id in shared.open.extract_if(|i| !still.contains(i)) {
-                shared.changed.entry(id).or_insert(me);
+                shared.changed.entry(id).or_insert_with(|| {
+                    halves.insert(id);
+                    me
+                });
                 ends = true;
             }
         }
+        // Written alone until now, and from here on with others: that goes from letter to letter, and only whoever
+        // holds the pen tells strokes, and all of them.
+        let back = self.typing.as_ref().filter(|t| !t.holds_pen());
         let mut now = Vec::with_capacity(shared.changed.len());
         shared.changed.retain(|&id, &mut by| {
             let d = self.find(id, r);
@@ -192,28 +214,58 @@ impl Board {
             let bent = self.held.as_ref().map(|h| &h.old);
             if !held {
                 now.push((id, d, by));
+            } else if let Some(t) = back.filter(|t| t.has(id)) {
+                // But what was finished before the text was opened again is told as it was then.
+                if !halves.contains(&id) {
+                    let old = t.before().iter().find(|d| d.id() == id);
+                    now.push((id, old.cloned(), by));
+                }
+                return false;
             } else if ends && !open {
                 let bent = bent.filter(|d| d.id() == id).cloned();
                 now.push((id, bent.or(d), by));
             }
             held && !(ends && !open)
         });
+        // Whatever others have told of the letters in the meantime, it is in here already.
+        let mut sure: HashSet<Id> = HashSet::new();
+        for g in std::mem::take(&mut shared.whole) {
+            let t = self.typing.as_ref().filter(|t| t.group() == g);
+            let as_it_was = |id: Id| match t.filter(|t| t.has(id)) {
+                Some(t) => t.before().iter().find(|d| d.id() == id).cloned(),
+                None => self.find(id, r),
+            };
+            let ids = shared.merge.letters_of(g);
+            let known: HashSet<Id> = now.iter().map(|n| n.0).collect();
+            sure.extend(&ids);
+            let rest = ids.into_iter().filter(|i| !known.contains(i));
+            now.extend(rest.map(|id| (id, as_it_was(id), self.doc.me)));
+        }
         if due {
-            let all = self.unfinished(r);
+            let mut all = self.unfinished(r);
+            if let Some(t) = self.typing.as_ref().filter(|t| t.shared.is_some()) {
+                let known: HashSet<Id> = all.iter().map(|a| a.0).collect();
+                let ids = shared.merge.letters_of(t.group());
+                sure.extend(&ids);
+                now.retain(|n| !sure.contains(&n.0));
+                let rest = ids.into_iter().filter(|i| !known.contains(i));
+                all.extend(rest.map(|i| (i, None)));
+            }
             let points = |d: &Drawn| d.stroke().points.len();
             let points: usize = all.iter().filter_map(|a| a.1.as_ref()).map(points).sum();
             shared.next = self.now + AGAIN.max(points as f64 / RATE);
             shared.open.extend(all.iter().map(|a| a.0));
             now.extend(all.into_iter().map(|(id, d)| (id, d, self.doc.me)));
         }
-        let out = shared.merge.gather(&self.doc, now, open);
+        let out = shared.merge.gather(&self.doc, now, &sure, open);
         self.shared = Some(shared);
         out
     }
 
     /// Something is being written or erased here, and others can already see how far that is.
     fn is_at_it(&self) -> bool {
-        self.typing.is_some() || self.erasing.as_ref().is_some_and(|e| !e.gone.is_empty())
+        self.typing.as_ref().is_some_and(Typing::holds_pen)
+            || self.erasing.as_ref().is_some_and(|e| !e.gone.is_empty())
     }
 
     /// The ids of all of that, also of what is not there any more.
@@ -222,8 +274,9 @@ impl Board {
             .erasing
             .iter()
             .flat_map(|e| e.left.iter().chain(&e.gone));
-        let before = self.typing.iter().flat_map(|t| t.before());
-        let typed = self.typing.iter().flat_map(|t| t.ids());
+        let typing = || self.typing.iter().filter(|t| t.holds_pen());
+        let before = typing().flat_map(|t| t.before());
+        let typed = typing().flat_map(|t| t.ids());
         erased.chain(before).map(Drawn::id).chain(typed).collect()
     }
 
@@ -234,7 +287,7 @@ impl Board {
             there.extend(e.left.iter().cloned());
             before.extend(&e.gone);
         }
-        if let Some(t) = &self.typing {
+        if let Some(t) = self.typing.as_ref().filter(|t| t.holds_pen()) {
             there.extend(t.as_drawn(r));
             before.extend(t.before());
         }

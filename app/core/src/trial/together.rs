@@ -1796,3 +1796,298 @@ fn an_own_version_is_not_lost() {
         std::fs::remove_dir_all(folder(i)).ok();
     }
 }
+
+/// The field of a window, as it takes what others write.
+struct Field(rune::TextEdit);
+
+impl Field {
+    /// Opens the text at a place, or begins one there.
+    fn open(t: &mut Trial, at: P) -> Self {
+        t.input(Input::Use(Tool::Text));
+        t.tap(at);
+        let (text, caret) = t.b.opened.take().expect("a text");
+        let mut e = rune::TextEdit::new(text);
+        e.set_caret(caret);
+        Self(e)
+    }
+
+    fn take(&mut self, t: &mut Trial) {
+        if let Some(new) = t.b.cowriting.retyped.take() {
+            t.b.act(Act::Took(new.serial), &mut t.r).unwrap();
+            new.put_into(&mut self.0);
+        }
+    }
+
+    /// Writes at a place, or at the end, and takes letters away before it.
+    fn write(&mut self, t: &mut Trial, at: usize, less: usize, more: &str) {
+        self.take(t);
+        let text = &self.0.text;
+        let at = at.min(text.len());
+        let less = text[..at].chars().rev().take(less);
+        let from = at - less.map(char::len_utf8).sum::<usize>();
+        let new = [&text[..from], more, &text[at..]].concat();
+        let caret = from + more.len();
+        self.0 = rune::TextEdit::new(new.clone());
+        self.0.set_caret(caret);
+        t.b.act(Act::Type(new, caret, caret), &mut t.r).unwrap();
+    }
+}
+
+/// All texts of the drawing, each once, and whether all of their strokes are there, and none twice.
+fn whole_texts(t: &mut Trial) -> Vec<String> {
+    let all = t.b.rest().picture(&mut t.r).strokes;
+    let mut texts: Vec<(Id, bench_core::Text, usize)> = Vec::new();
+    for d in &all {
+        let e = d.stroke().extra();
+        let Some(x) = &e.text else { continue };
+        match texts.iter_mut().find(|o| (o.0, &o.1) == (e.group, x)) {
+            Some(o) => o.2 += 1,
+            None => texts.push((e.group, x.clone(), 1)),
+        }
+    }
+    let long = |x: &bench_core::Text| {
+        crate::font::Layout::new(&x.content, f64::from(x.wrap))
+            .lines
+            .len()
+    };
+    for (_, x, n) in &texts {
+        assert_eq!(*n, long(x), "strokes of {:?}", x.content);
+    }
+    let mut all: Vec<String> = texts.iter().map(|x| x.1.content.to_string()).collect();
+    all.sort();
+    all
+}
+
+/// Two write in the same text at the same time. Each sees what the other one writes and where, a third one sees it as
+/// one text, and nothing is lost, whoever ends first and if the line breaks in the middle.
+#[test]
+fn two_write_in_one_text() {
+    use crate::session::State;
+    const AT: P = [300.0, 300.0];
+    let mut m = Meeting::new(Trial::new(), "Mia");
+    for (name, number) in [("Ben", 7), ("Kim", 9)] {
+        m.come(name, number);
+        m.let_in(name);
+    }
+    let mut mia = Field::open(&mut m.all[0].0, AT);
+    mia.write(&mut m.all[0].0, 0, 0, "Milk and tea");
+    m.until("the text", |m| {
+        m.all
+            .iter_mut()
+            .all(|a| whole_texts(&mut a.0) == ["Milk and tea"])
+    });
+    let mut ben = Field::open(&mut m.all[1].0, [330.0, 300.0]);
+    assert_eq!(ben.0.text, "Milk and tea");
+    let typed = |t: &Trial| t.b.typed_text().map(String::from);
+    let both = |m: &mut Meeting, fields: [&mut Field; 2], what: &str| {
+        let [a, b] = fields;
+        let start = Instant::now();
+        loop {
+            m.frame();
+            a.take(&mut m.all[0].0);
+            b.take(&mut m.all[1].0);
+            let seen = [typed(&m.all[0].0), typed(&m.all[1].0)];
+            if seen.iter().all(|s| s.as_deref() == Some(what))
+                && [&a.0.text, &b.0.text] == [what; 2]
+            {
+                return;
+            }
+            assert!(
+                start.elapsed().as_secs() < 8,
+                "{what:?}: {seen:?} {:?} {:?}",
+                a.0.text,
+                b.0.text
+            );
+        }
+    };
+    for (i, c) in "Buy: ".char_indices() {
+        ben.write(&mut m.all[1].0, i, 0, &c.to_string());
+        mia.write(&mut m.all[0].0, usize::MAX, 0, "!");
+        m.frame();
+    }
+    both(&mut m, [&mut mia, &mut ben], "Buy: Milk and tea!!!!!");
+    // Where the other one is can be seen. Kim is not in it, and sees only the text.
+    m.until("the carets", |m| {
+        let of = |t: &mut Trial| t.b.scene(&t.r).carets;
+        let [a, b, c] = [0, 1, 2].map(|i| of(&mut m.all[i].0));
+        a.len() == 1
+            && b.len() == 1
+            && c.is_empty()
+            && a[0].name == "Ben"
+            && b[0].name == "Mia"
+            && a[0].ends[0][0] < b[0].ends[0][0]
+    });
+    // The names go after a while, the carets stay.
+    let named = |m: &mut Meeting| {
+        let (t, _) = &mut m.all[0];
+        let carets = t.b.scene(&t.r).carets;
+        (carets.len(), carets.iter().filter(|c| c.named).count())
+    };
+    assert_eq!(named(&mut m), (1, 1));
+    m.until("only the caret", |m| named(m) == (1, 0));
+    m.until("one text for Kim", |m| {
+        whole_texts(&mut m.all[2].0) == ["Buy: Milk and tea!!!!!"]
+    });
+    // Mia, whose text it is, ends. Ben goes on.
+    m.all[0].0.act(Act::EndTyping);
+    for _ in 0..10 {
+        m.frame();
+    }
+    ben.write(&mut m.all[1].0, 22, 5, ".");
+    m.until("what Ben writes alone", |m| {
+        [0, 2]
+            .iter()
+            .all(|&i| whole_texts(&mut m.all[i].0) == ["Buy: Milk and tea."])
+    });
+    // She comes back, and this time he ends first.
+    let mut mia = Field::open(&mut m.all[0].0, [330.0, 300.0]);
+    for _ in 0..20 {
+        m.frame();
+    }
+    mia.write(&mut m.all[0].0, 9, 0, ", eggs");
+    both(&mut m, [&mut mia, &mut ben], "Buy: Milk, eggs and tea.");
+    m.all[1].0.act(Act::EndTyping);
+    m.until("the pen", |m| typed(&m.all[1].0).is_none());
+    mia.write(&mut m.all[0].0, 15, 0, ", ham");
+    m.all[0].0.act(Act::EndTyping);
+    let is = |m: &mut Meeting, what: &str| {
+        m.until(what, |m| {
+            m.same() && m.all.iter_mut().all(|a| whole_texts(&mut a.0) == [what])
+        });
+    };
+    is(&mut m, "Buy: Milk, eggs, ham and tea.");
+    // The line is cut while both write, and both go on.
+    let mut mia = Field::open(&mut m.all[0].0, [330.0, 300.0]);
+    let mut ben = Field::open(&mut m.all[1].0, [330.0, 300.0]);
+    for _ in 0..30 {
+        m.frame();
+    }
+    ben.write(&mut m.all[1].0, 5, 0, "2 ");
+    both(
+        &mut m,
+        [&mut mia, &mut ben],
+        "Buy: 2 Milk, eggs, ham and tea.",
+    );
+    m.all[1].1.pull_the_plug();
+    m.until("cut", |m| m.all[1].1.seen().state == State::Away);
+    ben.write(&mut m.all[1].0, 7, 0, "x ");
+    mia.write(&mut m.all[0].0, usize::MAX, 1, " Now!");
+    m.until("line", |m| m.all[1].1.seen().state == State::Joined);
+    both(
+        &mut m,
+        [&mut mia, &mut ben],
+        "Buy: 2 x Milk, eggs, ham and tea Now!",
+    );
+    // Both end at once, right after a letter.
+    mia.write(&mut m.all[0].0, 4, 1, "");
+    ben.write(&mut m.all[1].0, usize::MAX, 0, "!");
+    m.all[0].0.act(Act::EndTyping);
+    m.all[1].0.act(Act::EndTyping);
+    is(&mut m, "Buy 2 x Milk, eggs, ham and tea Now!!");
+}
+
+/// Three write in a text and on a card, end and begin again, take things back, and lines break. In the end all have the
+/// same, every letter is there once, and nobody writes any more.
+#[test]
+fn whatever_three_write() {
+    let first = number("TRIAL_SEED", 1);
+    let (mut together, mut cuts) = (0, 0);
+    for seed in first..first + number("TRIALS", 2) {
+        let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut m = Meeting::new(Trial::new(), "Mia");
+        for (name, number) in [("Ben", 7), ("Kim", 9)] {
+            m.come(name, number);
+            m.let_in(name);
+        }
+        let places = [[300.0, 200.0], [300.0, 420.0]];
+        let mut fields: [Option<Field>; 3] = [None, None, None];
+        {
+            let t = &mut m.all[0].0;
+            Field::open(t, places[0]).write(t, 0, 0, "Milk and tea");
+            t.act(Act::EndTyping);
+            t.input(Input::Use(Tool::Card));
+            t.tap(places[1]);
+            let title = "To do\nBuy bread";
+            t.act(Act::Type(title.into(), title.len(), title.len()));
+            t.act(Act::EndTyping);
+            t.settle();
+        }
+        m.until("the beginning", Meeting::same);
+        for _ in 0..number("TRIAL_STEPS", 120) {
+            let i = d.next(3) as usize;
+            let t = &mut m.all[i].0;
+            // Something else can have ended it.
+            if t.b.typed_text().is_none() {
+                fields[i] = None;
+            }
+            match (&mut fields[i], d.next(12)) {
+                (f @ None, 0..=5) => {
+                    let [x, y] = places[d.next(2) as usize];
+                    let at = [x + 30.0 + d.next(60) as f64, y + 4.0];
+                    t.input(Input::Use(Tool::Text));
+                    t.tap(at);
+                    let Some((text, caret)) = t.b.opened.take() else {
+                        continue;
+                    };
+                    let mut e = rune::TextEdit::new(text);
+                    e.set_caret(caret);
+                    *f = Some(Field(e));
+                }
+                (Some(_), 0) => {
+                    t.act(Act::EndTyping);
+                    fields[i] = None;
+                }
+                (Some(_), 1) if d.next(4) == 0 => {
+                    t.input(Input::Undo);
+                    fields[i] = None;
+                }
+                (Some(f), _) => {
+                    f.take(t);
+                    let all: Vec<usize> = f.0.text.char_indices().map(|c| c.0).collect();
+                    let at = all.get(d.next(all.len() as u64 + 1) as usize);
+                    let at = at.copied().unwrap_or(f.0.text.len());
+                    let more = ["a", "ü", " ", "\n", "", "word ", "😀"][d.next(7) as usize];
+                    // Nobody empties it: then it is gone, and that counts.
+                    let less = if all.len() > 8 { d.next(3) } else { 0 };
+                    f.write(t, at, less as usize, more);
+                }
+                _ => {}
+            }
+            if d.next(25) == 0 {
+                m.all[1 + d.next(2) as usize].1.pull_the_plug();
+                cuts += 1;
+            }
+            for _ in 0..d.next(5) {
+                m.frame();
+                for (i, f) in fields.iter_mut().enumerate() {
+                    f.iter_mut().for_each(|f| f.take(&mut m.all[i].0));
+                }
+            }
+            let carets = |t: &mut Trial| t.b.scene(&t.r).carets.len();
+            together += (0..3).map(|i| carets(&mut m.all[i].0)).sum::<usize>();
+        }
+        m.until("everybody", |m| {
+            let there = |a: &(Trial, crate::session::Session)| {
+                a.1.seen().state == crate::session::State::Joined
+            };
+            m.all.iter().skip(1).all(there)
+        });
+        for i in 0..3 {
+            m.all[i].0.act(Act::EndTyping);
+            for _ in 0..d.next(8) {
+                m.frame();
+            }
+        }
+        m.until("the same", Meeting::same);
+        for _ in 0..60 {
+            m.frame();
+        }
+        m.until("the same after a while", Meeting::same);
+        for (t, _) in &mut m.all {
+            t.settle();
+            whole_texts(t);
+            assert!(t.b.typed_text().is_none());
+        }
+    }
+    println!("{together} carets of others, {cuts} cuts");
+}

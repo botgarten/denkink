@@ -831,6 +831,121 @@ fn two_phones_draw_together() {
     }
 }
 
+/// Two write in the same text with the fields of their phones. Everybody sees every letter, also of a word that the
+/// keyboard of the other one is still at, and that word is not disturbed.
+#[test]
+fn two_phones_write_in_one_text() {
+    let (one, two) = (folder("write-host"), folder("write-guest"));
+    let (mut a, mut b) = (Phone::new(&one), Phone::new(&two));
+    let both = |a: &mut Phone,
+                b: &mut Phone,
+                what: &str,
+                done: &dyn Fn(&mut Phone, &mut Phone) -> bool| {
+        for _ in 0..2000 {
+            a.frame();
+            b.frame();
+            if done(a, b) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let text = |p: &Phone| p.canvas().borrow().board.typed_text().map(String::from);
+        let fields = [&a.rt.state.text.text, &b.rt.state.text.text];
+        panic!("{what}: {:?} {:?} {fields:?}", text(a), text(b));
+    };
+    let invitation = |p: &Phone| {
+        let l = p.link();
+        let l = l.borrow();
+        let s = l.people.session.as_ref();
+        s.and_then(|s| s.invitation.clone())
+    };
+    a.press("people");
+    a.press("people-Share this drawing");
+    both(&mut a, &mut b, "an invitation", &|a, _| {
+        invitation(a).is_some()
+    });
+    let link = invitation(&a).unwrap();
+    a.link().borrow_mut().close();
+    b.rt.update(|s, tx| on_open_url(s, &link, tx));
+    both(&mut a, &mut b, "a knock", &|a, _| {
+        a.rt.find("knock-yes").is_some()
+    });
+    a.press("knock-yes");
+    both(&mut a, &mut b, "together", &|a, _| {
+        a.link().borrow().others.count == 1
+    });
+    a.press("text");
+    a.tap([80.0, 250.0]);
+    a.write("Milk");
+    both(&mut a, &mut b, "the text", &|_, b| b.strokes().len() >= 4);
+    // Every phone has its own view, so it is where the text is there.
+    b.press("text");
+    let at = {
+        let all = b.strokes();
+        let points = all.iter().flat_map(|d| d.stroke().points.iter());
+        let (low, high) = points.fold(([f32::MAX; 2], [f32::MIN; 2]), |(l, h), p| {
+            (
+                [0, 1].map(|i| l[i].min(p[i])),
+                [0, 1].map(|i| h[i].max(p[i])),
+            )
+        });
+        let (c, size) = (b.canvas(), [b.size.0, b.size.1].map(f64::from));
+        let cam = c.borrow().board.cam;
+        [0, 1].map(|i| {
+            let middle = f64::from(low[i] + high[i]) / 2.0;
+            (middle - cam.center[i]) * cam.zoom / *TEST_SCALE + size[i] / 2.0
+        })
+    };
+    b.tap(at);
+    assert_eq!(b.rt.state.text.text, "Milk");
+    let end = b.rt.state.text.text.len();
+    b.rt.update(|s, _| s.text.set_caret(end));
+    b.frames(2);
+    let typed = |p: &Phone, what: &str| {
+        let c = p.canvas();
+        c.borrow().board.typed_text() == Some(what)
+    };
+    // The keyboard is still at the word.
+    b.rt.ime(rune::Ime::Preedit(" te".into(), Some((3, 3)), Vec::new()));
+    both(&mut a, &mut b, "half a word", &|a, b| {
+        typed(a, "Milk te") && typed(b, "Milk te") && a.rt.state.text.text == "Milk te"
+    });
+    a.rt.update(|s, _| s.text.set_caret(0));
+    a.write("Buy ");
+    both(&mut a, &mut b, "letters before it", &|a, b| {
+        typed(a, "Buy Milk te") && typed(b, "Buy Milk te")
+    });
+    let word = |p: &Phone| p.rt.state.text.preedit().map(|w| w.0.to_string());
+    assert_eq!(word(&b).as_deref(), Some(" te"));
+    let caret = |p: &Phone| p.link().borrow().others.carets.clone();
+    let there = [caret(&a), caret(&b)];
+    assert!(there.iter().all(|c| c.len() == 1), "{there:?}");
+    b.rt.ime(rune::Ime::Preedit(" tea".into(), Some((4, 4)), Vec::new()));
+    b.frames(2);
+    b.rt.ime(rune::Ime::Commit(" tea".into()));
+    both(&mut a, &mut b, "the whole word", &|a, b| {
+        let all = [a, b];
+        let same =
+            |p: &&mut Phone| typed(p, "Buy Milk tea") && p.rt.state.text.text == "Buy Milk tea";
+        all.iter().all(same)
+    });
+    b.write("!");
+    a.write("2 ");
+    both(&mut a, &mut b, "both at once", &|a, b| {
+        typed(a, "Buy 2 Milk tea!") && typed(b, "Buy 2 Milk tea!")
+    });
+    for p in [&b, &a] {
+        act(&p.rt.state, Act::EndTyping);
+    }
+    both(&mut a, &mut b, "the end", &|a, b| {
+        let n = |p: &Phone| p.strokes().len();
+        !a.look().typing && !b.look().typing && n(a) == n(b)
+    });
+    for f in [one, two] {
+        std::fs::remove_dir_all(f).ok();
+    }
+}
+
 /// Once two have drawn together, one tap calls and one tap comes. Somebody who was removed has to knock again.
 #[test]
 fn contacts_come_together_with_one_tap_each() {

@@ -10,6 +10,7 @@ use crate::kept::{Member, ShareId};
 use crate::link::{End, Guest, Hello, Invitation, Kind, Link, News, Reach};
 use crate::merge::{Merge, Name, Parcel, Reader, list, put, put_place};
 use crate::photo;
+use crate::script::{self, Mail, Rooms, Say, TextId};
 use crate::store::Picture;
 use crate::talk::{self, Talk};
 use anyhow::Context as _;
@@ -43,6 +44,8 @@ const SPEAKS: u8 = 2;
 const SHOWS: u8 = 4;
 /// Two bits: how they came, see `Way`.
 const CAME: u8 = 3;
+/// At the end of the first messages: this version can write in a text together with others.
+const WRITES: u8 = 1;
 
 /// How it stands, for the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +207,8 @@ struct Peer {
     number: u64,
     inside: bool,
     came: Way,
+    /// Their version can write in a text together with others.
+    writes: bool,
     people: Vec<Person>,
     /// The table there, signed. Empty: there is none.
     table: Vec<u8>,
@@ -219,6 +224,7 @@ struct Welcome {
     name: String,
     contact: Option<(Key, Device)>,
     share: Option<ShareId>,
+    writes: bool,
     version: Vec<(u64, u32)>,
     at: Place,
     cam: Camera,
@@ -241,6 +247,9 @@ pub struct Session {
     shows: bool,
     /// But somebody was sent away since it is there, and must not come in again with it.
     wary: bool,
+    /// Who writes in which text, if this is the host, and what they still have to hear.
+    rooms: Rooms,
+    letters: Vec<Mail>,
     /// Other guests of whom one knows.
     introduced: HashSet<Key>,
     /// Who has come back last.
@@ -321,6 +330,7 @@ fn hello(name: &str, number: u64, v: &[(u64, u32)], proof: Option<Vec<u8>>) -> H
     list(&mut b, name.as_bytes());
     put_version(&mut b, v);
     list(&mut b, &proof.unwrap_or_default());
+    b.push(WRITES);
     Hello(b)
 }
 
@@ -410,6 +420,8 @@ impl Session {
             came: false,
             shows: false,
             wary: false,
+            rooms: Rooms::default(),
+            letters: Vec::new(),
             introduced: HashSet::new(),
             returned: String::new(),
             expects: false,
@@ -691,14 +703,23 @@ impl Session {
         }
         for (name, data) in std::mem::take(&mut *self.images.lock().expect("images")) {
             if let Some(s) = &mut b.shared {
-                s.merge.bring(name, &data);
+                if s.merge.bring(name, &data) {
+                    // It may be needed another time, once nothing here has it any more.
+                    self.asked.remove(&name);
+                }
             }
         }
         if let Some(p) = b.overruled() {
             events.push(Event::Overruled(self.returned.clone(), p));
         }
         self.talk(&mut events);
+        // Before anything of a text is told, it has to be known who holds the pen.
+        if self.is_ready() && self.writes_with_others() {
+            b.write_together();
+        }
         self.tell_changes(b, r);
+        // After the strokes, see `Board::end_typing`.
+        self.write_together(b, r);
         self.ask_for_images(now, b);
         self.sit_together(b, &mut events);
         self.take_over(b, &mut events);
@@ -752,6 +773,7 @@ impl Session {
                 let had = !version.is_empty();
                 // Older versions say nothing of it.
                 let proof = r2.list().unwrap_or_default();
+                let writes = r2.array().is_ok_and(|[b]| b & WRITES != 0);
                 let contact = contacts::proven(proof, &key, &self.link.id);
                 let blocked = contact.is_some_and(|c| self.blocked.contains(&c.0));
                 let waiting = self.peers.iter().filter(|p| !p.inside).count();
@@ -775,6 +797,7 @@ impl Session {
                     number: known.unwrap_or(number),
                     inside: false,
                     came: Way::Quiet,
+                    writes,
                     people: Vec::new(),
                     table: Vec::new(),
                     said: None,
@@ -806,6 +829,16 @@ impl Session {
             News::Message(guest, Kind::Said, m, _) => {
                 if let Some(p) = self.peers.iter_mut().find(|p| p.guest == guest) {
                     p.said = Some(m);
+                }
+            }
+            News::Message(guest, Kind::Letters, m, _) => {
+                let (id, from, say) = script::decode(&m)?;
+                if !self.host {
+                    self.letters.push((self.number, id, from, say));
+                } else if let Some(p) = self.peers.iter().find(|p| p.guest == guest && p.inside) {
+                    // Nobody speaks for somebody else.
+                    let from = p.number;
+                    self.hear_letters(id, from, say, b);
                 }
             }
             News::Message(guest, Kind::Want, m, _) => {
@@ -929,6 +962,7 @@ impl Session {
         // Older versions do not read this.
         list(&mut m, &proof.unwrap_or_default());
         list(&mut m, &self.share.map_or(Vec::new(), |s| s.to_vec()));
+        m.push(WRITES);
         self.link.send(&[guest], Kind::Welcome, m);
         self.link.send_made(guest, Kind::Parcel, move || {
             parcels.into_iter().map(Parcel::encode).collect()
@@ -949,6 +983,16 @@ impl Session {
     }
 
     fn gone(&mut self, guest: Guest, b: &mut Board) {
+        let number = self
+            .peers
+            .iter()
+            .find(|p| p.guest == guest)
+            .map(|p| p.number);
+        if let Some(n) = number.filter(|_| self.host) {
+            let (mail, lost) = self.rooms.leave(n);
+            self.letters.extend(mail);
+            lost.into_iter().for_each(|(id, t)| b.finish_text(id, t));
+        }
         self.peers.retain(|p| p.guest != guest);
         self.told.remove(&guest);
         self.told_table.remove(&guest);
@@ -978,10 +1022,12 @@ impl Session {
             cam: m.camera()?,
             contact: None,
             share: None,
+            writes: false,
         };
         if let (Some(i), Ok(proof)) = (&self.invitation, m.list()) {
             w.contact = contacts::proven(proof, &i.host(), &self.link.id);
             w.share = m.list().ok().and_then(|s| s.try_into().ok());
+            w.writes = m.array().is_ok_and(|[b]| b & WRITES != 0);
         }
         if let Some((key, device)) = w.contact {
             self.met.push(Event::Met(key, w.name.clone(), device));
@@ -996,6 +1042,7 @@ impl Session {
             number: 0,
             inside: true,
             came: Way::Quiet,
+            writes: w.writes,
             people: Vec::new(),
             table: Vec::new(),
             said: None,
@@ -1364,6 +1411,58 @@ impl Session {
             }
             self.link.send(&[p.guest], Kind::Seats, m);
             self.told.insert(p.guest, all);
+        }
+    }
+
+    // --- Texts in which several write, see `script` ---
+
+    fn hear_letters(&mut self, id: TextId, from: u64, say: Say, b: &mut Board) {
+        let (mail, lost) = self.rooms.hear(id, from, say);
+        self.letters.extend(mail);
+        if let Some(text) = lost {
+            b.finish_text(id, text);
+        }
+    }
+
+    /// The host has a version that can do that.
+    fn writes_with_others(&self) -> bool {
+        self.host || self.peers.first().is_some_and(|p| p.writes)
+    }
+
+    fn write_together(&mut self, b: &mut Board, r: &mut TileRenderer) {
+        if !self.is_ready() || !self.writes_with_others() {
+            b.write_alone();
+            self.letters.clear();
+            return;
+        }
+        // What one hears can be something to say, and the other way round.
+        for _ in 0..8 {
+            for (group, say) in std::mem::take(&mut b.cowriting.mail) {
+                let Some(id) = b.text_id(group) else { continue };
+                if self.host {
+                    self.hear_letters(id, self.number, say, b);
+                } else if let Some(p) = self.peers.first() {
+                    let m = script::encode(id, self.number, &say);
+                    self.link.send(&[p.guest], Kind::Letters, m);
+                }
+            }
+            let mail = std::mem::take(&mut self.letters);
+            if mail.is_empty() {
+                break;
+            }
+            for (to, id, from, say) in mail {
+                if to == self.number {
+                    if let Err(e) = b.hear_letters(id, from, &say, r) {
+                        eprintln!("what somebody writes: {e:#}");
+                    }
+                    continue;
+                }
+                let to = self.peers.iter().find(|p| p.inside && p.number == to);
+                if let Some(p) = to {
+                    let m = script::encode(id, from, &say);
+                    self.link.send(&[p.guest], Kind::Letters, m);
+                }
+            }
         }
     }
 

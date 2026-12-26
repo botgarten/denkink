@@ -69,6 +69,8 @@ pub enum Kind {
     Said = 7,
     /// Somebody wants to have the table, or the answer to that.
     Over = 8,
+    /// Letters of a text that several write, see `script`.
+    Letters = 9,
 }
 
 impl Kind {
@@ -82,6 +84,7 @@ impl Kind {
             Self::Table,
             Self::Said,
             Self::Over,
+            Self::Letters,
         ];
         let kind = all.into_iter().find(|k| *k as u8 == n);
         kind.context("a message of an unknown kind")

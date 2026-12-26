@@ -31,6 +31,7 @@ use denkink_core::library::Library;
 use denkink_core::link::Invitation;
 use denkink_core::people::{self as people_seen, Order};
 use denkink_core::picture::Painter;
+use denkink_core::script::{Retyped, shown};
 use denkink_core::search::Search;
 use denkink_core::session::Session;
 use denkink_core::skin::Skin;
@@ -90,6 +91,8 @@ struct Shared {
     doc: Doc,
     /// A text that was opened, and the byte that the caret is before.
     opened: Option<(String, usize)>,
+    /// What others have written in the text that is typed here.
+    retyped: Option<Retyped>,
     /// Points.
     caret: Option<[f64; 2]>,
     open: Option<Open>,
@@ -251,6 +254,19 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         s.text = edit;
         *s.told.borrow_mut() = (text, at, at);
         tx.focus_when_shown("typing", false);
+    }
+    {
+        // Only if everything from the field is there already, or it would be lost.
+        let (l, told) = (&mut *s.link.borrow_mut(), &mut *s.told.borrow_mut());
+        let edit = &mut s.text;
+        let field = Retyped::fits(edit, told);
+        let types = l.acts.iter().any(|a| matches!(a, Act::Type(..)));
+        if let Some(new) = l.retyped.take_if(|_| field && !types) {
+            l.acts.push(Act::Took(new.serial));
+            new.put_into(edit);
+            *told = (edit.text.clone(), edit.anchor, edit.focus);
+            l.wake();
+        }
     }
     let sends = s.link.borrow_mut().sends.take_if(|p| p.exists());
     if let Some(path) = sends {
@@ -429,7 +445,7 @@ fn finger(s: &State, (id, phase): (u64, TouchPhase), at: [f64; 2], time: f64) {
 
 /// Tells the canvas what is in the field for typing.
 fn tell_text(s: &State) {
-    let now = (s.text.text.clone(), s.text.anchor, s.text.focus);
+    let now = shown(&s.text);
     let typing = s.link.borrow().look.typing && s.link.borrow().opened.is_none();
     if typing && now != *s.told.borrow() {
         act(s, Act::Type(now.0.clone(), now.1, now.2));

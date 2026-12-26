@@ -43,6 +43,24 @@ Drawings still go from one device to the other. There is no web page and no serv
 - A new name of a contact comes by itself. They are known by their identity and not by their name.
 - Whoever has shared it has to be there. Two guests alone do not find each other.
 
+### Writing in the same text
+
+Several can write in one text or on one card at the same time. Everybody sees each letter as it is written, also of a
+word that the keyboard of a phone is still at, and the carets of the others in their colors. Their names are at them
+for three seconds after they have written something; later they would only hide the line above.
+
+- Every letter has a place between two others that stays the same for all (`core/src/script.rs`). So it does not matter
+  in which order letters arrive, and nothing that somebody writes takes away what somebody else writes.
+- The host knows who writes in which text. One of the writers holds the pen: only their strokes go into the drawing,
+  and they say what the whole text looks like. When they end, the pen goes to the next one.
+- If the line breaks, each goes on alone, and what both have written comes together when it is back. If whoever holds the
+  pen is gone for good, the host finishes the text.
+- The field on a phone takes what others write once the keyboard has finished its word. Until then it is only on the
+  canvas, or the keyboard would lose the word.
+
+It needs the new version on both sides. With an older one it is as before: the last one who writes wins. Taking back what
+several have written is up to whoever held the pen at the end. Questions to agents are written by one person alone.
+
 ### In the same room, and among guests
 
 - The panel of a shared drawing shows a QR code (`app/core/src/qr.rs`, made here, without anything from elsewhere). As

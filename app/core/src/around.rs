@@ -1,6 +1,7 @@
 //! What is seen of others over the canvas, the same everywhere: where they point, what shines because it is new, the
 //! table of agents and what was said to them, and names after an @.
 
+use crate::board::cowriting::Caret;
 use crate::board::{
     FOOT, Grip, HEAD, Question, SIDE, Scene, Tag, Way, Word, handles, is_told, says,
 };
@@ -109,6 +110,7 @@ pub fn on_paper<S: 'static>(
         .chain(crosses)
         .chain(shines)
         .chain(scene.tags.iter().map(|t| tag(t, skin)))
+        .chain(scene.carets.iter().flat_map(|c| caret(c, skin)))
         .collect()
 }
 
@@ -232,6 +234,39 @@ fn question(q: &Question, scene: &Scene, keys: bool, skin: Skin) -> El {
                 .absolute(26.0, h - 1.0)
                 .size(16.0, 13.0),
         )
+}
+
+/// Where somebody writes in the text that is being typed here, with their name above it.
+fn caret(c: &Caret, skin: Skin) -> impl Iterator<Item = El> {
+    const WIDE: f32 = 2.0;
+    let color = pen(c.color, skin);
+    let [low, top] = c.ends;
+    let (x, y) = (low[0].min(top[0]), low[1].min(top[1]));
+    let (w, h) = ((low[0] - top[0]).abs(), (low[1] - top[1]).abs());
+    let line = el()
+        .key(format!("caret-{}", c.name))
+        .absolute(x - WIDE / 2.0, y)
+        .size(w.max(WIDE), h.max(WIDE))
+        .radius(WIDE / 2.0)
+        .fill(color)
+        .inert();
+    let name = c.named.then(|| {
+        row()
+            .absolute(x - WIDE / 2.0, y - 19.0)
+            .h(18.0)
+            .px(6.0)
+            .items_center()
+            .radius(5.0)
+            .fill(color)
+            .inert()
+            .child(
+                text(c.name.clone())
+                    .font(type_::LABEL)
+                    .color(Color::WHITE)
+                    .max_lines(1),
+            )
+    });
+    std::iter::once(line).chain(name)
 }
 
 fn tag(t: &Tag, skin: Skin) -> El {

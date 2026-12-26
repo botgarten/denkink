@@ -63,7 +63,8 @@ mod warm;
 use denkink_core::trial;
 use denkink_core::{
     agents, board, brand, contacts, crew, crowd, cursor, desk, doc, face, font, icons, input, kept,
-    library, link, mcp, photo, picture, search, session, settings, skin, smooth, soft, store, talk,
+    library, link, mcp, photo, picture, script, search, session, settings, skin, smooth, soft,
+    store, talk,
 };
 
 use anyhow::Context as _;
@@ -273,6 +274,8 @@ struct Shared {
     doc: Doc,
     /// A text that was opened, and the byte that the caret is before.
     opened: Option<(String, usize)>,
+    /// What others have written in the text that is typed here.
+    retyped: Option<script::Retyped>,
     /// Where the caret is, points.
     caret: Option<[f64; 2]>,
     /// The panels have to be drawn again, whatever `look` says.
@@ -465,6 +468,17 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         *state.1.told.borrow_mut() = (text, at, at);
         tx.focus_when_shown("typing", false);
     }
+    // Only if everything from the field is there already, or it would be lost.
+    let edit = &mut state.1.text;
+    let mut told = state.1.told.borrow_mut();
+    let field = script::Retyped::fits(edit, &told);
+    let types = s.acts.iter().any(|a| matches!(a, Act::Type(..)));
+    if let Some(new) = s.retyped.take_if(|_| field && !types) {
+        s.acts.push(Act::Took(new.serial));
+        new.put_into(edit);
+        *told = (edit.text.clone(), edit.anchor, edit.focus);
+    }
+    drop(told);
     let said = s.people.forget_said();
     let tidied = s.controls.tidy(Instant::now()) || said;
     let new_look = new_look || new_pictures || tidied || std::mem::take(&mut s.new_view);
@@ -716,7 +730,7 @@ fn next_card(state: &mut State, tx: &mut Tx) {
 /// Tells the canvas what is in the field for typing.
 fn tell_text(state: &State) {
     let edit = &state.1.text;
-    let now = (edit.text.clone(), edit.anchor, edit.focus);
+    let now = script::shown(edit);
     let typing = state.0.borrow().look.typing && state.0.borrow().opened.is_none();
     if typing && now != *state.1.told.borrow() {
         act(state, Act::Type(now.0.clone(), now.1, now.2));
@@ -3221,6 +3235,13 @@ impl Canvas {
             shared.new_search = true;
         }
         let opened = self.board.opened.take();
+        if opened.is_some() {
+            shared.retyped = None;
+        }
+        if let Some(new) = self.board.cowriting.retyped.take() {
+            shared.retyped = Some(new);
+            shared.new_view = true;
+        }
         let writes = self.greet(&mut shared);
         // Every stroke counts an id. That alone is no reason to make the window's panels anew.
         if self.board.doc.people != shared.doc.people {

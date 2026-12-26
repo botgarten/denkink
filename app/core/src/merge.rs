@@ -29,6 +29,18 @@ struct Stamp {
     who: u16,
 }
 
+/// Two strokes of the same text are the same part of the same letter.
+fn covers(a: &Drawn, b: &Drawn, text: &bench_core::Text) -> bool {
+    let near = 0.02 * f64::from(text.em[0]).hypot(f64::from(text.em[1]));
+    let map = a.place.to(&b.place);
+    let (a, b) = (&a.stroke().points, &b.stroke().points);
+    let close = |(p, q): (&[f32; 2], &[f32; 2])| {
+        let p = map.at(p.map(f64::from));
+        (p[0] - f64::from(q[0])).hypot(p[1] - f64::from(q[1])) < near
+    };
+    a.len() == b.len() && a.iter().zip(b.iter()).all(close)
+}
+
 /// Nobody gets so far. Whoever says so would keep all others from changing anything.
 const LATEST: u32 = 1 << 31;
 
@@ -39,6 +51,25 @@ pub struct Order(Box<[u8]>);
 /// Two people often put something on top at the same time. With this at its end, no order is that of another one.
 type Tag = [u8; 3];
 const MIDDLE: u32 = 1 << 31;
+
+/// Bytes that come after `a` and before `b`, with something at the end that nobody else has. Neither ends with a zero.
+pub fn between(a: &[u8], b: &[u8], tag: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut open = false;
+    for i in 0.. {
+        let x = a.get(i).map_or(0, |v| u16::from(*v));
+        let y = b.get(i).filter(|_| !open).map_or(256, |v| u16::from(*v));
+        let mid = x.midpoint(y);
+        if x != y && mid > x {
+            out.push(mid as u8);
+            break;
+        }
+        open |= x != y;
+        out.push(x as u8);
+    }
+    out.extend(tag);
+    out
+}
 
 impl Order {
     /// The first ones and the last ones begin with a number.
@@ -53,21 +84,7 @@ impl Order {
 
     fn between(a: &Self, b: &Self, tag: Tag) -> Self {
         debug_assert!(a < b);
-        let mut out = Vec::new();
-        let mut open = false;
-        for i in 0.. {
-            let x = a.0.get(i).map_or(0, |v| u16::from(*v));
-            let y = b.0.get(i).filter(|_| !open).map_or(256, |v| u16::from(*v));
-            let mid = x.midpoint(y);
-            if x != y && mid > x {
-                out.push(mid as u8);
-                break;
-            }
-            open |= x != y;
-            out.push(x as u8);
-        }
-        out.extend(tag);
-        Self(out.into())
+        Self(between(&a.0, &b.0, &tag).into())
     }
 
     /// So many, one after the other. By halves, because each step makes them longer.
@@ -716,11 +733,13 @@ impl Merge {
     // --- What was changed here ---
 
     /// `now`: what may have changed here, as it is now, and by whom. None if nothing has.
+    /// `sure`: those of which it does not matter whether somebody else has changed them, too.
     /// `open`: something of it is not finished yet, see `is_at_it`.
     pub fn gather(
         &mut self,
         doc: &Doc,
         now: Vec<(Id, Option<Drawn>, u16)>,
+        sure: &HashSet<Id>,
         open: bool,
     ) -> Option<Parcel> {
         self.know(doc);
@@ -735,8 +754,8 @@ impl Merge {
         for (id, now, by) in now {
             let old = self.all.get(&id);
             let base = match self.waiting.get(&id) {
-                Some(b) => b.clone(),
-                None => old.filter(|e| !e.gone).and_then(|e| e.is.clone()),
+                Some(b) if !sure.contains(&id) => b.clone(),
+                _ => old.filter(|e| !e.gone).and_then(|e| e.is.clone()),
             };
             let parts = match (&base, &now) {
                 (None, None) => continue,
@@ -749,6 +768,9 @@ impl Merge {
                 },
             };
             if parts == 0 {
+                if let Some(b) = self.waiting.get_mut(&id).filter(|_| sure.contains(&id)) {
+                    *b = now;
+                }
                 continue;
             }
             let e = self.all.entry(id).or_insert_with(|| Entry {
@@ -831,7 +853,21 @@ impl Merge {
             }
             let own = self.group(e.group);
             let own = own.filter(|o| card || o.stroke().extra().text == e.text);
-            let own: Vec<Id> = own.map(Drawn::id).collect();
+            let mut own: Vec<Id> = own.map(Drawn::id).collect();
+            // Somebody else has deleted it, but here it is still there and is written on.
+            let here = self.by_group.get(&e.group).into_iter().flatten().copied();
+            let mut back: Vec<Id> = here
+                .filter(|i| self.all[i].gone)
+                .filter(|i| match self.waiting.get(i) {
+                    Some(Some(b)) => card || b.stroke().extra().text == e.text,
+                    _ => false,
+                })
+                .collect();
+            back.sort_unstable();
+            for id in &back {
+                self.all.get_mut(id).expect("known").gone = false;
+            }
+            own.extend(back);
             for id in own {
                 seen.insert(id);
                 // It looks different from what was seen here.
@@ -1105,6 +1141,42 @@ impl Merge {
             .collect()
     }
 
+    /// These may not be in the drawing here as everybody knows them. `here`: those that are there.
+    pub fn look_at(&mut self, here: &[Drawn], ids: &HashSet<Id>) {
+        let mut ids: Vec<Id> = ids.iter().copied().collect();
+        ids.retain(|i| self.all.contains_key(i));
+        ids.sort_unstable();
+        for id in ids {
+            let is = here.iter().find(|d| d.id() == id);
+            self.waiting.insert(id, is.cloned());
+            self.queue.push(id);
+        }
+    }
+
+    /// Something of this group has come and is not in the drawing yet.
+    pub fn waits_for(&self, g: Id) -> bool {
+        let ids = self.by_group.get(&g).into_iter().flatten();
+        let mut ids = ids.filter(|i| self.waiting.contains_key(i));
+        ids.any(|i| self.all[i].is.as_ref().is_some_and(|d| !lacks(d)))
+    }
+
+    /// Letters of this text as everybody knows them, also those that are gone.
+    pub fn letters_of(&self, g: Id) -> Vec<Id> {
+        let written = |i: &Id| {
+            let d = self.all[i].is.as_ref();
+            d.is_some_and(|d| d.stroke().extra().text.is_some())
+        };
+        let ids = self.by_group.get(&g).into_iter().flatten().copied();
+        let mut ids: Vec<Id> = ids.filter(written).collect();
+        ids.sort_unstable();
+        ids
+    }
+
+    /// The image of something in this group is still on its way.
+    pub fn lacks_for(&self, g: Id) -> bool {
+        self.group(g).any(lacks)
+    }
+
     /// They have to wait a little longer.
     pub fn again(&mut self, ids: Vec<Id>) {
         self.queue.splice(..0, ids);
@@ -1178,7 +1250,10 @@ impl Merge {
     }
 
     pub fn image(&self, name: &Name) -> Option<Arc<ImageData>> {
-        self.images.get(name)?.upgrade()
+        let last = self.images.get(name).and_then(Weak::upgrade);
+        // The same picture can be here several times, and the last one is gone.
+        let same = |(i, n): &(Weak<ImageData>, Name)| (n == name).then(|| i.upgrade())?;
+        last.or_else(|| self.names.values().find_map(same))
     }
 
     /// Images that somebody else has to send.
@@ -1407,7 +1482,7 @@ impl Merge {
             let own = there
                 .iter()
                 .filter(|a| a.2 == t.0 && a.1.stamps[SHAPE] == t.1);
-            t.2 > long(t.0) && own.count() >= long(t.0)
+            t.2 > long(t.0) && own.count() == long(t.0)
         };
         let twice: Vec<_> = texts.iter().copied().filter(latest).collect();
         texts.sort_by(|a, b| {
@@ -1415,12 +1490,42 @@ impl Merge {
             let content = || a.0.content.cmp(&b.0.content);
             key(b.1).cmp(&key(a.1)).then_with(content)
         });
+        // Or both have changed only some of the letters, and those are there twice, one on the other.
+        let double: HashSet<Id> = {
+            let too_many = texts
+                .iter()
+                .filter(|t| t.2 > long(t.0) && !twice.contains(t));
+            let mut double = HashSet::new();
+            for t in too_many {
+                let own = there.iter().filter(|a| a.2 == t.0);
+                let mut own: Vec<(Id, &Drawn)> =
+                    own.filter_map(|a| Some((a.0, a.1.is.as_ref()?))).collect();
+                own.sort_unstable_by_key(|a| a.0);
+                let mut seen: Vec<&Drawn> = Vec::new();
+                for (id, d) in own {
+                    if seen.iter().any(|s| covers(s, d, t.0)) {
+                        double.insert(id);
+                    } else {
+                        seen.push(d);
+                    }
+                }
+            }
+            double
+        };
         // If two have written the same, only the strokes of the later one count.
         for t in &mut texts {
             let own = there
                 .iter()
                 .filter(|a| a.2 == t.0 && a.1.stamps[SHAPE] == t.1);
-            t.2 = if t.2 > long(t.0) { own.count() } else { t.2 };
+            let one = there
+                .iter()
+                .filter(|a| a.2 == t.0 && !double.contains(&a.0));
+            let one = one.count();
+            t.2 = match t.2 > long(t.0) {
+                true if one < t.2 => one,
+                true => own.count(),
+                false => t.2,
+            };
         }
         // Letters that are left of what somebody wrote, while others have most of the strokes by now.
         let whole = texts.iter().any(|t| t.2 >= long(t.0));
@@ -1431,7 +1536,9 @@ impl Merge {
             let when = g.1.stamps[THERE];
             texts.iter().all(|t| self.later(when, t.1))
         };
-        if no_paper || !whole && gone.iter().any(deleted) {
+        // The same text: somebody deleted it, and only what somebody else has added since is left.
+        let rest = |g: &(Id, &Entry, &bench_core::Text)| there.iter().any(|t| t.2 == g.2);
+        if no_paper || !whole && gone.iter().any(|g| deleted(g) || !card && rest(g)) {
             let rest = |d: &&Drawn| written(d) || is_card(d);
             return self.group(g).filter(rest).map(Drawn::id).collect();
         }
@@ -1447,7 +1554,9 @@ impl Merge {
                 |w: &(&bench_core::Text, Stamp, usize)| w.0 == t.2 && t.1.stamps[SHAPE] != w.1;
             twice.iter().any(older)
         };
-        let bad = there.iter().filter(|t| !good.contains(&t.2) || old(t));
+        let bad = there
+            .iter()
+            .filter(|t| !good.contains(&t.2) || old(t) || double.contains(&t.0));
         bad.map(|t| t.0).collect()
     }
 }

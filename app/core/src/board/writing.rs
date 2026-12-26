@@ -7,6 +7,7 @@ use crate::change::Step;
 use crate::cursor::{COLORS, LETTERS_PT};
 use crate::font::{self, Layout};
 use crate::input::{Input, Tool};
+use crate::script::{Say, Shared, Spot};
 use crate::select;
 use crate::settings::{CARDS, LETTERS};
 use crate::shapes;
@@ -49,6 +50,12 @@ pub struct Typing {
     now: Vec<Now>,
     /// What it was, to see whether it is something else.
     was: (String, Style),
+    /// Others may write in it, too, see `cowriting`.
+    pub(super) shared: Option<Shared>,
+    /// The letters that the ends of `marks` are behind, for everybody.
+    pub(super) spots: [Option<Spot>; 2],
+    /// What the others knew of it when the line to them was cut.
+    pub(super) base: Option<String>,
 }
 
 /// One stroke of what is typed, and the part it belongs to.
@@ -252,6 +259,46 @@ impl Typing {
         self.group
     }
 
+    /// It was a stroke of this text, or is one now.
+    pub(super) fn has(&self, id: Id) -> bool {
+        self.old.iter().any(|d| d.id() == id) || self.ids().any(|i| i == id)
+    }
+
+    /// As it was when it was opened.
+    pub(super) fn was_text(&self) -> &str {
+        &self.was.0
+    }
+
+    /// It was opened anew, and is written on as `old` was.
+    pub(super) fn go_on_from(&mut self, old: Self) {
+        (self.text, self.marks) = (old.text, old.marks);
+        (self.shared, self.spots) = (old.shared, old.spots);
+    }
+
+    /// Nothing of it is in the drawing any more, so all of it is new.
+    pub(super) fn without_strokes(mut self) -> Self {
+        (self.old, self.now) = (Vec::new(), Vec::new());
+        self
+    }
+
+    /// The lower and the upper end of a caret before this byte.
+    pub(super) fn caret_at(&self, byte: usize) -> [P; 2] {
+        let on = self.block(byte);
+        let c = on.layout.caret(byte - on.start.min(byte));
+        [on.place([c[0], c[1] + 0.22]), on.place([c[0], c[1] - 0.82])]
+    }
+
+    pub(super) fn restyle(&mut self, color: [u8; 4], by: f64) {
+        if let Some(c) = &mut self.card {
+            c.color = color;
+        } else {
+            let b = &mut self.blocks[0];
+            b.em = b.em.map(|v| v * by);
+            b.wrap /= by;
+            b.color = color;
+        }
+    }
+
     /// As it would be if it ended now.
     pub(super) fn as_drawn(&self, r: &TileRenderer) -> Vec<Drawn> {
         let mut now: Vec<Drawn> = self.now.iter().filter_map(|n| r.drawn(n.key)).collect();
@@ -366,7 +413,7 @@ impl Board {
     }
 
     /// Opens a card that is there. None: this group is not one card, or something is locked.
-    fn open_card(&self, group: Id, r: &mut TileRenderer) -> Option<Typing> {
+    pub(super) fn open_card(&self, group: Id, r: &mut TileRenderer) -> Option<Typing> {
         let all = self.of_group(group, r);
         let mut frames = all
             .iter()
@@ -463,6 +510,9 @@ impl Board {
             group,
             text,
             marks: [0; 2],
+            shared: None,
+            spots: [None, None],
+            base: None,
             card: Some(on),
             question: false,
             old,
@@ -472,7 +522,7 @@ impl Board {
     }
 
     /// Opens a text that is there.
-    fn open_text(&self, d: &Drawn, r: &mut TileRenderer) -> Option<Typing> {
+    pub(super) fn open_text(&self, d: &Drawn, r: &mut TileRenderer) -> Option<Typing> {
         let e = d.stroke().extra();
         let t = e.text.clone()?;
         let map = d.place.to(r.place());
@@ -505,6 +555,9 @@ impl Board {
             blocks: vec![block],
             text,
             marks: [0; 2],
+            shared: None,
+            spots: [None, None],
+            base: None,
             card: None,
             question: self.is_question(e.group),
             now: old.iter().map(one).collect(),
@@ -534,6 +587,9 @@ impl Board {
             group: self.doc.new_id(),
             text: String::new(),
             marks: [0; 2],
+            shared: None,
+            spots: [None, None],
+            base: None,
             card: None,
             question: false,
             old: Vec::new(),
@@ -556,6 +612,9 @@ impl Board {
             group: self.doc.new_id(),
             text: String::new(),
             marks: [0; 2],
+            shared: None,
+            spots: [None, None],
+            base: None,
             card: Some(card),
             question: false,
             old: Vec::new(),
@@ -628,6 +687,9 @@ impl Board {
         focus: usize,
         r: &mut TileRenderer,
     ) -> anyhow::Result<()> {
+        if self.write_shared(text, [anchor, focus], r)? {
+            return Ok(());
+        }
         let Some(t) = &mut self.typing else {
             return Ok(());
         };
@@ -702,7 +764,19 @@ impl Board {
             return Ok(());
         }
         r.overlay(None);
-        self.opened = None;
+        (self.opened, self.cowriting.retyped) = (None, None);
+        let t = self.typing.as_ref().expect("just seen");
+        if let Some(s) = &t.shared {
+            // What is written here is in the drawing once this is heard: the strokes go first.
+            let left = t.holds_pen().then(|| s.text());
+            self.cowriting.mail.push((t.group, Say::Ends(left)));
+        }
+        if !t.holds_pen() {
+            return self.put_away(r).map(drop);
+        }
+        if let Some(s) = self.shared.as_mut().filter(|_| t.shared.is_some()) {
+            s.whole.insert(t.group);
+        }
         let t = self.typing.as_mut().expect("just seen");
         let same = !t.old.is_empty() && t.was == (t.text.clone(), t.style());
         if !same && t.question {
@@ -956,9 +1030,7 @@ impl Board {
         let mut line = Vec::new();
         let [a, b] = t.marks;
         if a == b {
-            let on = t.block(b);
-            let c = on.layout.caret(b - on.start.min(b));
-            line.extend([on.place([c[0], c[1] + 0.22]), on.place([c[0], c[1] - 0.82])]);
+            line.extend(t.caret_at(b));
         }
         let (first, last) = (a.min(b), a.max(b));
         for on in t.typed().filter(|_| a != b) {
@@ -1040,6 +1112,7 @@ impl Board {
         let i = t.byte_at(p);
         t.marks = [i; 2];
         self.opened = Some((t.text.clone(), i));
+        self.point_shared();
         true
     }
 
@@ -1069,14 +1142,8 @@ impl Board {
         let Some(t) = &mut self.typing else {
             return Ok(());
         };
-        if let Some(c) = &mut t.card {
-            c.color = color;
-        } else {
-            let b = &mut t.blocks[0];
-            b.em = b.em.map(|v| v * by);
-            b.wrap /= by;
-            b.color = color;
-        }
+        t.restyle(color, by);
+        self.tell_style(color, by);
         self.lay(true, r)
     }
 }

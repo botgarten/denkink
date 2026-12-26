@@ -229,7 +229,14 @@ impl Canvas {
             if self.board.doc != l.doc {
                 l.doc = self.board.doc.clone();
             }
+            if opened.is_some() {
+                l.retyped = None;
+            }
             l.opened = opened.or(l.opened.take());
+            l.wake();
+        }
+        if let Some(new) = self.board.cowriting.retyped.take() {
+            l.retyped = Some(new);
             l.wake();
         }
         self.board.travel(r);
