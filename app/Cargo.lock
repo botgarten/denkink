@@ -471,6 +471,25 @@ dependencies = [
  "anyhow",
  "backend-capsule",
  "bench-core",
+ "block2",
+ "denkink-core",
+ "objc2",
+ "objc2-metal",
+ "rune",
+ "rune-base64",
+ "rune-gpu",
+ "rune-json",
+ "rune-objc",
+ "wgpu-target",
+]
+
+[[package]]
+name = "denkink-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "backend-capsule",
+ "bench-core",
  "blake3",
  "block2",
  "bytes",
@@ -478,7 +497,6 @@ dependencies = [
  "flate2",
  "iroh",
  "objc2",
- "objc2-metal",
  "png",
  "rune",
  "rune-audio",

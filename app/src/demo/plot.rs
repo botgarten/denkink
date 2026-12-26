@@ -7,6 +7,7 @@ use crate::board::Act;
 use crate::brand::{self, BLUE, INK, PAPER};
 use crate::font::Layout;
 use crate::input::{Input, Tool};
+use crate::logo;
 use crate::settings::Nib;
 use backend_capsule::Pattern;
 
@@ -572,24 +573,24 @@ pub fn last(p: &mut Picture, off: f64, t: f64) {
     let corner = [middle[0] - SIDE / 2.0, middle[1] - SIDE / 2.0];
     p.tile(
         [corner[0], corner[1], SIDE, SIDE],
-        brand::CORNER * SIDE,
+        logo::CORNER * SIDE,
         PAPER,
         there(0.6, 0.5),
     );
     let share = there(0.9, 0.9);
     if share > 0.0 {
-        let line = brand::wave();
+        let line = logo::wave();
         let way: Vec<P> = (0..=60)
-            .map(|i| brand::tip(&line, share * f64::from(i) / 60.0))
+            .map(|i| logo::tip(&line, share * f64::from(i) / 60.0))
             .map(|q| [middle[0] + q[0] * SIDE, middle[1] + q[1] * SIDE])
             .collect();
-        p.line(&way, brand::LINE * SIDE, INK, 1.0);
+        p.line(&way, logo::LINE * SIDE, INK, 1.0);
         let end = way[60];
-        let r = brand::RING[0] * SIDE;
+        let r = logo::RING[0] * SIDE;
         p.edge(
             [end[0] - r, end[1] - r, 2.0 * r, 2.0 * r],
             r,
-            brand::RING[1] * SIDE,
+            logo::RING[1] * SIDE,
             INK,
             1.0,
         );

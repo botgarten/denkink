@@ -1,44 +1,53 @@
 # The windowed app. A workspace of its own, because it builds the renderer against rune's graphics
-# layer instead of wgpu. The renderer's sources are the same files, see renderer/.
+# layer instead of wgpu. The renderer's sources are the same files, see renderer/. What does not depend on
+# the window is in core/.
 [workspace]
-members = ["renderer/*"]
+members = ["core", "renderer/*"]
 resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
 
 [workspace.dependencies]
 anyhow = "1"
 bytemuck = "1"
+backend-capsule = { path = "renderer/backend-capsule" }
 bench-core = { path = "../crates/bench-core" }
+denkink-core = { path = "core" }
 wgpu-target = { path = "renderer/wgpu-target" }
+block2 = "0.6"
+objc2 = "0.6"
+objc2-metal = "0.3"
+rune = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
+rune-audio = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
+rune-base64 = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
+rune-json = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
+rune-objc = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2", features = ["core-media", "core-video"] }
 wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 
 [package]
 name = "denkink"
-version = "0.1.0"
+version.workspace = true
 edition = "2024"
 publish = false
 
 [dependencies]
 anyhow.workspace = true
-backend-capsule = { path = "renderer/backend-capsule" }
+backend-capsule.workspace = true
 bench-core.workspace = true
-block2 = "0.6"
-bytes = "1"
-data-encoding = "2"
-flate2 = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
-unicode-segmentation = "1"
-objc2 = "0.6"
-objc2-metal = "0.3"
-iroh = { version = "1.7", default-features = false, features = ["fast-apple-datapath", "portmapper", "tls-ring-ml-kem"] }
-png = "0.18"
-rune = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2", features = ["native-file-dialog"] }
-rune-audio = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
-rune-base64 = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
-rune-json = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
-rune-objc = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2", features = ["core-media", "core-video"] }
+block2.workspace = true
+denkink-core = { workspace = true, features = ["agents"] }
+objc2.workspace = true
+objc2-metal.workspace = true
+rune = { workspace = true, features = ["native-file-dialog"] }
+rune-objc.workspace = true
 wgpu.workspace = true
 wgpu-target.workspace = true
-blake3 = "1.8.9"
+
+[dev-dependencies]
+denkink-core = { workspace = true, features = ["agents", "trial"] }
+rune-base64.workspace = true
+rune-json.workspace = true
 
 [profile.release]
 lto = "thin"

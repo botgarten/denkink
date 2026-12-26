@@ -7,9 +7,10 @@ use crate::board::{
 };
 use crate::brand::{BLUE, PENS, clear, color};
 use crate::controls::{Calls, Controls, Naming, Open, PADDING, Rect, Seen};
-use crate::crew::{By, Helper, Model, Models, Order, Role, Seen as Crew, State as Is};
+use crate::crew::{Helper, Model, Models, Order, Role, Seen as Crew, State as Is};
 use crate::face::View;
 use crate::panels::Skin;
+use crate::settings::By;
 use crate::{State, act, icons};
 use rune::tok::type_;
 use rune::{

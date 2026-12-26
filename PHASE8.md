@@ -1,6 +1,6 @@
 # Phase 8: Denkink on Android (plan)
 
-Nothing of this is built yet. The branch is `android`. What is marked "checked" was read in the source of this project, of
+Step 1 is done, see below. Nothing else is built yet. The branch is `android`. What is marked "checked" was read in the source of this project, of
 Rune (the pinned revision d7902064) or of iroh 1.7. Nothing has run on Android so far.
 
 ## What it is
@@ -47,14 +47,14 @@ The first version also has no microphone and no camera. Both follow, see steps 6
 | `log.rs` measures the graphics card with Metal, and the tiles plan their work with that | Rune has times of its own for that on Android, if the device can measure them. The trial shows whether they are good enough |
 | `memory()` says 8 GB on everything that is not a Mac | The tiles would take far too much on a phone |
 | The Mac's libraries (`objc2`, `rune-objc`, `block2`) are dependencies for every system | They go behind `target_os = "macos"` |
-| Agents are named in the board, the controls, the seats and the settings | They go behind a switch, see step 1 |
+| Agents are named in the board, the controls, the seats and the settings | They are behind a switch, see step 1 |
 | Rust comes from Homebrew here, which has no Android part | `rustup` beside it, without changing the one for the Mac |
 
 ## How it is built
 
 ```
 app/            today's app for the Mac: window, menus, keys, trackpad, agents
-app/core/       new: board, document, merging, files, tools, renderer, sharing, tests
+app/core/       board, document, merging, files, tools, sharing, tests; draws with app/renderer/
 app/android/    new: touch and pen, the controls for it, a small Kotlin part
 ```
 
@@ -115,7 +115,31 @@ Each step ends with something that can be tried, and none begins before the one 
 | 7 | **Faces** | as on the Mac, or left out if the battery says no |
 | 8 | **Giving it to others** | see the decisions below |
 
-Step 1 needs no download and no device. The rest needs both.
+Step 1 needs no download and no device, so it came first. The rest needs both.
+
+### Step 1: core and shell
+
+| | Before | After |
+|---|---|---|
+| Tests of the app, with agents | 242 | the same 242, and 2 new ones |
+| Tests of the core alone, without agents | | 172 |
+| Program | 74.0 MB | 75.4 MB |
+| Zoom, 20,000 strokes, start to GPU done, p95 | 6.4 and 6.6 ms | 6.5 and 6.7 ms |
+| Pan | 4.1 and 4.2 ms | 4.0 and 4.1 ms |
+| Drawing on | 2.6 and 2.5 ms | 2.7 and 2.6 ms |
+| Last picture against the strokes drawn directly | | the same numbers for old and new |
+
+- All code was compared before and after: apart from paths, who may see what, and what is listed here, nothing changed.
+- `Board::calls` says whether agents can be called. It is off in a core without the feature `agents`. Then no table opens,
+  and nobody can ask for the one of somebody else. As it belongs to the board and not to the program, a test can let
+  somebody without agents sit beside somebody with them.
+- Without `agents`, `crew`, `mcp` and `agents` are not compiled. What stays are the names of the two programs in the
+  settings, so that a file of settings reads the same everywhere.
+- `trial.rs` had 8,328 lines. It is now the person who uses the board, and three files of tests: alone, together, agents.
+- The Mac's libraries belong to the core only on a Mac. Whether the core builds for Android is not known before the NDK
+  is there.
+- Left in the Mac's window until step 2 shows what Android needs of it: how much memory the tiles may take, the clock of
+  the graphics card, and what happens between an event and the board.
 
 ### The five questions of the trial
 

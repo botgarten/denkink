@@ -15,13 +15,13 @@ mod yjs;
 
 // The file format and the smoothing of the app, as they are.
 #[allow(dead_code)]
-#[path = "../../../app/src/doc.rs"]
+#[path = "../../../app/core/src/doc.rs"]
 mod doc;
 #[allow(dead_code)]
-#[path = "../../../app/src/file.rs"]
+#[path = "../../../app/core/src/file.rs"]
 mod file;
 #[allow(dead_code)]
-#[path = "../../../app/src/smooth.rs"]
+#[path = "../../../app/core/src/smooth.rs"]
 mod smooth;
 
 /// What the two above need of the rest of the app.

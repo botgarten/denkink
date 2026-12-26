@@ -46,50 +46,26 @@
 //!   --rate R          how many changes each of them makes in a second, 0.5 by default
 //!   --check           compares the last picture with the same strokes drawn directly
 
-mod agents;
-mod board;
-mod brand;
-mod change;
 mod controls;
-mod crew;
-mod crowd;
-mod cursor;
-mod cut;
 #[cfg(test)]
 mod demo;
-mod doc;
-mod face;
-mod file;
-mod font;
 mod gallery;
 mod icons;
-mod input;
 mod keys;
-mod library;
-mod link;
 mod log;
-mod mcp;
-mod merge;
+mod logo;
 mod pad;
 mod panels;
 mod people;
-mod photo;
-mod picture;
-mod pull;
-mod search;
 mod seats;
-mod select;
-mod session;
-mod settings;
-mod shapes;
-mod smooth;
-mod soft;
-mod store;
-mod talk;
-#[cfg(test)]
-mod trial;
-mod vector;
 mod warm;
+
+#[cfg(test)]
+use denkink_core::trial;
+use denkink_core::{
+    agents, board, brand, crew, crowd, cursor, doc, face, file, font, input, library, link, mcp,
+    photo, picture, search, session, settings, smooth, soft, store, talk,
+};
 
 use anyhow::Context as _;
 use backend_capsule::{Drawn, Shot, TileRenderer};
@@ -120,7 +96,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use store::Store;
+use store::{Store, TITLE, title_of};
 use warm::Warmer;
 
 const SLOT: u32 = 1;
@@ -145,7 +121,6 @@ const HOME: Camera = Camera {
     center: [WORLD_W / 2.0, WORLD_H / 2.0],
     zoom: 1.0,
 };
-const TITLE: &str = "Denkink";
 const PAD_TITLE: &str = "Drawing with the trackpad. Esc ends it";
 const PAD_SHARE: f64 = 0.7;
 /// Shape of a trackpad, until the first touch tells it.
@@ -570,11 +545,6 @@ fn save_when_left(shared: &Link) {
     }
 }
 
-fn title_of(path: &Path) -> String {
-    path.file_stem()
-        .map_or(TITLE.into(), |n| n.to_string_lossy().into())
-}
-
 fn setup(state: &mut State, waker: Waker) {
     state.0.borrow_mut().waker = Some(waker);
 }
@@ -666,7 +636,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     let skin = panels::Skin { dark: look.dusk };
     if let Some(since) = shared.hello.filter(|_| seen) {
         let t = since.elapsed().as_secs_f64();
-        page = page.child(brand::hello(cx.window_size().into(), skin, t));
+        page = page.child(logo::hello(cx.window_size().into(), skin, t));
     }
     let over = matches!(shared.controls.open, Some(Open::Gallery | Open::Keys));
     if !over {
@@ -2247,7 +2217,7 @@ impl Canvas {
             s.new_view = true;
         }
         // A little longer, so that the last picture is the whole one.
-        let writes = |t: Instant| t.elapsed().as_secs_f64() < brand::HELLO + 0.1;
+        let writes = |t: Instant| t.elapsed().as_secs_f64() < logo::HELLO + 0.1;
         let writes = s.hello.is_some_and(writes);
         s.new_view |= writes;
         writes

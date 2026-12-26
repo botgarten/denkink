@@ -144,17 +144,17 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 
 | Part | File |
 |---|---|
-| Stamps, messages, merging | [merge.rs](app/src/merge.rs) |
-| What was changed on the board, what comes, putting right | [share.rs](app/src/board/share.rs) |
-| Who is there, welcome, coming back, images, pointers | [session.rs](app/src/session.rs) |
-| Strokes that are being drawn | [growing.rs](app/src/board/growing.rs) |
-| What somebody holds in their hand | [hands.rs](app/src/board/hands.rs) |
-| The table and what is said to agents, for everybody | [common.rs](app/src/board/table/common.rs) |
-| Handing it over | [handover.rs](app/src/session/handover.rs), [handover.rs](app/src/board/table/handover.rs) |
-| iroh, invitations, limits | [link.rs](app/src/link.rs) |
-| Microphone, loudspeaker, mixing | [talk.rs](app/src/talk.rs) |
-| Faces: lost pictures, thin lines, on and off | [face.rs](app/src/face.rs) |
-| Camera and H.264 of macOS | [mac.rs](app/src/face/mac.rs) |
+| Stamps, messages, merging | [merge.rs](app/core/src/merge.rs) |
+| What was changed on the board, what comes, putting right | [share.rs](app/core/src/board/share.rs) |
+| Who is there, welcome, coming back, images, pointers | [session.rs](app/core/src/session.rs) |
+| Strokes that are being drawn | [growing.rs](app/core/src/board/growing.rs) |
+| What somebody holds in their hand | [hands.rs](app/core/src/board/hands.rs) |
+| The table and what is said to agents, for everybody | [common.rs](app/core/src/board/table/common.rs) |
+| Handing it over | [handover.rs](app/core/src/session/handover.rs), [handover.rs](app/core/src/board/table/handover.rs) |
+| iroh, invitations, limits | [link.rs](app/core/src/link.rs) |
+| Microphone, loudspeaker, mixing | [talk.rs](app/core/src/talk.rs) |
+| Faces: lost pictures, thin lines, on and off | [face.rs](app/core/src/face.rs) |
+| Camera and H.264 of macOS | [mac.rs](app/core/src/face/mac.rs) |
 | Panel and questions | [people.rs](app/src/people.rs) |
 
 ## Tests

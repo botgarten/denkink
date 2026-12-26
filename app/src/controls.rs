@@ -7,7 +7,7 @@ use crate::doc::Doc;
 use crate::input::{Input, Tool};
 use crate::keys;
 use crate::panels::{self, ITEMS, Skin};
-use crate::{crew, people, seats};
+use crate::{crew, people, search, seats, settings};
 use bench_core::Id;
 use rune::{El, TextEdit};
 use std::time::{Duration, Instant};
@@ -39,24 +39,18 @@ const CELLS: usize = 8;
 
 /// Of the search: how wide it is, the field, a hit, and the most hits without scrolling. It lies in the
 /// upper left corner, below the buttons of the window.
-pub const FIND: [f32; 2] = [420.0, 44.0];
+pub const FIND: [f32; 2] = [search::WIDE, 44.0];
 pub const HIT: f32 = 36.0;
 const HITS: usize = 7;
 const TOP: f32 = 40.0;
 /// How wide a find in another drawing is shown at most.
 const PEEK: f32 = 760.0;
 
-/// How much of a window this wide the search takes on its left side, if enough is left beside it.
-pub fn beside_search(window: f64) -> Option<f64> {
-    let taken = f64::from(MARGIN + FIND[0]);
-    (window - taken > 380.0).then_some(taken)
-}
-
 /// Where a find in another drawing is shown: beside the search, or below it if the window is narrow.
 /// None: there is no room.
 pub fn peek(window: [f32; 2], hits: usize) -> Option<Rect> {
     let bottom = bar(window)[1] - APART;
-    let [x, y, w] = match beside_search(window[0].into()) {
+    let [x, y, w] = match search::beside(window[0].into()) {
         Some(taken) => {
             let x = taken as f32 + APART;
             [x, TOP, (window[0] - x - MARGIN).min(PEEK)]
@@ -171,7 +165,7 @@ pub struct Controls {
     /// How many roles there are for agents.
     pub roles: usize,
     /// What there is to start them with.
-    programs: Vec<crew::By>,
+    programs: Vec<settings::By>,
     /// How many things each agent goes on doing.
     keeps: Vec<usize>,
     /// What is wrong with the role that is being typed, and which one may be forgotten once that is confirmed.
@@ -1200,7 +1194,7 @@ mod tests {
             {
                 let mut s = shared.borrow_mut();
                 s.helpers.found = if able {
-                    vec![crate::crew::By::OpenCode]
+                    vec![crate::settings::By::OpenCode]
                 } else {
                     Vec::new()
                 };
@@ -2266,7 +2260,7 @@ mod tests {
         let shared = crate::Link::default();
         shared.borrow_mut().pad.window = WINDOW.map(f64::from);
         let path = |n: &str| std::path::PathBuf::from(format!("/Denkink/{n}.strokes"));
-        let item = |n| crate::gallery::Item {
+        let item = |n| crate::store::Item {
             path: path(n),
             changed: std::time::SystemTime::now(),
         };

@@ -149,7 +149,7 @@ paper: before, dots and lines of the paper were seen through white ink.
 
 ### What the first use by hand found
 
-The first version of all this froze and showed wrong pictures. `app/src/trial.rs` uses the app at random
+The first version of all this froze and showed wrong pictures. `app/core/src/trial.rs` uses the app at random
 since then: it draws, erases, moves, zooms, changes layers and undoes, and compares the window with a
 fresh drawing of the same document, and the document with what undo and redo must lead to.
 

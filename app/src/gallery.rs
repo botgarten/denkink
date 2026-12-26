@@ -4,7 +4,8 @@ use crate::board::Act;
 use crate::brand::{self, color};
 use crate::controls::{Controls, Naming, Open, Seen};
 use crate::panels::Skin;
-use crate::{Command, State, act, ask, icons};
+use crate::store::Item;
+use crate::{Command, State, act, ask, icons, logo};
 use rune::tok::type_;
 use rune::{Cursor, El, Pixels, ScrollSpec, Tx, col, el, row, text, text_input};
 use std::collections::HashMap;
@@ -14,11 +15,6 @@ use std::time::SystemTime;
 pub const CARD: [f32; 2] = [220.0, 150.0];
 const NAME: f32 = 34.0;
 const APART: f32 = 20.0;
-
-pub struct Item {
-    pub path: PathBuf,
-    pub changed: SystemTime,
-}
 
 #[derive(Default)]
 pub struct Gallery {
@@ -187,7 +183,7 @@ pub fn view(s: &Seen, c: &Controls, skin: Skin) -> El {
                 .child(text("New drawing").font(type_::BODY).color(skin.ink())),
         );
     let card = |(i, item): (usize, &Item)| {
-        let name = crate::title_of(&item.path);
+        let name = crate::store::title_of(&item.path);
         let (path, old) = (item.path.clone(), name.clone());
         let here = item.path == g.current;
         let named = c.naming == Some(Naming::Drawing(item.path.clone()));
@@ -296,7 +292,7 @@ pub fn view(s: &Seen, c: &Controls, skin: Skin) -> El {
         .w_full()
         .h(52.0)
         .items_center()
-        .child(brand::head(skin))
+        .child(logo::head(skin))
         .child(el().grow(1.0))
         .child(
             skin.button(

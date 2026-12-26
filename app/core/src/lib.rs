@@ -1,0 +1,42 @@
+//! Everything of Denkink that does not depend on the window it is in: the drawing and its files, the tools, what
+//! others change, and the way to them. The app for the Mac is built on it, and the one for Android will be.
+//!
+//! `agents`: agents can be called and sit at a table here. Without it, there is only the table of somebody else.
+//! `trial`: for tests, somebody who uses a board like a person does.
+
+#[cfg(feature = "agents")]
+pub mod agents;
+pub mod board;
+pub mod brand;
+pub mod change;
+#[cfg(feature = "agents")]
+pub mod crew;
+pub mod crowd;
+pub mod cursor;
+pub mod cut;
+pub mod doc;
+pub mod face;
+pub mod file;
+pub mod font;
+pub mod input;
+pub mod library;
+pub mod link;
+#[cfg(feature = "agents")]
+pub mod mcp;
+pub mod merge;
+pub mod photo;
+pub mod picture;
+pub mod pull;
+pub mod search;
+pub mod select;
+pub mod session;
+pub mod settings;
+pub mod shapes;
+pub mod smooth;
+pub mod soft;
+pub mod store;
+pub mod talk;
+#[cfg(any(test, feature = "trial"))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+pub mod trial;
+pub mod vector;

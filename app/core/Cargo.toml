@@ -1,0 +1,34 @@
+# Everything of Denkink but the window, see src/lib.rs.
+[package]
+name = "denkink-core"
+version.workspace = true
+edition = "2024"
+publish = false
+
+[features]
+agents = ["dep:rune-base64"]
+trial = []
+
+[dependencies]
+anyhow.workspace = true
+backend-capsule.workspace = true
+bench-core.workspace = true
+blake3 = "1.8.9"
+bytes = "1"
+data-encoding = "2"
+flate2 = "1"
+iroh = { version = "1.7", default-features = false, features = ["fast-apple-datapath", "portmapper", "tls-ring-ml-kem"] }
+png = "0.18"
+rune.workspace = true
+rune-audio.workspace = true
+rune-base64 = { workspace = true, optional = true }
+rune-json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+unicode-segmentation = "1"
+wgpu.workspace = true
+wgpu-target.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+rune-objc.workspace = true

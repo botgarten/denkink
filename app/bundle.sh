@@ -20,7 +20,7 @@ RTF
 # A new file, so that a running app keeps its own.
 cp target/release/denkink "$app/Contents/MacOS/new"
 mv "$app/Contents/MacOS/new" "$app/Contents/MacOS/Denkink"
-version=$(sed -n '/^\[package\]/,/^version/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+version=$(sed -n '/^\[workspace.package\]/,/^version/s/^version = "\(.*\)"/\1/p' Cargo.toml)
 # The system keeps the first icon it has seen for a type of file, whatever is installed later. If the
 # icon of the drawings changes, only another UTTypeIdentifier shows it.
 cat > "$app/Contents/Info.plist" <<PLIST
