@@ -6,6 +6,7 @@ use crate::{Open, Shared};
 use anyhow::{Context as _, ensure};
 use backend_capsule::{Shot, TileRenderer};
 use denkink_core::board::{Act, Board};
+use denkink_core::library::Spot;
 use denkink_core::people::{Order, farewell};
 use denkink_core::picture::{Gpu, Job, Painter, Take, To};
 use denkink_core::session::{Drawing, Event, Session};
@@ -23,6 +24,8 @@ const LARGEST: u64 = 512 << 20;
 pub enum Command {
     New,
     Open(PathBuf),
+    /// Opens it where the search has found something, which has a name.
+    Visit(PathBuf, String, Spot),
     /// Looks which drawings there are.
     List,
     Rename(PathBuf, String),
@@ -135,9 +138,8 @@ impl Canvas {
         let here = l.store.as_ref().context("no folder")?.path.clone();
         let leaves = match &c {
             Command::New => true,
-            Command::Open(p) | Command::Delete(p) => {
-                (*p == here) == matches!(c, Command::Delete(_))
-            }
+            Command::Open(p) | Command::Visit(p, ..) => *p != here,
+            Command::Delete(p) => *p == here,
             Command::Joined(_) => {
                 // The session is the one that brings it.
                 self.board.land(r);
@@ -162,6 +164,17 @@ impl Canvas {
             Command::New => desk::start_new(&mut self.board, store, r),
             Command::Open(path) if path == here => {}
             Command::Open(path) => desk::change_to(&mut self.board, path, store, r)?,
+            Command::Visit(path, name, spot) => {
+                if path != here {
+                    desk::change_to(&mut self.board, path, store, r)?;
+                }
+                let before = self.board.changes;
+                self.board.visit(&name, &spot, r)?;
+                // A layer that was hidden is shown now.
+                if self.board.changes != before {
+                    store.note_change();
+                }
+            }
             Command::List => {}
             Command::Rename(path, name) => store.rename(&path, &name)?,
             Command::Delete(path) => {

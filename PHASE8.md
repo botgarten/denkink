@@ -152,19 +152,19 @@ phone, that is where the work goes on, and the controls stay as they are.
 | Step | There | Not there |
 |---|---|---|
 | 2 Drawing | One finger draws, two move and zoom, a tap with two takes back, with three brings back. A second finger that comes late takes back what the first began. Saved when the app is left | Pen. Width by speed is there as a button, but nobody has felt it yet |
-| 3 Controls | Bar at the lower edge with the tools, colors and widths. Choosing with everything that can be done to it, text above the keyboard, cards, arrows, layers, all drawings with pictures, paper, dark paper. The way back closes what is open before it leaves the app | see `What the Mac can do and the phone cannot` |
+| 3 Controls | Bar at the lower edge with the tools, colors and widths. Choosing with everything that can be done to it, text above the keyboard, cards, arrows, layers, places, search in all drawings, all drawings with pictures, paper, dark paper. The way back closes what is open before it leaves the app | see `What the Mac can do and the phone cannot` |
 | 4 Files | Drawings and photos come in from the app's own dialog, from "open with" and from "share" of other apps. Drawings, PNG and PDF go out over the share sheet. Emojis are drawn by Android's own font | SVG |
 | 5 Together | Share, invite over the share sheet, come in by link or from the clipboard, let in, see others and their strokes live, the table of somebody else, asking its agents by pressing their names | Handing over the table |
 
-**What the Mac can do and the phone cannot, for now:** search, places, choosing everything, filling a shape with a color. The
-hotkeys, cut, the rings of the pointer and hiding the controls are left out on purpose. A table of its own is left out because
-the phone has no agents.
+**What the Mac can do and the phone cannot, for now:** a look at a find in another drawing before going there, and an inside
+with another color than the line. The hotkeys, cut, the rings of the pointer and hiding the controls are left out on purpose.
+A table of its own is left out because the phone has no agents.
 
 **How it was tested**, all of it on the Mac:
 
-- 18 tests press the real controls with made-up touches, without a graphics card. One lets two phones share a drawing, over
+- 20 tests press the real controls with made-up touches, without a graphics card. One lets two phones share a drawing, over
   iroh on this computer.
-- Random fingers, buttons and ends of the app: 6 times 3,000 steps, no line left over, none lost. When saving was turned off
+- Random fingers, buttons and ends of the app: 6 times 6,000 steps, no line left over, none lost. When saving was turned off
   on purpose, the first version of this test did not notice. It does now.
 - All 7 shaders become SPIR-V that the NDK's own checker takes for Vulkan 1.1. That says they are valid, not that a driver
   draws the right pixels.

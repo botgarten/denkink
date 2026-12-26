@@ -544,7 +544,7 @@ fn whatever_the_fingers_do() {
     };
     let folder = folder(&format!("any-{}", next(1 << 30)));
     let mut p = Phone::new(&folder);
-    const KEYS: [&str; 44] = [
+    const KEYS: [&str; 50] = [
         "undo",
         "redo",
         "more",
@@ -580,6 +580,12 @@ fn whatever_the_fingers_do() {
         "Paste",
         "Dark paper",
         "White paper",
+        "Search…",
+        "Places",
+        "add-place",
+        "place-0",
+        "Choose everything",
+        "fill",
         "dots",
         "Layers",
         "add-layer",
@@ -663,5 +669,85 @@ fn whatever_the_fingers_do() {
     }
     p.frames(3);
     assert!(!p.canvas().borrow().board.pressed(), "after {said:?}");
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// What is written is found again, also from another drawing, and the way there ends the search.
+#[test]
+fn everything_is_found_again() {
+    let folder = folder("find");
+    let mut p = Phone::new(&folder);
+    let write_down = |p: &mut Phone, at: [f64; 2], words: &str| {
+        p.press("text");
+        p.tap(at);
+        p.frames(4);
+        write(p, words);
+        p.press("done");
+        p.frames(3);
+    };
+    write_down(&mut p, [80.0, 300.0], "Segelboot");
+    let look_for = |p: &mut Phone, words: &str| {
+        p.press("more");
+        p.press("Search…");
+        write(p, words);
+        for _ in 0..400 {
+            p.frame();
+            if p.rt.find("hit-0").is_some() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let l = p.link();
+        panic!(
+            "not found: {:?} {}",
+            p.rt.state.find.text,
+            l.borrow().search.entries.len()
+        );
+    };
+    look_for(&mut p, "segel");
+    p.press("hit-0");
+    p.frames(3);
+    assert!(p.link().borrow().open.is_none() && !p.link().borrow().searches);
+    let first = p.link().borrow().store.as_ref().unwrap().path.clone();
+    p.press("drawings");
+    p.press("new");
+    write_down(&mut p, [80.0, 300.0], "Haus");
+    assert_ne!(p.link().borrow().store.as_ref().unwrap().path, first);
+    look_for(&mut p, "boot");
+    p.press("hit-0");
+    p.frames(4);
+    assert_eq!(p.link().borrow().store.as_ref().unwrap().path, first);
+    assert_eq!(p.link().borrow().note, None);
+    std::fs::remove_dir_all(folder).ok();
+}
+
+#[test]
+fn places_are_remembered() {
+    let folder = folder("places");
+    let mut p = Phone::new(&folder);
+    p.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    p.press("more");
+    p.press("Places");
+    p.press("add-place");
+    let cam = |p: &Phone| p.canvas().borrow().board.cam;
+    let before = cam(&p);
+    p.press("place-name-0");
+    write(&mut p, "Start");
+    enter(&mut p);
+    assert_eq!(p.link().borrow().doc.marks[0].name, "Start");
+    push(&p.rt.state, Input::Pinch(0.7));
+    p.frames(3);
+    assert_ne!(cam(&p), before);
+    p.press("more");
+    p.press("Places");
+    p.press("place-0");
+    p.frames(200);
+    let now = cam(&p);
+    assert!(
+        (now.zoom / before.zoom - 1.0).abs() < 1e-3,
+        "{now:?} {before:?}"
+    );
+    p.press("place-remove-0");
+    assert!(p.link().borrow().doc.marks.is_empty());
     std::fs::remove_dir_all(folder).ok();
 }

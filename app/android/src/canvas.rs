@@ -172,6 +172,12 @@ impl Canvas {
         self.board.let_others(r);
         self.keep(l, r);
         self.keep_caret_in_view(l);
+        if let Some(entries) = self.board.entries.take() {
+            l.search.begin(entries);
+            // It looks again for what is in its field.
+            l.asks = None;
+            l.wake();
+        }
         let (caret, opened) = (self.board.caret_pt(), self.board.opened.take());
         let new = self.board.look != l.look
             || self.board.doc != l.doc

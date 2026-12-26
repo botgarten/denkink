@@ -8,6 +8,7 @@ mod bar;
 mod canvas;
 mod desk;
 mod drawings;
+mod find;
 mod fingers;
 mod people;
 #[cfg(test)]
@@ -25,8 +26,10 @@ use denkink_core::cursor::{ERASER, ERASERS_PT};
 use denkink_core::doc::Doc;
 use denkink_core::gallery::Gallery;
 use denkink_core::input::{Input, Tool};
+use denkink_core::library::Library;
 use denkink_core::people::{self as people_seen, Order};
 use denkink_core::picture::Painter;
+use denkink_core::search::Search;
 use denkink_core::session::Session;
 use denkink_core::skin::Skin;
 use denkink_core::store::{Store, TITLE};
@@ -55,6 +58,8 @@ enum Open {
     Tool,
     Menu,
     Layers,
+    Places,
+    Search,
     People,
     /// All drawings, over the whole window.
     Drawings,
@@ -65,6 +70,7 @@ enum Open {
 enum Naming {
     Drawing(PathBuf),
     Layer(Id),
+    Place(usize),
     /// How others see the one here.
     Me,
 }
@@ -101,6 +107,13 @@ struct Shared {
     people: people_seen::Seen,
     orders: Vec<Order>,
     others: Scene,
+    search: Search,
+    /// Knows the other drawings, since the first search.
+    library: Option<Library>,
+    /// What the search was told last. None: it has to look again.
+    asks: Option<String>,
+    /// The search is on. The canvas has to hear of it when that ends, however it does.
+    searches: bool,
     /// Something went wrong, in words for the person.
     note: Option<String>,
     scale: f64,
@@ -118,6 +131,10 @@ impl Shared {
 
     fn close(&mut self) {
         (self.open, self.naming, self.asked) = (None, None, None);
+        if std::mem::take(&mut self.searches) {
+            // The view stays where the search has led.
+            self.acts.push(Act::EndSearch(true));
+        }
         self.wake();
     }
 
@@ -150,6 +167,8 @@ struct State {
     told: RefCell<(String, usize, usize)>,
     /// A name, while it is written.
     name: TextEdit,
+    /// What is looked for.
+    find: TextEdit,
 }
 
 thread_local! {
@@ -166,6 +185,7 @@ fn state() -> State {
         text: TextEdit::default(),
         told: RefCell::default(),
         name: TextEdit::default(),
+        find: TextEdit::default(),
     }
 }
 
@@ -283,6 +303,7 @@ fn end_naming(s: &mut State, _: &mut Tx) {
     match what {
         Some(Naming::Drawing(path)) if !name.is_empty() => ask(s, Command::Rename(path, name)),
         Some(Naming::Layer(id)) if !name.is_empty() => act(s, Act::NameLayer(id, name)),
+        Some(Naming::Place(i)) if !name.is_empty() => act(s, Act::NameMark(i, name)),
         Some(Naming::Me) => {
             let l = &mut *s.link.borrow_mut();
             l.people.name = denkink_core::session::clean_name(&name);
@@ -366,6 +387,7 @@ fn tell_text(s: &State) {
 
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     tell_text(s);
+    find::step(s);
     {
         let mut l = s.link.borrow_mut();
         (l.safe, l.keyboard) = (cx.safe_area(), cx.keyboard_inset());
@@ -423,7 +445,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     page.children(bar::view(
         &l,
         cx.window_size().into(),
-        [&s.text, &s.name],
+        [&s.text, &s.name, &s.find],
         skin,
     ))
 }

@@ -9,7 +9,7 @@ use denkink_core::board::{Act, Look, is_told};
 use denkink_core::cursor::ERASERS_PT;
 use denkink_core::doc::Layer;
 use denkink_core::icons;
-use denkink_core::input::{Input, Tool, View};
+use denkink_core::input::{Input, Inside, Tool, View};
 use denkink_core::settings::{MARKER, Nib};
 use denkink_core::skin::{PADDING, Skin};
 use rune::tok::type_;
@@ -29,7 +29,12 @@ const NAMES: [[&str; 6]; 2] = [
     ["Yellow", "Green", "Blue", "Pink", "Orange", "Violet"],
 ];
 
-pub fn view(l: &Shared, window: [f32; 2], [edit, name]: [&TextEdit; 2], skin: Skin) -> Vec<El> {
+pub fn view(
+    l: &Shared,
+    window: [f32; 2],
+    [edit, name, find]: [&TextEdit; 3],
+    skin: Skin,
+) -> Vec<El> {
     let look = l.look;
     let mut all = Vec::new();
     let top = l.safe[0] + APART;
@@ -69,7 +74,10 @@ pub fn view(l: &Shared, window: [f32; 2], [edit, name]: [&TextEdit; 2], skin: Sk
     let left = l.safe[3] + EDGE;
     let right = l.safe[1] + EDGE;
     if !look.typing {
-        let open = l.open == Some(Open::Menu) || l.open == Some(Open::Layers);
+        let open = matches!(
+            l.open,
+            Some(Open::Menu | Open::Layers | Open::Places | Open::Search)
+        );
         let corner = corner(look, skin, open);
         all.push(corner.absolute(window[0] - right - 3.0 * CELL - 2.0 * PADDING, top));
         let drawings = button(
@@ -109,6 +117,14 @@ pub fn view(l: &Shared, window: [f32; 2], [edit, name]: [&TextEdit; 2], skin: Sk
         Some(Open::Layers) => {
             let x = window[0] - right - wide - 2.0 * PADDING;
             all.push(sheet("layers", x, layers(l, name, wide, skin)));
+        }
+        Some(Open::Places) => {
+            let x = window[0] - right - wide - 2.0 * PADDING;
+            all.push(sheet("places", x, crate::find::places(l, name, wide, skin)));
+        }
+        Some(Open::Search) => {
+            let x = window[0] - right - wide - 2.0 * PADDING;
+            all.push(sheet("search", x, crate::find::panel(l, find, wide, skin)));
         }
         Some(Open::People) => all.push(sheet(
             "people-panel",
@@ -516,12 +532,44 @@ fn chosen(look: Look, skin: Skin) -> (usize, El) {
             &icons::CLOSE,
             Input::Leave,
         ));
+    // Only a shape has an inside.
+    let inside = look.fill.map(|now| {
+        let one = |key: &'static str, name, i, on: bool, what: Inside| {
+            button(skin, key, name, on, sign(skin, on, i))
+                .on_press(move |s: &mut State| push(s, Input::Fill(what)))
+        };
+        let plain = now.is_some_and(|f| !f.hatch);
+        let hatch = now.is_some_and(|f| f.hatch);
+        row()
+            .child(one(
+                "empty",
+                "Nothing inside",
+                &icons::EMPTY,
+                now.is_none(),
+                Inside::Nothing,
+            ))
+            .child(one(
+                "fill",
+                "Color inside",
+                &icons::FILL,
+                plain,
+                Inside::Color,
+            ))
+            .child(one(
+                "hatch",
+                "Lines inside",
+                &icons::HATCH,
+                hatch,
+                Inside::Hatching,
+            ))
+    });
     (
-        3,
+        3 + usize::from(inside.is_some()),
         col()
             .items_center()
             .child(first)
             .child(colors(look, skin))
+            .children(inside)
             .child(last),
     )
 }
@@ -580,6 +628,11 @@ fn menu(look: Look, skin: Skin) -> El {
         .child(item("Actual size", true, |s, _| {
             push(s, Input::Go(View::Full))
         }))
+        .child(item("Search…", true, crate::find::open))
+        .child(item("Places", true, |s, _| {
+            s.link.borrow_mut().show(Open::Places)
+        }))
+        .child(item("Choose everything", true, |s, _| push(s, Input::All)))
         .child(item("Paste", look.can_paste, |s, _| {
             push(s, Input::Paste(false))
         }))
