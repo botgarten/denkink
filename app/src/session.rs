@@ -2,6 +2,7 @@
 //! guest changes goes through that computer to all others. If a line breaks, everybody goes on, and gets what they
 //! have missed once it is there again. How that becomes one drawing is in `merge`, how it travels in `link`.
 
+use crate::board::growing::Tail;
 use crate::board::{Board, Handed, signed, signed_again};
 use crate::face::{self, Look, View};
 use crate::link::{End, Guest, Hello, Invitation, Kind, Link, News, Reach};
@@ -19,6 +20,9 @@ mod handover;
 
 /// Seconds between two times that one tells where one points.
 const POINT: f64 = 0.04;
+/// Bytes of such a word at most, together with what comes of a stroke that is being drawn. More does not go through
+/// every line in one piece.
+const WORD: usize = 1000;
 /// After so many tries, a line that is cut stays so. The last ones come every 15 seconds.
 const TRIES: u32 = 45;
 /// So many if one was never in.
@@ -327,7 +331,8 @@ impl Session {
     /// Something has to be told a moment later, also if nothing else happens until then.
     pub fn waits(&self, b: &Board, r: &TileRenderer) -> Option<Duration> {
         let moved = || self.last_point.as_ref() != Some(&b.pointed_at(r));
-        let waits = b.shared.is_some() && self.peers.iter().any(|p| p.inside) && moved();
+        let waits = b.shared.is_some() && self.peers.iter().any(|p| p.inside);
+        let waits = waits && (b.is_making() || moved());
         waits.then_some(Duration::from_secs_f64(POINT))
     }
 
@@ -1108,8 +1113,8 @@ impl Session {
         }
     }
 
-    /// Where the person here and their agents point.
-    fn tell_points(&mut self, now: f64, b: &Board, r: &TileRenderer) {
+    /// Where the person here and their agents point, and what is being drawn there.
+    fn tell_points(&mut self, now: f64, b: &mut Board, r: &TileRenderer) {
         let to = self.inside();
         if to.is_empty() || now - self.pointed < POINT {
             return;
@@ -1123,10 +1128,18 @@ impl Session {
             m
         };
         let here = b.pointed_at(r);
-        if self.last_point.as_ref() != Some(&here) {
-            let (place, at, reach) = &here;
-            self.link
-                .point(to.clone(), say(self.number, place, *at, *reach));
+        let (place, at, reach) = &here;
+        let word = say(self.number, place, *at, *reach);
+        // Whoever knows only pointers does not mind that something follows.
+        let tails = b.tell_making(WORD.saturating_sub(word.len()));
+        if !tails.is_empty() || self.last_point.as_ref() != Some(&here) {
+            if tails.is_empty() {
+                self.link.point(to.clone(), word);
+            } else {
+                for t in &tails {
+                    self.link.point(to.clone(), [&word[..], t].concat());
+                }
+            }
             self.last_point = Some(here);
             self.pointed = now;
         }
@@ -1156,6 +1169,9 @@ impl Session {
         let own = from.people.iter().any(|p| p.number == number);
         if let Some(&who) = self.seated.get(&number).filter(|_| own && reach > 0.0) {
             b.point(who, &place, at, reach);
+            if let Some(t) = Tail::read(&mut r)? {
+                b.grows(who, &place, t);
+            }
         }
         Ok(())
     }

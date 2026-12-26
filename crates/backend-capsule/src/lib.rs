@@ -15,7 +15,7 @@ pub use images::Face;
 pub use lod::{Keep, LodRenderer};
 pub use picture::{Shot, around};
 pub use resident::Resident;
-pub use tiles::{Clip, Drawn, FrameInfo, Lines, Motion, PaperLook, Pattern, TileRenderer};
+pub use tiles::{Clip, Drawn, FrameInfo, Growth, Lines, Motion, PaperLook, Pattern, TileRenderer};
 
 use anyhow::Context as _;
 use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke};

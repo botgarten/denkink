@@ -70,8 +70,11 @@ const MAX_PAGE_BLOCKS: [u32; 2] = [2048, 1024];
 const POINT_BYTES: [usize; 2] = [8, 12];
 /// More per point if widths vary.
 const WIDTH_BYTES: usize = 2;
-/// A third arena, in the exact format, holds only the live stroke.
+/// A third arena, in the exact format, holds only live strokes, each in a page of its own. A piece with this
+/// number is in the first page, and one with a higher number in one of those after it.
 const LIVE: usize = 2;
+/// So many live strokes of others there can be. They have the styles right after those of the drawing.
+pub(crate) const GUESTS: usize = 16;
 const COMPACT: usize = 0;
 const EXACT: usize = 1;
 const GHOST: u32 = 1 << 31;
@@ -703,7 +706,8 @@ pub struct LodRenderer {
     in_flight: usize,
     ready: VecDeque<Built>,
     pub(crate) metrics: Metrics,
-    live: Live,
+    /// The own one, and then those of others.
+    live: [Live; GUESTS + 1],
 }
 
 /// The live stroke on the GPU.
@@ -843,7 +847,7 @@ impl LodRenderer {
             in_flight: 0,
             ready: VecDeque::new(),
             metrics: Metrics::default(),
-            live: Live::default(),
+            live: Default::default(),
         }
     }
 
@@ -1097,7 +1101,16 @@ impl LodRenderer {
         if vary && !*tapered {
             *tapered = true;
             let strokes: Vec<Stroke> = self.items.iter().map(|i| i.stroke.clone()).collect();
+            let old = self.gpu.as_ref().expect("init").styles.buffer.clone();
             self.load_as(&strokes, true);
+            // What is live has its style behind all these, and does not come again on its own.
+            let g = self.gpu.as_ref().expect("init");
+            let (new, at) = (&g.styles.buffer, strokes.len() as u64 * 16);
+            if new.size() > old.size() && old.size() > at {
+                let mut e = g.target.device.create_command_encoder(&Default::default());
+                e.copy_buffer_to_buffer(&old, at, new, at, Some(old.size() - at));
+                g.target.queue.submit([e.finish()]);
+            }
         }
     }
 
@@ -1212,7 +1225,7 @@ impl LodRenderer {
         lines: &[Lines],
     ) -> Vec<Group> {
         // A live stroke has to begin from its first point again.
-        self.live = Live::default();
+        self.live[0] = Live::default();
         let g = self.gpu.as_mut().expect("init");
         let faces = g.images.show(&g.target, faces);
         let mut groups: Vec<Group> = faces
@@ -1231,7 +1244,7 @@ impl LodRenderer {
         }
         // The first point stays unused, and one after every run says that it ends.
         let (mut points, mut ids) = (vec![[0f32; 2]], vec![NONE]);
-        let first = self.items.len() as u32;
+        let first = (self.items.len() + GUESTS) as u32;
         for ((id, l), n) in (first..).zip(lines).zip(0..) {
             let Some(origin) = l.runs.iter().flatten().next() else {
                 continue;
@@ -1268,9 +1281,7 @@ impl LodRenderer {
         let a = &mut g.arenas[LIVE].pages[0];
         let mut grown = a.points.write(&g.target, 0, bytemuck::cast_slice(&points));
         grown |= a.ids.write(&g.target, 0, bytemuck::cast_slice(&ids));
-        if g.tapered {
-            grown |= a.widths.write(&g.target, 0, bytemuck::cast_slice(&widths));
-        }
+        grown |= a.widths.write(&g.target, 0, bytemuck::cast_slice(&widths));
         if grown {
             g.rebind();
         }
@@ -1286,16 +1297,41 @@ impl LodRenderer {
     /// Puts a growing stroke on the GPU, and only the part that changed. `unchanged` control points
     /// are the same as in the last call.
     pub(crate) fn live(&mut self, s: &Stroke, unchanged: usize, zoom: f64) -> Vec<Group> {
+        self.live_in(0, s, unchanged, zoom)
+    }
+
+    /// The stroke in this place has to be given again also if it is the same.
+    pub(crate) fn is_stale(&self, place: usize, zoom: f64) -> bool {
+        let l = &self.live[place];
+        l.id != self.live_style(place) || l.cut != self.tolerance(zoom)
+    }
+
+    fn live_style(&self, place: usize) -> u32 {
+        let after = if place == 0 { GUESTS } else { place - 1 };
+        (self.items.len() + after) as u32
+    }
+
+    /// The same for one of several. Place 0 is that of the own stroke.
+    pub(crate) fn live_in(
+        &mut self,
+        place: usize,
+        s: &Stroke,
+        unchanged: usize,
+        zoom: f64,
+    ) -> Vec<Group> {
         self.allow_widths(!s.pressure.is_empty());
-        let id = self.items.len() as u32;
+        let id = self.live_style(place);
         let cut = self.tolerance(zoom);
         let n = s.points.len();
-        let new = self.live.id != id || self.live.cut != cut || unchanged == 0;
+        let new = self.is_stale(place, zoom) || unchanged == 0;
         // The curve between points i and i + 1 also depends on point i + 2.
         let from = if new {
             0
         } else {
-            unchanged.min(self.live.points).saturating_sub(2).min(n - 1)
+            unchanged
+                .min(self.live[place].points)
+                .saturating_sub(2)
+                .min(n - 1)
         };
         let origin = s.points[0];
         if new {
@@ -1304,7 +1340,7 @@ impl LodRenderer {
                 id,
                 [s.width.to_bits(), u32::from_le_bytes(s.color), o[0], o[1]],
             );
-            self.live = Live {
+            self.live[place] = Live {
                 id,
                 cut,
                 points: 0,
@@ -1312,7 +1348,7 @@ impl LodRenderer {
                 widths: vec![0.0],
             };
         }
-        let live = &mut self.live;
+        let live = &mut self.live[place];
         live.points = n;
         live.starts.truncate(from + 1);
         let first = live.starts[from];
@@ -1335,7 +1371,10 @@ impl LodRenderer {
         let mut ids = vec![id; points.len()];
         ids.extend([NONE; 2]);
         let g = self.gpu.as_mut().expect("init");
-        let a = &mut g.arenas[LIVE].pages[0];
+        while g.arenas[LIVE].pages.len() <= place {
+            g.add_page(LIVE);
+        }
+        let a = &mut g.arenas[LIVE].pages[place];
         // Two points of slack: the shader looks ahead.
         let end = first + points.len() as u32;
         points.extend([[0.0; 2]; 2]);
@@ -1347,10 +1386,9 @@ impl LodRenderer {
         grown |= a
             .ids
             .write(&g.target, u64::from(first) * 4, bytemuck::cast_slice(&ids));
-        if g.tapered {
-            let at = u64::from(first) / 2 * 4;
-            grown |= a.widths.write(&g.target, at, bytemuck::cast_slice(&widths));
-        }
+        // Also as long as nothing is of varying width: that can change before the next call.
+        let at = u64::from(first) / 2 * 4;
+        grown |= a.widths.write(&g.target, at, bytemuck::cast_slice(&widths));
         if first == 1 {
             grown |= a.ids.write(&g.target, 0, bytemuck::bytes_of(&NONE));
         }
@@ -1360,13 +1398,13 @@ impl LodRenderer {
         let group = |kind| Group {
             kind,
             pieces: vec![Piece {
-                arena: LIVE,
+                arena: LIVE + place,
                 start: 1,
                 end,
             }],
         };
         let mut all = Vec::new();
-        if g.areas.put(&g.target, LIVE_AREA, s, origin) {
+        if place == 0 && g.areas.put(&g.target, LIVE_AREA, s, origin) {
             all.push(Group {
                 kind: Kind::Area(LIVE_AREA),
                 pieces: Vec::new(),
@@ -1522,7 +1560,7 @@ impl LodRenderer {
         for p in groups
             .iter()
             .flat_map(|g| &g.pieces)
-            .filter(|p| p.arena != LIVE)
+            .filter(|p| p.arena < LIVE)
         {
             for id in p.start / BLOCK..=(p.end - 1) / BLOCK {
                 g.arenas[p.arena].blocks[id as usize].used.set(self.clock);
@@ -2026,24 +2064,25 @@ impl LodRenderer {
                     continue;
                 }
             };
-            // What is live lies in one buffer that grows.
-            let size = match r.arena {
-                LIVE => u32::MAX,
-                a => g.arenas[a].page_blocks * BLOCK,
+            // What is live lies in a buffer of its own that grows.
+            let (arena, page, size) = if r.arena >= LIVE {
+                (LIVE, r.arena - LIVE, u32::MAX)
+            } else {
+                let size = g.arenas[r.arena].page_blocks * BLOCK;
+                (r.arena, (r.start / size) as usize, size)
             };
-            let page = (r.start / size) as usize;
-            if (r.arena, page, p) != current {
+            if (arena, page, p) != current {
                 flush(pass, begin, data.len(), CHUNK);
                 begin = data.len();
-                let a = &g.arenas[r.arena];
-                if (r.arena, p) != (current.0, current.2) {
+                let a = &g.arenas[arena];
+                if (arena, p) != (current.0, current.2) {
                     pass.set_pipeline(&a.pipelines[usize::from(g.tapered)][p]);
                 }
-                if (r.arena, page) != (current.0, current.1) {
+                if (arena, page) != (current.0, current.1) {
                     let camera = (camera * CAMERA_STRIDE) as u32;
                     pass.set_bind_group(0, &a.pages[page].bind, &[camera]);
                 }
-                current = (r.arena, page, p);
+                current = (arena, page, p);
             }
             // One segment fewer than points.
             let start = r.start % size;
@@ -2234,8 +2273,8 @@ impl Gpu {
             if self.tapered {
                 widths.reserve(&self.target, n * WIDTH_BYTES as u64);
             }
-        } else {
-            // Enough for a stroke of any practical length.
+        } else if self.arenas[LIVE].pages.is_empty() {
+            // Enough for a stroke of any practical length. Those of others begin small.
             points.reserve(&self.target, 1 << 20);
             ids.reserve(&self.target, 1 << 19);
             widths.reserve(&self.target, 1 << 18);

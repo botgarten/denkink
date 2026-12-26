@@ -14,7 +14,8 @@ over [iroh](https://www.iroh.computer), and there is no server of ours.
   behind others, its icon in the Dock jumps once.
 - The shared drawing opens as a new one. What one had open is kept.
 - Everybody sees the pointers, names and seats of the others, and of their agents. What is new from others shines for a
-  moment in their color.
+  moment in their color, unless one has seen how it was drawn.
+- A line, a neat shape and an arrow can be seen by all while they are drawn.
 - `--share`, `--join LINK` and `--name NAME` do the same from a terminal. With `--try` two windows on one Mac can be tried
   without touching a drawing.
 
@@ -86,6 +87,19 @@ between 20 and 35 % with the own camera on as well. With three faces, the own ca
 at times over 50 %, and the largest part of that is what macOS does with the sound. Each face came with about 14 pictures
 a second, and the memory did not grow. Agents have no faces.
 
+## Strokes that are being drawn
+
+They come with the word of where somebody points, up to 25 times a second, in packets that may get lost. So each one
+tells the last points again, and every few times some of the older ones. What is missing in between is a straight line
+until it comes. A version that knows only pointers does not mind what follows them.
+
+Such a stroke has the id that it will have when it is finished. That is how the finished one, which comes on the safe
+way, takes its place. The one that was growing stays until the finished one can really be seen, so nothing flickers.
+One that was given up goes, and if nothing is heard of one for five seconds, it goes as well. None of this is in the
+drawing: it is not saved, cannot be chosen and is no step that can be taken back.
+
+The renderer has 16 places for them besides the own live stroke. They keep nobody from zooming.
+
 ## Who sees what
 
 Everything is encrypted from one computer to the other. To find each other, and where no direct way is found, iroh uses
@@ -110,6 +124,7 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 | Stamps, messages, merging | [merge.rs](app/src/merge.rs) |
 | What was changed on the board, what comes, putting right | [share.rs](app/src/board/share.rs) |
 | Who is there, welcome, coming back, images, pointers | [session.rs](app/src/session.rs) |
+| Strokes that are being drawn | [growing.rs](app/src/board/growing.rs) |
 | The table and what is said to agents, for everybody | [common.rs](app/src/board/table/common.rs) |
 | Handing it over | [handover.rs](app/src/session/handover.rs), [handover.rs](app/src/board/table/handover.rs) |
 | iroh, invitations, limits | [link.rs](app/src/link.rs) |
@@ -139,6 +154,9 @@ Images go once, by the hash of their file, on a way of their own, so that no str
 - Three people who see each other, each with a color of their own, over real connections and real H.264: everybody sees
   both others, off is off and gives the camera back, whoever is not in sees nothing and is not seen, nobody shows a face
   for somebody else, and after a cut line it goes on. Pictures with lost, doubled, mixed up and damaged pieces.
+- Three people who draw over real connections, the host and guests, with pen, marker and arrow: both others see it before
+  it is finished, no drawing has it before, and in no frame it is gone. A neat shape, one that is given up, and somebody
+  who leaves while they draw. Lost, overtaken and damaged packets, also in the random runs with three copies.
 - A real window with the real camera, and a guest that only measured how bright the pictures were. The button gave the
   camera back.
 - A real window with a real microphone and loudspeaker, and a guest that only measures. A tone that came out of the
@@ -154,11 +172,13 @@ On the Mac of phase 6, both ends in one program, the profile `quick`:
 | 20,000 | 9 ms | 3 ms | 0.7 s | 7 ms |
 | 100,000 | 49 ms | 22 ms | 3.3 s | 12 ms |
 
+A guest who draws all the time costs the window of the host about 15 % of one core, not more than their pointer alone.
+
 Over the internet the way between the computers comes on top. That has not been measured between two places.
 
 ## Not yet
 
-- A stroke comes when it is finished, not while it is drawn. One only sees the pointer move until then.
+- What somebody erases, moves or writes comes when it is let go, not while it is done.
 - Real agents in a shared drawing. The tests play them, and so did a try with two windows.
 - Only looking, without changing.
 - Going on with the same shared drawing after the app was quit. A guest who comes again gets a new copy.

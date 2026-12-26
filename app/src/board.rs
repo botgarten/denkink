@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 
 mod asking;
 mod cards;
+pub mod growing;
 mod others;
 mod share;
 mod table;
@@ -94,6 +95,8 @@ pub struct Board {
     start: Instant,
     /// Points of the live stroke that the renderer has already.
     drawn: usize,
+    /// What the others know of it.
+    making: growing::Making,
     /// The live stroke goes on from one that became too long.
     goes_on: bool,
     /// What everybody did, to take it back.
@@ -603,6 +606,7 @@ impl Board {
             line: None,
             start: Instant::now(),
             drawn: 0,
+            making: Default::default(),
             goes_on: false,
             history: History::default(),
             changes: 0,
@@ -1645,6 +1649,7 @@ impl Board {
             }));
         }
         self.drawn = self.drawn.min(g.before + same);
+        self.making.same = self.making.same.min(g.before + same);
         if s.points.len() >= MAX_POINTS {
             self.split(r)?;
             self.begin_line();
@@ -1722,13 +1727,14 @@ impl Board {
             self.shaped = Some(line);
             self.line = None;
             self.drawn = 0;
+            self.making.becomes_another();
         }
     }
 
     /// Everything that a new stroke has besides its line.
-    /// `landed`: what it was called while it was on its way. It may be in the file already.
-    fn finish_extra(&mut self, s: &mut Stroke, landed: Option<Drawn>) {
-        s.id = landed.map_or_else(|| self.doc.new_id(), |d| d.id());
+    /// `known`: what it was called while it was on its way. It may be in the file already, or others have seen it.
+    fn finish_extra(&mut self, s: &mut Stroke, known: Option<Id>) {
+        s.id = known.unwrap_or_else(|| self.doc.new_id());
         if self.doc.active.is_some() {
             s.set_extra(|e| e.layer = self.doc.active);
         }
@@ -1747,7 +1753,7 @@ impl Board {
 
     /// A stroke as it will be on top of the active layer.
     fn as_newest(&mut self, mut s: Stroke, r: &mut TileRenderer) -> Drawn {
-        self.finish_extra(&mut s, None);
+        self.finish_extra(&mut s, self.making.id);
         let key = r.keys_at_end(1, self.doc.rank(self.doc.active), true)[0];
         Drawn::new(r.place().clone(), s).with_key(key)
     }
@@ -2108,7 +2114,8 @@ impl Board {
             self.put(&mut step, before, after, r)?;
         }
         let mut s = self.arrow_stroke(ends);
-        self.finish_extra(&mut s, landed);
+        self.finish_extra(&mut s, landed.map(|d| d.id()).or(self.making.id));
+        self.making.is_done();
         s.set_extra(|e| e.arrow = Some(link));
         self.arrows.insert(s.id);
         let key = r.finish_live(s)?;
@@ -2688,6 +2695,7 @@ impl Board {
             Tool::Text | Tool::Card | Tool::Ask => self.begin_typing(r)?,
             Tool::Pipette => self.pick_color(r)?,
             Tool::Arrow => {
+                self.making.ends();
                 self.show_active(r);
                 let from = self.world(self.pointer);
                 let of = self.target(from, r);
@@ -2702,6 +2710,7 @@ impl Board {
             }
             Tool::Brush => {
                 self.finish(r)?;
+                self.making.ends();
                 self.show_active(r);
                 self.shaped = None;
                 let (pen, nib) = (self.settings.pens[self.look.pen()], self.look.nib);
@@ -3001,7 +3010,8 @@ impl Board {
         // Now, and not when it is saved: what is drawn later beside it, however deep, sees it like
         // this.
         s.tidy();
-        self.finish_extra(&mut s, landed);
+        self.finish_extra(&mut s, landed.map(|d| d.id()).or(self.making.id));
+        self.making.is_done();
         let key = if s.color[3] < 255 {
             let key = self.below_ink(&s, r);
             r.finish_live_at(s, key)?;
@@ -3563,6 +3573,7 @@ impl Board {
 
     /// Hands what came since the last frame to the renderer.
     pub fn show_live(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.show_growing(r);
         self.erase(r)?;
         if self.flight.is_some() {
             return Ok(());

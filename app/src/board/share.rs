@@ -207,6 +207,7 @@ impl Board {
         }
         let (mut before, mut after) = (Vec::new(), Vec::new());
         let mut told: Vec<(u16, Vec<Drawn>)> = Vec::new();
+        let mut by: HashSet<u16> = HashSet::new();
         for (c, now) in all {
             let new = c.new.map(|d| {
                 let key = keys.get(&c.id).copied().unwrap_or(d.key & PLACE_BITS);
@@ -231,12 +232,14 @@ impl Board {
                     s.untidy.extend([a.from, a.to]);
                 }
             }
-            if let Some(d) = &new {
+            // Whoever has seen how it was drawn knows that it is new.
+            if let Some(d) = new.as_ref().filter(|d| !self.has_grown(d.id())) {
                 match told.last_mut().filter(|t| t.0 == c.by) {
                     Some(t) => t.1.push(d.clone()),
                     None => told.push((c.by, vec![d.clone()])),
                 }
             }
+            by.extend(new.is_some().then_some(c.by));
             before.extend(now);
             after.extend(new);
         }
@@ -244,9 +247,11 @@ impl Board {
             return Ok(left);
         }
         self.show_theirs(&before, after, r)?;
+        for who in by {
+            self.others.acted.insert(who, self.changes);
+        }
         for (who, strokes) in told {
             self.others.tell(who, &strokes);
-            self.others.acted.insert(who, self.changes);
         }
         Ok(left)
     }

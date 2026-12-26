@@ -4,6 +4,7 @@
 //! that is in the hand here: that waits until it is let go. Who they are, where they point and what is new from
 //! them is not a part of the drawing, and it is neither saved nor taken back.
 
+use super::growing::Grows;
 use super::writing::{Block, Typing};
 use super::{Board, P, Question, ROOM_PT, Tab, groups_of, keys_of, picture, with};
 use crate::change::{SHAPE, Step};
@@ -68,14 +69,16 @@ impl Scene {
 /// So many changes of others can be taken back.
 const DEEDS: usize = 500;
 
-struct Somebody {
-    who: u16,
+pub(super) struct Somebody {
+    pub(super) who: u16,
     name: String,
     /// One of `brand::PENS`.
     color: usize,
     /// Not a person.
     agent: bool,
     pointer: Option<Pointer>,
+    /// What they are drawing.
+    pub(super) grows: Vec<Grows>,
 }
 
 struct Pointer {
@@ -101,7 +104,7 @@ struct New {
 
 #[derive(Default)]
 pub struct Others {
-    all: Vec<Somebody>,
+    pub(super) all: Vec<Somebody>,
     /// When somebody has changed something last, by `Board::changes`.
     pub acted: HashMap<u16, u64>,
     waiting: Vec<(u16, Deed)>,
@@ -110,7 +113,7 @@ pub struct Others {
     new: Vec<New>,
     /// The time of the last frame, and whether something changes on its own.
     now: f64,
-    moves: bool,
+    pub(super) moves: bool,
     /// Nobody wants to see them at the moment.
     pub hidden: bool,
     /// Who has changed something, one after the other.
@@ -230,7 +233,9 @@ impl Others {
     pub fn rests_for(&self) -> Option<f64> {
         let left = |p: &Pointer| p.since + REST - self.now;
         let all = self.all.iter().filter_map(|s| s.pointer.as_ref());
-        let all = all.map(left).filter(|l| *l > 0.0);
+        let grows = self.all.iter().flat_map(|s| &s.grows);
+        let all = all.map(left).chain(grows.map(|g| g.left(self.now)));
+        let all = all.filter(|l| *l > 0.0);
         all.reduce(f64::min).filter(|_| !self.hidden)
     }
 
@@ -359,6 +364,7 @@ impl Board {
             color,
             agent,
             pointer: None,
+            grows: Vec::new(),
         });
         who
     }
@@ -913,7 +919,13 @@ impl Board {
         }
         for s in &mut o.all {
             let mut way = None;
+            o.moves |= s.grows.iter().any(Grows::moves);
             if let Some(p) = &mut s.pointer {
+                // The pen is where its line ends.
+                let tip = s.grows.last().and_then(|g| g.tip(p.since));
+                if let Some((place, at)) = tip {
+                    p.at = place.to(&p.place).at(at);
+                }
                 let part = 1.0 - (-step / FOLLOW).exp();
                 p.at = [0, 1].map(|i| p.at[i] + (p.to[i] - p.at[i]) * part);
                 let map = p.place.to(eye.here);
@@ -922,6 +934,9 @@ impl Board {
                 let seen = p.reach * map.scale * eye.cam.zoom;
                 let (w, _) = eye.way([at[0], at[1], at[0], at[1]], seen);
                 way = Some(w);
+                for g in &mut s.grows {
+                    g.watched |= w == Way::Here;
+                }
                 let rested = self.now - p.since - REST;
                 let there = 1.0 - (rested / LEAVE).clamp(0.0, 1.0);
                 if w == Way::Here && there > 0.0 {

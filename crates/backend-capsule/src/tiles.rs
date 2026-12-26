@@ -10,7 +10,9 @@ use crate::fade::{Fader, Wiper};
 use crate::images::Face;
 use crate::{
     Growing, Resident,
-    lod::{CAMERAS, Group, Item, Keep, LodCamera, LodRenderer, Paper, Shows, boxed, level_for},
+    lod::{
+        CAMERAS, GUESTS, Group, Item, Keep, LodCamera, LodRenderer, Paper, Shows, boxed, level_for,
+    },
     worlds::Worlds,
 };
 use anyhow::Context as _;
@@ -337,6 +339,40 @@ pub struct FrameInfo {
     pub cpu: Duration,
 }
 
+/// A stroke that somebody else is drawing, for `TileRenderer::draw_guests`.
+pub struct Growth<'a> {
+    /// The same in every frame, and another one for every stroke.
+    pub name: u64,
+    pub place: &'a Place,
+    pub stroke: &'a Stroke,
+    /// So many of its first points are the same as in the last frame.
+    pub unchanged: usize,
+}
+
+/// The same as it is on the GPU.
+struct Guest {
+    name: u64,
+    /// Where it is among the live strokes. Several if this world shows it in parts.
+    places: Vec<usize>,
+    points: usize,
+    seen_from: Option<Place>,
+    of: Option<Place>,
+    groups: Vec<Group>,
+}
+
+impl Guest {
+    fn new(name: u64) -> Self {
+        Self {
+            name,
+            places: Vec::new(),
+            points: 0,
+            seen_from: None,
+            of: None,
+            groups: Vec::new(),
+        }
+    }
+}
+
 /// What `prepare` planned.
 #[derive(Default)]
 struct Shown {
@@ -536,6 +572,8 @@ pub struct TileRenderer {
     landed: Vec<u32>,
     /// What is being drawn: its area, its light and its line.
     live: Vec<Group>,
+    /// What others are drawing.
+    guests: Vec<Guest>,
     /// What `above` shows.
     above: Vec<Group>,
     /// So many of them at the end belong to the drawing.
@@ -630,6 +668,7 @@ impl TileRenderer {
             landed: Vec::new(),
             live: Vec::new(),
             above: Vec::new(),
+            guests: Vec::new(),
             own_above: 0,
             live_above: false,
             selection: None,
@@ -920,6 +959,7 @@ impl TileRenderer {
         self.dropping = None;
         self.fade = None;
         self.live.clear();
+        self.guests.clear();
         self.bake.clear();
         self.clear_cache();
     }
@@ -1149,6 +1189,81 @@ impl TileRenderer {
         };
         self.live = self.lod.live(stroke, unchanged, zoom);
         self.rest = 0;
+    }
+
+    /// Shows what others are drawing, on top of the drawing and below what is live here. In every frame: they are
+    /// gone if they are not among these. They do not keep the view from going to another world.
+    pub fn draw_guests(&mut self, all: &[Growth]) {
+        let zoom = if self.last_zoom > 0.0 {
+            self.last_zoom
+        } else {
+            1.0
+        };
+        let mut old = std::mem::take(&mut self.guests);
+        old.retain(|g| all.iter().any(|a| a.name == g.name));
+        for a in all.iter().filter(|a| a.stroke.points.len() > 1) {
+            let at = old.iter().position(|g| g.name == a.name);
+            let mut g = at.map_or_else(|| Guest::new(a.name), |i| old.swap_remove(i));
+            let here = self.worlds.here().place.clone();
+            let same = g.seen_from.as_ref() == Some(&here) && g.of.as_ref() == Some(a.place);
+            let n = a.stroke.points.len();
+            let fresh = !same || g.places.iter().any(|p| self.lod.is_stale(*p, zoom));
+            if !fresh && a.unchanged == n && g.points == n {
+                self.guests.push(g);
+                continue;
+            }
+            let pieces = if *a.place == here {
+                Vec::new()
+            } else {
+                let map = a.place.to(&here);
+                let mut all = derive(a.stroke, &map, here.reach()).0;
+                // So near that the line is an area, nobody sees yet that it grows.
+                all.retain(|s| {
+                    s.extra().part.is_none()
+                        && s.points.len() > 1
+                        && s.width > 0.0
+                        && s.points.iter().flatten().all(|v| v.is_finite())
+                });
+                all
+            };
+            let whole = *a.place == here;
+            let count = if whole { 1 } else { pieces.len() };
+            g.places.truncate(count);
+            let taken = |p: &usize| {
+                let mut all = self.guests.iter().chain(&old).flat_map(|g| &g.places);
+                all.any(|q| q == p)
+            };
+            let free = (1..=GUESTS).filter(|p| !taken(p) && !g.places.contains(p));
+            let free: Vec<usize> = free.take(count - g.places.len()).collect();
+            let known = if fresh || g.places.is_empty() {
+                0
+            } else {
+                a.unchanged.min(g.points)
+            };
+            g.places.extend(free);
+            g.groups.clear();
+            for (i, p) in g.places.iter().enumerate() {
+                let (s, unchanged) = if whole {
+                    (a.stroke, known)
+                } else {
+                    (&pieces[i], 0)
+                };
+                g.groups.extend(self.lod.live_in(*p, s, unchanged, zoom));
+            }
+            (g.points, g.seen_from, g.of) = (n, Some(here), Some(a.place.clone()));
+            self.guests.push(g);
+        }
+    }
+
+    /// Everything that was changed can be seen where one looks, or is there with the next frame.
+    pub fn is_current(&self) -> bool {
+        self.last_zoom > 0.0
+            && self.raster > 0.0
+            && self.held.is_none()
+            && self
+                .covering(self.shown_center, 0)
+                .iter()
+                .all(|k| !self.outdated(k))
     }
 
     /// The same for a stroke of any world. `view`: the middle of what is seen, and how far one can
@@ -2554,6 +2669,11 @@ impl TileRenderer {
         if let Some(groups) = &self.shown.selected {
             self.lod.draw(pass, SELECTION_CAMERA, groups);
         }
+        if on_screen {
+            for g in &self.guests {
+                self.lod.draw(pass, 0, &g.groups);
+            }
+        }
         if !self.live.is_empty() {
             self.lod.draw(pass, 0, &self.live);
         }
@@ -3226,6 +3346,108 @@ mod tests {
         #[allow(clippy::reversed_empty_ranges)]
         let none = 1..=0;
         assert_eq!(places([&none, &every]), 0);
+    }
+
+    /// Step by step and among everything else that is drawn, they look as if they had been there at once.
+    #[test]
+    fn strokes_of_others_grow() {
+        let new = || {
+            let mut r = TileRenderer::new(512, [Duration::from_millis(4); 2], 64 << 20);
+            r.init(800, 600).unwrap();
+            r
+        };
+        let cam = Camera {
+            center: [400.0, 300.0],
+            zoom: 1.0,
+        };
+        let line = |n: usize, y: f32, color: [u8; 4], pressed: bool| Stroke {
+            points: (0..n)
+                .map(|i| {
+                    let x = 20.0 + i as f32 * 4.0;
+                    [x, y + 40.0 * (x * 0.03).sin()]
+                })
+                .collect(),
+            width: 9.0,
+            color,
+            pressure: match pressed {
+                true => (0..n).map(|i| 0.4 + 0.6 * (i % 9) as f32 / 9.0).collect(),
+                false => Vec::new(),
+            },
+            curve: true,
+            handles: Vec::new(),
+            id: Id::NONE,
+            extra: None,
+        };
+        const RED: [u8; 4] = [210, 30, 30, 255];
+        const BLUE: [u8; 4] = [30, 60, 220, 120];
+        const GREEN: [u8; 4] = [20, 140, 60, 255];
+        let root = Place::root();
+        let grown = |r: &mut TileRenderer, n: usize, unchanged: usize| {
+            let (a, b) = (line(n, 150.0, RED, false), line(n, 170.0, BLUE, true));
+            let mut far = line(n, 0.0, GREEN, false);
+            // The same place on the canvas, told in the numbers of another one.
+            let beside = root.beside([deep::CELL * 3.0, 0.0]);
+            let map = root.to(&beside);
+            for p in &mut far.points {
+                *p = map
+                    .at([f64::from(p[0]), f64::from(p[1]) + 400.0])
+                    .map(|v| v as f32);
+            }
+            let one = |name, place, stroke| Growth {
+                name,
+                place,
+                stroke,
+                unchanged,
+            };
+            r.draw_guests(&[one(1, &root, &a), one(2, &root, &b), one(3, &beside, &far)]);
+        };
+        let shot = |r: &mut TileRenderer| {
+            while !r.frame(cam).unwrap().sharp {
+                r.finish();
+            }
+            r.finish();
+            r.read_pixels().unwrap()
+        };
+        let differ = |a: &[u8], b: &[u8]| {
+            let far = |(a, b): (&u8, &u8)| a.abs_diff(*b) > 8;
+            a.iter().zip(b).filter(|&p| far(p)).count()
+        };
+        let mut r = new();
+        r.frame(cam).unwrap();
+        r.finish();
+        let empty = r.read_pixels().unwrap();
+        let mut known = 0;
+        for n in [2, 3, 9, 10, 40, 41, 90, 180] {
+            // Others finish something, and so does the person here.
+            let y = 300.0 + n as f32;
+            let key = r.keys_at_end(1, 0, true)[0];
+            let theirs = Drawn::new(root.clone(), line(60, y, GREEN, n > 20)).with_key(key);
+            r.take_in(&[], &[theirs]).unwrap();
+            if n % 2 == 0 {
+                r.finish_live(line(50, y + 5.0, RED, false)).unwrap();
+            }
+            r.draw_live(&line(n, 480.0, RED, false), 0);
+            grown(&mut r, n, known);
+            known = n;
+            let seen = shot(&mut r);
+            let mut fresh = new();
+            let all = r.document().into_iter();
+            let all = all.map(|d| (d.place.clone(), d.stroke().clone()));
+            fresh.open(all.collect(), &r.place()).unwrap();
+            fresh.frame(cam).unwrap();
+            fresh.finish();
+            fresh.draw_live(&line(n, 480.0, RED, false), 0);
+            grown(&mut fresh, n, 0);
+            assert_eq!(differ(&seen, &shot(&mut fresh)), 0, "{n} points");
+        }
+        assert!(r.is_current());
+        // They do not hold the view, and go as they came.
+        r.cancel_live();
+        let keys: Vec<u64> = r.document().iter().map(|d| d.key).collect();
+        r.replace(&keys, &[]).unwrap();
+        assert!(differ(&empty, &shot(&mut r)) > 1000);
+        r.draw_guests(&[]);
+        assert_eq!(differ(&empty, &shot(&mut r)), 0);
     }
 
     #[test]
