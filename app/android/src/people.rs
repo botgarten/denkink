@@ -8,7 +8,7 @@ use denkink_core::board::{Act, Seat, Sign, Way};
 use denkink_core::icons;
 use denkink_core::link::Invitation;
 use denkink_core::people::{Line, Order, Press, lines};
-use denkink_core::skin::{PADDING, Skin};
+use denkink_core::skin::Skin;
 use rune::tok::type_;
 use rune::{Color, El, ScrollSpec, Share, TextEdit, Tx, col, el, icon, row, text};
 
@@ -61,6 +61,8 @@ fn send(s: &mut State, tx: &mut Tx) {
         .as_ref()
         .and_then(|n| n.invitation.clone());
     if let Some(i) = invitation {
+        // What it was open for goes on in the system's own sheet.
+        s.link.borrow_mut().close();
         crate::share(Share::new().title("Draw together in Denkink").text(i), tx);
     }
 }
@@ -286,7 +288,7 @@ pub fn knock(l: &Shared, width: f32, skin: Skin) -> Option<El> {
 }
 
 /// At the edge: something is new there. A press goes to it.
-pub fn sign(s: &Sign, window: [f32; 2], [top, bottom]: [f32; 2], skin: Skin) -> El {
+pub fn sign(s: &Sign, [from, to]: [[f32; 2]; 2], skin: Skin) -> El {
     const WIDE: f32 = 58.0;
     let way = s.way;
     let (i, place) = sign_of(way).unwrap_or((&icons::DEEPER, "here"));
@@ -295,11 +297,8 @@ pub fn sign(s: &Sign, window: [f32; 2], [top, bottom]: [f32; 2], skin: Skin) -> 
     } else {
         s.count.to_string()
     };
-    let (left, middle, right) = (
-        PADDING,
-        (window[0] - WIDE) / 2.0,
-        window[0] - WIDE - PADDING,
-    );
+    let ([left, top], [right, bottom]) = (from, [to[0] - WIDE, to[1]]);
+    let middle = (left + right) / 2.0;
     let center = (top + bottom - CELL) / 2.0;
     let [x, y] = match way {
         Way::Left => [left, center],

@@ -190,6 +190,16 @@ What was wrong, and is not any more:
 - What can be done with something chosen was in the way when it was moved. It folds now, on the Mac as well, until that is
   tapped or the tool is pressed again.
 - Whoever watched somebody turn something further than half round saw it whirl back.
+- On a phone that lies, the bars took the little height there is. The tools are at the left edge then, everything else at
+  the right one, each below the other, and what belongs to a tool opens beside it. While one types, all of that goes, and
+  the colors and the end of the text are at the sides.
+- A card offered sizes for its letters, and a question colors and sizes. Neither has them.
+- A question to agents was written on the canvas, below the keyboard or over everything. It has a field at the tools now,
+  which goes to the keyboard with it and grows up to five lines. A tap on the canvas tells where the question belongs;
+  without one it finds a place where nothing is yet. It is only on the canvas once it is sent, in smaller letters than on
+  the Mac.
+- Copying the invitation closes the panel, and a few words say for a moment that it was copied. On the phone the panel
+  makes room for the system's sheet.
 
 Still open: numbers for frames and for the way from finger to line, the mobile network, both drawing while the line is cut,
 emojis, files and photos of other apps, and the share sheet. When the app starts, the driver says two or three times that it

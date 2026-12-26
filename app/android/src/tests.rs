@@ -20,18 +20,28 @@ fn set<T: std::str::FromStr>(name: &str, or: T) -> T {
 pub(crate) struct Phone {
     pub rt: Runtime<State>,
     pub time: f64,
+    size: (f32, f32),
     begun: Instant,
 }
 
+/// The same phone when it lies, with the camera at the left and the buttons of the system at the right.
+const LIES: (f32, f32) = (842.0, 388.0);
+const LIES_SAFE: [f32; 4] = [49.0, 49.0, 0.0, 49.0];
+
 impl Phone {
     pub fn new(folder: &Path) -> Self {
+        Self::held(folder, PHONE, [32.0, 0.0, 20.0, 0.0])
+    }
+
+    fn held(folder: &Path, size: (f32, f32), safe: [f32; 4]) -> Self {
         begin(folder.into());
-        let mut rt = Runtime::new(state(), view, PHONE, Env::new(true, *TEST_SCALE as f32));
-        rt.set_safe_area([32.0, 0.0, 20.0, 0.0]);
+        let mut rt = Runtime::new(state(), view, size, Env::new(true, *TEST_SCALE as f32));
+        rt.set_safe_area(safe);
         rt.frame(0.0);
         let mut p = Self {
             rt,
             time: 0.0,
+            size,
             begun: Instant::now(),
         };
         p.frames(3);
@@ -51,7 +61,7 @@ impl Phone {
         self.time += 1.0 / 120.0;
         let now = self.begun + Duration::from_secs_f64(self.time);
         let (canvas, link) = (self.canvas(), self.link());
-        let size = [f64::from(PHONE.0), f64::from(PHONE.1)].map(|v| v * *TEST_SCALE);
+        let size = [self.size.0, self.size.1].map(|v| f64::from(v) * *TEST_SCALE);
         canvas
             .borrow_mut()
             .without_window(&mut link.borrow_mut(), size, *TEST_SCALE, now);
@@ -103,6 +113,27 @@ impl Phone {
 
     pub fn look(&self) -> Look {
         self.canvas().borrow().board.look
+    }
+
+    /// A table with agents, as if somebody else had it: there is none of their own on a phone.
+    fn meet(&mut self, names: &[&str]) {
+        self.canvas().borrow_mut().board.calls = true;
+        act(&self.rt.state, Act::OpenTable);
+        self.frames(2);
+        for n in names {
+            self.canvas().borrow_mut().board.hire(n);
+        }
+        self.frames(3);
+    }
+
+    fn write(&mut self, text: &str) {
+        for c in text.chars() {
+            let mods = rune::Mods::default();
+            let key = rune::Key::Text(c.to_string());
+            self.rt.key(rune::KeyEvent { key, mods });
+            self.frame();
+        }
+        self.frames(2);
     }
 
     /// The canvas without the controls, as it was drawn last.
@@ -404,6 +435,180 @@ fn what_is_typed_stays_above_the_keyboard() {
     }
 }
 
+/// On a phone that lies, everything is at the sides, beside each other and as large as a finger, and nothing in the
+/// middle. While one types, all of that makes room.
+#[test]
+fn a_phone_that_lies_keeps_its_middle_free() {
+    let folder = folder("lies");
+    // Also with a bar of the system below instead of at the side, which leaves less.
+    for safe in [LIES_SAFE, [48.0, 0.0, 24.0, 40.0]] {
+        let mut p = Phone::held(&folder, LIES, safe);
+        let at = |p: &mut Phone, key: &str| {
+            let at = p.rt.find(key);
+            at.unwrap_or_else(|| panic!("there is no {key}"))
+        };
+        let left = ["brush", "eraser", "text", "arrow", "select", "hand"];
+        let right = ["drawings", "people", "undo", "redo", "more"];
+        for (keys, own) in [
+            (&left[..], safe[3] + 42.0),
+            (&right[..], LIES.0 - safe[1] - 42.0),
+        ] {
+            let mut last = safe[0] - 21.0;
+            for k in keys {
+                let (x, y) = at(&mut p, k);
+                assert!((x - own).abs() < 1.0, "{k} is at {x}");
+                assert!(
+                    y - last >= 42.0 && y <= LIES.1 - safe[2] - 21.0,
+                    "{k} is at {y}"
+                );
+                last = y;
+            }
+        }
+        // What belongs to a tool is beside it.
+        p.press("brush");
+        if p.rt.find("pen").is_none() {
+            p.press("brush");
+        }
+        for k in ["pen", "color-0", "width-0", "width-5"] {
+            let (x, y) = at(&mut p, k);
+            assert!((130.0..500.0).contains(&x), "{k} is at {x}");
+            assert!(y > safe[0] + 24.0 && y < LIES.1 - safe[2] - 24.0);
+        }
+        p.press("more");
+        assert!(at(&mut p, "Show everything").0 < LIES.0 - safe[1] - 80.0);
+        p.press("more");
+        // A text has some room, however little is left.
+        p.press("text");
+        p.tap([420.0, 330.0]);
+        assert!(p.look().typing);
+        for keyboard in [150.0, 230.0] {
+            p.rt.set_keyboard_inset(keyboard);
+            p.frames(5);
+            assert!(p.rt.find("brush").is_none() && p.rt.find("more").is_none());
+            let (_, y) = at(&mut p, "done");
+            assert!(y < LIES.1 - keyboard - 24.0 && y > safe[0]);
+            let [low, high] = p.link().borrow().free;
+            assert!(
+                high[1] - low[1] > 100.0 && high[0] - low[0] > 400.0,
+                "{low:?} {high:?}"
+            );
+            let [a, b] = p.canvas().borrow().board.typed_pt().unwrap();
+            assert!(a[1] >= low[1] - 0.5 && b[1] <= high[1] + 0.5);
+        }
+        p.press("done");
+        p.rt.set_keyboard_inset(0.0);
+        p.frames(3);
+        assert!(p.rt.find("brush").is_some());
+    }
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// Only what changes something can be chosen: all cards have the same letters, and all questions look the same.
+#[test]
+fn a_tool_shows_only_what_belongs_to_it() {
+    let folder = folder("kinds");
+    let mut p = Phone::new(&folder);
+    p.meet(&["scout"]);
+    p.press("text");
+    p.press("text");
+    for (kind, colors, sizes) in [
+        ("plain", true, true),
+        ("card", true, false),
+        ("ask", false, false),
+    ] {
+        p.press(kind);
+        assert_eq!(p.rt.find("color-0").is_some(), colors, "{kind}");
+        assert_eq!(p.rt.find("width-0").is_some(), sizes, "{kind}");
+    }
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// A question is written at the tools, and at the keyboard while that is there. Only when it is sent, it is on the
+/// canvas: where one has pointed, or where nothing is yet.
+#[test]
+fn a_question_is_written_below_and_lands_on_the_canvas() {
+    for (size, safe, keyboard, at) in [
+        (PHONE, [32.0, 0.0, 20.0, 0.0], 320.0, [60.0, 500.0]),
+        (LIES, LIES_SAFE, 210.0, [300.0, 220.0]),
+    ] {
+        let folder = folder(&format!("question-{keyboard}"));
+        let mut p = Phone::held(&folder, size, safe);
+        p.meet(&["scout", "otto"]);
+        p.press("text");
+        p.press("text");
+        p.press("ask");
+        p.tap(at);
+        assert!(!p.look().typing);
+        let place = p.link().borrow().others.ask_at.expect("a place");
+        let tools = p.rt.find("brush").unwrap().1;
+        let field = p.rt.find("question").expect("a field");
+        if size == PHONE {
+            assert!((40.0..80.0).contains(&(tools - field.1)));
+        }
+        p.press("question");
+        p.rt.set_keyboard_inset(keyboard);
+        p.frames(3);
+        // The tools make room, so the field is right at the keyboard.
+        assert!(p.rt.find("brush").is_none());
+        let (_, y) = p.rt.find("question").unwrap();
+        let left = size.1 - keyboard - y;
+        assert!((24.0..60.0).contains(&left), "{left}");
+        p.write("Was kostet das?");
+        assert_eq!(p.rt.state.question.text, "Was kostet das?");
+        // Nobody is named yet.
+        p.press("ask-send");
+        assert_eq!(p.strokes().len(), 0);
+        p.press("to-otto");
+        p.press("ask-send");
+        assert_eq!(p.rt.state.question.text, "");
+        p.rt.set_keyboard_inset(0.0);
+        p.frames(3);
+        let questions = p.link().borrow().others.questions.clone();
+        let [q] = &questions[..] else {
+            panic!("{questions:?}")
+        };
+        assert!(q.sent && q.to.len() == 1 && q.to[0].0 == "otto", "{q:?}");
+        let [x, y, w, h] = q.area;
+        assert!((x + 16.0 - place[0]).abs() < 1.0, "{q:?} {place:?}");
+        assert!((y..y + h).contains(&place[1]) && w < 340.0, "{q:?}");
+        // The next one goes beside it on its own. Whom one has chosen stays.
+        assert_eq!(p.link().borrow().others.ask_at, None);
+        // A second press would open the system's menu for pasting, which nobody closes here.
+        p.rt.update(|_, tx| tx.focus_when_shown("question", false));
+        p.frames(2);
+        p.write("Und das?");
+        p.press("ask-send");
+        let all = p.link().borrow().others.questions.clone();
+        assert_eq!(all.len(), 2);
+        let [a, b] = [all[0].area, all[1].area];
+        let apart = |i: usize| a[i] + a[i + 2] <= b[i] + 0.5 || b[i] + b[i + 2] <= a[i] + 0.5;
+        if size == PHONE {
+            assert!(apart(0) || apart(1), "{a:?} {b:?}");
+        }
+        // One step each.
+        let n = p.strokes().len();
+        p.press("undo");
+        assert!(p.strokes().len() < n && !p.strokes().is_empty());
+        std::fs::remove_dir_all(folder).ok();
+    }
+}
+
+#[test]
+fn a_question_knows_for_whom_it_is() {
+    let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let said = |words: &str, to: &[&str], there: &[&str]| {
+        crate::asking::said(words, &names(to), &names(there))
+    };
+    assert_eq!(said("Was?", &[], &["a"]).unwrap(), "@a Was?");
+    assert_eq!(said("Was?", &[], &["a", "b"]), None);
+    assert_eq!(said("Was?", &["all"], &["a", "b"]).unwrap(), "@all Was?");
+    assert_eq!(said("@b was?", &["a"], &["a", "b"]).unwrap(), "@b was?");
+    // Somebody who was chosen has gone.
+    assert_eq!(said("Was?", &["c"], &["a", "b"]), None);
+    assert_eq!(said("  ", &["a"], &["a", "b"]), None);
+    assert_eq!(said("Was?", &["a"], &[]), None);
+}
+
 /// Somebody who moves the canvas while typing stays there, also when the keyboard has gone.
 #[test]
 fn a_view_that_is_chosen_while_typing_stays() {
@@ -674,8 +879,23 @@ fn whatever_the_fingers_do() {
         (seed >> 33) % n
     };
     let folder = folder(&format!("any-{}", next(1 << 30)));
-    let mut p = Phone::new(&folder);
-    const KEYS: [&str; 50] = [
+    let lies = next(2) == 0;
+    let begin = |folder: &Path| {
+        let mut p = match lies {
+            true => Phone::held(folder, LIES, LIES_SAFE),
+            false => Phone::new(folder),
+        };
+        p.meet(&["scout", "otto"]);
+        p.rt.state.question = TextEdit::new("Was ist das?");
+        p
+    };
+    let mut p = begin(&folder);
+    let glass = if lies { [842, 388] } else { [385, 720] };
+    const KEYS: [&str; 54] = [
+        "ask",
+        "ask",
+        "ask-send",
+        "to-scout",
         "undo",
         "redo",
         "more",
@@ -731,7 +951,7 @@ fn whatever_the_fingers_do() {
     let mut ids = 0;
     let mut said = Vec::new();
     for step in 0..number("PHONE_STEPS", 1500) {
-        let at = [next(385) as f64, 100.0 + next(620) as f64];
+        let at = [next(glass[0]) as f64, 100.0 + next(glass[1] - 100) as f64];
         match next(20) {
             0..=3 if down.len() < 4 => {
                 ids += 1;
@@ -784,7 +1004,7 @@ fn whatever_the_fingers_do() {
                     !p.canvas().borrow().board.pressed(),
                     "step {step} after {said:?}"
                 );
-                p = Phone::new(&folder);
+                p = begin(&folder);
                 down.clear();
                 // An empty drawing never gets a file, and then another one is opened.
                 if path.exists() || !before.is_empty() {

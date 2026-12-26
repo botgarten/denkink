@@ -8,8 +8,9 @@ use backend_capsule::TileRenderer;
 use bench_core::Id;
 
 /// How high its letters are, in points, and after how many times that a line ends.
-const LETTERS: f64 = 15.0;
-const WRAP: f64 = 23.0;
+const LETTERS: [f64; 2] = [15.0, 23.0];
+/// The same on a phone, so that there is still paper beside it.
+const SMALL: [f64; 2] = [13.0, 20.0];
 /// The box is at least so wide, in the same measure.
 const LEAST: f64 = 19.0;
 /// Around the letters, in points: at the sides, above for the names, and below for what comes of it.
@@ -57,31 +58,107 @@ impl Asked {
 }
 
 impl Board {
-    /// A new question, with all of its box in the window. If there is only one agent, it is for that one.
-    pub(super) fn new_question(&mut self, at: P) -> Typing {
+    fn question_letters(&self) -> [f64; 2] {
+        if self.asks_below { SMALL } else { LETTERS }
+    }
+
+    /// Where a question begins that is asked here, with all of its box in the window.
+    fn fit_question(&self, at: P) -> P {
         let pt = self.pt();
-        let em = LETTERS * pt;
+        let [letters, wrap] = self.question_letters();
+        let em = letters * pt;
         let (low, high) = (self.world([0.0; 2]), self.world(self.size));
-        let long = [WRAP * em, 2.0 * em];
+        let long = [wrap * em, 2.0 * em];
         let room = [
-            [f64::from(SIDE) + 8.0, f64::from(HEAD) + 8.0 + LETTERS],
+            [f64::from(SIDE) + 8.0, f64::from(HEAD) + 8.0 + letters],
             [f64::from(SIDE) + 8.0, f64::from(FOOT) + 90.0],
         ];
         let at = [at[0], at[1] + em * 0.3];
-        let at = [0, 1].map(|i| {
+        [0, 1].map(|i| {
             let last = high[i] - room[1][i] * pt - long[i];
             at[i].min(last).max(low[i] + room[0][i] * pt)
-        });
+        })
+    }
+
+    /// A new question. If there is only one agent, it is for that one.
+    pub(super) fn new_question(&mut self, at: P) -> Typing {
+        let [letters, wrap] = self.question_letters();
         let mut t = self.new_text(at);
         t.question = true;
         let b = &mut t.blocks[0];
-        (b.at, b.em, b.wrap) = (at, [em, 0.0], WRAP);
+        (b.at, b.em, b.wrap) = (at, [letters * self.pt(), 0.0], wrap);
         b.color = super::cards::INK;
         let names = self.table_names();
         if let [name] = &names[..] {
             t.text = format!("@{name} ");
         }
         t
+    }
+
+    pub(super) fn begin_question(&mut self, at: P) -> Typing {
+        let at = self.fit_question(at);
+        self.new_question(at)
+    }
+
+    /// The next question belongs where the pointer is. It is written in a field of the window.
+    pub(super) fn point_question(&mut self, r: &TileRenderer) {
+        let at = self.fit_question(self.world(self.pointer));
+        self.ask_at = Some((r.place().clone(), at));
+    }
+
+    /// That place in points, for the window to show it.
+    pub(super) fn question_pt(&self, r: &TileRenderer) -> Option<[f32; 2]> {
+        let (place, at) = self.ask_at.as_ref()?;
+        let at = place.to(r.place()).at(*at);
+        let pt = |i: usize| (at[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0;
+        Some([0, 1].map(|i| (pt(i) / self.scale) as f32))
+    }
+
+    /// Where nothing lies yet in the upper part of the window, from above, or else in the middle.
+    fn free_question(&self, r: &mut TileRenderer) -> P {
+        let (pt, [w, h]) = (self.pt(), self.size.map(|v| v / self.scale));
+        let [letters, wrap] = self.question_letters();
+        let (wide, side) = (letters * wrap, f64::from(SIDE));
+        let (head, foot) = (f64::from(HEAD), f64::from(FOOT) + 3.0 * letters);
+        let others = self.questions(r);
+        let left = (w - wide) / 2.0;
+        let mut free = |y: &f64| {
+            let [x0, x1] = [left - side, left + wide + side];
+            let [y0, y1] = [y - head, y + foot];
+            let beside = |[x, y, w, h]: [f64; 4]| x > x1 || x + w < x0 || y > y1 || y + h < y0;
+            let [a, b] = [[x0, y0], [x1, y1]].map(|p| self.world(p.map(|v| v * self.scale)));
+            others.iter().all(|q| beside(q.area.map(f64::from)))
+                && r.look(&[a[0], a[1], b[0], b[1]]).is_empty()
+        };
+        let steps = (0..).map(|i| 110.0 + 20.0 * f64::from(i));
+        let mut steps = steps.take_while(|y| *y < h * 0.6);
+        match steps.find(&mut free) {
+            Some(y) => self.world([left, y].map(|v| v * self.scale)),
+            None => {
+                let [x, y] = self.world(self.size.map(|v| v / 2.0));
+                self.fit_question([x - wide / 2.0 * pt, y])
+            }
+        }
+    }
+
+    /// A question that was written in a field of the window. It is sent at once, if it names somebody.
+    pub(super) fn ask_agents(&mut self, text: &str, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.end_typing(r)?;
+        self.land(r);
+        self.travel(r);
+        if !table::says(text, &self.table_names()) {
+            return Ok(());
+        }
+        self.show_active(r);
+        let at = match self.ask_at.take() {
+            Some((place, at)) => place.to(r.place()).at(at),
+            None => self.free_question(r),
+        };
+        let mut t = self.new_question(at);
+        t.text = text.trim().into();
+        self.typing = Some(t);
+        self.lay(true, r)?;
+        self.send_question(r)
     }
 
     /// The question whose box is at a place, if there is one.

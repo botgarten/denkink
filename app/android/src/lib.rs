@@ -4,6 +4,7 @@
 //!
 //! It also runs in a window on the Mac, where the mouse is one finger: `cargo run -p denkink-android --example phone`.
 
+mod asking;
 mod bar;
 mod canvas;
 mod desk;
@@ -168,6 +169,9 @@ struct State {
     name: TextEdit,
     /// What is looked for.
     find: TextEdit,
+    /// A question to agents that is not sent yet, and for whom it is.
+    question: TextEdit,
+    to: Vec<String>,
     /// The system draws the time and its buttons for dark paper. None: nobody has told it anything.
     dusk: Option<bool>,
 }
@@ -187,6 +191,8 @@ fn state() -> State {
         told: RefCell::default(),
         name: TextEdit::default(),
         find: TextEdit::default(),
+        question: TextEdit::default(),
+        to: Vec::new(),
         dusk: None,
     }
 }
@@ -452,12 +458,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         |s: &State, group| act(s, Act::CloseWord(group)),
         skin,
     ));
-    page.children(bar::view(
-        &l,
-        cx.window_size().into(),
-        [&s.text, &s.name, &s.find],
-        skin,
-    ))
+    if asking::shows(&l) {
+        page = page.children(l.others.ask_at.map(|at| asking::place(at, skin)));
+    }
+    page.children(bar::view(s, &l, cx.window_size().into(), skin))
 }
 
 /// The text is done. One that says something to an agent is sent with that.

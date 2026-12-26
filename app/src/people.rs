@@ -7,6 +7,7 @@ use crate::session::{self, State as Is};
 use crate::{State, icons, seats};
 use rune::tok::type_;
 use rune::{Color, Cursor, El, TextEdit, col, el, row, text};
+use std::time::Duration;
 
 /// What the system has to allow first.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -113,6 +114,37 @@ pub fn panel(s: &Seen, c: &Controls, name: &TextEdit, skin: Skin) -> El {
     };
     let all = lines(s, false).into_iter().map(line);
     col().w_full().h_full().gap(GAP).children(all)
+}
+
+/// How long the window says that the invitation was copied.
+pub const SAID: Duration = Duration::from_millis(2200);
+
+/// Says that, where the panel was. Nothing is there to be pressed, and the pointer goes through it.
+pub fn copied(window: [f32; 2], skin: Skin) -> El {
+    let [x, y, w, _] = area(window, 0.0);
+    let words = row()
+        .h(36.0)
+        .px(14.0)
+        .gap(8.0)
+        .items_center()
+        .radius(18.0)
+        .fill(skin.accent())
+        .shadow(2.0, 12.0, skin.shade())
+        .child(rune::icon(&icons::DONE, 16.0).color(Color::WHITE))
+        .child(
+            text("Invitation copied")
+                .font(type_::BODY)
+                .color(Color::WHITE)
+                .max_lines(1),
+        );
+    row()
+        .key("copied")
+        .absolute(x, y)
+        .w(w)
+        .justify_end()
+        .inert()
+        .child(words)
+        .transition(rune::Transition::opacity())
 }
 
 /// The button beside the seats. It is blue as long as others can see the drawing.

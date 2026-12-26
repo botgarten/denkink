@@ -71,9 +71,11 @@ pub struct Canvas {
 
 impl Canvas {
     pub fn new(link: Link) -> Self {
+        let mut board = Board::new(HOME);
+        board.asks_below = true;
         Self {
             link,
-            board: Board::new(HOME),
+            board,
             r: None,
             on: None,
             rest: None,

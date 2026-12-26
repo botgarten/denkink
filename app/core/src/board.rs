@@ -84,6 +84,10 @@ pub struct Board {
     pub size: P,
     /// Pixels per point.
     pub scale: f64,
+    /// The window has a field for questions. None is written on the canvas then: a press only tells where the next one
+    /// belongs.
+    pub asks_below: bool,
+    ask_at: Option<(Place, P)>,
     pointer: P,
     panning: bool,
     live: Option<Stroke>,
@@ -517,6 +521,8 @@ pub enum Act {
     EndTyping,
     /// Sends the question that is being typed.
     Ask,
+    /// Asks this, see `Board::asks_below`.
+    Question(String),
     /// Ends the card that is being typed and begins one below it.
     NextCard,
     /// Makes cards of the texts that are chosen.
@@ -604,6 +610,8 @@ impl Board {
             cam,
             size: [1.0, 1.0],
             scale: 1.0,
+            asks_below: false,
+            ask_at: None,
             pointer: [0.0; 2],
             panning: false,
             live: None,
@@ -672,6 +680,7 @@ impl Board {
         *self = Self {
             size: self.size,
             scale: self.scale,
+            asks_below: self.asks_below,
             pointer: self.pointer,
             filter: self.filter,
             changes: self.changes,
@@ -1413,6 +1422,9 @@ impl Board {
             self.before = self.look.tool;
         }
         self.look.tool = tool;
+        if tool != Tool::Ask {
+            self.ask_at = None;
+        }
         Ok(())
     }
 
@@ -2434,6 +2446,7 @@ impl Board {
             Act::AgentsBy(by) => self.settings.by = by,
             Act::EndTyping => self.end_typing(r)?,
             Act::Ask => self.send_question(r)?,
+            Act::Question(text) => self.ask_agents(&text, r)?,
             Act::NextCard => self.next_card(r)?,
             Act::IntoCards => self.into_cards(r)?,
             Act::CloseWord(group) => self.close_word(group, r)?,

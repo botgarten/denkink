@@ -153,6 +153,10 @@ pub static FARTHER: Icon = Icon::svg(
     "denkink-farther",
     r#"<svg viewBox="0 0 20 20"><path d="M8 8L4 4M4 7V4H7M12 12L16 16M16 13V16H13M12 8L16 4M16 7V4H13M8 12L4 16M4 13V16H7" fill="none" stroke="currentColor" stroke-width="1.400" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
+pub static DONE: Icon = Icon::svg(
+    "denkink-done",
+    r#"<svg viewBox="0 0 20 20"><path d="M4.500 10.500L8.500 14.500L15.500 6" fill="none" stroke="currentColor" stroke-width="1.800" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
 pub static CLOSE: Icon = Icon::svg(
     "denkink-close",
     r#"<svg viewBox="0 0 20 20"><path d="M5.500 5.500L14.500 14.500M14.500 5.500L5.500 14.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,

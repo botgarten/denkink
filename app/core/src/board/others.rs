@@ -210,6 +210,8 @@ pub struct Scene {
     /// Below what was said to agents: whether they have heard it.
     pub words: Vec<Word>,
     pub questions: Vec<Question>,
+    /// Where the next one belongs, if the person has pointed there. Points.
+    pub ask_at: Option<[f32; 2]>,
     /// Somebody else has changed something, see `Act::TakeBack`.
     pub can_take_back: bool,
     /// Where the table is with its name, and who wants to sit down there.
@@ -913,6 +915,7 @@ impl Board {
         let table = self.table_on_screen(r);
         let tab = self.table_tab(r);
         let (words, questions) = (self.words(r), self.questions(r));
+        let ask_at = self.question_pt(r);
         let loading = self.loading();
         let knocking = self.table.as_ref().map(|t| t.knocking.clone());
         let (from, names) = (self.table_from().map(String::from), self.table_names());
@@ -927,6 +930,7 @@ impl Board {
             loading,
             words,
             questions,
+            ask_at,
             can_take_back: !o.did.is_empty(),
             table,
             tab,

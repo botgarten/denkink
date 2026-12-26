@@ -459,7 +459,8 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         *state.1.told.borrow_mut() = (text, at, at);
         tx.focus_when_shown("typing", false);
     }
-    let tidied = s.controls.tidy(Instant::now());
+    let said = s.people.copied.take_if(|t| t.elapsed() >= people::SAID);
+    let tidied = s.controls.tidy(Instant::now()) || said.is_some();
     let new_look = new_look || new_pictures || tidied || std::mem::take(&mut s.new_view);
     s.due.swap(false, Ordering::Relaxed) || new_look
 }
@@ -1015,7 +1016,19 @@ fn copy_invitation(state: &State) {
     #[cfg(target_os = "macos")]
     photo::mac::copy_text(&i);
     let _ = i;
-    s.people.copied = true;
+    say_copied(s);
+}
+
+/// The panel has done what it was open for. In its place, a few words say so for a moment.
+fn say_copied(s: &mut Shared) {
+    s.controls.close();
+    s.people.copied = Some(Instant::now());
+    if let Some(wake) = s.waker.clone() {
+        std::thread::spawn(move || {
+            std::thread::sleep(people::SAID + Duration::from_millis(20));
+            wake();
+        });
+    }
     show_again(s);
 }
 
@@ -2424,7 +2437,7 @@ impl Canvas {
                         }
                         Err(e) => shared.title = format!("Not shared: {e:#}"),
                     }
-                    (shared.people.note, shared.people.copied) = (None, false);
+                    (shared.people.note, shared.people.copied) = (None, None);
                 }
                 people::Order::Join => {
                     let Some(to) = shared.people.invited.take() else {

@@ -2,7 +2,7 @@
 //! Nothing is smaller than a fingertip.
 
 use crate::desk::Command;
-use crate::{Naming, Open, Shared, State, act, ask, people, push};
+use crate::{Naming, Open, Shared, State, act, ask, asking, people, push};
 use backend_capsule::Pattern;
 use denkink_core::around::is_said;
 use denkink_core::board::{Act, Look, is_told};
@@ -21,6 +21,10 @@ use rune::{
 pub const CELL: f32 = 48.0;
 const EDGE: f32 = 12.0;
 const APART: f32 = 8.0;
+/// So many are in the bar. If they are one below the other, they can be a little lower, but not less than this.
+const TOOLS: f32 = 6.0;
+const LEAST: f32 = 42.0;
+const COLORS: usize = 6;
 /// The widest line or dot that is shown on a button.
 const LARGEST: f64 = 26.0;
 
@@ -29,15 +33,57 @@ const NAMES: [[&str; 6]; 2] = [
     ["Yellow", "Green", "Blue", "Pink", "Orange", "Violet"],
 ];
 
-pub fn view(
-    l: &Shared,
-    window: [f32; 2],
-    [edit, name, find]: [&TextEdit; 3],
-    skin: Skin,
-) -> Vec<El> {
+/// Where the controls are. Upright, the tools are below, where the thumb is. If the phone lies, that would be the
+/// little height there is, so they are at the left, everything else is at the right, and the middle is free.
+#[derive(Clone, Copy)]
+struct Room {
+    top: f32,
+    bottom: f32,
+    left: f32,
+    right: f32,
+    lies: bool,
+    /// How high a button beside the canvas is. None: not all of them fit there, as above a keyboard.
+    beside: Option<f32>,
+}
+
+impl Room {
+    fn new(l: &Shared, window: [f32; 2]) -> Self {
+        let top = l.safe[0] + APART;
+        let bottom = |keyboard: f32| window[1] - (l.safe[2] + EDGE).max(keyboard + APART);
+        let cell = |keyboard: f32| ((bottom(keyboard) - top - 2.0 * PADDING) / TOOLS).min(CELL);
+        let fits = |c: &f32| *c >= LEAST;
+        let lies = window[0] > window[1] && fits(&cell(0.0));
+        Self {
+            top,
+            bottom: bottom(l.keyboard),
+            left: l.safe[3] + EDGE,
+            right: window[0] - l.safe[1] - EDGE,
+            lies,
+            beside: Some(cell(l.keyboard)).filter(|c| lies && fits(c)),
+        }
+    }
+
+    /// From left to right between what is beside the canvas, or all of it.
+    fn between(&self) -> [f32; 2] {
+        let by = match self.beside {
+            Some(_) => surface_height(1) + APART,
+            None => 0.0,
+        };
+        [self.left + by, self.right - by]
+    }
+
+    /// Whoever types with the keyboard on a phone that lies sees little. The colors go to the left then, in so many
+    /// rows, and the end to the right. With one row there would only be a glimpse of them.
+    fn typing_rows(&self) -> Option<usize> {
+        let high = self.bottom - self.top - 2.0 * PADDING;
+        self.lies.then(|| ((high / CELL) as usize).min(3))
+    }
+}
+
+pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
+    let (edit, name, find) = (&s.text, &s.name, &s.find);
     let look = l.look;
     let mut all = Vec::new();
-    let top = l.safe[0] + APART;
     if l.open == Some(Open::Drawings) {
         return vec![crate::drawings::view(l, name, window, skin)]
             .into_iter()
@@ -48,49 +94,50 @@ pub fn view(
             )
             .collect();
     }
-    // Whoever types needs the letters, and the way out.
-    let bottom = window[1] - (l.safe[2] + EDGE).max(l.keyboard + APART);
-    let tools = if look.typing {
-        typing(l, edit, skin)
+    let room = Room::new(l, window);
+    let Room { top, bottom, .. } = room;
+    let [from, to] = room.between();
+    let asks = asking::shows(l);
+    // Whoever writes needs the letters, and the way out.
+    let writes = look.typing || asks && l.keyboard > 0.0;
+    let stands = room.beside.is_none();
+    // The tools are below then, and what belongs to them above.
+    let above = if stands && !(asks && writes) {
+        bottom - surface_height(1) - APART
     } else {
-        tools(look, skin)
+        bottom
     };
-    let signs = [top + surface_height(1), bottom - surface_height(1) - APART];
-    if !look.typing {
-        let signs = l
-            .others
-            .signs
-            .iter()
-            .map(|s| people::sign(s, window, signs, skin));
-        all.extend(signs);
+    if !writes {
+        let edge = if stands { PADDING } else { from };
+        let first = if stands { top + surface_height(1) } else { top };
+        let bounds = [[edge, first], [window[0].min(to + EDGE - PADDING), above]];
+        let signs = l.others.signs.iter();
+        all.extend(signs.map(|s| people::sign(s, bounds, skin)));
     }
-    let bar = float(skin, "bar", tools);
-    all.push(at_bottom(bar, window, bottom - surface_height(1)));
     if look.typing {
-        let names = names(l, edit, window[0] - 2.0 * EDGE - 2.0 * PADDING, skin);
-        let y = bottom - 2.0 * surface_height(1) - APART;
-        all.extend(names.map(|e| at_bottom(e, window, y)));
-    }
-    let left = l.safe[3] + EDGE;
-    let right = l.safe[1] + EDGE;
-    if !look.typing {
-        let open = matches!(
-            l.open,
-            Some(Open::Menu | Open::Layers | Open::Places | Open::Search)
-        );
-        let corner = corner(look, skin, open);
-        all.push(corner.absolute(window[0] - right - 3.0 * CELL - 2.0 * PADDING, top));
-        let drawings = button(
-            skin,
-            "drawings",
-            "All drawings",
-            false,
-            sign(skin, false, &icons::GRID),
-        );
-        let home = row()
-            .child(drawings.on_press(crate::drawings::open))
-            .child(people::button(l, skin));
-        all.push(float(skin, "home", home).absolute(left, top));
+        all.extend(typing(l, edit, room, window, skin));
+    } else if let Some(cell) = room.beside {
+        let high = TOOLS * cell + 2.0 * PADDING;
+        let y = top + (bottom - top - high) / 2.0;
+        let bar = float(skin, "bar", col().children(tools(look, skin, cell)));
+        all.push(bar.absolute(room.left, y));
+        let home = float(skin, "home", col().children(home(l, skin)));
+        let corner = float(skin, "corner", col().children(corner(l, skin)));
+        let x = room.right - surface_height(1);
+        all.push(home.absolute(x, y));
+        all.push(corner.absolute(x, y + high - surface_height(3)));
+    } else {
+        if !writes {
+            let bar = float(skin, "bar", row().children(tools(look, skin, CELL)));
+            all.push(at_bottom(bar, window, bottom - surface_height(1)));
+        }
+        // Above a keyboard on a phone that lies, there is only room for what one writes.
+        if !(room.lies && l.keyboard > 0.0) {
+            let corner = float(skin, "corner", row().children(corner(l, skin)));
+            all.push(corner.absolute(room.right - 3.0 * CELL - 2.0 * PADDING, top));
+            let home = float(skin, "home", row().children(home(l, skin)));
+            all.push(home.absolute(room.left, top));
+        }
     }
     let panel = match l.open {
         Some(Open::Tool) => panel(look, skin),
@@ -100,38 +147,71 @@ pub fn view(
             (shows && !look.typing).then(|| chosen(look, skin))
         }
     };
-    if let Some((rows, inside)) = panel {
-        let y = bottom - surface_height(1) - APART - surface_height(rows);
-        all.push(at_bottom(float(skin, "panel", inside), window, y));
+    let panel = panel.map(|(rows, inside)| (rows, float(skin, "panel", inside)));
+    if asks {
+        let wide = (to - from - 2.0 * PADDING).min(720.0);
+        let field = asking::view(l, (&s.question, &s.to), wide, room.lies, skin);
+        // It grows upwards with its lines.
+        let both = col()
+            .absolute(from, 0.0)
+            .size(to - from, above)
+            .justify_end()
+            .items_center()
+            .gap(APART)
+            .children(panel.map(|p| p.1))
+            .child(field);
+        all.push(both);
+    } else if let Some((rows, e)) = panel {
+        let high = surface_height(rows);
+        all.push(match room.beside {
+            Some(cell) => {
+                // Beside its tool.
+                let at = [Tool::Brush, Tool::Eraser, Tool::Text, Tool::Arrow];
+                let own = |t: &Tool| match look.tool {
+                    Tool::Card | Tool::Ask => *t == Tool::Text,
+                    tool => *t == tool,
+                };
+                let i = at.iter().position(own).unwrap_or(4) as f32;
+                let first = top + (bottom - top - TOOLS * cell) / 2.0;
+                let y = first + (i + 0.5) * cell - high / 2.0;
+                e.absolute(from, y.min(bottom - high).max(top))
+            }
+            None => at_bottom(e, window, above - high),
+        });
     }
-    let below = top + surface_height(1) + APART;
-    let high = bottom - below - surface_height(1) - APART;
-    let sheet = |key: &'static str, x: f32, inside: El| {
-        float(skin, key, inside).absolute(x, below).max_h(high)
+    // Upright it is below the button that opens it, else beside.
+    let below = if stands && !room.lies {
+        top + surface_height(1) + APART
+    } else {
+        top
     };
-    let wide = (window[0] - left - right - 2.0 * PADDING).min(420.0);
+    let end = if stands && room.lies { bottom } else { above };
+    let sheet = |key: &'static str, x: f32, inside: El| {
+        float(skin, key, inside)
+            .absolute(x, below)
+            .max_h(end - below)
+    };
+    let wide = (to - from - 2.0 * PADDING).min(420.0);
+    let at_right = |wide: f32| to - wide - 2.0 * PADDING;
     match l.open {
-        Some(Open::Menu) => {
-            let x = window[0] - right - MENU - 2.0 * PADDING;
-            all.push(sheet("menu", x, menu(look, skin)));
-        }
+        Some(Open::Menu) => all.push(sheet("menu", at_right(MENU), menu(look, skin))),
         Some(Open::Layers) => {
-            let x = window[0] - right - wide - 2.0 * PADDING;
-            all.push(sheet("layers", x, layers(l, name, wide, skin)));
+            let inside = layers(l, name, wide, skin);
+            all.push(sheet("layers", at_right(wide), inside));
         }
         Some(Open::Places) => {
-            let x = window[0] - right - wide - 2.0 * PADDING;
-            all.push(sheet("places", x, crate::find::places(l, name, wide, skin)));
+            let inside = crate::find::places(l, name, wide, skin);
+            all.push(sheet("places", at_right(wide), inside));
         }
         Some(Open::Search) => {
-            let x = window[0] - right - wide - 2.0 * PADDING;
-            all.push(sheet("search", x, crate::find::panel(l, find, wide, skin)));
+            let inside = crate::find::panel(l, find, wide, skin);
+            all.push(sheet("search", at_right(wide), inside));
         }
-        Some(Open::People) => all.push(sheet(
-            "people-panel",
-            left,
-            people::panel(l, name, wide, skin),
-        )),
+        Some(Open::People) => {
+            let x = if room.lies { at_right(wide) } else { from };
+            let inside = people::panel(l, name, wide, skin);
+            all.push(sheet("people-panel", x, inside));
+        }
         _ => {}
     }
     if let Some(e) = people::knock(l, wide, skin) {
@@ -146,11 +226,21 @@ pub fn view(
 /// What is left for the canvas while one types, between the top, the keyboard and what is above that: its upper left
 /// and lower right corner.
 pub fn free(l: &Shared, window: [f32; 2], edit: &TextEdit) -> [[f64; 2]; 2] {
-    let rows = if shows_names(l, edit) { 2.0 } else { 1.0 };
-    let bar = rows * (surface_height(1) + APART);
-    let low = window[1] - (l.safe[2] + EDGE).max(l.keyboard + APART) - bar;
-    let (left, right) = (l.safe[3] + EDGE, window[0] - l.safe[1] - EDGE);
-    [[left, l.safe[0] + APART], [right, low]].map(|p| p.map(f64::from))
+    let room = Room::new(l, window);
+    let names = if shows_names(l, edit) { 1.0 } else { 0.0 };
+    let (mut from, mut to) = ([room.left, room.top], [room.right, room.bottom]);
+    to[1] -= names * (surface_height(1) + APART);
+    if let Some(rows) = room.typing_rows() {
+        // The system shows the time at the edges there, and nothing in the middle.
+        from[1] = APART;
+        to[0] -= surface_height(1) + APART;
+        if rows > 1 && !l.look.asks {
+            from[0] += surface_height(COLORS / rows) + APART;
+        }
+    } else {
+        to[1] -= surface_height(1) + APART;
+    }
+    [from, to].map(|p| p.map(f64::from))
 }
 
 /// Of so many rows of buttons.
@@ -226,7 +316,8 @@ fn choose(s: &mut State, tool: Tool, look: Look) {
     }
 }
 
-fn tools(look: Look, skin: Skin) -> El {
+/// `cell`: how high each of them is.
+fn tools(look: Look, skin: Skin, cell: f32) -> [El; 6] {
     let ink = solid(look, look.color);
     let brush = match (look.tool, look.nib) {
         (Tool::Brush | Tool::Eraser | Tool::Select | Tool::Hand, Nib::Marker) => {
@@ -244,6 +335,7 @@ fn tools(look: Look, skin: Skin) -> El {
     };
     let tool = move |key: &'static str, name, tool: Tool, inside: El| {
         button(skin, key, name, look.tool == tool, inside)
+            .h(cell)
             .on_press(move |s: &mut State| choose(s, tool, look))
     };
     let with = |key, name, t: Tool, i| tool(key, name, t, sign(skin, look.tool == t, i));
@@ -252,22 +344,53 @@ fn tools(look: Look, skin: Skin) -> El {
         Tool::Ask => with("text", "Question to agents", Tool::Ask, &icons::ASK),
         _ => with("text", "Text", Tool::Text, &icons::TEXT),
     };
-    row()
-        .child(tool("brush", "Brush", Tool::Brush, brush))
-        .child(with("eraser", "Eraser", Tool::Eraser, &icons::ERASER))
-        .child(writes)
-        .child(with("arrow", "Arrow", Tool::Arrow, &icons::ARROW))
-        .child(with("select", "Select", Tool::Select, &icons::SELECT))
-        .child(with("hand", "Move and bend", Tool::Hand, &icons::HAND))
+    [
+        tool("brush", "Brush", Tool::Brush, brush),
+        with("eraser", "Eraser", Tool::Eraser, &icons::ERASER),
+        writes,
+        with("arrow", "Arrow", Tool::Arrow, &icons::ARROW),
+        with("select", "Select", Tool::Select, &icons::SELECT),
+        with("hand", "Move and bend", Tool::Hand, &icons::HAND),
+    ]
 }
 
-/// Colors for the letters, and the end of the text. If it says something to an agent, that sends it.
-fn typing(l: &Shared, edit: &TextEdit, skin: Skin) -> El {
+/// Colors for the letters, and the end of the text. If it says something to an agent, that sends it, and whom it can be
+/// for is above. All questions look the same, so they have no color.
+fn typing(l: &Shared, edit: &TextEdit, room: Room, window: [f32; 2], skin: Skin) -> Vec<El> {
     let said = is_said(&edit.text, &l.others);
     let shown = if said { "Send" } else { "Done" };
     let end = text(shown).font(type_::LABEL).color(skin.accent());
-    let end = button(skin, "done", shown, false, end);
-    colors(l.look, skin).child(end.on_press(crate::end_typing))
+    let end = button(skin, "done", shown, false, end).on_press(crate::end_typing);
+    let mut colors = if l.look.asks {
+        Vec::new()
+    } else {
+        swatches(l.look, skin)
+    };
+    let mut all = Vec::new();
+    let mut y = room.bottom - surface_height(1);
+    if let Some(rows) = room.typing_rows() {
+        let x = room.right - surface_height(1);
+        all.push(float(skin, "bar", end).absolute(x, y));
+        if rows > 1 && !colors.is_empty() {
+            let mut lines = col();
+            while !colors.is_empty() {
+                let rest = colors.split_off((COLORS / rows).min(colors.len()));
+                lines = lines.child(row().children(std::mem::replace(&mut colors, rest)));
+            }
+            let y = room.bottom - surface_height(rows);
+            all.push(float(skin, "letters", lines).absolute(room.left, y));
+        }
+    } else {
+        let bar = float(skin, "bar", row().children(colors).child(end));
+        all.push(at_bottom(bar, window, y));
+        y -= surface_height(1) + APART;
+    }
+    let wide = match room.lies {
+        true => room.right - room.left - 2.0 * (surface_height(3) + APART),
+        false => room.right - room.left - 2.0 * PADDING,
+    };
+    all.extend(names(l, edit, wide, skin).map(|e| at_bottom(e, window, y)));
+    all
 }
 
 fn shows_names(l: &Shared, edit: &TextEdit) -> bool {
@@ -309,7 +432,21 @@ fn names(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> Option<El> {
     ))
 }
 
-fn corner(look: Look, skin: Skin, open: bool) -> El {
+fn home(l: &Shared, skin: Skin) -> [El; 2] {
+    let all = sign(skin, false, &icons::GRID);
+    let drawings = button(skin, "drawings", "All drawings", false, all);
+    [
+        drawings.on_press(crate::drawings::open),
+        people::button(l, skin),
+    ]
+}
+
+fn corner(l: &Shared, skin: Skin) -> [El; 3] {
+    let look = l.look;
+    let open = matches!(
+        l.open,
+        Some(Open::Menu | Open::Layers | Open::Places | Open::Search)
+    );
     let undo = does(skin, "undo", "Undo", &icons::UNDO, Input::Undo);
     let redo = does(skin, "redo", "Redo", &icons::REDO, Input::Redo);
     let faint = |e: El, on: bool| e.opacity(if on { 1.0 } else { 0.3 });
@@ -320,11 +457,7 @@ fn corner(look: Look, skin: Skin, open: bool) -> El {
             l.wake();
         },
     );
-    let all = row()
-        .child(faint(undo, look.can_undo))
-        .child(faint(redo, look.can_redo))
-        .child(more);
-    float(skin, "corner", all)
+    [faint(undo, look.can_undo), faint(redo, look.can_redo), more]
 }
 
 /// What belongs to the tool in use, and how many rows that is.
@@ -338,12 +471,15 @@ fn panel(look: Look, skin: Skin) -> Option<(usize, El)> {
                 .child(widths(look, skin)),
         ),
         Tool::Arrow => (2, below(colors(look, skin)).child(widths(look, skin))),
-        Tool::Text | Tool::Card | Tool::Ask => (
+        Tool::Text => (
             3,
             below(kinds(look, skin))
                 .child(colors(look, skin))
                 .child(widths(look, skin)),
         ),
+        // All cards have the same letters, and all questions look the same.
+        Tool::Card => (2, below(kinds(look, skin)).child(colors(look, skin))),
+        Tool::Ask => (1, kinds(look, skin)),
         Tool::Eraser => (1, eraser(look, skin)),
         Tool::Select | Tool::Hand | Tool::Pipette => return None,
     })
@@ -396,6 +532,10 @@ fn kinds(look: Look, skin: Skin) -> El {
 }
 
 fn colors(look: Look, skin: Skin) -> El {
+    row().children(swatches(look, skin))
+}
+
+fn swatches(look: Look, skin: Skin) -> Vec<El> {
     let names = NAMES[usize::from(look.pen() == MARKER)];
     let one = |(i, c): (usize, [u8; 4])| {
         let on = look.color == c;
@@ -408,12 +548,13 @@ fn colors(look: Look, skin: Skin) -> El {
         )
         .on_press(move |s: &mut State| push(s, Input::Color(i as u8)))
     };
-    row().children(look.palette().into_iter().enumerate().map(one))
+    let all = look.palette().into_iter().enumerate();
+    all.map(one).collect()
 }
 
 fn widths(look: Look, skin: Skin) -> El {
     const SIZES: [&str; 6] = ["Finest", "Fine", "Medium", "Broad", "Broader", "Broadest"];
-    let letters = matches!(look.tool, Tool::Text | Tool::Card | Tool::Ask);
+    let letters = look.tool == Tool::Text;
     let one = |(i, w): (usize, f64)| {
         let inside = if letters {
             text("A")
@@ -818,7 +959,7 @@ fn told(note: &str, window: [f32; 2], y: f32, skin: Skin) -> El {
     let words = text(note.to_string())
         .font(type_::BODY)
         .color(skin.ink())
-        .w(window[0] - 4.0 * EDGE);
+        .w((window[0] - 4.0 * EDGE).min(420.0));
     let box_ = float(skin, "note", words.max_lines(6))
         .role("button")
         .label("Close this message");

@@ -5,6 +5,7 @@ use crate::face::View;
 use crate::link::{End, Guest, Invitation};
 use crate::session::{self, State as Is};
 use std::path::Path;
+use std::time::Instant;
 
 /// What the person wants.
 #[derive(Clone, Debug)]
@@ -36,8 +37,8 @@ pub struct Seen {
     pub invited: Option<Invitation>,
     /// How the last one has ended.
     pub note: Option<String>,
-    /// The invitation is on the clipboard.
-    pub copied: bool,
+    /// The invitation is on the clipboard since then. Kept only for as long as that is said.
+    pub copied: Option<Instant>,
 }
 
 impl Seen {
@@ -222,8 +223,6 @@ pub fn lines(s: &Seen, sends: bool) -> Vec<Line> {
         ));
         let copy = if sends {
             "Send invitation"
-        } else if s.copied {
-            "Copied"
         } else {
             "Copy invitation"
         };

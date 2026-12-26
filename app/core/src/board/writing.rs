@@ -565,9 +565,13 @@ impl Board {
 
     /// Opens the text or the card at the pointer, or a new one.
     pub(super) fn begin_typing(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let asks = self.look.tool == Tool::Ask;
+        if asks && self.asks_below {
+            self.point_question(r);
+            return Ok(());
+        }
         self.show_active(r);
         let at = self.world(self.pointer);
-        let asks = self.look.tool == Tool::Ask;
         let found = if asks {
             // Beside other questions there is always a new one, also on a card.
             let group = self.question_at(r);
@@ -590,7 +594,7 @@ impl Board {
                 let corner = [at[0] - ROOM * pt, at[1] - (ROOM + 0.5 * LARGE) * pt];
                 self.new_card(Form::flat(corner, pt))
             }
-            None if asks => self.new_question(at),
+            None if asks => self.begin_question(at),
             None => self.new_text(at),
         };
         self.look.tool = match () {
@@ -636,7 +640,7 @@ impl Board {
     }
 
     /// Lays out what is typed. Only the strokes that look different now are new. See `Typing::laid`.
-    fn lay(&mut self, open: bool, r: &mut TileRenderer) -> anyhow::Result<()> {
+    pub(super) fn lay(&mut self, open: bool, r: &mut TileRenderer) -> anyhow::Result<()> {
         let layer = self.doc.active;
         let Some(t) = &mut self.typing else {
             return Ok(());
