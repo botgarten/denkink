@@ -9,6 +9,7 @@ mod lod;
 mod picture;
 mod resident;
 mod tiles;
+mod warp;
 mod worlds;
 
 pub use images::Face;

@@ -86,6 +86,8 @@ struct Shared {
     waker: Option<Waker>,
     /// The canvas has something new for the window.
     due: Arc<AtomicBool>,
+    /// The system says that nothing should move that does not have to.
+    calm: bool,
     store: Option<Store>,
     /// Of the board, as the controls show it.
     look: Look,
@@ -494,6 +496,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     {
         let mut l = s.link.borrow_mut();
         (l.safe, l.keyboard) = (cx.safe_area(), cx.keyboard_inset());
+        l.calm = cx.system_reduced_motion();
         l.free = bar::free(&l, cx.window_size().into(), &s.text);
     }
     let l = s.link.borrow();

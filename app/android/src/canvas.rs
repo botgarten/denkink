@@ -198,6 +198,7 @@ impl Canvas {
         if events.is_empty() {
             self.board.settle(now, r)?;
         }
+        self.board.calm = l.calm;
         self.board.clock(now);
         for (at, e) in events {
             self.board.handle(at, e, r)?;

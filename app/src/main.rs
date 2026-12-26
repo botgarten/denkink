@@ -295,6 +295,8 @@ struct Shared {
     /// Somebody uses the app, so it also takes what other apps have copied. Not in measurements.
     by_hand: bool,
     controls: Controls,
+    /// The system says that nothing should move that does not have to.
+    calm: bool,
     /// Something is being drawn, moved or erased.
     pressed: bool,
     /// What is seen of others at the board.
@@ -609,7 +611,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     tell_text(state);
     tell_name(state);
     tell_search(state);
-    state.0.borrow_mut().controls.strip = !cx.is_full_screen();
+    {
+        let mut s = state.0.borrow_mut();
+        s.controls.strip = !cx.is_full_screen();
+        s.calm = cx.system_reduced_motion();
+    }
     let shared = state.0.borrow();
     let pad = &shared.pad;
     let look = shared.look;
@@ -3200,6 +3206,7 @@ impl Canvas {
         if events.is_empty() {
             self.board.settle(row.start, &mut r)?;
         }
+        self.board.calm = shared.calm;
         self.board.clock(row.start);
         for (at, e) in events {
             self.board.handle(at, e, &mut r)?;

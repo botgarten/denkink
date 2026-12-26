@@ -63,6 +63,15 @@ const STILL_PT: f64 = 2.5;
 const DOUBLE: Duration = Duration::from_millis(400);
 /// How long the view is on its way to another place.
 const FLIGHT: f64 = 0.38;
+/// The same where there is no way that could be flown, and where nothing is to move.
+const WARP: f64 = 0.62;
+const GIVE_WAY: f64 = 0.24;
+/// Nobody can follow a flight in which what is seen doubles more often than this, or that passes so many windows at its
+/// highest point.
+const TOO_DEEP: f64 = 12.0;
+const TOO_FAR: f64 = 8.0;
+/// So many times what is seen doubles at the most on the way to a place beside this one.
+const RISE: f64 = 6.0;
 /// Around everything when it is shown.
 const ROOM_PT: f64 = 48.0;
 /// Between an arrow and what it points at.
@@ -164,6 +173,8 @@ pub struct Board {
     pub cowriting: cowriting::Cowriting,
     arrow: Option<Pull>,
     flight: Option<Flight>,
+    /// The person wants nothing to move that does not have to, says the system.
+    pub calm: bool,
     /// All arrows that there were since the drawing was opened. Some may be gone.
     arrows: HashSet<Id>,
     /// The key that every stroke has, or had before it was gone. See `know`.
@@ -301,6 +312,10 @@ struct Flight {
     to: Camera,
     /// Exactly where it ends.
     end: (Place, Camera),
+    /// The view is there already, and only what was seen before rushes past: for so long.
+    warp: Option<f64>,
+    /// A frame was prepared since it began.
+    begun: bool,
 }
 
 /// What the pointer does, and what it looks like.
@@ -666,6 +681,7 @@ impl Board {
             cowriting: Default::default(),
             arrow: None,
             flight: None,
+            calm: false,
             arrows: HashSet::new(),
             keys: HashMap::new(),
             others: Others::default(),
@@ -1500,7 +1516,7 @@ impl Board {
     }
 
     /// Starts to another view. Views at very different depths have no coordinates in common that
-    /// are exact enough, so between them it jumps.
+    /// are exact enough, so between them it warps.
     fn fly(&mut self, place: Place, cam: Camera, r: &mut TileRenderer) -> anyhow::Result<()> {
         self.end_typing(r)?;
         if self.drawing() {
@@ -1521,28 +1537,65 @@ impl Board {
                 zoom: c.zoom / map.scale,
             }
         };
+        let (from, to) = (into(&here, self.cam), into(&place, cam));
+        let way = [0, 1].map(|i| (to.center[i] - from.center[i]) * from.zoom.min(to.zoom));
+        let deeper =
+            f64::from((place.depth - here.depth) * BITS) + (cam.zoom / self.cam.zoom).log2();
+        let far = far
+            || deeper.abs() > TOO_DEEP
+            || way[0].hypot(way[1]) / self.size[0].max(1.0) > TOO_FAR * RISE.exp2();
+        let warp = if self.calm {
+            r.warp(0.0).then_some(GIVE_WAY)
+        } else if far {
+            r.warp(if deeper < 0.0 { -1.0 } else { 1.0 })
+                .then_some(WARP)
+        } else {
+            None
+        };
         self.flight = Some(Flight {
             since: None,
-            from: into(&here, self.cam),
-            to: into(&place, cam),
+            from,
+            to,
             at,
             end: (place, cam),
+            warp,
+            begun: false,
         });
-        if far {
+        if warp.is_some() {
+            self.arrive(r);
+        } else if far || self.calm {
             self.land(r);
         }
         Ok(())
     }
 
-    /// Ends a flight where it was going to.
-    pub fn land(&mut self, r: &mut TileRenderer) {
-        if let Some(f) = self.flight.take() {
-            r.overlay(None);
+    /// Looks at where the flight is going to.
+    fn arrive(&mut self, r: &mut TileRenderer) {
+        if let Some(f) = &self.flight {
             r.visit(&f.end.0);
             self.cam = f.end.1;
             r.travel(&mut self.cam);
             self.select.update(r);
         }
+    }
+
+    /// What is seen is still on its way to where the view is already.
+    pub fn warps(&self) -> bool {
+        self.flight.as_ref().is_some_and(|f| f.warp.is_some())
+    }
+
+    /// Ends a flight where it was going to.
+    pub fn land(&mut self, r: &mut TileRenderer) {
+        if self.flight.is_none() {
+            return;
+        }
+        r.overlay(None);
+        if self.warps() {
+            r.warp_to(1.0);
+        } else {
+            self.arrive(r);
+        }
+        self.flight = None;
     }
 
     /// The same in seconds, for others.
@@ -1569,10 +1622,18 @@ impl Board {
         }
         self.fade_on(r);
         let Some(f) = &mut self.flight else { return };
+        if f.warp.is_some() && !std::mem::replace(&mut f.begun, true) {
+            // The first frame at another depth can take longer, and nothing of the way is to be lost for that.
+            return;
+        }
         let since = *f.since.get_or_insert(now);
-        let t = now.saturating_duration_since(since).as_secs_f64() / FLIGHT;
+        let t = now.saturating_duration_since(since).as_secs_f64() / f.warp.unwrap_or(FLIGHT);
         if t >= 1.0 {
             self.land(r);
+            return;
+        }
+        if f.warp.is_some() {
+            r.warp_to(t);
             return;
         }
         let t = t * t * (3.0 - 2.0 * t);
@@ -1581,7 +1642,7 @@ impl Board {
         let way = [0, 1].map(|i| (f.to.center[i] - f.from.center[i]) * a.min(b));
         let screens = way[0].hypot(way[1]) / self.size[0].max(1.0);
         // Far away places are seen from higher up on the way.
-        let rise = (screens / 1.5).max(1.0).log2().min(6.0) * (t * (1.0 - t) * 4.0);
+        let rise = (screens / 1.5).max(1.0).log2().min(RISE) * (t * (1.0 - t) * 4.0);
         let zoom = (between(a.log2(), b.log2(), t) - rise).exp2();
         let share = if (a / b).log2().abs() < 0.05 || rise > 0.0 {
             t
@@ -2608,6 +2669,9 @@ impl Board {
             e,
             Input::Scroll(_) | Input::Wheel(_) | Input::Pinch(_) | Input::Pan(true)
         ) {
+            if self.warps() {
+                self.land(r);
+            }
             self.flight = None;
         } else if !matches!(e, Input::Move(_) | Input::Pressure(_)) && self.flight.is_some() {
             self.land(r);

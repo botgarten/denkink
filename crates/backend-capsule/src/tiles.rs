@@ -8,6 +8,7 @@
 
 use crate::fade::{Fader, Wiper};
 use crate::images::Face;
+use crate::warp::{self, Step, Warper};
 use crate::{
     Growing, Resident,
     lod::{
@@ -61,6 +62,8 @@ const SUBMIT_MS: f64 = 1.0;
 /// Longest frame to aim for, in ms, CPU and GPU together. At 120 Hz there are 8.3.
 /// While something moves, a long frame is worse than a late tile.
 const FRAME_MS: [f64; 2] = [7.0, 7.4];
+/// GPU time of looking once at a picture of the whole window, for each pixel, on the way through a warp.
+const LOOK_NS: f64 = 0.03;
 /// GPU time per line and per covered pixel of a stroke, see bench/renderer/cost.py.
 const LINE_NS: f64 = 6.0;
 const AREA_NS: f64 = 0.1;
@@ -357,6 +360,22 @@ struct Fade {
     over: Option<[f64; 4]>,
 }
 
+/// The way to a view that is too far away to fly there. The camera is there already.
+struct Warp {
+    /// What was seen before.
+    old: Page,
+    /// What is seen at the end, and whether all of it is in there.
+    new: Page,
+    complete: bool,
+    /// Both, drawn out, while it goes fast.
+    small: Page,
+    way: f64,
+    /// 0 to 1.
+    time: f64,
+    /// The frame before which it began.
+    since: u64,
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FrameInfo {
     pub tiles_rendered: u32,
@@ -636,6 +655,8 @@ pub struct TileRenderer {
     sketch: Sketch,
     fade: Option<Fade>,
     fader: Option<Fader>,
+    warp: Option<Warp>,
+    warper: Option<Warper>,
     wiper: Option<Wiper>,
     /// Everything visible was there in the last frame.
     complete: bool,
@@ -728,6 +749,8 @@ impl TileRenderer {
             sketch: Sketch::default(),
             fade: None,
             fader: None,
+            warp: None,
+            warper: None,
             wiper: None,
             complete: false,
             spare: None,
@@ -863,6 +886,7 @@ impl TileRenderer {
         self.sink = Some(Resident::sink(&target.device));
         self.composite = Some((pipeline, layouts[1].clone(), size));
         self.fader = Some(Fader::new(target, &layouts[0]));
+        self.warper = Some(Warper::new(target, &layouts[0]));
         self.wiper = Some(Wiper::new(target));
         self.page_layout = Some((layouts[0].clone(), sampler));
         self.grow();
@@ -1011,7 +1035,7 @@ impl TileRenderer {
         self.worlds = Worlds::new(strokes);
         self.selection = None;
         self.dropping = None;
-        self.fade = None;
+        (self.fade, self.warp) = (None, None);
         self.live.clear();
         self.guests.clear();
         self.carried.clear();
@@ -2183,12 +2207,23 @@ impl TileRenderer {
     /// The next change of the picture comes softly: until `fade_to` says otherwise, what is seen now
     /// stays on top of it. `over`: it goes from the upper left to the lower right corner of this box.
     pub fn soften(&mut self, over: Option<[f64; 4]>) {
+        let Some(page) = self.as_seen() else { return };
+        self.fade = Some(Fade {
+            page,
+            center: self.shown_center,
+            zoom: self.last_zoom,
+            gone: 0.0,
+            over,
+        });
+        self.complete = false;
+    }
+
+    /// A picture of the canvas as it is on the screen. None if nothing was shown yet.
+    fn as_seen(&mut self) -> Option<Page> {
         if !self.cached || self.last_zoom == 0.0 || self.raster == 0.0 {
-            return;
+            return None;
         }
-        let Some(page) = self.page_like_screen() else {
-            return;
-        };
+        let page = self.page_like_screen()?;
         let (center, zoom) = (self.shown_center, self.last_zoom);
         let (mut quads, mut runs) = (Vec::new(), Vec::new());
         let visible = self.covering(center, 0);
@@ -2211,14 +2246,78 @@ impl TileRenderer {
             self.paint_fade(&mut pass);
         }
         target.queue.submit([encoder.finish()]);
-        self.fade = Some(Fade {
-            page,
-            center,
-            zoom,
-            gone: 0.0,
-            over,
+        Some(page)
+    }
+
+    /// What is seen now rushes past, and the view that comes next is seen after it. To be called before the view changes.
+    /// `way`: 1 into the depth, -1 out of it, and with 0 one only gives way to the other. `warp_to` says how far it is.
+    /// False if there is nothing that could rush past.
+    pub fn warp(&mut self, way: f64) -> bool {
+        // A second one before the first was seen begins where that one began, and a later one where that one leads.
+        let old = match self.warp.take() {
+            Some(w) if w.since == self.frame => Some(w.old),
+            _ => self.as_seen(),
+        };
+        self.fade = None;
+        let small = self.page_like_screen_but(warp::smaller(self.look.scale));
+        let (Some(old), Some(new), Some(small)) = (old, self.page_like_screen(), small) else {
+            return false;
+        };
+        self.warp = Some(Warp {
+            old,
+            new,
+            complete: false,
+            small,
+            way,
+            time: 0.0,
+            since: self.frame,
         });
         self.complete = false;
+        true
+    }
+
+    /// From 0 to 1, where it is over.
+    pub fn warp_to(&mut self, time: f64) {
+        if let Some(w) = &mut self.warp {
+            w.time = time.max(0.0);
+        }
+        self.warp.take_if(|w| w.time >= 1.0);
+    }
+
+    pub fn warps(&self) -> bool {
+        self.warp.is_some()
+    }
+
+    fn warp_step(&self) -> Option<Step> {
+        self.warp.as_ref().map(|w| Step {
+            way: w.way,
+            time: w.time,
+            dark: self.look.dark,
+            scale: self.look.scale,
+        })
+    }
+
+    /// Paints the new view to where the way there takes it from.
+    fn prepare_warp(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        let (Some(w), Some(warper), Some(step)) = (&self.warp, &self.warper, self.warp_step())
+        else {
+            return;
+        };
+        warper.write(&self.lod.gpu.as_ref().expect("init").target, step);
+        if !w.complete {
+            let color = self.paper().color();
+            let mut pass = crate::begin_on(encoder, &w.new.layers[0], color, None);
+            self.paint_with(&mut pass, self.quad_bind.as_ref(), true);
+        }
+        if step.is_fast() {
+            let color = self.paper().color();
+            let mut pass = crate::begin_on(encoder, &w.small.layers[0], color, None);
+            warper.smear(&mut pass, &w.old.bind, &w.new.bind);
+        }
+        let complete = self.complete;
+        if let Some(w) = &mut self.warp {
+            w.complete = complete;
+        }
     }
 
     /// Whether something goes away softly, and whether what comes after it is there.
@@ -2263,9 +2362,14 @@ impl TileRenderer {
 
     /// A texture of the target's size that can be shown like a tile.
     fn page_like_screen(&self) -> Option<Page> {
+        self.page_like_screen_but(1)
+    }
+
+    fn page_like_screen_but(&self, smaller: u32) -> Option<Page> {
         let target = &self.lod.gpu.as_ref()?.target;
         let (layout, sampler) = self.page_layout.as_ref()?;
-        let size = [target.width, target.height, 1];
+        let size = [target.width, target.height].map(|v| v.div_ceil(smaller));
+        let size = [size[0], size[1], 1];
         Some(Page::new(target, layout, sampler, size))
     }
 
@@ -2749,6 +2853,10 @@ impl TileRenderer {
                 self.release();
             }
             self.estimate += self.selection_cost(cam.zoom);
+            if let Some(step) = self.warp_step() {
+                self.estimate += step.looks() * size[0] * size[1] * LOOK_NS;
+                self.passes += 2;
+            }
             if self.held.is_none() && self.has_holes(center, cam.zoom, &visible) {
                 self.draw_sketch(encoder, center, cam.zoom, &view);
             }
@@ -2837,6 +2945,7 @@ impl TileRenderer {
             selected,
             carried,
         };
+        self.prepare_warp(encoder);
         info.held_bytes =
             (u64::from(self.held_slots()) - self.free.len() as u64) * self.tile_bytes();
         info.tile_bytes = u64::from(self.held_slots()) * self.tile_bytes();
@@ -2846,6 +2955,12 @@ impl TileRenderer {
     /// Draws what `prepare` planned: tiles, then the selection and the live stroke. The pass must
     /// cover a target of the size and format given to `init_on`, with alpha 0 where nothing is.
     pub fn paint(&self, pass: &mut wgpu::RenderPass) {
+        if let (Some(w), Some(warper)) = (&self.warp, &self.warper) {
+            let small = self.warp_step().filter(Step::is_fast);
+            let small = small.map(|_| &w.small.bind);
+            warper.draw(pass, &w.old.bind, &w.new.bind, small);
+            return;
+        }
         self.paint_with(pass, self.quad_bind.as_ref(), true);
     }
 
@@ -3601,6 +3716,7 @@ impl TileRenderer {
     pub fn resize(&mut self, width: u32, height: u32) {
         self.release();
         (self.frozen, self.spare, self.fade) = (None, None, None);
+        self.warp = None;
         self.sketch = Sketch::default();
         let (Some(g), Some((.., size))) = (&mut self.lod.gpu, &self.composite) else {
             return;
