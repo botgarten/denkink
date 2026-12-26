@@ -33,7 +33,7 @@ use wgpu_target::{Target, gpu_time, gpu_time::Span, trace};
 /// Tiles whose memory comes and goes together.
 const PAGE_LAYERS: u32 = 16;
 /// Tiles nobody has looked at for so long may go: those of the zoom that is shown, some coarser ones, which stand in when
-/// one zooms out, and all others.
+/// one zooms out, and all others. Where the view has rested one may well come back to, as to the next coarser ones.
 const KEEP: Duration = Duration::from_secs(60);
 const KEEP_COARSER: Duration = Duration::from_secs(300);
 const KEEP_OTHERS: Duration = Duration::from_secs(10);
@@ -48,6 +48,9 @@ const MOST_EMPTY: usize = 2048;
 const TOUCH_EVERY: u64 = 16;
 /// Fixed cost of starting a render pass on a tile.
 const PASS_NS: f64 = 90_000.0;
+/// What a pixel takes that a line of light covers, as a share of `AREA_NS`: they only look for the nearest line.
+/// 16,289 of them took 72 ms on an M1 Max for a tile of 512 x 512 pixels.
+const LIGHT_SHARE: f64 = 0.0169 / AREA_NS;
 /// CPU time for submitting a render pass and a draw call, in ms, measured on an M1 Max.
 const PASS_CPU_MS: f64 = 0.06;
 const DRAW_CPU_MS: f64 = 0.0005;
@@ -83,13 +86,23 @@ const SELECTION_CAMERA: u64 = CAMERAS - 1;
 const FROZEN_CAMERA: u64 = CAMERAS - 2;
 /// So many others can hold something at the same time. Each has a camera before those.
 const CARRIES: usize = 6;
-const CARRY_CAMERA: u64 = FROZEN_CAMERA - CARRIES as u64;
+const CARRY_CAMERA: u64 = SKETCH_CAMERA - CARRIES as u64;
+/// Where there is no tile yet, a sketch of the whole view is seen: so many times smaller, the first of these that takes
+/// no longer than this, in ns. So every frame can have a new one.
+const SKETCH: [f64; 3] = [4.0, 8.0, 16.0];
+const SKETCH_CAMERA: u64 = FROZEN_CAMERA - 1;
+const SKETCH_NS: f64 = 2_000_000.0;
+/// So many strokes it has at most, because each takes time on the CPU as well.
+const SKETCH_STROKES: usize = 5_000;
+/// Points whose lines are made at once if a sketch lacks them. That takes about a millisecond.
+const SKETCH_POINTS: usize = 100_000;
 /// The uniform `Screen` in tiles.wgsl.
 const SCREEN_BYTES: u64 = 48;
 /// The lines of a pattern are at least this many points apart, and less than twice that.
 const PATTERN_PT: f64 = 24.0;
 /// Stands for the frozen picture in a list of pages.
 const FROZEN_PAGE: u32 = u32::MAX;
+const SKETCH_PAGE: u32 = u32::MAX - 1;
 const EVERYWHERE: [f64; 4] = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
 
 /// Tiles of other worlds stand in for missing ones if their scale differs by at most this factor.
@@ -148,6 +161,8 @@ struct Tile {
     used: u64,
     /// The same as a time, also while it waits just beside the view.
     seen: Instant,
+    /// The view has rested on it, and not only passed by.
+    rested: bool,
     /// The frame in which it was rendered.
     made: u64,
 }
@@ -167,7 +182,7 @@ impl Terms {
         let of = (k.world, k.scale);
         let keep = if of == self.shown {
             KEEP
-        } else if self.coarser.contains(&of) {
+        } else if t.rested || self.coarser.contains(&of) {
             KEEP_COARSER
         } else {
             KEEP_OTHERS
@@ -314,6 +329,21 @@ struct Frozen {
     zoom: f64,
     /// The frame before which it was taken.
     since: u64,
+}
+
+/// The whole view, smaller, for where there is no tile yet.
+#[derive(Default)]
+struct Sketch {
+    /// One for each of `SKETCH`, once it was needed.
+    pages: [Option<Page>; SKETCH.len()],
+    /// Which one is shown.
+    which: usize,
+    center: [f64; 2],
+    zoom: f64,
+    /// It is of this frame.
+    frame: u64,
+    /// The world it shows, if it has all that is there. As long as the view rests, it is not drawn again.
+    whole: Option<usize>,
 }
 
 /// The picture as it was, in the colors of the screen. It goes away over the new one.
@@ -603,6 +633,7 @@ pub struct TileRenderer {
     selection: Option<Selection>,
     dropping: Option<Dropping>,
     frozen: Option<Frozen>,
+    sketch: Sketch,
     fade: Option<Fade>,
     fader: Option<Fader>,
     wiper: Option<Wiper>,
@@ -694,6 +725,7 @@ impl TileRenderer {
             selection: None,
             dropping: None,
             frozen: None,
+            sketch: Sketch::default(),
             fade: None,
             fader: None,
             wiper: None,
@@ -974,6 +1006,7 @@ impl TileRenderer {
     }
 
     pub fn load(&mut self, strokes: &[Stroke]) {
+        self.sketch.whole = None;
         self.lod.load(strokes, Mode::Retained);
         self.worlds = Worlds::new(strokes);
         self.selection = None;
@@ -1065,13 +1098,13 @@ impl TileRenderer {
         };
         let victim = (self.tiles.iter())
             .filter(|(_, t)| t.slot.is_some() && t.used < self.frame)
-            .map(|(k, t)| (!terms.left(k, t).is_zero(), t.used, *k))
-            .min_by_key(|v| (v.0, v.1));
+            .map(|(k, t)| (!terms.left(k, t).is_zero(), t.rested, t.used, *k))
+            .min_by_key(|v| (v.0, v.1, v.2));
         self.terms = Some(terms);
         if victim.is_none_or(|v| v.0) && self.grow() {
             return self.free.pop_first();
         }
-        self.tiles.remove(&victim?.2)?.slot
+        self.tiles.remove(&victim?.3)?.slot
     }
 
     /// Calls `f` for the places of tiles that a box touches, at each scale, once each. Where there
@@ -1123,6 +1156,7 @@ impl TileRenderer {
 
     /// Marks the tiles below these boxes as outdated.
     fn invalidate(&mut self, boxes: &[[f32; 4]]) {
+        self.sketch.whole = None;
         self.asked.clear();
         let scales = self.scales();
         let mut keys = HashSet::new();
@@ -2244,6 +2278,7 @@ impl TileRenderer {
     }
 
     pub fn set_paper(&mut self, look: PaperLook) {
+        self.sketch.whole = None;
         if look.dark != self.look.dark {
             self.clear_cache();
         }
@@ -2402,6 +2437,10 @@ impl TileRenderer {
 
     /// What one stroke costs in a tile: its lines there, and roughly the pixels they cover.
     fn cost(&self, i: u32, rect: &[f64; 4], level: i32) -> [f64; 2] {
+        self.cost_at(i, rect, level, self.raster)
+    }
+
+    fn cost_at(&self, i: u32, rect: &[f64; 4], level: i32, zoom: f64) -> [f64; 2] {
         let b = self.worlds.here().bbox(i).map(f64::from);
         let part = |lo: usize| {
             let len = (b[lo + 2] - b[lo]).max(1e-6);
@@ -2410,7 +2449,6 @@ impl TileRenderer {
         let inside = part(0) * part(1);
         let s = &self.lod.briefs[i as usize];
         let points = f64::from(s.points);
-        let zoom = self.raster;
         let area = points * 4.0 * zoom * (f64::from(s.width) * zoom + 1.0) * inside;
         // From close by, most strokes whose box touches the tile pass beside it. Without this limit a
         // tile at 256x would seem to take 90 times as long as it does.
@@ -2424,9 +2462,13 @@ impl TileRenderer {
         let area = if s.is_flat() {
             face
         } else {
-            // Its light is drawn in two passes.
+            // Each line of its light covers all that is around it, and then it is drawn once.
             let light = if s.spread() > 1.0 {
-                (area * f64::from(s.spread()) * 2.0).min(face * 4.0)
+                let lines = self.lod.lines_near(s.light_level(level), i, rect);
+                let across = f64::from(s.width * s.spread()) * zoom;
+                let each =
+                    across.min((rect[2] - rect[0]) * zoom) * across.min((rect[3] - rect[1]) * zoom);
+                lines * each * LIGHT_SHARE + face
             } else {
                 0.0
             };
@@ -2678,6 +2720,7 @@ impl TileRenderer {
             for k in &visible {
                 if let Some(t) = self.tiles.get_mut(k) {
                     (t.used, t.seen) = (self.frame, start);
+                    t.rested |= self.rest > 0;
                 }
             }
             self.bake_finished(encoder, &mut camera, level)?;
@@ -2706,6 +2749,10 @@ impl TileRenderer {
                 self.release();
             }
             self.estimate += self.selection_cost(cam.zoom);
+            if self.held.is_none() && self.has_holes(center, cam.zoom, &visible) {
+                self.draw_sketch(encoder, center, cam.zoom, &view);
+            }
+            trace::phase("sketch");
             // Until all dropped strokes have arrived, their tiles would be outdated at once.
             if self.dropping.is_none() {
                 info.tiles_rendered =
@@ -2852,11 +2899,139 @@ impl TileRenderer {
         for (page, range) in runs {
             let page = match &self.frozen {
                 Some(f) if *page == FROZEN_PAGE => &f.page,
+                _ if *page == SKETCH_PAGE => match &self.sketch.pages[self.sketch.which] {
+                    Some(p) => p,
+                    None => continue,
+                },
                 _ => &self.pages[*page as usize],
             };
             pass.set_bind_group(0, &page.bind, &[]);
             pass.draw(0..4, range.clone());
         }
+    }
+
+    /// Whether some of the view has neither its tile nor one of about the same scale. Looks at points that are close to
+    /// each other.
+    fn has_holes(&self, center: [f64; 2], zoom: f64, visible: &[Key]) -> bool {
+        const ACROSS: [usize; 2] = [96, 64];
+        if self.pages.is_empty() || visible.iter().all(|k| self.tiles.contains_key(k)) {
+            return false;
+        }
+        let size = self.size();
+        let mut there = [false; ACROSS[0] * ACROSS[1]];
+        let mut maps: HashMap<u32, Map> = HashMap::new();
+        let mut kinds: HashMap<(u32, u64), bool> = HashMap::new();
+        for k in self.tiles.keys() {
+            let m = *maps
+                .entry(k.world)
+                .or_insert_with(|| self.worlds.to_here(k.world as usize));
+            let near = *kinds.entry((k.world, k.scale)).or_insert_with(|| {
+                let ratio = f64::from_bits(k.scale) / m.scale / self.raster;
+                (1.0 / SKETCH[0]..=SKETCH[0]).contains(&ratio)
+            });
+            if !near {
+                continue;
+            }
+            let r = self.rect(*k);
+            // Which points are in it.
+            let span = |i: usize| {
+                let px = |v: f64| (v * m.scale + m.offset[i] - center[i]) * zoom + size[i] / 2.0;
+                let n = ACROSS[i] as f64 - 1.0;
+                let at = |v: f64| (px(v) / size[i] * n).clamp(-1.0, n + 1.0);
+                (
+                    at(r[i]).ceil().max(0.0) as usize,
+                    at(r[i + 2]).floor().min(n) as i64,
+                )
+            };
+            let ((x0, x1), (y0, y1)) = (span(0), span(1));
+            for y in y0 as i64..=y1 {
+                for x in x0 as i64..=x1 {
+                    there[y as usize * ACROSS[0] + x as usize] = true;
+                }
+            }
+        }
+        there.contains(&false)
+    }
+
+    /// Draws the whole view once, small and with coarse lines.
+    fn draw_sketch(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        center: [f64; 2],
+        zoom: f64,
+        view: &[f64; 4],
+    ) {
+        let k = &mut self.sketch;
+        if k.whole == Some(self.worlds.here) && (k.center, k.zoom) == (center, zoom) {
+            k.frame = self.frame;
+            return;
+        }
+        let mut ids = Vec::new();
+        self.worlds.here_mut().query(view, &mut ids);
+        if ids.len() > SKETCH_STROKES {
+            return;
+        }
+        let cost = |smaller: f64| -> f64 {
+            let small = zoom / smaller;
+            (ids.iter())
+                .map(|&i| self.cost_at(i, view, level_for(small), small))
+                .map(|[lines, area]| LINE_NS * lines + AREA_NS * area)
+                .sum()
+        };
+        let costs = SKETCH.map(cost);
+        let fits = |c: &f64| c * self.slowdown < SKETCH_NS;
+        // The roughest one is still better than nothing, unless it takes more than a frame has.
+        let which = costs.iter().position(fits).unwrap_or(SKETCH.len() - 1);
+        let (smaller, cost) = (SKETCH[which], costs[which]);
+        if cost * self.slowdown > SKETCH_NS * 2.0 {
+            return;
+        }
+        let small = zoom / smaller;
+        let level = level_for(small);
+        let size = self.size().map(|v| (v / smaller).ceil().max(1.0));
+        if self.sketch.pages[which].is_none() {
+            let (Some(gpu), Some((layout, sampler))) = (&self.lod.gpu, &self.page_layout) else {
+                return;
+            };
+            let [w, h] = size.map(|v| v as u32);
+            let page = Page::new(&gpu.target, layout, sampler, [w, h, 1]);
+            self.sketch.pages[which] = Some(page);
+        }
+        if !self.lod.complete(level, &ids, view) {
+            let points = ids
+                .iter()
+                .map(|&i| self.lod.briefs[i as usize].points as usize);
+            if points.sum::<usize>() < SKETCH_POINTS {
+                self.lod.build_missing(level, &ids, view);
+            } else {
+                self.lod.want(level, &ids, view);
+            }
+        }
+        self.estimate += PASS_NS + cost;
+        self.passes += 1;
+        // Its pixels are a little less wide if the window cannot be divided by that.
+        let of = self.size();
+        let linear = [size[0] / of[0] * zoom, 0.0, 0.0, size[1] / of[1] * zoom];
+        let paper = self.paper();
+        self.lod.write_camera(
+            SKETCH_CAMERA,
+            &LodCamera {
+                center,
+                linear,
+                size,
+                paper,
+            },
+        );
+        let (groups, coarse) = self.lod.groups(level, small, &ids, view);
+        let ink = self.lod.ink(level, small, &self.lod.pale(&ids), view);
+        let whole = (coarse == 0).then_some(self.worlds.here);
+        let (s, frame) = (&mut self.sketch, self.frame);
+        (s.which, s.center, s.zoom, s.frame) = (which, center, zoom, frame);
+        s.whole = whole;
+        let Some(page) = &s.pages[which] else { return };
+        let mut pass = crate::begin_on(encoder, &page.layers[0], paper.color(), None);
+        self.draws += self.lod.draw(&mut pass, SKETCH_CAMERA, &groups);
+        self.draws += self.lod.draw(&mut pass, SKETCH_CAMERA, &ink);
     }
 
     /// Draws strokes that were finished since the last frame onto the existing tiles.
@@ -2870,6 +3045,7 @@ impl TileRenderer {
         if self.bake.is_empty() {
             return Ok(());
         }
+        self.sketch.whole = None;
         let ids = std::mem::take(&mut self.bake);
         // Also for the tile in progress, which has these strokes on its list.
         self.lod
@@ -3179,6 +3355,7 @@ impl TileRenderer {
             dirty,
             used: self.frame,
             seen: self.now,
+            rested: false,
             made: self.frame,
         };
         let into = self.held.as_mut().unwrap_or(&mut self.tiles);
@@ -3263,6 +3440,15 @@ impl TileRenderer {
             return;
         }
         let half = [size[0] / 2.0 / zoom, size[1] / 2.0 / zoom];
+        let k = &self.sketch;
+        let sketched = missing && k.frame == self.frame && (k.center, k.zoom) == (center, zoom);
+        let smaller = SKETCH[k.which];
+        if sketched {
+            let side = size.map(|v| (v as f32).to_bits());
+            let i = quads.len() as u32;
+            quads.push([0, 0, side[0], side[1], 0, 0, 0, 0]);
+            runs.push((SKETCH_PAGE, i..i + 1));
+        }
         let mut layers: Vec<Vec<Key>> = Vec::new();
         let here = self.worlds.here as u32;
         let mut maps = HashMap::from([(here, self.worlds.to_here(self.worlds.here))]);
@@ -3278,6 +3464,10 @@ impl TileRenderer {
                 // world on the way down would leave some.
                 let ratio = f64::from_bits(k.scale) / m.scale / self.raster;
                 if k.world != here && !(1.0 / FAR..=FAR).contains(&ratio) {
+                    continue;
+                }
+                // The sketch is better than those.
+                if sketched && !(1.0 / smaller..=smaller).contains(&ratio) {
                     continue;
                 }
                 let r = [0, 1, 2, 3].map(|i| r[i] * m.scale + m.offset[i % 2]);
@@ -3411,6 +3601,7 @@ impl TileRenderer {
     pub fn resize(&mut self, width: u32, height: u32) {
         self.release();
         (self.frozen, self.spare, self.fade) = (None, None, None);
+        self.sketch = Sketch::default();
         let (Some(g), Some((.., size))) = (&mut self.lod.gpu, &self.composite) else {
             return;
         };

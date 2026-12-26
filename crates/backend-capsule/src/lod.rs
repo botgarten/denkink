@@ -15,12 +15,13 @@ use crate::tiles::Lines;
 use crate::{Growing, coverage_blends, pipeline};
 use anyhow::Context as _;
 use bench_core::{
-    Frame, FrameStats, HALO, Mode, Part, Renderer, Stroke, cull, curve, curve::Tolerance,
+    Frame, FrameStats, HALO, HALO_BESIDE, Mode, Part, Renderer, Stroke, cull, curve,
+    curve::Tolerance,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::{
     cell::{Cell, RefCell},
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     ops::Range,
     sync::{Arc, Condvar, Mutex, RwLock, mpsc},
     thread::JoinHandle,
@@ -195,6 +196,12 @@ impl Brief {
         }
     }
 
+    /// The level of the lines that light is drawn with.
+    pub fn light_level(&self, level: i32) -> i32 {
+        let enough = (TOLERANCE_PX / beside(self.width).max(1e-12)).log2().ceil();
+        level.min((enough as i32).max(MIN_LEVEL))
+    }
+
     /// Nothing but an area or an image, so there are no lines.
     pub fn is_flat(&self) -> bool {
         self.image || self.part == Shows::Area
@@ -244,6 +251,11 @@ fn pack_widths(w: &[f64]) -> Vec<u32> {
         .collect()
 }
 
+/// How far beside the real one a line may be that light is drawn with.
+fn beside(width: f32) -> f64 {
+    f64::from(width) / 2.0 * f64::from(HALO) * HALO_BESIDE
+}
+
 fn build(device: &wgpu::Device, job: Job, items: &[Arc<Item>]) -> Built {
     let t = Instant::now();
     let tol = TOLERANCE_PX / f64::from(job.level).exp2();
@@ -266,12 +278,18 @@ fn build(device: &wgpu::Device, job: Job, items: &[Arc<Item>]) -> Built {
         let local = |p: [f64; 2]| [(p[0] - o[0]) as f32, (p[1] - o[1]) as f32];
         if job.level < PIECES_FROM {
             let first = b.points.len();
-            let mut tol = tol;
+            // The light of what was drawn far above can be a million times as wide as the view.
+            let soft = s.extra().part == Some(Part::Halo);
+            let mut tol = if soft { tol.max(beside(s.width)) } else { tol };
             loop {
-                curve::flatten(s, tol, |p, w| {
+                let mut emit = |p, w| {
                     b.points.push(local(p));
                     widths.push(w);
-                });
+                };
+                match soft {
+                    true => curve::flatten_large(s, tol, &mut emit),
+                    false => curve::flatten(s, tol, &mut emit),
+                }
                 // Only strokes of many thousand points are longer than a block. They get coarser.
                 if b.points.len() - first <= UNIT_POINTS {
                     break;
@@ -1140,6 +1158,18 @@ impl LodRenderer {
             .sum()
     }
 
+    /// Roughly how many lines of a stroke are in `view`, also at levels where a stroke is not cut into pieces.
+    pub(crate) fn lines_near(&self, level: i32, stroke: u32, view: &[f64; 4]) -> f64 {
+        let all = f64::from(self.lines(level, stroke, view));
+        if level >= PIECES_FROM {
+            return all;
+        }
+        let pieces = self.piece_start[stroke as usize]..self.piece_start[stroke as usize + 1];
+        let pieces = &self.piece_boxes[pieces.start as usize..pieces.end as usize];
+        let near = pieces.iter().filter(|b| overlaps(b, view)).count();
+        all * near as f64 / pieces.len().max(1) as f64
+    }
+
     /// What a stroke covers of `view` at most: the boxes of its pieces in there.
     pub(crate) fn covers(&self, stroke: u32, view: &[f64; 4]) -> f64 {
         let side = |b: &[f32; 4], i: usize| {
@@ -1419,8 +1449,32 @@ impl LodRenderer {
 
     /// Builds what `level` lacks and waits for it.
     pub(crate) fn build_missing(&mut self, level: i32, visible: &[u32], view: &[f64; 4]) {
+        for (level, ids) in self.at_levels(level, visible) {
+            self.build_at(level, &ids, view);
+        }
+    }
+
+    /// At which levels these strokes are needed: their lines, and their light.
+    fn at_levels(&self, level: i32, visible: &[u32]) -> BTreeMap<i32, Vec<u32>> {
+        let mut all: BTreeMap<i32, Vec<u32>> = BTreeMap::new();
+        let mut lines = Vec::with_capacity(visible.len());
+        for &i in visible {
+            let s = &self.briefs[i as usize];
+            let light = (s.spread() > 1.0).then(|| s.light_level(level));
+            if s.part != Shows::Halo || light == Some(level) {
+                lines.push(i);
+            }
+            if let Some(l) = light.filter(|l| *l != level) {
+                all.entry(l).or_default().push(i);
+            }
+        }
+        all.insert(level, lines);
+        all
+    }
+
+    fn build_at(&mut self, level: i32, visible: &[u32], view: &[f64; 4]) {
         // What is there must not make room for the rest.
-        if self.complete(level, visible, view) {
+        if self.complete_at(level, visible, view) {
             return;
         }
         let mut keys = Vec::new();
@@ -1910,22 +1964,23 @@ impl LodRenderer {
             } else {
                 &mut batch.opaque
             };
-            // Light needs the same lines once more.
-            let mut own = Vec::new();
-            let out = if halo { &mut own } else { &mut *to };
-            if !self.ranges(level, i, view, out) {
-                fallback += 1;
-                let _drawn = (1..LEVELS as i32)
-                    .flat_map(|d| [level + d, level - d])
-                    .filter(|k| (MIN_LEVEL..=MAX_LEVEL).contains(k))
-                    .any(|k| self.ranges(k, i, view, out));
+            let mut all_there = true;
+            let mut add = |level: i32, out: &mut Vec<Piece>| {
+                if !self.ranges(level, i, view, out) {
+                    all_there = false;
+                    let _drawn = (1..LEVELS as i32)
+                        .flat_map(|d| [level + d, level - d])
+                        .filter(|k| (MIN_LEVEL..=MAX_LEVEL).contains(k))
+                        .any(|k| self.ranges(k, i, view, out));
+                }
+            };
+            if s.part != Shows::Halo {
+                add(level, to);
             }
             if halo {
-                if s.part == Shows::Line {
-                    to.extend(&own);
-                }
-                batch.halos.append(&mut own);
+                add(s.light_level(level), &mut batch.halos);
             }
+            fallback += u32::from(!all_there);
         }
         batch.end();
         let groups = batch.groups;
@@ -2138,15 +2193,25 @@ impl LodRenderer {
 
     /// Asks the workers for everything `level` lacks.
     pub(crate) fn want(&mut self, level: i32, visible: &[u32], view: &[f64; 4]) {
-        let missing = self.missing(level, visible, view);
-        if !missing.is_empty() {
-            self.request(level, &missing);
+        for (level, ids) in self.at_levels(level, visible) {
+            let missing = self.missing(level, &ids, view);
+            if !missing.is_empty() {
+                self.request(level, &missing);
+            }
         }
     }
 
     /// Whether all of it is there. What is there counts as used, so that it stays until the rest has
     /// arrived.
     pub(crate) fn complete(&self, level: i32, visible: &[u32], view: &[f64; 4]) -> bool {
+        // All of them, because it also notes that they are used.
+        let each = self.at_levels(level, visible).into_iter();
+        each.fold(true, |all, (level, ids)| {
+            self.complete_at(level, &ids, view) && all
+        })
+    }
+
+    fn complete_at(&self, level: i32, visible: &[u32], view: &[f64; 4]) -> bool {
         let slots = &self.levels[Self::slots(level)].slots;
         let blocks = &self.gpu.as_ref().expect("init").arenas[self.arena(level)].blocks;
         let mut all = true;

@@ -13,7 +13,7 @@ pub mod outline;
 pub mod stats;
 pub mod workload;
 
-pub use extra::{Arrow, Card, Extra, Fill, HALO, Image, ImageData, Part, Text};
+pub use extra::{Arrow, Card, Extra, Fill, HALO, HALO_BESIDE, Image, ImageData, Part, Text};
 pub use id::Id;
 
 use std::time::Duration;

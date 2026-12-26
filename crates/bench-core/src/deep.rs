@@ -44,6 +44,8 @@ const MAX_POINTS: usize = 20_000;
 /// From this radius on, a stroke that cannot be put together from several covers a world or it does
 /// not: its edge can no longer be placed.
 const GIANT: f64 = (1u64 << 40) as f64;
+/// Light that reaches so many times farther than a world is the same everywhere in it, but for one step of 255.
+const EVEN: f64 = 512.0;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Place {
@@ -302,12 +304,54 @@ fn closer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
     (out, false)
 }
 
+/// How strong light is in the middle of a world, if it is so wide that it is the same everywhere in there: as `light` in
+/// lod.wgsl.
+fn light_here(cubics: &[[P; 4]], pressures: &[[f64; 2]], radius: f64) -> f64 {
+    /// Each cubic is looked at as so many straight lines.
+    const PARTS: usize = 32;
+    const LIGHT: f64 = 0.55;
+    let halo = f64::from(HALO);
+    let mut most: f64 = 0.0;
+    for (&q, p) in cubics.iter().zip(pressures) {
+        let path = Beside { q, aside: 0.0 };
+        let mut a = path.at(0.0).0;
+        for i in 1..=PARTS {
+            let b = path.at(i as f64 / PARTS as f64).0;
+            let way = sub(b, a);
+            let t = (-dot(a, way) / dot(way, way).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+            let width = p[0] + (p[1] - p[0]) * (i as f64 - 1.0 + t) / PARTS as f64;
+            let away = len(add(a, way, t)) / (radius * width).max(f64::MIN_POSITIVE);
+            most = most.max(((1.0 - away) * halo / (halo - 1.0)).clamp(0.0, 1.0));
+            a = b;
+        }
+    }
+    LIGHT * most * most
+}
+
 /// The light around a stroke. It is soft, so it does not matter that its line is far away.
 fn halo(s: &Stroke, map: &Map, reach: f64) -> Vec<Stroke> {
     let radius = f64::from(s.width) / 2.0 * map.scale * f64::from(HALO);
     let (cubics, pressures) = cubics(s, map, reach);
-    if radius > GIANT || cubics.is_empty() {
+    if cubics.is_empty() {
         return Vec::new();
+    }
+    if radius > EVEN * reach {
+        let light = light_here(&cubics, &pressures, radius);
+        let mut color = s.color;
+        color[3] = (f64::from(color[3]) * light).round() as u8;
+        if color[3] == 0 {
+            return Vec::new();
+        }
+        let all = Area {
+            faces: vec![vec![
+                [-reach, -reach],
+                [reach, -reach],
+                [reach, reach],
+                [-reach, reach],
+            ]],
+            ..Area::default()
+        };
+        return area_stroke(all, color).into_iter().collect();
     }
     let mut cutter = Cutter::new(s, radius, reach);
     for (&q, &p) in cubics.iter().zip(&pressures) {
@@ -768,6 +812,36 @@ mod tests {
             assert!(Place::from_bytes(depth, [&[0], &[0]]).is_none(), "{depth}");
         }
         assert!(Place::from_bytes(-10_000, [&[0], &[0]]).is_some());
+    }
+
+    /// Far below a stroke its light is one color, and stays the same all the way down.
+    #[test]
+    fn light_stays_the_same_far_below() {
+        let mut s = stroke(vec![[0.0, 0.0], [100.0, 0.0]], 40.0, false);
+        s.set_extra(|e| e.glow = true);
+        // It ends 100 beside the line. Here it is 40 beside it.
+        let share = (1.0f64 - 0.4) * 1.25;
+        let light = (255.0 * 0.55 * share * share).round() as u8;
+        let (mut at, mut from) = ([50.0, 40.0], Place::root());
+        let mut seen = 0;
+        for _ in 0..6 {
+            let to = from.deeper(at);
+            let whole = derive(&s, &Place::root().to(&to), REACH).0;
+            let areas = whole.iter().filter_map(|s| match &s.extra().part {
+                Some(Part::Area(a)) => Some((s.color, a)),
+                _ => None,
+            });
+            for (color, a) in areas {
+                assert_eq!(whole.len(), 1);
+                assert!(color[3].abs_diff(light) <= 1, "{color:?}");
+                let b = a.bbox().unwrap();
+                assert!(b[0] <= -REACH && b[1] <= -REACH && b[2] >= REACH && b[3] >= REACH);
+                seen += 1;
+            }
+            at = Place::root().to(&to).at([50.0, 40.0]);
+            from = to;
+        }
+        assert!(seen >= 3, "{seen}");
     }
 
     fn stroke(points: Vec<[f32; 2]>, width: f32, curve: bool) -> Stroke {

@@ -39,6 +39,10 @@ pub struct Card {
 
 /// How wide the light around a glowing line is, in widths of the line.
 pub const HALO: f32 = 5.0;
+/// How far beside the real one a line may be that light is drawn with, as a part of its radius. It is soft, so nobody
+/// sees that. With all lines, each of them would cover the same pixels once more: with thousands of points, a single
+/// stroke took 70 ms.
+pub const HALO_BESIDE: f64 = 0.015;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fill {

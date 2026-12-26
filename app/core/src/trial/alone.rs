@@ -2255,3 +2255,120 @@ fn a_table_needs_agents() {
     assert_eq!(t.b.table.is_some(), cfg!(feature = "agents"));
     assert_eq!(t.b.look.table, cfg!(feature = "agents"));
 }
+
+/// Curly lines all around the middle of the first world.
+fn curls(count: usize, points: usize, glow: bool) -> Vec<(Place, bench_core::Stroke)> {
+    let one = |k: usize| {
+        let at = |i: usize| {
+            let a = i as f32 / points as f32 * std::f32::consts::TAU * 12.0;
+            let r = 120.0 + 60.0 * (a * 0.31 + k as f32).sin();
+            [r * a.cos() + k as f32 * 20.0, r * a.sin()]
+        };
+        let mut s = bench_core::Stroke {
+            points: (0..points).map(at).collect(),
+            width: 6.0,
+            color: crate::cursor::COLORS[k % 6],
+            pressure: Vec::new(),
+            curve: true,
+            handles: Vec::new(),
+            id: Id::NONE,
+            extra: None,
+        };
+        s.set_extra(|e| e.glow = glow);
+        (Place::root(), s)
+    };
+    (0..count).map(one).collect()
+}
+
+/// Frames until the picture is complete, and the tiles that were made for it.
+fn until_sharp(t: &mut Trial) -> (usize, u32) {
+    let mut tiles = 0;
+    for n in 1..1000 {
+        t.now += Duration::from_millis(8);
+        t.b.tick(t.now, &mut t.r);
+        t.b.travel(&mut t.r);
+        t.b.show_live(&mut t.r).unwrap();
+        t.b.scene(&t.r);
+        let i = t.r.frame(t.b.cam).unwrap();
+        t.r.finish();
+        tiles += i.tiles_rendered;
+        if i.sharp && !t.b.moving() {
+            return (n, tiles);
+        }
+    }
+    panic!("never sharp");
+}
+
+/// Deep in the drawing, the light of what was drawn far above is a million times as wide as the window, and is drawn with
+/// few lines. How few, `bench_core::deep` tests.
+#[test]
+fn light_from_far_above_is_seen_soon() {
+    let mut t = Trial::large();
+    t.r.open(curls(6, 1500, true), &Place::root()).unwrap();
+    t.b.cam = Camera {
+        center: [121.0, 9.0],
+        zoom: 1.0,
+    };
+    until_sharp(&mut t);
+    for step in 0..30 {
+        t.b.cam.zoom *= 2.0;
+        t.b.travel(&mut t.r);
+        let (frames, _) = until_sharp(&mut t);
+        assert!(frames < 60, "{frames} frames at step {step}");
+    }
+    assert!(t.r.place().depth > 1);
+    t.check();
+}
+
+/// Tiles that were only passed by go first, not those of a view that one has looked at.
+#[test]
+fn a_view_one_has_looked_at_is_still_there() {
+    let mut t = Trial::large();
+    // As if 100 times as much time went by.
+    t.r.haste = 100;
+    t.r.open(curls(6, 1500, false), &Place::root()).unwrap();
+    let look = |t: &mut Trial, zoom: f64| {
+        t.b.cam = Camera {
+            center: [121.0, 9.0],
+            zoom,
+        };
+        // While it moves, it shows another scale.
+        t.frame();
+        let made = until_sharp(t).1;
+        // It rests.
+        (0..4).for_each(|_| _ = t.frame());
+        made
+    };
+    assert!(look(&mut t, 7.3) > 5);
+    look(&mut t, 90.1);
+    std::thread::sleep(Duration::from_millis(400));
+    (0..4).for_each(|_| _ = t.frame());
+    assert_eq!(look(&mut t, 7.3), 0);
+}
+
+/// Something is there from the first frame on, wherever one jumps, and not paper until the tiles are ready.
+#[test]
+fn there_is_never_a_hole_in_the_picture() {
+    let mut t = Trial::with_time([Duration::from_micros(150); 2], [2560, 1600]);
+    // One line that covers all that is looked at.
+    let mut all = curls(1, 40, false);
+    all[0].1.points = vec![[-9000.0, 0.0], [9000.0, 0.0]];
+    all[0].1.width = 9000.0;
+    all.extend(curls(6, 1500, true));
+    t.r.open(all, &Place::root()).unwrap();
+    for zoom in [1.0, 0.3, 7.0, 40.0, 0.9, 3000.0, 2.0] {
+        // In the units of the first world.
+        t.r.visit(&Place::root());
+        t.b.cam = Camera {
+            center: [121.0, 9.0],
+            zoom,
+        };
+        t.b.travel(&mut t.r);
+        for n in 0..3 {
+            t.frame();
+            let px = t.r.read_pixels().unwrap();
+            let paper = px.chunks(4).filter(|p| p[..3] == [255; 3]).count();
+            assert_eq!(paper, 0, "at {zoom}x in frame {n}");
+        }
+    }
+}

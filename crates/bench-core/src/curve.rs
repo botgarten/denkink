@@ -170,7 +170,15 @@ impl Tolerance {
 pub fn flatten(s: &Stroke, tol: f64, emit: impl FnMut(P, f64)) {
     // At most a quarter of the tolerance for cutting the curve into lines, the rest for dropping
     // points. A finer cut costs little once most of its points are dropped again.
-    let cut = (tol * 0.25).min(0.15);
+    flatten_with(s, tol, (tol * 0.25).min(0.15), emit);
+}
+
+/// The same for a stroke that may be so large that a finer cut would cost much.
+pub fn flatten_large(s: &Stroke, tol: f64, emit: impl FnMut(P, f64)) {
+    flatten_with(s, tol, tol * 0.25, emit);
+}
+
+fn flatten_with(s: &Stroke, tol: f64, cut: f64, emit: impl FnMut(P, f64)) {
     let rest = tol - cut;
     // The radius changes slowly, so a small share for it costs the fewest points.
     let radius = if s.pressure.is_empty() {
@@ -274,6 +282,39 @@ mod tests {
                         .fold(f64::MAX, f64::min);
                     assert!(d <= tol * 1.001 + 1e-4, "{d} > {tol}");
                 }
+            }
+        }
+    }
+
+    /// Seen from deep in the drawing, such a stroke is a million times as wide as the view, and all of its lines cover it.
+    #[test]
+    fn light_from_far_above_has_few_lines() {
+        use crate::HALO_BESIDE;
+        use crate::deep::{Place, REACH, derive};
+        let mut s = generate(1, 7, false).remove(0);
+        s.points = (0..1500)
+            .map(|i| {
+                let a = i as f32 * 0.05;
+                let r = 120.0 + 60.0 * (a * 0.31).sin();
+                [r * a.cos(), r * a.sin()]
+            })
+            .collect();
+        s.width = 6.0;
+        s.set_extra(|e| e.glow = true);
+        let (from, at) = (Place::root(), [121.0, 9.0]);
+        let to = from.deeper(at).deeper([0.0; 2]);
+        let (parts, _) = derive(&s, &from.to(&to), REACH);
+        assert!(!parts.is_empty());
+        for p in parts {
+            let tol = f64::from(p.width * p.spread() / 2.0) * HALO_BESIDE;
+            let mut fine = Vec::new();
+            flatten(&p, 4.0, |p, _| fine.push(p));
+            let mut line = Vec::new();
+            flatten_large(&p, tol, |p, _| line.push(p));
+            assert!(line.len() < 200, "{} of {}", line.len(), fine.len());
+            for &p in fine.iter().step_by(97) {
+                let near = line.windows(2).map(|w| distance(p, w[0], w[1]));
+                assert!(near.fold(f64::MAX, f64::min) <= tol * 1.001 + 4.0);
             }
         }
     }

@@ -65,8 +65,9 @@ only take what they need:
 
 - Paper without anything on it takes no memory.
 - Memory comes in blocks of 16 MB when tiles need it, and goes back once nobody has looked at them for a while: 10 seconds
-  for other zooms, a minute for places beside the view, five minutes for some coarser zooms that stand in when one zooms out.
-  A window that rests does that as well.
+  for other zooms, a minute for places beside the view, five minutes for some coarser zooms that stand in when one zooms out,
+  and since December 26 also for views that one has rested on. Tiles that were only passed by go first. A window that
+  rests does that as well.
 - The most is a 64th of the memory of the computer, but enough for three times the view, and never more than 512 MB.
 
 | Window of 1280 x 800 points, memory | Before | Now |
@@ -79,6 +80,39 @@ With 100,000 strokes, three runs each in turns: panning takes 3.4 ms for a frame
 percentile before and after, zooming 2.1 to 2.5 ms and 8.3 to 8.6 ms. After zooming the picture is sharp after 93 ms before
 and 95 ms after. With 128 MB, as a Mac with 8 GB would have, frames take as long, and it is sharp after 122 ms. That was
 measured on the same M1 Max, not on a small Mac. While one zooms a lot in such a drawing, tiles still take up to the most.
+
+## Light from far above
+
+Jumping between places of a drawing with 134 glowing strokes had become slow: frames of up to 80 ms on the way, and
+the picture was complete only up to 0.75 s after the arrival. The memory was not the reason. Deep in a drawing, the light
+of a stroke that was drawn far above is up to a billion times as wide as the window, and had up to 16,289 lines, each of
+which covered every pixel. Besides, that was not in the estimate of what a tile costs, so frames got too full.
+
+- The lines of light may be beside the real ones by 1.5 % of its radius. That leaves some dozens of them.
+- Each of them counts in the estimate with what it covers.
+
+| Eight places one after the other, 3456 x 2160 pixels | Before | Now |
+|---|---:|---:|
+| Sharp after the arrival, first visit | 0.03 to 0.75 s | 0.03 to 0.25 s |
+| Sharp after the arrival, second visit | 0.03 to 0.75 s | at once |
+| Longest frame, second visit | 10 to 75 ms | 7 to 20 ms |
+| Frames over 8.3 ms, second visit, all places | 80 | 8 |
+
+The pictures of the eight places differ from those before by more than 2 of 255 in 2 % of the pixels at the most, and by
+more than 5 in 0.003 %. Entering a depth for the first time still takes up to 75 ms once, for the copies of its strokes.
+
+That was only half of it. On the way there were places without any tile, and paper was seen there: a white window for
+0.2 s, and white corners while zooming out. Each frame of all flights, and of zooming by hand 16,000 times closer and back,
+was compared with what should have been there. Before, up to all of the window was wrong. Now it is 2.5 % at the most, in
+single frames.
+
+- **Where there is no tile, a sketch is seen.** The whole view is drawn at once, 4, 8 or 16 times smaller, whatever takes
+  less than 2 ms. It is blurred for a moment, and tiles come above it. As long as the view rests it is not drawn again.
+- **Light that is the same everywhere is an area.** The compact format of coarse lines ends at 130 million units, and the
+  light of what was drawn far above is wider. So it got lost, and the color of everything below changed from one depth to
+  the next. From 512 times the reach of a world on, light differs by less than one step of 255 in there, and is one color.
+
+64 views, from the eight places to 16,000 times closer, look as before.
 
 ## Size of the files
 
