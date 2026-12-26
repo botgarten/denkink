@@ -1,4 +1,4 @@
-//! Phase 4: zoom far beyond what one coordinate system can hold.
+//! Zoom far beyond what one coordinate system can hold.
 
 use crate::DeepArgs;
 use crate::tiles::{Pace, SIZE, ms, renderer, step};

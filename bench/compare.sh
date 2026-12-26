@@ -1,14 +1,14 @@
 #!/bin/sh
-# The full measurement on one machine. Keeps the Mac awake.
-# Slow cells measure fewer frames than the spec, spread over the camera path (see README).
+# All backends against each other, on one machine.
+# Slow cells measure fewer frames than the spec, spread over the camera path (see docs/benchmarks/README.md).
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 B=./target/release/stroke-bench
 cargo build --release
-D=results/$(date -u +%Y%m%dT%H%M%SZ)-$(hostname -s)
+D=results/backends-$(date -u +%Y%m%dT%H%M%SZ)
 mkdir -p "$D"
 # Without `skia` (sample count 1) this takes about 20 instead of 45 minutes:
-#   GPU=skia-msaa4,vello,vello-classic,capsule ./measure.sh
+#   GPU=skia-msaa4,vello,vello-classic,capsule bench/compare.sh
 GPU=${GPU:-skia,skia-msaa4,vello,vello-classic,capsule}
 ALL=$GPU,null
 "$B" check --out "$D/check" --backend "$GPU"

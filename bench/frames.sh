@@ -1,12 +1,12 @@
 #!/bin/sh
-# Phase 3, items 1, 3, 5 and 6: long frames, variable width, levels at import, time until sharp.
+# Long frames, variable width, levels at import, time until sharp.
 # About 7 minutes. "control" shows how much the rest of the system disturbs.
-# Usage: ./phase3-2.sh [results folder]
+# Usage: bench/frames.sh [results folder]
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 cargo build --release
-D=${1:-results/phase3-2-$(date -u +%Y%m%dT%H%M%SZ)}; mkdir -p "$D"
-tar czf "$D/source.tgz" Cargo.toml Cargo.lock crates vendor scripts ./*.sh
+D=${1:-results/frames-$(date -u +%Y%m%dT%H%M%SZ)}; mkdir -p "$D"
+tar czf "$D/source.tgz" Cargo.toml Cargo.lock crates vendor bench
 B=./target/release/stroke-bench
 load() { ps -Aceo pcpu,comm -r | head -6 >> "$D/system.txt"; }
 sleep 20

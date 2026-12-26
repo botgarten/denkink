@@ -1,4 +1,4 @@
-"""Long frames of a tiles run: python3 scripts/slow.py <folder> [ms]"""
+"""Long frames of a tiles run: python3 bench/renderer/slow.py <folder> [ms]"""
 import json, sys, collections
 limit = float(sys.argv[2]) if len(sys.argv) > 2 else 8.3
 rows = [json.loads(l) for l in open(sys.argv[1] + "/slow.jsonl")]

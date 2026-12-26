@@ -1,4 +1,4 @@
-//! Phase 2, items 4 and 5: the tile cache, and selections on top of it.
+//! The tile cache, and selections on top of it.
 
 use crate::{SelectArgs, SparseArgs, TilesArgs};
 use backend_capsule::{FrameInfo, TileRenderer};
@@ -431,7 +431,7 @@ pub fn sparse(args: &SparseArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The append scenario of phase 1 on top of the cache: one more point per frame.
+/// The append scenario of `run` on top of the cache: one more point per frame.
 fn append(r: &mut TileRenderer, pace: &mut Pace, seed: u64) -> anyhow::Result<(Vec<f64>, f64)> {
     let frames = Scenario::Append.frames();
     let new = workload::generate_append(workload::append_state(frames).0, seed);

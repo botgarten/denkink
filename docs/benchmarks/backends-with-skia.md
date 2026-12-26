@@ -1,6 +1,6 @@
-# Stroke rendering benchmark
+# Backends against each other, with Skia as the spec has it
 
-MacBookPro18,2 (Apple M1 Max, 24 GPU cores, 32 GB), macOS 27.2.1, git `0be4151541`. 3 run(s), 2560 × 1600 px, seed 42.
+MacBookPro18,2 (Apple M1 Max, 24 GPU cores, 32 GB), macOS 27.2.1, git `73ae86bd6c`. 3 run(s), 2560 × 1600 px, seed 42.
 
 - `skia`: skia-safe 0.159.0, Skia milestone 159, Ganesh/Metal
 - `skia-msaa4`: skia-safe 0.159.0, Skia milestone 159, Ganesh/Metal

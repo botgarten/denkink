@@ -1,11 +1,11 @@
 #!/bin/sh
-# Phase 2, items 1 to 5 and 8, about 40 minutes. Leave the computer alone meanwhile.
-# Usage: ./phase2.sh [results folder]
+# Translucent and tapered strokes, level of detail, tile cache, selection, a million strokes. About 40 minutes. Leave the computer alone meanwhile.
+# Usage: bench/tiles-and-levels.sh [results folder]
 set -eu
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 cargo build --release
-D=${1:-results/phase2-$(date -u +%Y%m%dT%H%M%SZ)}; mkdir -p "$D"
-tar czf "$D/source.tgz" Cargo.toml Cargo.lock crates vendor ./*.sh
+D=${1:-results/tiles-and-levels-$(date -u +%Y%m%dT%H%M%SZ)}; mkdir -p "$D"
+tar czf "$D/source.tgz" Cargo.toml Cargo.lock crates vendor bench
 cp target/release/stroke-bench "$D/.stroke-bench"; B="$D/.stroke-bench"
 part() { echo "$(date +%H:%M:%S) $*"; }
 C="--mode retained --runs 3 --pass-seconds 0.7 --min-frames 20 --min-frames-fixed 5 --idle-seconds 0.2 --scenario static,pan,zoomed-out"

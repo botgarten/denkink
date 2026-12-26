@@ -219,7 +219,7 @@ pub fn by_hand(n: usize) -> Vec<Thing> {
         .collect()
 }
 
-/// The strokes that all measurements since phase 1 used.
+/// The strokes that the benchmark uses.
 pub fn generated(n: usize) -> Vec<Thing> {
     let all = workload::generate(n, 42, false).into_iter();
     all.map(|mut stroke| {

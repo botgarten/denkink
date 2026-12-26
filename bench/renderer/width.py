@@ -1,4 +1,4 @@
-"""Variable against constant width: python3 scripts/width.py <folder>/width"""
+"""Variable against constant width: python3 bench/renderer/width.py <folder>/width"""
 import glob, json, sys, statistics as st
 ms = {}
 for f in glob.glob(sys.argv[1] + "/*/lod.jsonl"):

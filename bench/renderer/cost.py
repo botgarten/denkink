@@ -1,4 +1,4 @@
-"""Fits the GPU time of tile frames: python3 scripts/cost.py <folder>...  Needs runs with ALL_FRAMES=1."""
+"""Fits the GPU time of tile frames: python3 bench/renderer/cost.py <folder>...  Needs runs with ALL_FRAMES=1."""
 import json, sys, math, statistics as st
 rows = [json.loads(l) for d in sys.argv[1:] for l in open(d + "/slow.jsonl")]
 N = lambda r, k: r["notes"].get(k, 0)

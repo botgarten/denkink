@@ -1,4 +1,4 @@
-//! Phase 2, item 3. Every frame of a path in order, because what is on the GPU depends on the
+//! Level of detail. Every frame of a path in order, because what is on the GPU depends on the
 //! frames before. Each path runs twice after a fresh load: `cold` builds levels on the way,
 //! `warm` finds the kept ones. The difference is what building costs a frame.
 

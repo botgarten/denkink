@@ -1,6 +1,6 @@
-# Stroke rendering benchmark
+# Backends against each other
 
-MacBookPro18,2 (Apple M1 Max, 24 GPU cores, 32 GB), macOS 27.2.1, git `be342ec68a`. 3 run(s), 2560 × 1600 px, seed 42.
+MacBookPro18,2 (Apple M1 Max, 24 GPU cores, 32 GB), macOS 27.2.1, git `7564b3b605`. 3 run(s), 2560 × 1600 px, seed 42.
 
 - `skia-msaa4`: skia-safe 0.159.0, Skia milestone 159, Ganesh/Metal
 - `vello`: vello_gpu 0.5.0, wgpu 30.0.2/Metal

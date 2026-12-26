@@ -61,7 +61,7 @@ const SUBMIT_MS: f64 = 1.0;
 /// Longest frame to aim for, in ms, CPU and GPU together. At 120 Hz there are 8.3.
 /// While something moves, a long frame is worse than a late tile.
 const FRAME_MS: [f64; 2] = [7.0, 7.4];
-/// GPU time per line and per covered pixel of a stroke, see scripts/cost.py.
+/// GPU time per line and per covered pixel of a stroke, see bench/renderer/cost.py.
 const LINE_NS: f64 = 6.0;
 const AREA_NS: f64 = 0.1;
 /// How close the zoom must be to the next world for that one to be prepared. Farther away it is not

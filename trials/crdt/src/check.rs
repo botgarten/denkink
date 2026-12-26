@@ -134,7 +134,7 @@ fn random<R: Replica>(seed: u64, parts: bool, things: &[Arc<Thing>]) -> bool {
     good
 }
 
-/// What becomes of some cases that PHASE6.md names.
+/// What becomes of some cases that matter for an undo of one's own.
 fn cases<R: Replica>(parts: bool, things: &[Arc<Thing>]) {
     let id = Id { author: 1, n: 1 };
     let look = |c: u8| Look {

@@ -9,7 +9,7 @@ pub enum Scenario {
     Zoom,
     ZoomedOut,
     Append,
-    /// 64x to 4096x at the center of the world. Not part of the phase 1 matrix.
+    /// 64x to 4096x at the center of the world. Not part of the comparison of backends.
     ZoomInDeep,
 }
 

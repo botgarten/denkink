@@ -1,4 +1,4 @@
-"""Why frames were long: python3 scripts/causes.py <folder> [ms]. Needs slow.jsonl."""
+"""Why frames were long: python3 bench/renderer/causes.py <folder> [ms]. Needs slow.jsonl."""
 import json, sys, collections
 limit = float(sys.argv[2]) if len(sys.argv) > 2 else 8.3
 rows = [json.loads(l) for l in open(sys.argv[1] + "/slow.jsonl")]

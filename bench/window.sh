@@ -1,7 +1,7 @@
 #!/bin/zsh
-# Item 7: the app on L, in turns with the same scenarios offscreen. About 4 minutes, opens windows.
+# The app with 100,000 strokes, in turns with the same scenarios offscreen. About 4 minutes, opens windows.
 # Leave the machine alone meanwhile. Not split up: two runs at once would share the GPU.
-cd ${0:A:h}; D=results/phase3-3; mkdir -p $D
+cd ${0:A:h:h}; D=results/window; mkdir -p $D
 A=app/target/release/denkink; B=target/release/stroke-bench
 for k in 1 2 3; do
   for s in pan zoom append; do
@@ -11,6 +11,6 @@ for k in 1 2 3; do
   done
 done
 timeout 30 $A --strokes 100000 --run idle --log $D/app-idle-1.csv
-python3 app/window.py $D/app-*.csv
-for f in $D/offscreen-*; do python3 scripts/tsum.py $f; done
+python3 bench/window/window.py $D/app-*.csv
+for f in $D/offscreen-*; do python3 bench/renderer/tsum.py $f; done
 ps -Aceo pcpu,comm -r | head -5

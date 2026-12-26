@@ -31,11 +31,11 @@ enum Cmd {
     ColdChild(ColdChildArgs),
     /// Render, read back and compare the backends; writes PNGs.
     Check(CheckArgs),
-    /// Phase 2: continuous camera moves for level of detail, which depends on earlier frames.
+    /// Continuous camera moves for level of detail, which depends on earlier frames.
     Lod(LodArgs),
-    /// Phase 2: the tile cache.
+    /// The tile cache.
     Tiles(TilesArgs),
-    /// Phase 2: compares tiles with direct drawing after every kind of change.
+    /// Compares tiles with direct drawing after every kind of change.
     TilesCheck {
         #[arg(long, default_value = "results/check-tiles")]
         out: PathBuf,
@@ -53,13 +53,13 @@ enum Cmd {
         #[arg(long)]
         limit_mb: Option<usize>,
     },
-    /// Phase 2: lasso, drag and drop.
+    /// Lasso, drag and drop.
     Select(SelectArgs),
-    /// Phase 3: a large document that is as dense as 10,000 strokes on one screen
+    /// A large document that is as dense as 10,000 strokes on one screen
     Sparse(SparseArgs),
-    /// Phase 4: zoom from 1x to 2^100x through 11 groups of strokes.
+    /// Zoom from 1x to 2^100x through 11 groups of strokes.
     Deep(DeepArgs),
-    /// Phase 4: compares the same strokes at different depths, and views before and after a change
+    /// Compares the same strokes at different depths, and views before and after a change
     /// of coordinates.
     DeepCheck {
         #[arg(long, default_value = "results/check-deep")]
@@ -309,7 +309,7 @@ pub fn backend(name: &str) -> anyhow::Result<Box<dyn Renderer>> {
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    // The phase 1 commands stay as they were measured.
+    // The commands that compare backends stay as they were measured.
     if matches!(
         cli.cmd,
         Cmd::Tiles(_) | Cmd::Select(_) | Cmd::Sparse(_) | Cmd::Lod(_) | Cmd::Deep(_)

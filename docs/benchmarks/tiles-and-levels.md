@@ -1,8 +1,8 @@
-# Phase 2: capsule renderer, first measurements for the engine
+# Level of detail, tiles and selection
 
 Measured on 2026-12-21, MacBook Pro M1 Max, macOS 27.2, AC power, no thermal warnings. 3 runs: median of the
 medians, worst 95th percentile. M, L, XL = 10,000, 100,000, 1,000,000 strokes of 125 points. The
-pass criteria were fixed in `PHASE2.md` before measuring. Nothing was relaxed afterwards.
+pass criteria were fixed before measuring, see "Criteria". Nothing was relaxed afterwards.
 
 ## Result
 
@@ -162,10 +162,10 @@ XL works, but only appending is fluent. Two limits show:
 
 ## Not measured
 
-- **6, latency and stabilizer:** needs a windowed mode and three recordings of real mouse drawing.
-- **7, deep zoom:** needs the nested coordinate frames of the engine.
+- **6, latency and stabilizer:** measured later, see [window-and-latency.md](window-and-latency.md).
+- **7, deep zoom:** measured later, see [deep-zoom.md](deep-zoom.md).
 - **8, other platforms** (Chrome, Windows, Linux, Android): deferred by the spec.
-- **9, Vello diagnosis:** optional, only needed before publishing the phase 1 numbers.
+- **9, Vello diagnosis:** optional, only needed before publishing the numbers of [backends.md](backends.md).
 
 ## How to read the numbers
 
@@ -173,9 +173,44 @@ XL works, but only appending is fluent. Two limits show:
   vsync; "120 Hz" means that a frame starts every 8.33 ms.
 - Code was tuned in trial runs until this measurement and not changed during it. Items 1 to 5 and 8
   use the same build. Item 0 and the choice between the candidates of item 1 are from an
-  earlier shader (`results/phase2-0-*`, `results/phase2-1-alpha`).
+  earlier shader.
 - Exceptions to 3 runs: zoomed-out without level of detail on L, and XL with level of detail, ran once.
 - After light load the GPU needs 0.1 to 0.2 s to reach full clock. Until then a 1 ms frame takes up
   to 2.7 ms. This will also affect the first strokes after a pause in the real app.
-- Raw data and `source.tgz` are in this folder. Repeat with `./phase2.sh`; summaries come from
-  `scripts/`.
+- Repeat with `bench/tiles-and-levels.sh`. Summaries come from `bench/renderer/`.
+
+## Criteria
+
+S, M, L = 1,000, 10,000, 100,000 strokes. "The comparison" is [backends.md](backends.md).
+
+| # | Measurement | Pass criterion |
+|---|---|---|
+| 0 | Baseline rerun after the shader change | within 5 % of the capsule numbers of the comparison, otherwise the new numbers become the baseline |
+| 1 | Transparent strokes | `check --alpha` passes; at most 1.5x the opaque frame time |
+| 2 | Variable width | check passes; at most 1.1x the constant-width frame time |
+| 3 | Flattening and level of detail | zoomed-out on L at most 8.3 ms median; building a level adds at most 4 ms to any frame; kept levels at most 2x the memory of the control points |
+| 4 | Tile cache: append | at most 2 ms p95, the same for M and L |
+| 4 | Tile cache: pan, L, 4x | at most 8.3 ms p95; missing tiles in under 5 % of frames |
+| 4 | Tile cache: pan-jump, L, 1x | every visible tile sharp within 200 ms |
+| 4 | Tile cache: zoom, L | at most 8.3 ms p95; sharp within 200 ms after it stops |
+| 4 | Tile cache: invalidate, L, 1x, 1,000 strokes | at most 100 ms in total, no frame above 16.7 ms |
+| 5 | lasso, 10 % of L | at most 16.7 ms |
+| 5 | drag | within 10 % of `static` at the same count |
+| 5 | drop | 1,000 strokes at most 16.7 ms; 10,000 at most 100 ms, no frame above 16.7 ms |
+| 6 | latency | at most 8.3 ms p95 |
+| 6 | live-stroke, empty canvas | at most 0.5 ms p95, not growing with the stroke's length |
+| 7 | depth-check | identical pixels at depth 0, 2^50 and 2^100 |
+| 7 | zoom-deep | p95 within 10 % over the run; camera math at most 0.05 ms per frame |
+| 8 | Dataset XL | runs with split buffers |
+
+Tile rendering is limited to 4 ms per frame, the cache to 512 MB of GPU memory.
+
+### Decided before measuring item 4
+
+- The judged runs are paced at 120 Hz: a frame starts every 8.33 ms, as on a real display. "Within
+  200 ms" is wall time and only means something with pacing. Unpaced runs are reported next to them.
+- "Sharp" means: every visible tile was rendered at exactly the current zoom with all strokes.
+- "Missing" means: a visible tile at the current zoom is not ready, so the user sees an older,
+  scaled tile or nothing.
+- A frame's 4 ms for tiles are estimated beforehand from segments and covered pixels, corrected by
+  the measured time of earlier frames.
