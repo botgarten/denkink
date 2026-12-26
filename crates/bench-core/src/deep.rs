@@ -10,13 +10,15 @@
 //! its edge and wide ones inside, so that no pixel is judged by its distance to something far away.
 
 use crate::{
-    Extra, HALO, Id, Image, Part, Stroke,
+    Extra, HALO, HALO_BESIDE, Id, Image, Part, Stroke,
     area::{self, Area},
     cull,
     curve::{cubic, flatten},
 };
 use num_bigint::BigInt;
 use std::f64::consts::{PI, TAU};
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 type P = [f64; 2];
 
@@ -40,7 +42,13 @@ const TOLERANCE: f64 = 0.03125 / DEEPER;
 const EDGE: f64 = 64.0;
 /// Up to this radius a stroke is copied as it is.
 const NARROW: f64 = 2.0 * EDGE;
+/// How far what is inside of the edge may be beside its place. It lies below the edge, so nobody sees that.
+const HIDDEN: f64 = EDGE / 8.0;
+/// The same for light, as a part of its radius. When it is drawn, its lines may be beside it by `HALO_BESIDE`.
+const SOFT: f64 = HALO_BESIDE / 8.0;
 const MAX_POINTS: usize = 20_000;
+/// So many curves of an edge are followed by one thread at a time.
+const PART: usize = 128;
 /// From this radius on, a stroke that cannot be put together from several covers a world or it does
 /// not: its edge can no longer be placed.
 const GIANT: f64 = (1u64 << 40) as f64;
@@ -353,7 +361,7 @@ fn halo(s: &Stroke, map: &Map, reach: f64) -> Vec<Stroke> {
         };
         return area_stroke(all, color).into_iter().collect();
     }
-    let mut cutter = Cutter::new(s, radius, reach);
+    let mut cutter = Cutter::new(s, radius, reach).within(radius * SOFT);
     for (&q, &p) in cubics.iter().zip(&pressures) {
         cutter.follow(&Beside { q, aside: 0.0 }, p);
     }
@@ -427,7 +435,8 @@ fn dot(a: P, b: P) -> f64 {
     a[0] * b[0] + a[1] * b[1]
 }
 fn len(a: P) -> f64 {
-    a[0].hypot(a[1])
+    // `hypot` takes many times as long, and only helps with numbers that nothing here comes near.
+    dot(a, a).sqrt()
 }
 fn mix(a: P, b: P, t: f64) -> P {
     add(a, sub(b, a), t)
@@ -529,9 +538,16 @@ impl Path for Beside {
         let turn = (0..3)
             .map(|i| sub(c[i + 1], c[i]))
             .filter(|v| len(*v) > 0.0)
-            .map(|v| (dot(d, v) / len(v)).clamp(-1.0, 1.0).acos())
+            .map(|v| {
+                let cos = dot(d, v) / len(v);
+                // At least as much as `acos`, and at most a ninth more, but much quicker.
+                if cos > 0.0 {
+                    PI / 2.0 * (1.0 - cos).max(0.0).sqrt()
+                } else {
+                    2.0
+                }
+            })
             .fold(0.0, f64::max);
-        let turn = if turn >= PI / 2.0 { 2.0 } else { turn };
         hull + self.aside.abs() * turn
     }
 }
@@ -586,6 +602,12 @@ impl<'a> Cutter<'a> {
             pressure: Vec::new(),
             out: Vec::new(),
         }
+    }
+
+    /// Its lines may be so far beside their place.
+    fn within(mut self, tolerance: f64) -> Self {
+        self.tolerance = self.tolerance.max(tolerance);
+        self
     }
 
     fn end(&mut self) {
@@ -682,19 +704,58 @@ impl<'a> Cutter<'a> {
                 [0.0, 1.0].map(|t| angle(b.direction(t)))
             })
             .collect();
-        for side in [1.0, -1.0] {
-            for (i, &q) in cubics.iter().enumerate() {
+        let along = |cutter: &mut Self, side: f64, part: Range<usize>| {
+            for i in part {
+                let q = cubics[i];
                 let path = Beside {
                     q,
                     aside: aside * side,
                 };
-                self.follow(&path, [1.0; 2]);
+                cutter.follow(&path, [1.0; 2]);
                 if let Some(next) = ends.get(i + 1) {
                     let turn = (next[0] - ends[i][1] + PI).rem_euclid(TAU) - PI;
-                    arc(self, q[3], ends[i][1] + side * PI / 2.0, turn);
+                    arc(cutter, q[3], ends[i][1] + side * PI / 2.0, turn);
                 }
             }
-            self.end();
+            cutter.end();
+        };
+        let parts = |side: f64| {
+            let n = cubics.len();
+            (0..n)
+                .step_by(PART)
+                .map(move |i| (side, i..(i + PART).min(n)))
+        };
+        // The edge of a long stroke by hand can have half a million points, so its parts are made at the same time. They
+        // begin where the ones before them end.
+        let parts: Vec<_> = parts(1.0).chain(parts(-1.0)).collect();
+        if parts.len() <= 2 {
+            for (side, part) in parts {
+                along(self, side, part);
+            }
+        } else {
+            let threads = std::thread::available_parallelism().map_or(1, usize::from);
+            let next = AtomicUsize::new(0);
+            let blank = || Self::new(self.of, self.radius, self.reach).within(self.tolerance);
+            let work = || {
+                let mut made = Vec::new();
+                while let Some((side, part)) = parts.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let mut cutter = blank();
+                    along(&mut cutter, *side, part.clone());
+                    made.push((*side < 0.0, part.start, cutter.out));
+                }
+                made
+            };
+            let mut made = std::thread::scope(|scope| {
+                let others = threads.min(parts.len()) - 1;
+                let others: Vec<_> = (0..others).map(|_| scope.spawn(work)).collect();
+                let mut made = work();
+                for o in others {
+                    made.extend(o.join().expect("a thread that follows an edge"));
+                }
+                made
+            });
+            made.sort_by_key(|m| (m.0, m.1));
+            self.out.extend(made.into_iter().flat_map(|m| m.2));
         }
         let (first, last) = (0, cubics.len() - 1);
         arc(self, cubics[first][0], ends[first][0] + PI / 2.0, PI);
@@ -746,8 +807,8 @@ fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
     if cubics.is_empty() {
         return (Vec::new(), false);
     }
-    let along = |radius: f64| {
-        let mut cutter = Cutter::new(s, radius, reach);
+    let along = |radius: f64, tolerance: f64| {
+        let mut cutter = Cutter::new(s, radius, reach).within(tolerance);
         for (&q, &p) in cubics.iter().zip(&pressures) {
             cutter.follow(&Beside { q, aside: 0.0 }, p);
         }
@@ -783,10 +844,10 @@ fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
         return (Vec::new(), false);
     }
     if single || radius <= NARROW {
-        return (along(radius), false);
+        return (along(radius, 0.0), false);
     }
-    let around = |aside: f64, radius: f64| {
-        let mut cutter = Cutter::new(s, radius, reach);
+    let around = |aside: f64, radius: f64, tolerance: f64| {
+        let mut cutter = Cutter::new(s, radius, reach).within(tolerance);
         cutter.around(&cubics, aside);
         cutter.out
     };
@@ -794,11 +855,11 @@ fn finer(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
     // that is wider than the world is enough.
     let band = 4.0 * reach;
     let mut out = if radius - EDGE > band {
-        around(radius - EDGE - band, band)
+        around(radius - EDGE - band, band, HIDDEN)
     } else {
-        along(radius - EDGE)
+        along(radius - EDGE, HIDDEN)
     };
-    out.extend(around(radius - EDGE, EDGE));
+    out.extend(around(radius - EDGE, EDGE, 0.0));
     (out, false)
 }
 
