@@ -1,6 +1,7 @@
 //! Strokes as a picture of their own, larger than a window if need be. It needs no window and can
 //! be made on any thread, while the strokes go on to be changed.
 
+use crate::kit::Kit;
 use crate::tiles::{Drawn, PaperLook, TileRenderer};
 use anyhow::Context as _;
 use bench_core::{camera::Camera, deep::Place};
@@ -115,6 +116,17 @@ impl Shot {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> anyhow::Result<Vec<u8>> {
+        self.draw_with(strokes, device, queue, &Kit::default())
+    }
+
+    /// The same, for somebody who draws more than one on this device.
+    pub fn draw_with(
+        &self,
+        strokes: &[Drawn],
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        kit: &Kit,
+    ) -> anyhow::Result<Vec<u8>> {
         let [width, height] = self.size;
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("picture"),
@@ -134,7 +146,7 @@ impl Shot {
         // Without tiles, which are only worth it for the next frames.
         let mut r = TileRenderer::new(512, [Duration::from_millis(4); 2], 0);
         r.cached = false;
-        r.init_on(Target {
+        let target = Target {
             device: device.clone(),
             queue: queue.clone(),
             view: texture.create_view(&Default::default()),
@@ -142,7 +154,8 @@ impl Shot {
             adapter: String::new(),
             width,
             height,
-        })?;
+        };
+        r.init_with(target, kit)?;
         r.set_paper(PaperLook {
             dark: self.dark,
             ..PaperLook::default()

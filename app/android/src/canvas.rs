@@ -1,7 +1,8 @@
 //! What is drawn below the controls: the board, its renderer, and the file that both are kept in.
 
+use crate::opens::Coming;
 use crate::{Link, SLOT, Shared, State};
-use backend_capsule::TileRenderer;
+use backend_capsule::{Kit, TileRenderer};
 use bench_core::camera::Camera;
 use denkink_core::board::{Board, Rest};
 use denkink_core::desk::{self, HOME};
@@ -55,8 +56,14 @@ pub struct Canvas {
     /// What the renderer does not know about the drawing in the last picture.
     rest: Option<Rest>,
     /// Where small pictures and those that are sent are drawn.
-    gpu: Option<Gpu>,
+    pub gpu: Option<Gpu>,
+    pub format: wgpu::TextureFormat,
+    /// A drawing that is on its way here.
+    pub coming: Option<Coming>,
     pub settings: Settings,
+    /// A test looks at what is shown while a drawing is on its way.
+    #[cfg(test)]
+    pub watches: bool,
     /// So many changes of the board are known to the store.
     pub told: u64,
     /// Who shares the drawing that is here, for the farewell.
@@ -80,7 +87,11 @@ impl Canvas {
             on: None,
             rest: None,
             gpu: None,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            coming: None,
             settings: Settings::default(),
+            #[cfg(test)]
+            watches: false,
             told: 0,
             host: None,
             // Tests stay on this computer.
@@ -97,7 +108,9 @@ impl Canvas {
 
     /// A renderer for this graphics card, with the drawing in it: the one before, if there was one.
     fn renderer(&mut self, f: &Frame<'_, State>, l: &mut Shared) -> anyhow::Result<TileRenderer> {
-        let mut r = desk::renderer(f.device, f.queue, f.format, f.size, tile_memory(f.size))?;
+        let kit = &self.gpu.as_ref().expect("the window has one").kit;
+        let memory = tile_memory(f.size);
+        let mut r = desk::renderer(f.device, f.queue, f.format, f.size, memory, kit)?;
         if let (Some(rest), Some(mut old)) = (self.rest.take(), self.r.take()) {
             let p = rest.picture(&mut old);
             let strokes = p
@@ -123,6 +136,12 @@ impl Canvas {
             self.board.blank = Some(self.board.cam);
             return;
         };
+        if self.gpu.is_some() {
+            if let Err(e) = self.begin_to_open(path, None, true, l) {
+                l.note = Some(format!("Could not open the last drawing: {e:#}"));
+            }
+            return;
+        }
         match desk::open(&mut self.board, path, store, r) {
             Ok(()) => {}
             // A drawing that cannot be read stays as it is, and a new one begins.
@@ -137,12 +156,15 @@ impl Canvas {
         let l = &mut *link.borrow_mut();
         let key = f.device_key();
         if self.r.is_none() || self.on != Some(key) {
-            self.r = Some(self.renderer(f, l)?);
-            self.on = Some(key);
+            self.format = f.format;
             self.gpu = Some(Gpu {
                 device: f.device.clone(),
                 queue: f.queue.clone(),
+                kit: Kit::default(),
             });
+            self.r = Some(self.renderer(f, l)?);
+            self.on = Some(key);
+            self.open_again(l)?;
         }
         // Whatever goes wrong here, the renderer stays, and with it the drawing.
         let mut r = self.r.take().expect("made above");
@@ -182,7 +204,7 @@ impl Canvas {
         });
         f.queue
             .submit(r.uploads().into_iter().chain([encoder.finish()]));
-        self.busy = !info.sharp || self.board.moving();
+        self.busy = !info.sharp || self.board.moving() || self.coming.is_some();
         Ok(())
     }
 
@@ -194,7 +216,12 @@ impl Canvas {
         r: &mut TileRenderer,
         now: Instant,
     ) -> anyhow::Result<()> {
-        let events = std::mem::take(&mut l.queue);
+        let opens = self.still_opens(l, r);
+        let mut events = std::mem::take(&mut l.queue);
+        if opens {
+            // They were not meant for the drawing that comes.
+            events.clear();
+        }
         if events.is_empty() {
             self.board.settle(now, r)?;
         }
@@ -203,13 +230,17 @@ impl Canvas {
         for (at, e) in events {
             self.board.handle(at, e, r)?;
         }
-        for a in std::mem::take(&mut l.acts) {
-            self.board.act(a, r)?;
+        if !opens {
+            for a in std::mem::take(&mut l.acts) {
+                self.board.act(a, r)?;
+            }
         }
         let gpu = self.gpu.clone();
         self.obey(l, r, gpu.as_ref());
         self.board.tick(now, r);
-        self.meet(l, r);
+        if self.coming.is_none() {
+            self.meet(l, r);
+        }
         self.board.let_others(r);
         self.keep(l, r);
         self.step_aside(l);
@@ -354,10 +385,25 @@ impl Canvas {
         }
         let mut r = self.r.take().expect("made above");
         (self.board.size, self.board.scale, l.scale) = (size, scale, scale);
+        if !self.watches {
+            self.wait_for_it();
+        }
         self.step(l, &mut r, now).expect("a picture");
         r.frame(self.board.cam).expect("a picture");
         r.finish();
         self.r = Some(r);
+    }
+
+    /// As with a window: drawings are opened by another thread.
+    #[cfg(test)]
+    pub fn has_window(&mut self) {
+        let t = self.r.as_ref().and_then(|r| r.target()).expect("a target");
+        self.format = t.texture.format();
+        self.gpu = Some(Gpu {
+            device: t.device.clone(),
+            queue: t.queue.clone(),
+            kit: Kit::default(),
+        });
     }
 
     #[cfg(test)]
@@ -415,7 +461,7 @@ impl Canvas {
 
 /// The most that tiles of the drawing may take. A phone has more memory than it lets one app have, and ends those first
 /// that take much, so this is little: the view and what is around it in two zooms.
-fn tile_memory((w, h): (u32, u32)) -> u64 {
+pub fn tile_memory((w, h): (u32, u32)) -> u64 {
     let view = u64::from(w + 1024) * u64::from(h + 1024) * 4;
     (3 * view).clamp(64 << 20, 160 << 20)
 }

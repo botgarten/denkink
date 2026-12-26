@@ -5,7 +5,7 @@ use crate::file;
 use crate::previews::{Previews, State};
 use crate::vector;
 use anyhow::Context as _;
-use backend_capsule::{Drawn, Shot};
+use backend_capsule::{Drawn, Kit, Shot};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
@@ -26,6 +26,8 @@ const SMALL: f64 = 440.0;
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    /// What renderers for it have made already.
+    pub kit: Kit,
 }
 
 pub enum Job {
@@ -92,7 +94,7 @@ fn look(path: &Path, dark: bool, gpu: &Gpu) -> anyhow::Result<Option<Small>> {
         return Ok(None);
     };
     let shot = shot.on_dark(dark);
-    let px = shot.draw(&strokes, &gpu.device, &gpu.queue)?;
+    let px = shot.draw_with(&strokes, &gpu.device, &gpu.queue, &gpu.kit)?;
     Ok(Some((shot.size, px)))
 }
 
@@ -409,6 +411,7 @@ mod tests {
         let gpu = Gpu {
             device: t.device.clone(),
             queue: t.queue.clone(),
+            kit: Kit::default(),
         };
         let folder = std::env::temp_dir().join(format!("denkink-looks-{}", std::process::id()));
         std::fs::remove_dir_all(&folder).ok();

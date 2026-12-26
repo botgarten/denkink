@@ -1,6 +1,7 @@
 //! Lets the picture as it was go away softly over the new one: over all of it, or like a hand that
 //! shades from one corner of a box to the other.
 
+use crate::kit::Kit;
 use wgpu_target::Target;
 
 /// Bytes of `Fade` in fade.wgsl.
@@ -18,41 +19,43 @@ pub(crate) struct Fader {
 pub(crate) struct Wiper(wgpu::RenderPipeline);
 
 impl Wiper {
-    pub fn new(target: &Target) -> Self {
+    pub fn new(target: &Target, kit: &Kit) -> Self {
         let d = &target.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("wipe"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("wipe.wgsl").into()),
-        });
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("wipe"),
-            bind_group_layouts: &[],
-            immediate_size: 0,
-        });
-        Self(d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("wipe"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_wipe"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_wipe"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target.texture.format(),
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALPHA,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
+        Self(kit.once("wipe", target.texture.format(), || {
+            let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("wipe"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("wipe.wgsl").into()),
+            });
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("wipe"),
+                bind_group_layouts: &[],
+                immediate_size: 0,
+            });
+            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("wipe"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_wipe"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_wipe"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target.texture.format(),
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALPHA,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         }))
     }
 
@@ -67,57 +70,60 @@ pub(crate) type Rect = [f64; 4];
 
 impl Fader {
     /// `page`: the layout of a picture and its sampler.
-    pub fn new(target: &Target, page: &wgpu::BindGroupLayout) -> Self {
+    pub fn new(target: &Target, page: &wgpu::BindGroupLayout, kit: &Kit) -> Self {
         let d = &target.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("fade"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("fade.wgsl").into()),
-        });
-        let own = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("fade"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+        let (own, pipeline) = kit.once("fade", target.texture.format(), || {
+            let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("fade"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("fade.wgsl").into()),
+            });
+            let own = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("fade"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("fade"),
+                bind_group_layouts: &[Some(page), Some(&own)],
+                immediate_size: 0,
+            });
+            let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("fade"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_fade"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
                 },
-                count: None,
-            }],
-        });
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("fade"),
-            bind_group_layouts: &[Some(page), Some(&own)],
-            immediate_size: 0,
-        });
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("fade"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_fade"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_fade"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target.texture.format(),
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::COLOR,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_fade"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target.texture.format(),
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::COLOR,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            (own, pipeline)
         });
         let uniform = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fade"),

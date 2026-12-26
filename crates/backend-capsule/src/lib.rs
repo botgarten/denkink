@@ -5,6 +5,7 @@
 mod areas;
 mod fade;
 mod images;
+mod kit;
 mod lod;
 mod picture;
 mod resident;
@@ -13,6 +14,7 @@ mod warp;
 mod worlds;
 
 pub use images::Face;
+pub use kit::Kit;
 pub use lod::{Keep, LodRenderer};
 pub use picture::{Shot, around};
 pub use resident::Resident;

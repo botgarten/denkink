@@ -3,6 +3,7 @@
 use super::*;
 use backend_capsule::Drawn;
 use denkink_core::settings::Nib;
+use denkink_core::store::title_of;
 use rune::{Env, Runtime};
 use std::path::Path;
 use std::time::Duration;
@@ -1853,6 +1854,7 @@ fn three_fingers_go_from_place_to_place() {
         let l = l.borrow();
         l.people.said.as_ref().map(|s| s.1.clone()).unwrap()
     };
+    let place = |p: &Phone| p.link().borrow().at_place();
     let cam = |p: &Phone| p.canvas().borrow().board.cam;
     // There is nothing yet to go to.
     let before = cam(&p);
@@ -1866,11 +1868,6 @@ fn three_fingers_go_from_place_to_place() {
         p.frames(3);
         views.push(cam(&p));
     }
-    let names: Vec<String> = {
-        let l = p.link();
-        let l = l.borrow();
-        l.doc.marks.iter().map(|m| m.name.clone()).collect()
-    };
     for (by, to) in [
         (-100.0, 0),
         (-100.0, 1),
@@ -1882,9 +1879,23 @@ fn three_fingers_go_from_place_to_place() {
         swipe(&mut p, by);
         let (now, then) = (cam(&p), views[to]);
         assert!((now.zoom / then.zoom - 1.0).abs() < 1e-3, "{to}: {now:?}");
-        assert_eq!(said(&p), format!("{} · {} of 3", names[to], to + 1));
+        assert_eq!(place(&p), Some(to));
         assert!(p.strokes().is_empty());
     }
+    // Some phones take three fingers for a picture of the screen, so there are buttons too.
+    for (key, to) in [
+        ("place-next", 2),
+        ("place-next", 0),
+        ("place-before", 2),
+        ("place-before", 1),
+    ] {
+        p.press(key);
+        p.frames(200);
+        assert!((cam(&p).zoom / views[to].zoom - 1.0).abs() < 1e-3);
+        assert_eq!(place(&p), Some(to));
+    }
+    p.press("which-place");
+    assert!(p.link().borrow().open == Some(Open::Places));
     std::fs::remove_dir_all(folder).ok();
 }
 
@@ -1926,4 +1937,106 @@ fn places_are_remembered() {
     p.press("fly");
     p.frames(2);
     assert_eq!(p.look().flies, Some(false));
+}
+
+/// A drawing opens on another thread. Until it is there, its page covers everything, and nobody draws on the one that
+/// goes.
+#[test]
+fn a_page_with_the_logo_waits_for_a_drawing() {
+    let folder = folder("opens");
+    let mut p = Phone::new(&folder);
+    p.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    let first = p.link().borrow().store.as_ref().unwrap().path.clone();
+    let open = |p: &Phone| p.link().borrow().store.as_ref().unwrap().path.clone();
+    ask(&p.rt.state, Command::New);
+    p.frames(3);
+    p.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    p.draw(&[[60.0, 500.0], [320.0, 500.0]]);
+    let second = open(&p);
+    assert!(first != second && p.strokes().len() == 2);
+    let canvas = p.canvas();
+    canvas.borrow_mut().has_window();
+    canvas.borrow_mut().watches = true;
+    let wait = |p: &mut Phone| {
+        let begun = Instant::now();
+        while p.link().borrow().opens.is_some() {
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            p.frame();
+        }
+        p.frames(3);
+    };
+    ask(&p.rt.state, Command::Open(first.clone()));
+    // What comes after it waits for it.
+    ask(&p.rt.state, Command::Rename(first.clone(), "Early".into()));
+    p.frame();
+    assert_eq!(
+        p.link().borrow().opens.as_ref().unwrap().name,
+        title_of(&first)
+    );
+    assert_eq!(open(&p), second);
+    push(&p.rt.state, Input::Undo);
+    wait(&mut p);
+    assert_eq!(title_of(&open(&p)), "Early");
+    assert_eq!(p.strokes().len(), 1);
+    // The one that was left has lost nothing, and the new one can be drawn on.
+    p.draw(&[[60.0, 400.0], [320.0, 400.0]]);
+    assert_eq!(p.strokes().len(), 2);
+    ask(&p.rt.state, Command::Open(second.clone()));
+    p.frame();
+    wait(&mut p);
+    assert_eq!((open(&p), p.strokes().len()), (second.clone(), 2));
+    // One that cannot be read leaves everything as it is, and says so.
+    let bad = folder.join("Bad.strokes");
+    std::fs::write(&bad, "no drawing").unwrap();
+    ask(&p.rt.state, Command::Open(bad));
+    p.frame();
+    wait(&mut p);
+    assert!(
+        p.link()
+            .borrow()
+            .note
+            .as_ref()
+            .unwrap()
+            .contains("not a drawing")
+    );
+    assert_eq!((open(&p), p.strokes().len()), (second, 2));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// The arrows cover no other button, however the phone is held and whatever the place is called.
+#[test]
+fn the_arrows_for_places_have_their_own_place() {
+    for lies in [false, true] {
+        let folder = folder(if lies { "arrows-lies" } else { "arrows" });
+        let mut p = match lies {
+            true => Phone::held(&folder, LIES, LIES_SAFE),
+            false => Phone::new(&folder),
+        };
+        assert!(p.rt.find("place-next").is_none());
+        for _ in 0..2 {
+            act(&p.rt.state, Act::AddMark);
+            p.frames(3);
+        }
+        p.link().borrow_mut().doc.marks[0].name = "A place with quite a long name".into();
+        p.press("place-next");
+        p.frames(3);
+        let at = |key: &str| p.rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+        let arrows = ["place-before", "place-next"].map(at);
+        // The microphone and the camera begin there once somebody else is here.
+        let end = if lies { LIES.0 } else { PHONE.0 } - 12.0 - bar::surface_height(2);
+        assert!(arrows[1].0 + bar::CELL / 2.0 < end, "{arrows:?}");
+        assert!(arrows[0].0 >= bar::CELL / 2.0);
+        for key in [
+            "drawings", "people", "undo", "redo", "more", "pen-tool", "eraser",
+        ] {
+            let Some((x, y)) = p.rt.find(key) else {
+                continue;
+            };
+            for a in arrows {
+                let apart = (a.0 - x).abs().max((a.1 - y).abs());
+                assert!(apart >= 42.0, "{key} is {apart} from an arrow");
+            }
+        }
+        std::fs::remove_dir_all(folder).ok();
+    }
 }

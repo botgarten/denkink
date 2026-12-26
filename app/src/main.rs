@@ -52,23 +52,22 @@ mod demo;
 mod gallery;
 mod keys;
 mod log;
-mod logo;
 mod pad;
 mod panels;
 mod people;
 mod seats;
 mod warm;
 
-#[cfg(test)]
-use denkink_core::trial;
 use denkink_core::{
-    agents, board, brand, contacts, crew, crowd, cursor, desk, doc, face, font, icons, input, kept,
-    library, link, mcp, photo, picture, script, search, session, settings, skin, smooth, soft,
+    agents, board, brand, contacts, crew, crowd, cursor, desk, doc, face, icons, input, kept,
+    library, link, logo, mcp, photo, picture, script, search, session, settings, skin, smooth,
     store, talk,
 };
+#[cfg(test)]
+use denkink_core::{font, trial};
 
 use anyhow::Context as _;
-use backend_capsule::{Drawn, Shot, TileRenderer};
+use backend_capsule::{Drawn, Kit, Shot, TileRenderer};
 use bench_core::camera::{Cameras, Scenario};
 use bench_core::{Id, Stroke, workload};
 use board::{Act, Board, Look, Rest, Scene};
@@ -2198,6 +2197,8 @@ struct Canvas {
     watching: Arc<Mutex<Option<Instant>>>,
     last_frame: Instant,
     crowd: Option<Crowd>,
+    /// What renderers for this graphics card have made already.
+    kit: Kit,
 }
 
 #[derive(Clone, Default)]
@@ -2275,11 +2276,14 @@ impl Canvas {
             watching: Arc::default(),
             last_frame: Instant::now(),
             crowd: None,
+            kit: Kit::default(),
         })
     }
 
     fn renderer(&mut self, f: &Frame<'_, State>) -> anyhow::Result<TileRenderer> {
-        let mut r = desk::renderer(f.device, f.queue, f.format, f.size, tile_memory(f.size))?;
+        self.kit = Kit::default();
+        let memory = tile_memory(f.size);
+        let mut r = desk::renderer(f.device, f.queue, f.format, f.size, memory, &self.kit)?;
         let mut strokes = workload::generate(self.args.strokes, 42, false);
         if self.args.taper {
             workload::taper(&mut strokes);
@@ -2311,6 +2315,7 @@ impl Canvas {
         let gpu = Gpu {
             device: f.device.clone(),
             queue: f.queue.clone(),
+            kit: self.kit.clone(),
         };
         shared.gpu.get_or_insert_with(|| gpu.clone());
         let mut start = |job: Job| {

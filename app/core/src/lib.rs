@@ -27,6 +27,7 @@ pub mod input;
 pub mod kept;
 pub mod library;
 pub mod link;
+pub mod logo;
 #[cfg(feature = "agents")]
 pub mod mcp;
 #[cfg(target_os = "android")]

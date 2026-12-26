@@ -158,7 +158,9 @@ impl Canvas {
                 }
             }
         }
-        for c in std::mem::take(&mut l.commands) {
+        // Whatever comes after a drawing waits until that is there.
+        while self.coming.is_none() && !l.commands.is_empty() {
+            let c = l.commands.remove(0);
             if let Err(e) = self.command(c, l, r, gpu) {
                 l.note = Some(format!("That did not work: {e:#}"));
             }
@@ -207,17 +209,16 @@ impl Canvas {
         match c {
             Command::New => desk::start_new(&mut self.board, store, r),
             Command::Open(path) if path == here => {}
+            Command::Open(path) if gpu.is_some() => self.begin_to_open(path, None, false, l)?,
             Command::Open(path) => desk::change_to(&mut self.board, path, store, r)?,
+            Command::Visit(path, name, spot) if path != here && gpu.is_some() => {
+                self.begin_to_open(path, Some((name, spot)), false, l)?;
+            }
             Command::Visit(path, name, spot) => {
                 if path != here {
                     desk::change_to(&mut self.board, path, store, r)?;
                 }
-                let before = self.board.changes;
-                self.board.visit(&name, &spot, r)?;
-                // A layer that was hidden is shown now.
-                if self.board.changes != before {
-                    store.note_change();
-                }
+                self.visit(&name, &spot, l, r)?;
             }
             Command::List => {}
             Command::Rename(path, name) => store.rename(&path, &name)?,
@@ -276,7 +277,7 @@ impl Canvas {
     }
 
     /// Which drawings there are, and pictures of those that have changed.
-    fn list(&mut self, l: &mut Shared, gpu: Option<&Gpu>) {
+    pub fn list(&mut self, l: &mut Shared, gpu: Option<&Gpu>) {
         let (Some(Open::Drawings), Some(store)) = (l.open, &l.store) else {
             return;
         };

@@ -11,6 +11,7 @@ mod desk;
 mod drawings;
 mod find;
 mod fingers;
+mod opens;
 mod people;
 #[cfg(test)]
 mod shaders;
@@ -131,6 +132,8 @@ struct Shared {
     searches: bool,
     /// Something went wrong, in words for the person.
     note: Option<String>,
+    /// A drawing is on its way.
+    opens: Option<opens::Opens>,
     /// The place that was visited last.
     place: Option<Id>,
     scale: f64,
@@ -154,6 +157,17 @@ impl Shared {
             // The view stays where the search has led.
             self.acts.push(Act::EndSearch(true));
         }
+        self.wake();
+    }
+
+    /// The place that was visited last, if it is still there.
+    fn at_place(&self) -> Option<usize> {
+        self.doc.marks.iter().position(|m| Some(m.id) == self.place)
+    }
+
+    fn go_to_place(&mut self, i: usize) {
+        self.place = self.doc.marks.get(i).map(|m| m.id);
+        self.acts.push(Act::GoToMark(i));
         self.wake();
     }
 
@@ -490,16 +504,13 @@ fn finger(s: &State, (id, phase): (u64, TouchPhase), at: [f64; 2], time: f64) {
 
 /// To the next place or the one before, and says which one it is.
 fn turn(l: &mut Shared, next: bool) {
-    let marks = &l.doc.marks;
-    let from = marks.iter().position(|m| Some(m.id) == l.place);
-    let words = if let Some(to) = l.doc.mark_beside(from, next) {
-        l.place = Some(marks[to].id);
-        l.acts.push(Act::GoToMark(to));
-        format!("{} · {} of {}", marks[to].name, to + 1, marks.len())
-    } else {
-        "There are no places yet. Remember one below ⋯, Places.".into()
-    };
-    desk::say(l, words);
+    match l.doc.mark_beside(l.at_place(), next) {
+        Some(to) => l.go_to_place(to),
+        None => desk::say(
+            l,
+            "There are no places yet. Remember one below ⋯, Places.".into(),
+        ),
+    }
 }
 
 /// Tells the canvas what is in the field for typing.
@@ -573,7 +584,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if asking::shows(&l) {
         page = page.children(l.others.ask_at.map(|at| asking::place(at, skin)));
     }
-    page.children(bar::view(s, &l, cx.window_size().into(), skin))
+    page = page.children(bar::view(s, &l, cx.window_size().into(), skin));
+    if let Some(o) = &l.opens {
+        let t = o.since.elapsed().as_secs_f64();
+        let (window, paper) = (cx.window_size().into(), Color::srgba_u8(r, g, b, 255));
+        page = page.child(denkink_core::logo::opens(
+            &o.name, window, paper, skin, t, o.first,
+        ));
+    }
+    page
 }
 
 /// The text is done. One that says something to an agent is sent with that.

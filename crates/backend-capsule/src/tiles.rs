@@ -8,6 +8,7 @@
 
 use crate::fade::{Fader, Wiper};
 use crate::images::Face;
+use crate::kit::Kit;
 use crate::warp::{self, Step, Warper};
 use crate::{
     Growing, Resident,
@@ -785,80 +786,90 @@ impl TileRenderer {
         self.init_tiles()
     }
 
+    /// The same, with what others have made for this device already.
+    pub fn init_with(&mut self, target: Target, kit: &Kit) -> anyhow::Result<()> {
+        self.lod.kit = kit.clone();
+        self.init_on(target)
+    }
+
     fn init_tiles(&mut self) -> anyhow::Result<()> {
         let target = &self.lod.gpu.as_ref().context("init")?.target;
         let d = &target.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("tiles"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("theme.wgsl"), include_str!("tiles.wgsl")).into(),
-            ),
-        });
-        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility,
-            ty,
-            count: None,
-        };
-        let buffer = |ty| wgpu::BindingType::Buffer {
-            ty,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        };
-        let (vertex, fragment) = (wgpu::ShaderStages::VERTEX, wgpu::ShaderStages::FRAGMENT);
-        let page = wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2Array,
-            multisampled: false,
-        };
-        let filter = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
-        let list = wgpu::BufferBindingType::Storage { read_only: true };
-        // Spelled out: rune's Metal layer leaves the second group empty if it has to derive them.
-        let layouts = [
-            [entry(0, fragment, page), entry(1, fragment, filter)],
-            [
-                entry(
-                    0,
-                    vertex | fragment,
-                    buffer(wgpu::BufferBindingType::Uniform),
-                ),
-                entry(1, vertex, buffer(list)),
-            ],
-        ]
-        .map(|entries| {
-            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let kit = &self.lod.kit;
+        let (layouts, pipeline) = kit.once("tiles", target.texture.format(), || {
+            let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("tiles"),
-                entries: &entries,
-            })
-        });
-        let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("tiles"),
-            bind_group_layouts: &layouts.each_ref().map(Some),
-            immediate_size: 0,
-        });
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("tiles"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(target.texture.format().into())],
-            }),
-            multiview_mask: None,
-            cache: None,
+                source: wgpu::ShaderSource::Wgsl(
+                    concat!(include_str!("theme.wgsl"), include_str!("tiles.wgsl")).into(),
+                ),
+            });
+            let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility,
+                ty,
+                count: None,
+            };
+            let buffer = |ty| wgpu::BindingType::Buffer {
+                ty,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            };
+            let (vertex, fragment) = (wgpu::ShaderStages::VERTEX, wgpu::ShaderStages::FRAGMENT);
+            let page = wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            };
+            let filter = wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering);
+            let list = wgpu::BufferBindingType::Storage { read_only: true };
+            // Spelled out: rune's Metal layer leaves the second group empty if it has to derive them.
+            let layouts = [
+                [entry(0, fragment, page), entry(1, fragment, filter)],
+                [
+                    entry(
+                        0,
+                        vertex | fragment,
+                        buffer(wgpu::BufferBindingType::Uniform),
+                    ),
+                    entry(1, vertex, buffer(list)),
+                ],
+            ]
+            .map(|entries| {
+                d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("tiles"),
+                    entries: &entries,
+                })
+            });
+            let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("tiles"),
+                bind_group_layouts: &layouts.each_ref().map(Some),
+                immediate_size: 0,
+            });
+            let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("tiles"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(target.texture.format().into())],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            (layouts, pipeline)
         });
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -885,9 +896,9 @@ impl TileRenderer {
         self.quads = Some(quads);
         self.sink = Some(Resident::sink(&target.device));
         self.composite = Some((pipeline, layouts[1].clone(), size));
-        self.fader = Some(Fader::new(target, &layouts[0]));
-        self.warper = Some(Warper::new(target, &layouts[0]));
-        self.wiper = Some(Wiper::new(target));
+        self.fader = Some(Fader::new(target, &layouts[0], kit));
+        self.warper = Some(Warper::new(target, &layouts[0], kit));
+        self.wiper = Some(Wiper::new(target, kit));
         self.page_layout = Some((layouts[0].clone(), sampler));
         self.grow();
         Ok(())

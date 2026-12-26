@@ -1,6 +1,6 @@
 //! Finding things again: the search, which also knows the other drawings, and the places one has remembered.
 
-use crate::bar::{CELL, button, sign};
+use crate::bar::{CELL, button, float, sign};
 use crate::desk::Command;
 use crate::{Naming, Open, Shared, State, act, ask};
 use denkink_core::board::Act;
@@ -10,6 +10,9 @@ use denkink_core::search::{Hit, Kind};
 use denkink_core::skin::Skin;
 use rune::tok::type_;
 use rune::{Color, El, ScrollSpec, Span, TextEdit, Tx, col, el, icon, row, text};
+
+/// The buttons for the microphone and the camera have to fit beside it.
+const NAME: f32 = 116.0;
 
 /// With what was looked for last, marked, so that typing replaces it.
 pub fn open(s: &mut State, tx: &mut Tx) {
@@ -157,6 +160,46 @@ pub fn panel(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
 }
 
 /// Views one has remembered, in the order they were made.
+/// To go from place to place with the thumb: the one before, which one it is, and the next.
+pub fn turns(l: &Shared, skin: Skin) -> Option<El> {
+    let count = l.doc.marks.len();
+    if count < 2 {
+        return None;
+    }
+    let way = |key: &'static str, name, i, next: bool| {
+        button(skin, key, name, false, sign(skin, false, i))
+            .on_press(move |s: &mut State| crate::turn(&mut s.link.borrow_mut(), next))
+    };
+    let name = match l.at_place() {
+        Some(i) => format!("{} · {} of {count}", l.doc.marks[i].name, i + 1),
+        None => format!("{count} places"),
+    };
+    let words = text(name.clone())
+        .font(type_::LABEL)
+        .color(skin.ink())
+        .max_lines(1);
+    let list = row()
+        .key("which-place")
+        .role("button")
+        .label(format!("Places: {name}"))
+        .h(CELL)
+        .max_w(NAME)
+        .items_center()
+        .on_press(|s: &mut State| s.link.borrow_mut().show(Open::Places))
+        .child(words);
+    let all = row()
+        .items_center()
+        .child(way(
+            "place-before",
+            "The place before",
+            &icons::BEFORE,
+            false,
+        ))
+        .child(list)
+        .child(way("place-next", "The next place", &icons::NEXT, true));
+    Some(float(skin, "turns", all))
+}
+
 pub fn places(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
     let add = button(
         skin,
@@ -224,12 +267,6 @@ pub fn places(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
             .color(skin.pale());
         row().w_full().h(CELL).px(12.0).items_center().child(hint)
     });
-    let swipe = (l.doc.marks.len() > 1).then(|| {
-        let hint = text("Swipe with three fingers to go on to the next.")
-            .font(type_::LABEL)
-            .color(skin.pale());
-        row().w_full().px(12.0).py(8.0).child(hint)
-    });
     // Only there if the system is set to reduce motion.
     let fly = l.look.flies.map(|on| {
         let knob = el().size(20.0, 20.0).radius(10.0).fill(Color::WHITE);
@@ -259,6 +296,5 @@ pub fn places(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
         .child(title)
         .children(l.doc.marks.iter().enumerate().map(one))
         .children(hint)
-        .children(swipe)
         .children(fly)
 }

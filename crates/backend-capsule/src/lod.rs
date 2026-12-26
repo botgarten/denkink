@@ -11,6 +11,7 @@
 
 use crate::areas::{Areas, LIVE_AREA};
 use crate::images::{Face, Images};
+use crate::kit::Kit;
 use crate::tiles::Lines;
 use crate::{Growing, coverage_blends, pipeline};
 use anyhow::Context as _;
@@ -699,6 +700,8 @@ pub struct LodRenderer {
     /// Added to the level that the zoom asks for. Positive values are finer than needed.
     bias: i32,
     pub(crate) gpu: Option<Gpu>,
+    /// Shared with other renderers.
+    pub(crate) kit: Kit,
     pub(crate) items: Vec<Arc<Item>>,
     pub(crate) briefs: Vec<Brief>,
     /// What the GPU has for each stroke. Lying next to each other, they are read much faster.
@@ -744,24 +747,61 @@ struct Live {
 impl LodRenderer {
     pub(crate) fn init_on(&mut self, target: Target) -> anyhow::Result<()> {
         let d = &target.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("lod"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("capsule.wgsl"),
-                    include_str!("taper.wgsl"),
-                    include_str!("theme.wgsl"),
-                    include_str!("lod.wgsl"),
-                    include_str!("lod_taper.wgsl")
-                )
-                .into(),
-            ),
+        let kit = &self.kit;
+        let (layouts, pipelines) = kit.once("lod", target.texture.format(), || {
+            let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("lod"),
+                source: wgpu::ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("capsule.wgsl"),
+                        include_str!("taper.wgsl"),
+                        include_str!("theme.wgsl"),
+                        include_str!("lod.wgsl"),
+                        include_str!("lod_taper.wgsl")
+                    )
+                    .into(),
+                ),
+            });
+            let layouts = [3, 4].map(|n| crate::bind_group_layout(d, n, true));
+            let format = target.texture.format();
+            let (mask, cover) = coverage_blends();
+            let over = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+            use wgpu::ColorWrites as W;
+            let pipelines = ["vs_lod_compact", "vs_lod", "vs_lod"].map(|vs| {
+                [0, 1].map(|taper| {
+                    let names = [
+                        ["fs", "fs_mask", "fs_cover", "fs_halo_mask", "fs_cover"],
+                        [
+                            "fs_taper",
+                            "fs_taper_mask",
+                            "fs_taper_cover",
+                            "fs_halo_taper_mask",
+                            "fs_taper_cover",
+                        ],
+                    ];
+                    let end = ["", "_taper"][taper];
+                    let line = format!("{vs}{end}");
+                    let halo = format!("{vs}_halo{end}");
+                    [
+                        (over, W::COLOR, &line),
+                        (mask, W::ALPHA, &line),
+                        (cover, W::ALL, &line),
+                        (mask, W::ALPHA, &halo),
+                        (cover, W::ALL, &halo),
+                    ]
+                    .into_iter()
+                    .zip(names[taper])
+                    .map(|((blend, write, vs), fs)| {
+                        let layout = &layouts[taper];
+                        pipeline(d, &shader, layout, format, vs, fs, blend, write, None)
+                    })
+                    .collect::<Vec<_>>()
+                    .try_into()
+                    .expect("five pipelines")
+                })
+            });
+            (layouts, pipelines)
         });
-        let layouts = [3, 4].map(|n| crate::bind_group_layout(d, n, true));
-        let format = target.texture.format();
-        let (mask, cover) = coverage_blends();
-        let over = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
-        use wgpu::ColorWrites as W;
         let camera = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("camera"),
             size: CAMERAS * CAMERA_STRIDE,
@@ -784,45 +824,15 @@ impl LodRenderer {
         let none = Growing::new(d, "none");
         none.write_first(&target, bytemuck::bytes_of(&NONE));
         let none = none.buffer;
-        let arenas = ["vs_lod_compact", "vs_lod", "vs_lod"].map(|vs| Arena {
-            pipelines: [0, 1].map(|taper| {
-                let names = [
-                    ["fs", "fs_mask", "fs_cover", "fs_halo_mask", "fs_cover"],
-                    [
-                        "fs_taper",
-                        "fs_taper_mask",
-                        "fs_taper_cover",
-                        "fs_halo_taper_mask",
-                        "fs_taper_cover",
-                    ],
-                ];
-                let end = ["", "_taper"][taper];
-                let line = format!("{vs}{end}");
-                let halo = format!("{vs}_halo{end}");
-                [
-                    (over, W::COLOR, &line),
-                    (mask, W::ALPHA, &line),
-                    (cover, W::ALL, &line),
-                    (mask, W::ALPHA, &halo),
-                    (cover, W::ALL, &halo),
-                ]
-                .into_iter()
-                .zip(names[taper])
-                .map(|((blend, write, vs), fs)| {
-                    let layout = &layouts[taper];
-                    pipeline(d, &shader, layout, format, vs, fs, blend, write, None)
-                })
-                .collect::<Vec<_>>()
-                .try_into()
-                .expect("five pipelines")
-            }),
+        let arenas = pipelines.map(|pipelines| Arena {
+            pipelines,
             pages: Vec::new(),
             page_blocks: 64,
             free: Vec::new(),
             blocks: Vec::new(),
         });
-        let images = Images::new(&target, &camera);
-        let areas = Areas::new(&target, &camera);
+        let images = Images::new(&target, &camera, kit);
+        let areas = Areas::new(&target, &camera, kit);
         let mut gpu = Gpu {
             target,
             layouts,
@@ -846,6 +856,7 @@ impl LodRenderer {
             keep,
             bias,
             gpu: None,
+            kit: Kit::default(),
             items: Vec::new(),
             briefs: Vec::new(),
             styles: Vec::new(),

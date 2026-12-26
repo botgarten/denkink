@@ -148,6 +148,19 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
             [to, top]
         };
         all.extend(talking::view(l, corner, room.lies, skin));
+        // Whatever is open is in its place then.
+        let turns = l.open.is_none().then(|| crate::find::turns(l, skin));
+        let y = if stands && !room.lies {
+            top + surface_height(1) + APART
+        } else {
+            top
+        };
+        let x = if stands && room.lies {
+            room.left + surface_height(2) + APART
+        } else {
+            from
+        };
+        all.extend(turns.flatten().map(|e| e.absolute(x, y)));
     }
     let panel = match l.open {
         Some(Open::Tool) => panel(look, skin),

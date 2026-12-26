@@ -90,6 +90,7 @@ fresh drawing of the same document, and the document with what undo and redo mus
 | Lines far out had steps | Depth 0 was the only one with a single world. Now lines are as fine 10^12 screens away |
 | Showing a layer took 2.9 s | All strokes were made anew. Now they are used again: 0.02 to 0.05 s |
 | Opening took 2.4 s until everything was sharp | Thousands of small uploads. Now it is one: 0.06 s |
+| A drawing of 13 MB took 1.5 s to open | Copies of long lines that glow, for the depth below: an edge of half a million points. All cores share them now, and light and what is hidden need not be so exact: 0.5 s on the Mac |
 | A lasso had to hold every letter of a text | Now most of them are enough, or a line across |
 | Deleted images stayed in memory, 14 MB each | Now they are freed once no undo can bring them back |
 | Times of all frames were kept for good | Now only those of the last few thousand |
