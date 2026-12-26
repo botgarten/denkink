@@ -30,6 +30,11 @@ pub static UNDO: Icon = Icon::svg(
     "denkink-undo",
     r#"<svg viewBox="0 0 20 20"><path d="M7 4.500L3.500 8L7 11.500M3.500 8H11.500A4 4 0 0 1 11.500 16H8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
+
+pub static REDO: Icon = Icon::svg(
+    "denkink-redo",
+    r#"<svg viewBox="0 0 20 20"><path d="M13 4.500L16.500 8L13 11.500M16.500 8H8.500A4 4 0 0 0 8.500 16H12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
 pub static MORE: Icon = Icon::svg(
     "denkink-more",
     r#"<svg viewBox="0 0 20 20"><path d="M4.500 10h.01M10 10h.01M15.500 10h.01" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>"#,

@@ -1,0 +1,28 @@
+# Denkink in the hand. The same core as the app for the Mac, without agents.
+[package]
+name = "denkink-android"
+version.workspace = true
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Pictures of the window from the command line, for looking at it without a phone.
+look = ["rune/tooling"]
+
+[dependencies]
+anyhow.workspace = true
+backend-capsule.workspace = true
+bench-core.workspace = true
+denkink-core.workspace = true
+rune.workspace = true
+wgpu.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.5"
+
+[dev-dependencies]
+denkink-core = { workspace = true, features = ["trial"] }
+rune-wgsl.workspace = true

@@ -2,7 +2,7 @@
 # layer instead of wgpu. The renderer's sources are the same files, see renderer/. What does not depend on
 # the window is in core/.
 [workspace]
-members = ["core", "renderer/*"]
+members = ["android", "core", "renderer/*"]
 resolver = "3"
 
 [workspace.package]
@@ -23,6 +23,7 @@ rune-audio = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea9
 rune-base64 = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 rune-json = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 rune-objc = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2", features = ["core-media", "core-video"] }
+rune-wgsl = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 
 [package]

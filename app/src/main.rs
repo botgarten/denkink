@@ -50,7 +50,6 @@ mod controls;
 #[cfg(test)]
 mod demo;
 mod gallery;
-mod icons;
 mod keys;
 mod log;
 mod logo;
@@ -63,17 +62,18 @@ mod warm;
 #[cfg(test)]
 use denkink_core::trial;
 use denkink_core::{
-    agents, board, brand, crew, crowd, cursor, doc, face, file, font, input, library, link, mcp,
-    photo, picture, search, session, settings, smooth, soft, store, talk,
+    agents, board, brand, crew, crowd, cursor, desk, doc, face, file, font, icons, input, library,
+    link, mcp, photo, picture, search, session, settings, skin, smooth, soft, store, talk,
 };
 
 use anyhow::Context as _;
 use backend_capsule::{Drawn, Shot, TileRenderer};
-use bench_core::camera::{Camera, Cameras, Scenario};
-use bench_core::{Id, Stroke, WORLD_H, WORLD_W, workload};
+use bench_core::camera::{Cameras, Scenario};
+use bench_core::{Id, Stroke, workload};
 use board::{Act, Board, Look, Rest, Scene};
 use controls::{Controls, Goes, Naming, Open, Seen};
 use crowd::Crowd;
+use desk::HOME;
 use doc::Doc;
 use input::{Also, Input, Inside, Recorder, Tool, Trace, View};
 use library::{Glance, Library, News, Spot};
@@ -117,10 +117,6 @@ const KEEP_WARM: Duration = Duration::from_secs(10);
 const TAIL: usize = 12;
 /// Times of so many frames are kept while nobody measures. Those of the GPU arrive a few frames later.
 const KEPT_FRAMES: usize = 2048;
-const HOME: Camera = Camera {
-    center: [WORLD_W / 2.0, WORLD_H / 2.0],
-    zoom: 1.0,
-};
 const PAD_TITLE: &str = "Drawing with the trackpad. Esc ends it";
 const PAD_SHARE: f64 = 0.7;
 /// Shape of a trackpad, until the first touch tells it.
@@ -516,12 +512,10 @@ fn save_at_the_end(state: &mut State, _: &mut Tx) {
     if let Err(e) = settings.save(store.folder()) {
         eprintln!("could not save the settings: {e:#}");
     }
-    // Also without changes, for the view, but not for a drawing that is still empty.
     if let Some(r) = r.as_mut()
-        && (store.path.exists() || store.has_changes() || rest.landed())
-        && let Err(e) = store.save_now(&rest.picture(r))
+        && let Err(e) = desk::save_now(&rest, store, r)
     {
-        eprintln!("could not save {}: {e:#}", store.path.display());
+        eprintln!("could not save: {e:#}");
     }
 }
 
@@ -648,7 +642,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     let strip = |paper| {
         let title = if pad.on { PAD_TITLE } else { &shared.title };
-        let strip = skin.strip(title, cx.window_size().0, paper);
+        let strip = panels::strip(skin, title, cx.window_size().0, paper);
         shared.controls.strip.then_some(strip)
     };
     page = if shared.controls.open == Some(Open::Gallery) {
@@ -2184,28 +2178,12 @@ impl Canvas {
     }
 
     fn renderer(&mut self, f: &Frame<'_, State>) -> anyhow::Result<TileRenderer> {
-        rune::gpu::register_wgsl_compiler();
-        let ms = Duration::from_millis;
-        let mut r = TileRenderer::new(512, [ms(4), ms(7)], tile_memory(f.size));
-        let texture = texture(f.device, f.format, f.size);
-        r.init_on(wgpu_target::Target {
-            device: f.device.clone(),
-            queue: f.queue.clone(),
-            view: texture.create_view(&Default::default()),
-            texture,
-            adapter: String::new(),
-            width: f.size.0,
-            height: f.size.1,
-        })?;
+        let mut r = desk::renderer(f.device, f.queue, f.format, f.size, tile_memory(f.size))?;
         let mut strokes = workload::generate(self.args.strokes, 42, false);
         if self.args.taper {
             workload::taper(&mut strokes);
         }
-        for (n, s) in (1..).zip(&mut strokes) {
-            s.id = Id { who: 0, n };
-        }
-        r.load(&strokes);
-        self.board.doc.people[0].count = strokes.len() as u32;
+        desk::load(&mut self.board, strokes, &mut r);
         Ok(r)
     }
 
@@ -2221,50 +2199,6 @@ impl Canvas {
         let writes = s.hello.is_some_and(writes);
         s.new_view |= writes;
         writes
-    }
-
-    fn change_to(
-        &mut self,
-        path: PathBuf,
-        store: &mut Store,
-        r: &mut TileRenderer,
-    ) -> anyhow::Result<()> {
-        self.open(&path, r)?;
-        store.use_file(path);
-        store.remember()
-    }
-
-    fn start_new(&mut self, store: &mut Store, r: &mut TileRenderer) {
-        self.board.as_number = None;
-        store.use_file(store.unused());
-        r.load(&[]);
-        let pattern = self.board.doc.pattern;
-        let doc = Doc {
-            pattern,
-            ..Doc::default()
-        };
-        self.board.reset(HOME, doc, r);
-    }
-
-    /// The file of the drawing is gone. Goes on with the latest of the others, or an empty one.
-    fn leave(&mut self, store: &mut Store, r: &mut TileRenderer) {
-        let gone = store.path.clone();
-        for other in store.all().into_iter().filter(|i| i.path != gone) {
-            match self.change_to(other.path, store, r) {
-                Ok(()) => return,
-                Err(e) => eprintln!("not the next one: {e:#}"),
-            }
-        }
-        self.start_new(store, r);
-    }
-
-    fn open(&mut self, path: &Path, r: &mut TileRenderer) -> anyhow::Result<()> {
-        let d = file::read(path)?;
-        let doc = d.doc;
-        r.open_layers(d.strokes, &d.at, |s| doc.rank(s.extra().layer))?;
-        self.board.as_number = None;
-        self.board.reset(d.cam, doc, r);
-        Ok(())
     }
 
     /// What was asked for with the keyboard, and saving on its own.
@@ -2353,14 +2287,14 @@ impl Canvas {
                     paint(strokes, shot, To::File(path))
                 }
                 Command::New => {
-                    self.start_new(store, r);
+                    desk::start_new(&mut self.board, store, r);
                     shared.controls.mark = None;
                     Ok(())
                 }
                 // Undoing and the view stay as they are.
                 Command::Open(path) if path == store.path => Ok(()),
                 Command::Open(path) => {
-                    self.change_to(path, store, r)?;
+                    desk::change_to(&mut self.board, path, store, r)?;
                     shared.controls.mark = None;
                     Ok(())
                 }
@@ -2381,7 +2315,7 @@ impl Canvas {
                 }
                 Command::Visit(path, name, spot) => {
                     if path != store.path {
-                        self.change_to(path, store, r)?;
+                        desk::change_to(&mut self.board, path, store, r)?;
                         shared.controls.mark = None;
                     }
                     let before = self.board.changes;
@@ -2406,7 +2340,7 @@ impl Canvas {
                     #[cfg(target_os = "macos")]
                     photo::mac::trash(&path)?;
                     if path == store.path {
-                        self.leave(store, r);
+                        desk::leave(&mut self.board, store, r);
                         shared.controls.mark = None;
                     }
                     Ok(())
@@ -2921,11 +2855,7 @@ impl Canvas {
         if first_frame && let Some(store) = &mut state.store {
             let old = self.args.file.clone().or_else(|| store.last());
             state.title = title_of(&store.path);
-            state.settings = Settings::load(store.folder());
-            if state.settings.me == 0 {
-                state.settings.introduce();
-                state.settings.save_soon(store.folder().to_path_buf());
-            }
+            state.settings = desk::settings(store);
             self.board.use_settings(state.settings, &mut r);
             state.people.name = match &self.args.name {
                 Some(n) => session::clean_name(n),
@@ -2950,7 +2880,7 @@ impl Canvas {
                 self.board.blank = Some(self.board.cam);
             }
             if let Some(path) = old {
-                match self.open(&path, &mut r) {
+                match desk::open(&mut self.board, &path, &mut r) {
                     Ok(()) => {
                         state.title = title_of(&path);
                         store.use_file(path);
@@ -3141,7 +3071,7 @@ impl Canvas {
     fn check(&self, f: &Frame<'_, State>, r: &mut TileRenderer) -> anyhow::Result<()> {
         let mut picture = |cached: bool| -> anyhow::Result<Vec<u8>> {
             r.cached = cached;
-            r.draw_into(texture(f.device, f.format, f.size));
+            r.draw_into(desk::texture(f.device, f.format, f.size));
             for _ in 0..1000 {
                 let mut encoder = f.device.create_command_encoder(&Default::default());
                 let sharp = r.prepare(self.board.cam, &mut encoder)?.sharp;
@@ -3191,23 +3121,6 @@ impl Canvas {
         );
         Ok(())
     }
-}
-
-fn texture(d: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) -> wgpu::Texture {
-    d.create_texture(&wgpu::TextureDescriptor {
-        label: None,
-        size: wgpu::Extent3d {
-            width: size.0,
-            height: size.1,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    })
 }
 
 struct Shown(Rc<RefCell<Canvas>>);

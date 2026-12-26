@@ -10,6 +10,7 @@ use std::sync::Arc;
 /// The longer side of an image at most. Larger ones are made smaller.
 const LARGEST: u32 = 4096;
 /// Pixels of a file. A small one can claim to be larger than the memory.
+#[cfg(target_os = "macos")]
 const MOST: u64 = 200_000_000;
 pub const ENDINGS: [&str; 9] = [
     "png", "jpg", "jpeg", "heic", "gif", "webp", "tif", "tiff", "bmp",
@@ -58,6 +59,7 @@ pub fn emoji(text: &str) -> Option<Arc<ImageData>> {
 }
 
 /// As large as the pictures in the system's font are.
+#[cfg(target_os = "macos")]
 const EMOJI: u32 = 160;
 
 #[cfg(target_os = "macos")]
@@ -144,9 +146,24 @@ fn decode_png(file: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>)> {
     Ok(([info.width, info.height], rgba))
 }
 
+/// Everything but HEIC, which a phone hands over as JPEG. A photo that was taken with the camera held sideways is turned,
+/// as the Mac does it.
+#[cfg(any(test, not(target_os = "macos")))]
+fn decode_anywhere(file: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>)> {
+    let limits = rune::ImageLimits::default();
+    let (w, h, rgba) = rune::raster_rgba_contain(file, u32::MAX, u32::MAX, limits)
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Ok(([w, h], rgba))
+}
+
 #[cfg(not(target_os = "macos"))]
 fn decode(file: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>)> {
-    decode_png(file)
+    if file.starts_with(b"\x89PNG")
+        && let Ok(d) = decode_png(file)
+    {
+        return Ok(d);
+    }
+    decode_anywhere(file)
 }
 
 /// PNG here, everything else with what the system has.
@@ -471,6 +488,23 @@ pub mod mac {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The file is 32 wide and 16 high, dark on the left, and says that the camera was held sideways. Everywhere it has
+    /// to be the same picture, or a drawing would look different on another device.
+    #[test]
+    fn photos_are_turned_upright() {
+        let file = include_bytes!("trial/sideways.jpg");
+        let (size, px) = decode_anywhere(file).unwrap();
+        assert_eq!(size, [16, 32]);
+        assert!(px[0] < 60 && px[31 * 16 * 4] > 190);
+        #[cfg(target_os = "macos")]
+        {
+            let mac = mac::decode(file).unwrap();
+            assert_eq!(mac.0, size);
+            let far = mac.1.iter().zip(&px).map(|(a, b)| a.abs_diff(*b)).max();
+            assert!(far < Some(12), "{far:?}");
+        }
+    }
 
     #[test]
     fn images_can_be_read() {

@@ -12,9 +12,8 @@ use bench_core::Id;
 use rune::{El, TextEdit};
 use std::time::{Duration, Instant};
 
-pub const CELL: f32 = 36.0;
+pub use crate::skin::{CELL, PADDING};
 pub const GAP: f32 = 2.0;
-pub const PADDING: f32 = 6.0;
 /// To the window's edge, and between the bar and what it opens.
 const MARGIN: f32 = 16.0;
 const APART: f32 = 8.0;

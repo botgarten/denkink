@@ -1,0 +1,303 @@
+//! What is drawn below the controls: the board, its renderer, and the file that both are kept in.
+
+use crate::{Link, SLOT, Shared, State};
+use backend_capsule::TileRenderer;
+use denkink_core::board::{Board, Rest};
+use denkink_core::desk::{self, HOME};
+use denkink_core::settings::Settings;
+use rune::compose::{Compositor, DeviceKey, Frame};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+/// Points between what is typed and what covers it.
+const ABOVE: f64 = 28.0;
+
+pub struct Canvas {
+    link: Link,
+    pub board: Board,
+    r: Option<TileRenderer>,
+    /// The graphics card that the renderer was made for. The system can take it away.
+    on: Option<DeviceKey>,
+    /// What the renderer does not know about the drawing in the last picture.
+    rest: Option<Rest>,
+    settings: Settings,
+    /// So many changes of the board are known to the store.
+    told: u64,
+    busy: bool,
+    /// A thread will wake the window to see if something has to be saved, or is not needed any more.
+    ticking: Arc<AtomicBool>,
+}
+
+impl Canvas {
+    pub fn new(link: Link) -> Self {
+        Self {
+            link,
+            board: Board::new(HOME),
+            r: None,
+            on: None,
+            rest: None,
+            settings: Settings::default(),
+            told: 0,
+            busy: true,
+            ticking: Arc::default(),
+        }
+    }
+
+    /// A renderer for this graphics card, with the drawing in it: the one before, if there was one.
+    fn renderer(&mut self, f: &Frame<'_, State>, l: &mut Shared) -> anyhow::Result<TileRenderer> {
+        let mut r = desk::renderer(f.device, f.queue, f.format, f.size, tile_memory(f.size))?;
+        if let (Some(rest), Some(mut old)) = (self.rest.take(), self.r.take()) {
+            let p = rest.picture(&mut old);
+            let strokes = p
+                .strokes
+                .into_iter()
+                .map(|d| (d.place.clone(), d.stroke().clone()))
+                .collect();
+            r.open_layers(strokes, &p.at, |s| p.doc.rank(s.extra().layer))?;
+            self.board.reset(p.cam, p.doc, &mut r);
+            return Ok(r);
+        }
+        self.begin(l, &mut r);
+        Ok(r)
+    }
+
+    /// Goes on with the drawing that was open when the app was used last.
+    fn begin(&mut self, l: &mut Shared, r: &mut TileRenderer) {
+        r.load(&[]);
+        let Some(store) = &mut l.store else { return };
+        self.settings = desk::settings(store);
+        self.board.use_settings(self.settings, r);
+        let Some(path) = store.last() else {
+            self.board.blank = Some(self.board.cam);
+            return;
+        };
+        match desk::open(&mut self.board, &path, r) {
+            Ok(()) => store.use_file(path),
+            // A drawing that cannot be read stays as it is, and a new one begins.
+            Err(e) => l.note = Some(format!("Could not open the last drawing: {e:#}")),
+        }
+        self.told = self.board.changes;
+    }
+
+    fn draw(&mut self, f: &mut Frame<'_, State>) -> anyhow::Result<()> {
+        let now = Instant::now();
+        let link = self.link.clone();
+        let l = &mut *link.borrow_mut();
+        let key = f.device_key();
+        if self.r.is_none() || self.on != Some(key) {
+            self.r = Some(self.renderer(f, l)?);
+            self.on = Some(key);
+        }
+        // Whatever goes wrong here, the renderer stays, and with it the drawing.
+        let mut r = self.r.take().expect("made above");
+        let done = self.picture(f, l, &mut r, now);
+        self.r = Some(r);
+        done
+    }
+
+    fn picture(
+        &mut self,
+        f: &mut Frame<'_, State>,
+        l: &mut Shared,
+        r: &mut TileRenderer,
+        now: Instant,
+    ) -> anyhow::Result<()> {
+        let size = [f.size.0, f.size.1].map(f64::from);
+        if self.board.size != size {
+            r.resize(f.size.0, f.size.1);
+            r.limit_tiles(tile_memory(f.size));
+            self.board.size = size;
+        }
+        l.scale = f.rt.env().scale.into();
+        if self.board.scale != l.scale {
+            self.board.scale = l.scale;
+            self.board.show_paper(r);
+        }
+        self.step(l, r, now)?;
+        // Before the window's own commands, which show what these prepare.
+        let mut encoder = f.device.create_command_encoder(&Default::default());
+        let info = r.prepare(self.board.cam, &mut encoder)?;
+        let clear = f.rt.clear_color();
+        f.prepare_ui();
+        f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
+            if site.mark == SLOT {
+                r.paint(pass);
+            }
+        });
+        f.queue
+            .submit(r.uploads().into_iter().chain([encoder.finish()]));
+        self.busy = !info.sharp || self.board.moving();
+        Ok(())
+    }
+
+    /// Everything of a picture that needs no window: what fingers and controls have done since the last one, and what
+    /// the controls have to know of that.
+    pub fn step(
+        &mut self,
+        l: &mut Shared,
+        r: &mut TileRenderer,
+        now: Instant,
+    ) -> anyhow::Result<()> {
+        let events = std::mem::take(&mut l.queue);
+        if events.is_empty() {
+            self.board.settle(now, r)?;
+        }
+        self.board.clock(now);
+        for (at, e) in events {
+            self.board.handle(at, e, r)?;
+        }
+        for a in std::mem::take(&mut l.acts) {
+            self.board.act(a, r)?;
+        }
+        self.board.tick(now, r);
+        self.board.let_others(r);
+        self.keep(l, r);
+        self.keep_caret_in_view(l);
+        let (caret, opened) = (self.board.caret_pt(), self.board.opened.take());
+        let new = self.board.look != l.look
+            || self.board.doc != l.doc
+            || caret != l.caret
+            || opened.is_some();
+        if new {
+            l.look = self.board.look;
+            l.caret = caret;
+            if self.board.doc != l.doc {
+                l.doc = self.board.doc.clone();
+            }
+            l.opened = opened.or(l.opened.take());
+            l.wake();
+        }
+        self.board.travel(r);
+        self.board.show_live(r)?;
+        self.rest = Some(self.board.rest());
+        Ok(())
+    }
+
+    /// The keyboard takes nearly half of the glass, and what is typed must not be behind it.
+    fn keep_caret_in_view(&mut self, l: &Shared) {
+        let Some([_, y]) = self.board.caret_pt().filter(|_| l.keyboard > 0.0) else {
+            return;
+        };
+        let bottom = self.board.size[1] / self.board.scale - f64::from(l.keyboard) - ABOVE;
+        if y > bottom && !self.board.pressed() {
+            self.board.cam.center[1] += (y - bottom) * self.board.scale / self.board.cam.zoom;
+        }
+    }
+
+    /// Saves on its own, a second after the last change.
+    fn keep(&mut self, l: &mut Shared, r: &mut TileRenderer) {
+        let Some(store) = &mut l.store else { return };
+        if let Some(Err(e)) = store.finished() {
+            l.note = Some(format!("Not saved: {e:#}"));
+        }
+        if self.board.changes != self.told {
+            self.told = self.board.changes;
+            store.note_change();
+        }
+        if store.due() && !self.board.pressed() {
+            store.save(self.board.picture(r));
+        }
+        if self.board.settings != self.settings && !self.board.pressed() {
+            self.settings = self.board.settings;
+            self.settings.save_soon(store.folder().to_path_buf());
+        }
+        // Whether there are more pictures or not, it looks again in time.
+        let next = store
+            .has_changes()
+            .then_some(Duration::from_millis(500))
+            .or(r.tidies_in());
+        if let (Some(left), false, Some(w)) = (next, self.ticking.load(Ordering::Relaxed), &l.waker)
+        {
+            let (w, due, ticking) = (w.clone(), l.due.clone(), self.ticking.clone());
+            ticking.store(true, Ordering::Relaxed);
+            std::thread::spawn(move || {
+                std::thread::sleep(left);
+                ticking.store(false, Ordering::Relaxed);
+                due.store(true, Ordering::Relaxed);
+                w();
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub fn without_window(&mut self, l: &mut Shared, size: [f64; 2], scale: f64, now: Instant) {
+        if self.r.is_none() {
+            rune::gpu::register_wgsl_compiler();
+            let ms = Duration::from_millis;
+            let mut r = TileRenderer::new(512, [ms(4), ms(7)], 64 << 20);
+            r.init(size[0] as u32, size[1] as u32)
+                .expect("a graphics card");
+            self.begin(l, &mut r);
+            self.r = Some(r);
+        }
+        let mut r = self.r.take().expect("made above");
+        (self.board.size, self.board.scale, l.scale) = (size, scale, scale);
+        self.step(l, &mut r, now).expect("a picture");
+        r.frame(self.board.cam).expect("a picture");
+        r.finish();
+        self.r = Some(r);
+    }
+
+    #[cfg(test)]
+    pub fn strokes(&mut self) -> Vec<backend_capsule::Drawn> {
+        self.r.as_mut().expect("a renderer").document()
+    }
+
+    /// The app leaves the screen, and what is not in the file by then may never get there. A line that is still being
+    /// drawn is taken back, because nobody is there to end it.
+    pub fn save_now(&mut self) {
+        let link = self.link.clone();
+        let Ok(mut l) = link.try_borrow_mut() else {
+            return;
+        };
+        let l = &mut *l;
+        let Some(mut r) = self.r.take() else { return };
+        let now = Instant::now();
+        let ended = l.fingers.leave();
+        l.queue.extend(ended.into_iter().map(|e| (now, e)));
+        if let Err(e) = self.finish(l, &mut r, now) {
+            l.note = Some(format!("Not saved: {e:#}"));
+        }
+        self.r = Some(r);
+    }
+
+    fn finish(&mut self, l: &mut Shared, r: &mut TileRenderer, now: Instant) -> anyhow::Result<()> {
+        self.step(l, r, now)?;
+        self.board.land_change(r)?;
+        let Some(store) = &mut l.store else {
+            return Ok(());
+        };
+        // A save on its way could come after this one, with less in it.
+        store.settle();
+        self.settings = self.board.settings;
+        self.settings.save(store.folder())?;
+        self.told = self.board.changes;
+        desk::save_now(&self.board.rest(), store, r)
+    }
+}
+
+/// The most that tiles of the drawing may take. A phone has more memory than it lets one app have, and ends those first
+/// that take much, so this is little: the view and what is around it in two zooms.
+fn tile_memory((w, h): (u32, u32)) -> u64 {
+    let view = u64::from(w + 1024) * u64::from(h + 1024) * 4;
+    (3 * view).clamp(64 << 20, 160 << 20)
+}
+
+pub struct Shown(pub std::rc::Rc<std::cell::RefCell<Canvas>>);
+
+impl Compositor<State> for Shown {
+    fn render(&mut self, f: &mut Frame<'_, State>) {
+        let mut c = self.0.borrow_mut();
+        if let Err(e) = c.draw(f) {
+            // The controls go on without the canvas, and say what is wrong.
+            eprintln!("{e:#}");
+            let link = c.link.clone();
+            link.borrow_mut().note = Some(format!("{e:#}"));
+        }
+    }
+
+    fn animating(&self) -> bool {
+        self.0.borrow().busy
+    }
+}

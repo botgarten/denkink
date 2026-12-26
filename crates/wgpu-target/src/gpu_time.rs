@@ -32,6 +32,7 @@ impl Watch {
         queue: &wgpu::Queue,
         frame: impl IntoIterator<Item = wgpu::CommandBuffer>,
     ) {
+        #[cfg(target_os = "macos")]
         self.buffers.clear();
         let before = self.marker(device);
         let after = self.marker(device);

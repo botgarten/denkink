@@ -282,6 +282,15 @@ mod tests {
             let c = format!("0x{r:02x}{g:02x}{b:02x}");
             assert!(icon.contains(&c), "icon.swift needs {c}");
         }
+        // For Android it is a drawing of its own, which has the ring as a path.
+        let icon = include_str!("../android/res/drawable/ink.xml");
+        let [x, y] = WAVE[9].map(|v| v * 824.0 + 512.0);
+        let (r, d) = (RING[0] * 824.0, RING[0] * 2.0 * 824.0);
+        let ring = format!("M{:.2} {y:.2} a{r:.1} {r:.1} 0 1 0 {d:.1} 0", x - r);
+        let width = |v: f64| format!("android:strokeWidth=\"{:.1}\"", v * 824.0);
+        for part in [line, ring, width(LINE), width(RING[1])] {
+            assert!(icon.contains(&part), "ink.xml needs: {part}");
+        }
     }
 
     #[test]

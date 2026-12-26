@@ -484,6 +484,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "denkink-android"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "backend-capsule",
+ "bench-core",
+ "denkink-core",
+ "jni 0.22.5",
+ "rune",
+ "rune-gpu",
+ "rune-wgsl",
+]
+
+[[package]]
 name = "denkink-core"
 version = "0.1.0"
 dependencies = [

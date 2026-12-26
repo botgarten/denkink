@@ -23,6 +23,17 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::{sleep, timeout};
 
+/// Android tells the servers of names only to whoever has the app's context. To be called once, before anything else
+/// here.
+///
+/// # Safety
+/// Both pointers, to the virtual machine and to the context, have to be valid until the process ends.
+#[cfg(target_os = "android")]
+pub unsafe fn use_context(vm: *mut std::ffi::c_void, context: *mut std::ffi::c_void) {
+    // SAFETY: as above.
+    unsafe { iroh::dns::install_android_jni_context(vm, context) }
+}
+
 const ALPN: &[u8] = b"denkink/1";
 /// A message is not longer than this, and an image neither.
 const LARGEST: usize = 64 << 20;
