@@ -3124,6 +3124,9 @@ impl Canvas {
             self.free_at = Some(at);
         }
 
+        if first_frame {
+            crew::sweep();
+        }
         let state = &mut *shared;
         if first_frame && let Some(store) = &mut state.store {
             let old = self.args.file.clone().or_else(|| store.last());

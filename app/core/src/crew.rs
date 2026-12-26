@@ -5,8 +5,10 @@
 //! other projects. It is not asked for anything in between, it is called when there is something for it.
 
 mod opencode;
+mod traces;
 
 pub use opencode::Model;
+pub use traces::sweep;
 
 use crate::board::{Board, Colleague, Doing, Handed, Is, Keep, check_name};
 use crate::settings::By;
@@ -364,6 +366,7 @@ impl Member {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = std::fs::remove_dir_all(&self.folder);
+        traces::forget(self.folder.clone());
     }
 }
 
@@ -485,7 +488,7 @@ impl Crew {
         }
         let (program, free) = (program.clone(), self.none_with_opencode());
         let (tell, wake) = (self.tell.clone(), self.wake.clone());
-        let folder = folder(self.next);
+        let folder = traces::folder(self.next);
         self.next += 1;
         std::thread::spawn(move || {
             let all =
@@ -598,7 +601,8 @@ impl Crew {
         };
         let number = self.next;
         self.next += 1;
-        let folder = folder(number);
+        // Nothing is in there, so that it finds nothing of other projects.
+        let folder = traces::folder(number);
         std::fs::create_dir_all(&folder)?;
         let me = self
             .me
@@ -888,11 +892,6 @@ fn is_program(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
     p.metadata()
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-/// Where one is started. Nothing is in there, so that it finds nothing of other projects.
-fn folder(number: u64) -> PathBuf {
-    std::env::temp_dir().join(format!("denkink-crew-{}-{number}", std::process::id()))
 }
 
 /// What one is told about itself.

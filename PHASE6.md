@@ -374,7 +374,9 @@ hand.
   the table are allowed, all else is denied, and rules, skills and plugins of the person stay out. If opencode does not answer
   with exactly that agent, it is told nothing. Quick and Thorough choose how long it thinks if the model
   knows that. "Model" lists all that opencode has, with a field to search, and holds for those that are called afterwards; without a
-  choice it is the one used there last. If a chosen one is gone, the agent says so and no other one takes its place. The talk is deleted from the list in opencode when the agent leaves. MCP servers that the
+  choice it is the one used there last. If a chosen one is gone, the agent says so and no other one takes its place. The talk is deleted from the list in opencode when the agent leaves. With a model from Claude
+  Code, opencode starts that as well, which would keep a session for each agent in the history there. Those are cleared up too, when the
+  agent leaves or at the next start: only the ones that began in a folder of our agents, which nobody else uses. MCP servers that the
   person has set up for opencode are started along, but cannot be used. Tried with version 2.5.1.
 - **One sees that an agent is not stuck:** three dots below its seat go on while it starts, thinks or searches, and its panel
   says what it does and for how many seconds. No dots: it waits. Pale: it is paused. Red: something went wrong, and the panel says what.
