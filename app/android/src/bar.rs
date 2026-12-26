@@ -216,6 +216,8 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
     }
     if let Some(e) = people::knock(l, wide, skin) {
         all.push(at_bottom(e, window, below));
+    } else if let Some((_, words)) = &l.people.said {
+        all.push(at_bottom(people::said(words, skin), window, below));
     }
     if let Some(note) = &l.note {
         all.push(told(note, window, below, skin));

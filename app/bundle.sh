@@ -47,7 +47,16 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
     <key>UTTypeIconFile</key><string>Drawing</string>
     <key>UTTypeTagSpecification</key>
-    <dict><key>public.filename-extension</key><array><string>strokes</string></array></dict>
+    <dict><key>public.filename-extension</key><array><string>strokes</string></array>
+    <key>public.mime-type</key><array><string>application/vnd.denkink.drawing</string></array></dict>
+  </dict><dict>
+    <key>UTTypeIdentifier</key><string>local.denkink.invitation</string>
+    <key>UTTypeDescription</key><string>Denkink Invitation</string>
+    <key>UTTypeConformsTo</key><array><string>public.data</string></array>
+    <key>UTTypeIconFile</key><string>Denkink</string>
+    <key>UTTypeTagSpecification</key>
+    <dict><key>public.filename-extension</key><array><string>denkink</string></array>
+    <key>public.mime-type</key><array><string>application/vnd.denkink.invitation</string></array></dict>
   </dict></array>
   <key>CFBundleURLTypes</key>
   <array><dict>
@@ -62,6 +71,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleTypeIconFile</key><string>Drawing</string>
     <key>LSHandlerRank</key><string>Owner</string>
     <key>LSItemContentTypes</key><array><string>local.denkink.drawing</string></array>
+  </dict><dict>
+    <key>CFBundleTypeName</key><string>Denkink Invitation</string>
+    <key>CFBundleTypeRole</key><string>Viewer</string>
+    <key>CFBundleTypeIconFile</key><string>Denkink</string>
+    <key>LSHandlerRank</key><string>Owner</string>
+    <key>LSItemContentTypes</key><array><string>local.denkink.invitation</string></array>
   </dict></array>
 </dict>
 </plist>
@@ -70,6 +85,8 @@ PLIST
 for name in "en=Denkink Drawing" "de=Denkink-Zeichnung"; do
     mkdir -p "$app/Contents/Resources/${name%%=*}.lproj"
     echo "\"Denkink Drawing\" = \"${name#*=}\";" > "$app/Contents/Resources/${name%%=*}.lproj/InfoPlist.strings"
+    case $name in de=*) echo '"Denkink Invitation" = "Denkink-Einladung";' ;; esac \
+        >> "$app/Contents/Resources/${name%%=*}.lproj/InfoPlist.strings"
 done
 codesign --force --sign - "$app"
 echo "built $PWD/$app"

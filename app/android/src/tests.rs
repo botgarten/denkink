@@ -794,7 +794,6 @@ fn two_phones_draw_together() {
     let link = invitation(&a).unwrap();
     b.rt.update(|s, tx| on_open_url(s, &link, tx));
     b.frames(3);
-    b.press("people-Join");
     wait(&mut a, &mut b, "a knock", &|a, _| {
         a.rt.find("knock-yes").is_some()
     });
@@ -880,7 +879,6 @@ fn contacts_come_together_with_one_tap_each() {
     let link = link_of(&a).unwrap();
     b.rt.update(|s, tx| on_open_url(s, &link, tx));
     b.frames(3);
-    b.press("people-Join");
     wait(&mut a, &mut b, "a knock", &|a, _| {
         a.link().borrow().people.asks().is_some()
     });
@@ -935,11 +933,85 @@ fn contacts_come_together_with_one_tap_each() {
     });
     b.rt.update(|s, tx| on_open_url(s, &link, tx));
     b.frames(3);
-    b.press("people-Join");
     wait(&mut a, &mut b, "a knock again", &|a, _| {
         a.link().borrow().people.asks().is_some()
     });
     for f in [one, two] {
+        std::fs::remove_dir_all(f).ok();
+    }
+}
+
+/// An invitation goes as a file, and opening it is all it takes. That counts for the first one, everybody else knocks.
+#[test]
+fn whoever_opens_the_invitation_first_is_in() {
+    let named = |called: &str, name: &str| {
+        let f = folder(name);
+        let p = Phone::new(&f);
+        p.canvas().borrow_mut().reach = Reach::Here;
+        p.link().borrow_mut().contacts = None;
+        p.link().borrow_mut().people.name = called.into();
+        p
+    };
+    let names = ["file-host", "file-first", "file-second"];
+    let mut all = [
+        named("Mia: B.", names[0]),
+        named("Ben", names[1]),
+        named("", names[2]),
+    ];
+    let wait = |all: &mut [Phone; 3], what: &str, done: &dyn Fn(&[Phone; 3]) -> bool| {
+        let since = Instant::now();
+        while !done(all) {
+            let seen = all.each_ref().map(|p| p.link().borrow().people.clone());
+            assert!(since.elapsed().as_secs() < 25, "{what}: {seen:?}");
+            all.iter_mut().for_each(Phone::frame);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let session = |p: &Phone| p.link().borrow().people.session.clone();
+    all[0].press("people");
+    all[0].press("people-Share this drawing");
+    wait(&mut all, "an invitation", &|all| {
+        session(&all[0]).is_some_and(|s| s.invitation.is_some())
+    });
+    all[0].press("people-Send invitation");
+    all[0].frames(3);
+    assert!(all[0].link().borrow().open.is_none());
+    let of = |p: &Phone| {
+        p.link()
+            .borrow()
+            .store
+            .as_ref()
+            .unwrap()
+            .folder()
+            .to_path_buf()
+    };
+    let folders = all.each_ref().map(of);
+    let file = folders[0].join("sent/Mia B invites you.denkink");
+    let open = |p: &mut Phone, i: usize| {
+        let came = folders[i].join(CAME);
+        std::fs::create_dir_all(&came).unwrap();
+        std::fs::copy(&file, came.join("a.denkink")).unwrap();
+        p.rt.update(|s, tx| on_open_url(s, "denkink://came/a.denkink", tx));
+    };
+    open(&mut all[1], 1);
+    wait(&mut all, "the first one is in", &|all| {
+        session(&all[1]).is_some_and(|s| s.state == denkink_core::session::State::Joined)
+    });
+    let l = all[0].link();
+    assert!(l.borrow().people.asks().is_none() && l.borrow().people.said.is_some());
+    // Nobody knows how this one is called, so they are asked first. And then they knock.
+    open(&mut all[2], 2);
+    wait(&mut all, "a question", &|all| {
+        all[2].link().borrow().people.invited.is_some()
+    });
+    all[2].frames(3);
+    assert!(session(&all[2]).is_none());
+    all[2].press("people-Join");
+    wait(&mut all, "a knock", &|all| {
+        all[0].link().borrow().people.asks().is_some()
+    });
+    drop(all);
+    for f in folders {
         std::fs::remove_dir_all(f).ok();
     }
 }

@@ -8,7 +8,6 @@ use crate::{State, icons, seats};
 use denkink_core::contacts::One;
 use rune::tok::type_;
 use rune::{Color, Cursor, El, ScrollSpec, TextEdit, col, el, row, text};
-use std::time::Duration;
 
 /// What the system has to allow first.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,7 +60,8 @@ pub fn panel(s: &Seen, c: &Controls, name: &TextEdit, skin: Skin) -> El {
             .center()
             .radius(8.0)
             .cursor(Cursor::Default)
-            .on_press(move |s: &mut State| match &press {
+            .on_press(move |s: &mut State, tx: &mut rune::Tx| match &press {
+                Press::Send => crate::send_invitation(s, tx),
                 Press::Order(o) => crate::order_people(s, o.clone()),
                 Press::Copy => crate::copy_invitation(s),
                 Press::Paste => crate::paste_invitation(s),
@@ -177,11 +177,8 @@ fn contact(line: El, o: &One, calls: bool, skin: Skin) -> El {
     line.px(0.0).child(inside).child(away)
 }
 
-/// How long the window says that the invitation was copied.
-pub const SAID: Duration = Duration::from_millis(2200);
-
-/// Says that, where the panel was. Nothing is there to be pressed, and the pointer goes through it.
-pub fn copied(window: [f32; 2], skin: Skin) -> El {
+/// Says something for a moment, where the panel was. Nothing is there to be pressed, and the pointer goes through it.
+pub fn said(words: &str, window: [f32; 2], skin: Skin) -> El {
     let [x, y, w, _] = area(window, 0.0);
     let words = row()
         .h(36.0)
@@ -193,13 +190,13 @@ pub fn copied(window: [f32; 2], skin: Skin) -> El {
         .shadow(2.0, 12.0, skin.shade())
         .child(rune::icon(&icons::DONE, 16.0).color(Color::WHITE))
         .child(
-            text("Invitation copied")
+            text(words.to_string())
                 .font(type_::BODY)
                 .color(Color::WHITE)
                 .max_lines(1),
         );
     row()
-        .key("copied")
+        .key("said")
         .absolute(x, y)
         .w(w)
         .justify_end()

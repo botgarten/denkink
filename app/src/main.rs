@@ -462,8 +462,8 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         *state.1.told.borrow_mut() = (text, at, at);
         tx.focus_when_shown("typing", false);
     }
-    let said = s.people.copied.take_if(|t| t.elapsed() >= people::SAID);
-    let tidied = s.controls.tidy(Instant::now()) || said.is_some();
+    let said = s.people.forget_said();
+    let tidied = s.controls.tidy(Instant::now()) || said;
     let new_look = new_look || new_pictures || tidied || std::mem::take(&mut s.new_view);
     s.due.swap(false, Ordering::Relaxed) || new_look
 }
@@ -1019,13 +1019,50 @@ fn copy_invitation(state: &State) {
     #[cfg(target_os = "macos")]
     photo::mac::copy_text(&i);
     let _ = i;
-    say_copied(s);
+    has_copied(s);
 }
 
-/// The panel has done what it was open for. In its place, a few words say so for a moment.
-fn say_copied(s: &mut Shared) {
+/// The panel has done what it was open for.
+fn has_copied(s: &mut Shared) {
+    s.people_orders.push(people::Order::Expect);
     s.controls.close();
-    s.people.copied = Some(Instant::now());
+    say(s, "Invitation copied".into());
+}
+
+/// With an app of the system's choice, or to somebody near.
+fn send_invitation(state: &mut State, tx: &mut Tx) {
+    let file = {
+        let s = &mut *state.0.borrow_mut();
+        let folder = std::env::temp_dir().join("denkink-invitation");
+        match people::write_invitation(&folder, &s.people) {
+            Ok(path) => {
+                s.people_orders.push(people::Order::Expect);
+                s.controls.close();
+                show_again(s);
+                path
+            }
+            Err(e) => {
+                s.people.note = Some(format!("That did not work: {e:#}."));
+                return show_people(s);
+            }
+        }
+    };
+    tx.share(
+        rune::Share::new().file(file),
+        "people",
+        |s: &mut State, done, _| {
+            if let Err(e) = done {
+                let s = &mut *s.0.borrow_mut();
+                s.people.note = Some(format!("Not sent: {e}"));
+                show_people(s);
+            }
+        },
+    );
+}
+
+/// A few words for a moment, in the place of the panel.
+fn say(s: &mut Shared, words: String) {
+    s.people.said = Some((Instant::now(), words));
     if let Some(wake) = s.waker.clone() {
         std::thread::spawn(move || {
             std::thread::sleep(people::SAID + Duration::from_millis(20));
@@ -1116,11 +1153,25 @@ fn invited(state: &State, text: &str) -> bool {
     match found {
         // The own one, or that of the session one is in.
         Ok(i) if s.session.as_ref().and_then(|s| s.invitation()) == Some(&i) => {}
-        Ok(i) => (s.people.invited, s.people.note) = (Some(i), None),
+        Ok(i) => {
+            (s.people.invited, s.people.note) = (Some(i), None);
+            if s.people.goes_at_once() {
+                s.people_orders.push(people::Order::Join);
+            }
+        }
         Err(e) => s.people.note = Some(format!("That did not work: {e:#}.")),
     }
     show_people(s);
     true
+}
+
+fn open_invitation(state: &State, path: &Path) {
+    let text = people::read_invitation(path).unwrap_or_default();
+    if !invited(state, &text) {
+        let s = &mut *state.0.borrow_mut();
+        s.people.note = Some("There is no invitation in this file.".into());
+        show_people(s);
+    }
 }
 
 fn show_people(s: &mut Shared) {
@@ -1320,6 +1371,11 @@ fn paste(state: &mut State, at_pointer: bool) {
                     read_images(&state.0, images.map(Source::File).collect(), at_pointer);
                     return;
                 }
+                Found::Files(f) if f.iter().any(|p| people::is_invitation(p)) => {
+                    let one = f.iter().find(|p| people::is_invitation(p));
+                    one.into_iter().for_each(|p| open_invitation(state, p));
+                    return;
+                }
                 Found::Text(t) if invited(state, &t) => return,
                 Found::Text(t) => {
                     act(state, Act::PasteText(t, at_pointer));
@@ -1413,7 +1469,9 @@ fn dialog(shared: &Link) -> FileDialogOptions {
 /// Files that the system wants opened: from the Finder, or dropped onto the app's icon. There is one
 /// window, so the last one is shown.
 fn on_open_files(state: &mut State, paths: &[PathBuf], _: &mut Tx) {
-    if let Some(path) = paths.last() {
+    if let Some(path) = paths.iter().find(|p| people::is_invitation(p)) {
+        open_invitation(state, path);
+    } else if let Some(path) = paths.last() {
         ask(&state.0, Command::Open(path.clone()));
     }
 }
@@ -2464,7 +2522,7 @@ impl Canvas {
                         }
                         Err(e) => shared.title = format!("Not shared: {e:#}"),
                     }
-                    (shared.people.note, shared.people.copied) = (None, None);
+                    (shared.people.note, shared.people.said) = (None, None);
                 }
                 people::Order::Join => {
                     let Some(to) = shared.people.invited.take() else {
@@ -2506,6 +2564,11 @@ impl Canvas {
                         s.show(on);
                     }
                 }
+                people::Order::Expect => {
+                    if let Some(s) = session {
+                        s.expect();
+                    }
+                }
                 people::Order::LetIn(guest, yes) => {
                     if let Some(s) = session {
                         s.let_in(guest, yes, &title, &mut self.board, r);
@@ -2538,6 +2601,11 @@ impl Canvas {
         }
         for e in events {
             match e {
+                session::Event::Came(name) => {
+                    say(shared, format!("{name} is here"));
+                    #[cfg(target_os = "macos")]
+                    photo::mac::call();
+                }
                 session::Event::Met(key, name, device) => {
                     if let Some(c) = &mut shared.contacts {
                         c.met(key, &name, device);

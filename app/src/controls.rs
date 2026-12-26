@@ -718,8 +718,8 @@ impl Controls {
         if let Some(area) = keys::hint_area(s.window).filter(|_| !s.pad) {
             all.push(keys::hint(area, self.lit, self.hint_aside, skin));
         }
-        if s.people.copied.is_some() && self.open.is_none() {
-            all.push(crate::people::copied(s.window, skin));
+        if let Some((_, words)) = s.people.said.as_ref().filter(|_| self.open.is_none()) {
+            all.push(crate::people::said(words, s.window, skin));
         }
         if self.open == Some(Open::Keys) {
             all.push(keys::page(s.window, skin));
@@ -1193,9 +1193,11 @@ mod tests {
         // Copied: the panel goes, and for a moment something says why.
         let there = |rt: &Runtime<State>| {
             let on = |key: &str| rt.find(key).is_some();
-            [on("people-Copy invitation"), on("copied")]
+            [on("people-Copy invitation"), on("said")]
         };
-        crate::say_copied(&mut shared.borrow_mut());
+        crate::has_copied(&mut shared.borrow_mut());
+        let orders = std::mem::take(&mut shared.borrow_mut().people_orders);
+        assert_eq!(format!("{orders:?}"), "[Expect]");
         let look = |rt: &mut Runtime<State>, at: f64| {
             rt.update(|s, tx| {
                 crate::poll(s, at, tx);
@@ -1206,10 +1208,10 @@ mod tests {
         look(&mut rt, 101.0);
         assert_eq!(there(&rt), [false, true]);
         let past = std::time::Instant::now().checked_sub(crate::people::SAID);
-        shared.borrow_mut().people.copied = past;
+        shared.borrow_mut().people.said = past.map(|t| (t, "Invitation copied".into()));
         look(&mut rt, 103.0);
         assert_eq!(there(&rt), [false, false]);
-        assert_eq!(shared.borrow().people.copied, None);
+        assert_eq!(shared.borrow().people.said, None);
         shared.borrow_mut().controls.toggle(Open::People);
         look(&mut rt, 105.0);
         assert_eq!(there(&rt), [true, false]);

@@ -2,16 +2,17 @@
 //! come in. What it says is the same as on the Mac.
 
 use crate::bar::{self, CELL};
+use crate::desk::SENT;
 use crate::{Naming, Open, Shared, State, act, field};
 use denkink_core::around::{pen, sign_of};
 use denkink_core::board::{Act, Seat, Sign, Way};
 use denkink_core::contacts::{self, One};
 use denkink_core::icons;
 use denkink_core::link::Invitation;
-use denkink_core::people::{Line, Order, Press, call_of, lines, state_of};
+use denkink_core::people::{Line, Order, Press, call_of, lines, state_of, write_invitation};
 use denkink_core::skin::Skin;
 use rune::tok::type_;
-use rune::{Color, El, ScrollSpec, Share, TextEdit, Tx, col, el, icon, row, text};
+use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
 
 pub fn order(s: &State, o: Order) {
     let mut l = s.link.borrow_mut();
@@ -26,15 +27,23 @@ pub fn order(s: &State, o: Order) {
 
 /// The system has opened a link, or one was pasted. False: this is no invitation.
 pub fn invited(s: &State, text: &str) -> bool {
+    invited_to(&mut s.link.borrow_mut(), text)
+}
+
+pub fn invited_to(l: &mut Shared, text: &str) -> bool {
     let Some(found) = Invitation::find(text) else {
         return false;
     };
-    let mut l = s.link.borrow_mut();
     let own = l.session.as_ref().and_then(|s| s.invitation()).cloned();
     match found {
         // The own one, or that of the session one is in.
         Ok(i) if own.as_ref() == Some(&i) => {}
-        Ok(i) => (l.people.invited, l.people.note) = (Some(i), None),
+        Ok(i) => {
+            (l.people.invited, l.people.note) = (Some(i), None);
+            if l.people.goes_at_once() {
+                l.orders.push(Order::Join);
+            }
+        }
         Err(e) => l.people.note = Some(format!("That did not work: {e:#}.")),
     }
     l.show(Open::People);
@@ -53,19 +62,42 @@ fn paste(_: &mut State, tx: &mut Tx) {
     });
 }
 
+/// As a file, which others can open with a press.
 fn send(s: &mut State, tx: &mut Tx) {
-    let invitation = s
-        .link
-        .borrow()
-        .people
-        .session
-        .as_ref()
-        .and_then(|n| n.invitation.clone());
-    if let Some(i) = invitation {
-        // What it was open for goes on in the system's own sheet.
-        s.link.borrow_mut().close();
-        crate::share(Share::new().title("Draw together in Denkink").text(i), tx);
+    let mut l = s.link.borrow_mut();
+    let Some(folder) = l.store.as_ref().map(|k| k.folder().join(SENT)) else {
+        return;
+    };
+    match write_invitation(&folder, &l.people) {
+        Ok(path) => {
+            l.orders.push(Order::Expect);
+            // What it was open for goes on in the system's own sheet.
+            l.close();
+            drop(l);
+            crate::send_file(&path, tx);
+        }
+        Err(e) => {
+            l.people.note = Some(format!("That did not work: {e:#}."));
+            l.wake();
+        }
     }
+}
+
+/// A few words for a moment, below the buttons at the top.
+pub fn said(words: &str, skin: Skin) -> El {
+    let words = text(words.to_string())
+        .font(type_::BODY)
+        .color(Color::WHITE);
+    row()
+        .key("said")
+        .h(40.0)
+        .px(16.0)
+        .items_center()
+        .radius(20.0)
+        .fill(skin.accent())
+        .shadow(2.0, 12.0, skin.shade())
+        .inert()
+        .child(words.max_lines(1))
 }
 
 pub fn panel(l: &Shared, name: &TextEdit, width: f32, skin: Skin) -> El {
@@ -81,7 +113,7 @@ pub fn panel(l: &Shared, name: &TextEdit, width: f32, skin: Skin) -> El {
             .radius(12.0)
             .on_press(move |s: &mut State, tx: &mut Tx| match &press {
                 Press::Order(o) => order(s, o.clone()),
-                Press::Copy => send(s, tx),
+                Press::Copy | Press::Send => send(s, tx),
                 Press::Paste => paste(s, tx),
             });
         let (back, ink) = if meant {

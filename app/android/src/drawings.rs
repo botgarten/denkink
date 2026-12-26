@@ -10,8 +10,8 @@ use denkink_core::skin::Skin;
 use denkink_core::store::{EXTENSION, Item, title_of};
 use rune::tok::type_;
 use rune::{
-    Color, El, FileDialogOptions, Icon, ScrollSpec, Share, SurfaceFit, TextEdit, Tx, col, el, icon,
-    row, text,
+    Color, El, FileDialogOptions, Icon, ScrollSpec, SurfaceFit, TextEdit, Tx, col, el, icon, row,
+    text,
 };
 use std::path::Path;
 
@@ -278,5 +278,5 @@ pub fn send(s: &mut State, path: &Path, tx: &mut Tx) {
     {
         crate::save(s);
     }
-    crate::share(Share::new().title(title_of(path)).file(path), tx);
+    crate::send_file(path, tx);
 }

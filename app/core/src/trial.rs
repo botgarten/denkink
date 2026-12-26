@@ -1295,7 +1295,7 @@ impl Meeting {
                 &mut t.r,
             ) {
                 match e {
-                    Event::Met(..) => {}
+                    Event::Met(..) | Event::Came(_) => {}
                     Event::Opened(d) => {
                         let rank = |s: &Stroke| d.doc.rank(s.extra().layer);
                         t.r.open_layers(d.strokes, &d.at, rank).unwrap();

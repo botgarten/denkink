@@ -8,6 +8,7 @@ struct Java {
     /// References that are never given back, so they are good on every thread.
     class: jclass,
     emoji: jmethodID,
+    send: jmethodID,
 }
 
 // SAFETY: the machine is one for the whole process, and global references and methods belong to no thread.
@@ -45,7 +46,18 @@ unsafe extern "system" fn Java_local_denkink_DenkinkActivity_useContext(
         if emoji.is_null() {
             (f.ExceptionClear)(env);
         }
-        if JAVA.set(Java { vm, class, emoji }).is_ok() {
+        let (name, kind) = (c"send".as_ptr(), c"(Ljava/lang/String;)Z".as_ptr());
+        let send = (f.GetStaticMethodID)(env, class, name, kind);
+        if send.is_null() {
+            (f.ExceptionClear)(env);
+        }
+        let java = Java {
+            vm,
+            class,
+            emoji,
+            send,
+        };
+        if JAVA.set(java).is_ok() {
             let context = (f.NewGlobalRef)(env, context);
             denkink_core::link::use_context(vm.cast(), context.cast());
         }
@@ -55,6 +67,38 @@ unsafe extern "system" fn Java_local_denkink_DenkinkActivity_useContext(
 /// See `photo::DrawEmoji`.
 pub fn emoji(text: &str, side: u32) -> Option<Vec<u8>> {
     let java = JAVA.get().filter(|j| !j.emoji.is_null())?;
+    // SAFETY: the environment is the one of this thread.
+    let px = with_env(java, |env| unsafe { ask(java, env, text, side) })??;
+    let straight = |p: jint| {
+        let [a, r, g, b] = p.to_be_bytes();
+        [r, g, b, a]
+    };
+    Some(px.into_iter().flat_map(straight).collect())
+}
+
+/// Opens the system's sheet to send one of our files, with its own type. False: that is not possible.
+pub fn send(path: &std::path::Path) -> bool {
+    let Some(java) = JAVA.get().filter(|j| !j.send.is_null()) else {
+        return false;
+    };
+    let units: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
+    // SAFETY: the environment is the one of this thread, `send` takes one text, and what was made here is given back.
+    let done = with_env(java, |env| unsafe {
+        let f = &(**env).v1_2;
+        let text = (f.NewString)(env, units.as_ptr(), units.len() as jint);
+        let done = (f.CallStaticBooleanMethodA)(env, java.class, java.send, &jvalue { l: text });
+        let failed = (f.ExceptionCheck)(env);
+        if failed {
+            (f.ExceptionClear)(env);
+        }
+        (f.DeleteLocalRef)(env, text);
+        done && !failed
+    });
+    done == Some(true)
+}
+
+/// Does something with the environment of this thread.
+fn with_env<T>(java: &Java, what: impl FnOnce(*mut JNIEnv) -> T) -> Option<T> {
     let mut env: *mut JNIEnv = std::ptr::null_mut();
     // SAFETY: the machine lives as long as the process.
     let own = unsafe {
@@ -67,18 +111,13 @@ pub fn emoji(text: &str, side: u32) -> Option<Vec<u8>> {
         }
         !known
     };
-    // SAFETY: the environment is the one of this thread.
-    let px = unsafe { ask(java, env, text, side) };
+    let done = what(env);
     if own {
         // A thread that the machine knows must not end before it has said so.
         // SAFETY: it was attached above, and nothing of it is used any more.
         unsafe { ((**java.vm).v1_4.DetachCurrentThread)(java.vm) };
     }
-    let straight = |p: jint| {
-        let [a, r, g, b] = p.to_be_bytes();
-        [r, g, b, a]
-    };
-    Some(px?.into_iter().flat_map(straight).collect())
+    Some(done)
 }
 
 /// # Safety

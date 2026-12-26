@@ -5,8 +5,9 @@ use crate::contacts::{self, One};
 use crate::face::View;
 use crate::link::{End, Guest, Invitation};
 use crate::session::{self, State as Is};
-use std::path::Path;
-use std::time::Instant;
+use anyhow::Context as _;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// What the person wants.
 #[derive(Clone, Debug)]
@@ -28,6 +29,8 @@ pub enum Order {
     /// The camera on or off.
     Show(bool),
     Contact(contacts::Order),
+    /// The invitation is on its way to somebody.
+    Expect,
 }
 
 /// What the window knows of all this.
@@ -39,12 +42,31 @@ pub struct Seen {
     pub invited: Option<Invitation>,
     /// How the last one has ended.
     pub note: Option<String>,
-    /// The invitation is on the clipboard since then. Kept only for as long as that is said.
-    pub copied: Option<Instant>,
+    /// A few words that are shown for a moment, and since when.
+    pub said: Option<(Instant, String)>,
     pub contacts: contacts::Seen,
 }
 
+/// How long that is.
+pub const SAID: Duration = Duration::from_millis(2200);
+
 impl Seen {
+    /// The person has said how they are called, or the computer knows it.
+    pub fn is_named(&self) -> bool {
+        !self.name.is_empty() && self.name != session::clean_name("")
+    }
+
+    /// Whoever opens an invitation wants to go there. One is only asked if something is lost by that, or if nobody
+    /// would know who comes.
+    pub fn goes_at_once(&self) -> bool {
+        self.is_named() && self.session.is_none()
+    }
+
+    /// Nobody sees it any more. True: just now.
+    pub fn forget_said(&mut self) -> bool {
+        self.said.take_if(|s| s.0.elapsed() >= SAID).is_some()
+    }
+
     /// Who asks to come in.
     pub fn asks(&self) -> Option<&(Guest, String)> {
         self.session.as_ref()?.asking.first()
@@ -94,6 +116,43 @@ pub fn farewell(why: End, with: Option<&str>) -> String {
             "Nobody can be reached with this invitation. Does the other one still share the drawing?".into()
         }
     }
+}
+
+// --- The invitation as a file ---
+
+/// Apps for messages do not make a link of ours one that can be pressed, but they open files. This is how it ends.
+pub const INVITATION: &str = "denkink";
+
+/// Writes it into this folder, called after who invites.
+pub fn write_invitation(folder: &Path, s: &Seen) -> anyhow::Result<PathBuf> {
+    let link = s.session.as_ref().and_then(|s| s.invitation.as_ref());
+    let link = link.context("there is no invitation yet")?;
+    let name: String = s
+        .name
+        .chars()
+        .filter(|c| c.is_alphanumeric() || " -".contains(*c))
+        .collect();
+    let name = match name.trim() {
+        n if s.is_named() && !n.is_empty() => format!("{n} invites you"),
+        _ => "Denkink invitation".into(),
+    };
+    let path = folder.join(format!("{name}.{INVITATION}"));
+    let text = format!("Open this with Denkink to draw together.\n{link}\n");
+    crate::file::write(&path, text.as_bytes())?;
+    Ok(path)
+}
+
+pub fn is_invitation(path: &Path) -> bool {
+    let end = path.extension();
+    end.is_some_and(|e| e.eq_ignore_ascii_case(INVITATION))
+}
+
+/// What is in such a file. It may come from anybody.
+pub fn read_invitation(path: &Path) -> anyhow::Result<String> {
+    use std::io::Read as _;
+    let mut b = Vec::new();
+    std::fs::File::open(path)?.take(4096).read_to_end(&mut b)?;
+    Ok(String::from_utf8_lossy(&b).into_owned())
 }
 
 // --- The name ---
@@ -157,6 +216,8 @@ pub enum Line {
 pub enum Press {
     Order(Order),
     Copy,
+    /// Opens the system's own sheet for that, with the invitation as a file.
+    Send,
     /// Looks for an invitation on the clipboard.
     Paste,
 }
@@ -189,7 +250,7 @@ pub fn call_of(s: &Seen) -> Option<(String, &'static str)> {
     Some((format!("{} calls you to “{}”", c.name, c.title), yes))
 }
 
-/// What the panel says and offers now. `sends`: the invitation goes to another app at once, and not to the clipboard.
+/// What the panel says and offers now. `sends`: here, nothing goes over the clipboard.
 pub fn lines(s: &Seen, sends: bool) -> Vec<Line> {
     use Line::{Buttons, Contact, Name, Person, Title, Words};
     let mut all = Vec::new();
@@ -284,14 +345,14 @@ pub fn lines(s: &Seen, sends: bool) -> Vec<Line> {
         all.push(Words("The invitation is being made…".into()));
     } else {
         all.push(Words(
-            "Send the invitation to somebody. They paste it in their Denkink, and then you let them in.".into(),
+            "Send the invitation to somebody. The first one who opens it is in, everybody else knocks.".into(),
         ));
-        let copy = if sends {
-            "Send invitation"
-        } else {
-            "Copy invitation"
-        };
-        all.push(Buttons(vec![(copy, true, Press::Copy)]));
+        let copy = ("Copy invitation", false, Press::Copy);
+        let send = |shown| (shown, true, Press::Send);
+        all.push(Buttons(match sends {
+            true => vec![send("Send invitation")],
+            false => vec![copy, send("Send…")],
+        }));
     }
     all.extend(now.inside.iter().map(|(g, n)| Person(*g, n.clone())));
     let others = known.all.iter().filter(|o| !o.inside && !o.blocked);

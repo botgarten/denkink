@@ -8,7 +8,7 @@ use backend_capsule::{Shot, TileRenderer};
 use denkink_core::board::{Act, Board};
 use denkink_core::contacts::{self, Contacts, Next};
 use denkink_core::library::Spot;
-use denkink_core::people::{Order, farewell};
+use denkink_core::people::{self, Order, farewell};
 use denkink_core::picture::{Gpu, Job, Painter, Take, To};
 use denkink_core::session::{Drawing, Event, Session};
 use denkink_core::store::{EXTENSION, title_of};
@@ -16,10 +16,11 @@ use denkink_core::{desk, file, photo};
 use rune::FileHandle;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Where other apps' files are put for this one, and where pictures wait to be sent. Below the folder of the drawings.
 pub const CAME: &str = "came";
-const SENT: &str = "sent";
+pub const SENT: &str = "sent";
 /// Of a file from outside. More would not fit into the memory anyway.
 const LARGEST: u64 = 512 << 20;
 
@@ -46,11 +47,16 @@ pub enum Command {
 pub enum Arrived {
     Act(Act),
     Drawing(String, Vec<u8>),
+    Invitation(String),
     Not(String),
 }
 
 fn read(name: &str, bytes: Vec<u8>) -> anyhow::Result<Arrived> {
     let path = Path::new(name);
+    if people::is_invitation(path) {
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+        return Ok(Arrived::Invitation(text.into_owned()));
+    }
     let is_drawing = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION));
@@ -105,6 +111,11 @@ impl Canvas {
             match a {
                 Arrived::Act(a) => l.acts.push(a),
                 Arrived::Not(why) => l.note = Some(why),
+                Arrived::Invitation(text) => {
+                    if !crate::people::invited_to(l, &text) {
+                        l.note = Some("There is no invitation in this file.".into());
+                    }
+                }
                 Arrived::Drawing(title, bytes) => {
                     let Some(path) = l.store.as_ref().map(|s| s.unused_like(&title)) else {
                         continue;
@@ -303,6 +314,16 @@ impl Canvas {
         }
         for e in events {
             let note = match e {
+                Event::Came(name) => {
+                    l.people.said = Some((Instant::now(), format!("{name} is here")));
+                    let wake = l.waking();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(people::SAID + Duration::from_millis(20));
+                        wake();
+                    });
+                    l.wake();
+                    continue;
+                }
                 Event::Met(key, name, device) => {
                     if let Some(c) = &mut l.contacts {
                         c.met(key, &name, device);
@@ -408,6 +429,11 @@ impl Canvas {
             Order::Forget => l.people.invited = None,
             // Agents, the microphone and the camera are not here.
             Order::AskTable | Order::HandOver(..) | Order::Speak(_) | Order::Show(_) => {}
+            Order::Expect => {
+                if let Some(s) = &mut l.session {
+                    s.expect();
+                }
+            }
             // Done before.
             Order::Contact(_) => {}
         }

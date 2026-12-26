@@ -44,6 +44,12 @@ who was removed and has changed their app could still find out that a device is 
 Step 1 is built. Tried between two apps on one computer, and between two identities over the internet: 0.9 s until both saw
 each other. Not tried yet: a Mac with a phone, and a phone that changes its network.
 
+Of steps 2 and 3, this is built as well: the invitation as a file (`Mia invites you.denkink`), the first one who comes
+with it is in, and whoever opens it goes there at once, unless a session is on or they have no name yet. WhatsApp on the
+phone hands files of Denkink on, tried with a drawing. The picture in a chat belongs to WhatsApp, so no app can put its
+own there. It said "bin" because Android did not know the type, so the files have types of their own now
+(`application/vnd.denkink.…`). What WhatsApp makes of these has not been seen yet.
+
 1. **Identity and contacts:** the key, the list, who is there, inviting, removing and blocking.
 2. **One tap for the first time:** one button that shares and copies or sends. The first one with an invitation is let in,
    everybody else knocks. A link that is opened leads right into the drawing.

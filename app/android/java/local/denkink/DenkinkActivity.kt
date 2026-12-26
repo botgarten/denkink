@@ -1,5 +1,6 @@
 package local.denkink
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -9,7 +10,9 @@ import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import dev.rune.RuneActivity
+import dev.rune.RuneShareProvider
 import java.io.File
+import java.lang.ref.WeakReference
 import kotlin.concurrent.thread
 
 /** Everything is in the library. This only hands it what it cannot reach by itself. */
@@ -17,6 +20,7 @@ class DenkinkActivity : RuneActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         useContext(applicationContext)
+        here = WeakReference(this)
         // The paper goes on below the system's buttons, without a bar of another color.
         window.isStatusBarContrastEnforced = false
         window.isNavigationBarContrastEnforced = false
@@ -76,6 +80,29 @@ class DenkinkActivity : RuneActivity() {
     }
 
     companion object {
+        /** Whoever can open a sheet. */
+        private var here = WeakReference<DenkinkActivity>(null)
+
+        /**
+         * Sends one of our files. Android does not know them, and would tell other apps that they are just bytes. With
+         * a type of their own they are not called "bin", and only Denkink opens them. False: nobody can do that now.
+         */
+        @JvmStatic
+        fun send(path: String): Boolean {
+            val activity = here.get()?.takeIf { !it.isDestroyed } ?: return false
+            val file = File(path)
+            val type = "application/vnd.denkink." + if (file.extension == "denkink") "invitation" else "drawing"
+            val shared = RuneShareProvider.registerFile(activity, path, file.name, type)
+            val what = Intent(Intent.ACTION_SEND).setType(type)
+                .putExtra(Intent.EXTRA_STREAM, shared.uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            what.clipData = ClipData.newRawUri(file.name, shared.uri)
+            activity.runOnUiThread {
+                runCatching { activity.startActivity(Intent.createChooser(what, file.nameWithoutExtension)) }
+            }
+            return true
+        }
+
         /** An emoji in the middle of a square, as ARGB, or null if the system's fonts do not have it. For the library. */
         @JvmStatic
         fun emoji(text: String, side: Int): IntArray? {

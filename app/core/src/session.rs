@@ -109,6 +109,8 @@ pub enum Event {
     Failed(String),
     /// Somebody wants to come in.
     Asks,
+    /// Somebody has come in without being asked.
+    Came(String),
     /// One draws with somebody who has proved who they are.
     Met(Key, String, Device),
     /// Two have opened a table at the same time, and that of the other one counts. The one here is closed.
@@ -182,6 +184,8 @@ pub struct Session {
     /// Who comes in without being asked, and who does not even get to ask.
     trusted: HashSet<Key>,
     blocked: HashSet<Key>,
+    /// An invitation was sent a moment ago, so the next one who has it comes in.
+    expects: bool,
     met: Vec<Event>,
     host: bool,
     name: String,
@@ -310,6 +314,7 @@ impl Session {
             me: None,
             trusted: HashSet::new(),
             blocked: HashSet::new(),
+            expects: false,
             met: Vec::new(),
             host,
             name: clean_name(name),
@@ -365,6 +370,11 @@ impl Session {
     /// Who may come in without being asked, and who does not even get to ask.
     pub fn trust(&mut self, all: HashSet<Key>, blocked: HashSet<Key>) {
         (self.trusted, self.blocked) = (all, blocked);
+    }
+
+    /// The invitation goes to somebody now. Whoever comes with it first is that one, and all others knock.
+    pub fn expect(&mut self) {
+        self.expects = self.host;
     }
 
     /// Somebody is no contact any more, so they go. True: one is with them, and has to go oneself.
@@ -650,8 +660,12 @@ impl Session {
                     said: None,
                 });
                 let trusted = contact.is_some_and(|c| self.trusted.contains(&c.0));
-                if known.is_some() || trusted {
+                let back = known.is_some();
+                if back || trusted || std::mem::take(&mut self.expects) {
                     self.let_in(guest, true, title, b, r);
+                    if let Some(p) = self.peers.last().filter(|_| !back) {
+                        events.push(Event::Came(p.name.clone()));
+                    }
                 } else {
                     events.push(Event::Asks);
                 }
@@ -783,6 +797,7 @@ impl Session {
             return;
         };
         let key = p.key;
+        self.expects = false;
         self.refused.insert(key);
         self.known.remove(&key);
         self.link.close(guest, End::Refused);

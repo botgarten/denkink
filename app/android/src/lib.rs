@@ -253,6 +253,9 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if let Some(path) = sends {
         share(Share::new().title(TITLE).file(path), tx);
     }
+    if s.link.borrow_mut().people.forget_said() {
+        s.link.borrow().wake();
+    }
     let dusk = s.link.borrow().look.dusk > 0.5;
     if s.dusk.replace(dusk) != Some(dusk) {
         tx.set_color_scheme(if dusk {
@@ -262,6 +265,15 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
         });
     }
     s.link.borrow().due.swap(false, Ordering::Relaxed)
+}
+
+/// A drawing or an invitation. Android knows neither, so it gets to hear what it is. Otherwise other apps call it "bin".
+fn send_file(path: &Path, tx: &mut Tx) {
+    #[cfg(target_os = "android")]
+    if system::send(path) {
+        return;
+    }
+    share(Share::new().title(TITLE).file(path), tx);
 }
 
 fn share(what: Share, tx: &mut Tx) {
