@@ -3206,7 +3206,7 @@ impl Canvas {
         if events.is_empty() {
             self.board.settle(row.start, &mut r)?;
         }
-        self.board.calm = shared.calm;
+        self.board.keep_calm(shared.calm);
         self.board.clock(row.start);
         for (at, e) in events {
             self.board.handle(at, e, &mut r)?;

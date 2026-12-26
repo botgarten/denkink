@@ -1863,4 +1863,13 @@ fn places_are_remembered() {
     p.press("place-remove-0");
     assert!(p.link().borrow().doc.marks.is_empty());
     std::fs::remove_dir_all(folder).ok();
+    // Only whoever has told the system to reduce motion is asked whether the view should fly.
+    p.press("more");
+    p.press("Places");
+    assert!(p.rt.find("fly").is_none());
+    p.rt.set_system_reduced_motion(true);
+    p.frames(3);
+    p.press("fly");
+    p.frames(2);
+    assert_eq!(p.look().flies, Some(false));
 }

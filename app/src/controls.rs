@@ -275,7 +275,8 @@ pub enum Panel {
     Menu,
     Paper,
     Layers,
-    Marks,
+    /// With the switch that lets the view fly there.
+    Marks(bool),
     /// With so many hits.
     Search(usize),
     Crew(Calls),
@@ -311,7 +312,7 @@ impl Panel {
             Self::Menu => "menu",
             Self::Paper => "paper-panel",
             Self::Layers => "layers-panel",
-            Self::Marks => "marks-panel",
+            Self::Marks(_) => "marks-panel",
             Self::Search(_) => "search-panel",
             Self::Crew(_) => "crew-panel",
             Self::Helper(_) => "helper-panel",
@@ -349,7 +350,10 @@ impl Panel {
             }
             Self::Paper => [length(5), length(1)],
             Self::Layers => list(doc.layers.len()),
-            Self::Marks => list(doc.marks.len()),
+            Self::Marks(turn) => {
+                let [w, h] = list(doc.marks.len());
+                [w, h + if turn { ROW } else { 0.0 }]
+            }
             Self::Search(hits) => {
                 // One row says that there is nothing.
                 let rows = hits.clamp(1, HITS) as f32;
@@ -377,7 +381,7 @@ impl Controls {
         match self.open {
             // These need no pointer.
             Some(Open::Layers) => Some(Panel::Layers),
-            Some(Open::Marks) => Some(Panel::Marks),
+            Some(Open::Marks) => Some(Panel::Marks(look.flies.is_some())),
             Some(Open::Search) => Some(Panel::Search(self.found)),
             Some(Open::Keys) => Some(Panel::Keys),
             _ if pad => None,
@@ -1878,7 +1882,7 @@ mod tests {
             let look = shared.borrow().look;
             assert_eq!(
                 shared.borrow().controls.panel(look, pad),
-                Some(Panel::Marks)
+                Some(Panel::Marks(false))
             );
             // What is chosen stays chosen when it moves.
             let acts = keys(s, &[("ArrowUp", false, true), ("Backspace", false, false)]);
@@ -2179,6 +2183,41 @@ mod tests {
             assert_eq!((name.as_str(), spot), ("Hof", &Spot::Place(0)));
             assert!(s.controls.open.is_none() && s.peek.is_none() && !s.controls.peek);
         }
+    }
+
+    /// Only whoever has told the system to reduce motion is asked whether the view should fly.
+    #[test]
+    fn flying_can_be_turned_off() {
+        use rune::{Env, Runtime};
+        let shared = crate::Link::default();
+        shared.borrow_mut().pad.window = WINDOW.map(f64::from);
+        shared.borrow_mut().doc.marks = vec![place("A"), place("B")];
+        shared.borrow_mut().controls.open = Some(Open::Marks);
+        let size = (WINDOW[0], WINDOW[1]);
+        let state = State(shared.clone(), Fields::default());
+        let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+        rt.set_system_reduced_motion(true);
+        rt.update(|_, _| {});
+        rt.frame(1.0);
+        assert!(shared.borrow().calm && rt.find("fly").is_none());
+        shared.borrow_mut().look.flies = Some(true);
+        rt.update(|_, _| {});
+        rt.frame(2.0);
+        rt.update(|_, _| {});
+        rt.frame(3.0);
+        let (x, y) = rt.find("fly").expect("the switch");
+        let window = WINDOW.map(f64::from).map(|v| v as f32);
+        let look = shared.borrow().look;
+        let panel = shared.borrow().controls.panel(look, false).unwrap();
+        let [left, top, w, h] = panel.area(window, &shared.borrow().doc);
+        assert!((left..left + w).contains(&x) && (top..top + h - FOOT).contains(&y));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.update(|_, _| {});
+        rt.frame(4.0);
+        let acts = std::mem::take(&mut shared.borrow_mut().acts);
+        assert!(matches!(acts[..], [Act::Fly(false)]), "{acts:?}");
     }
 
     /// However the field is left: what was typed is the name.

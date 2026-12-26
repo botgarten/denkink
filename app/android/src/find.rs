@@ -9,7 +9,7 @@ use denkink_core::library::{Library, News, Spot};
 use denkink_core::search::{Hit, Kind};
 use denkink_core::skin::Skin;
 use rune::tok::type_;
-use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, icon, row, text};
+use rune::{Color, El, ScrollSpec, Span, TextEdit, Tx, col, el, icon, row, text};
 
 /// With what was looked for last, marked, so that typing replaces it.
 pub fn open(s: &mut State, tx: &mut Tx) {
@@ -224,6 +224,27 @@ pub fn places(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
             .color(skin.pale());
         row().w_full().h(CELL).px(12.0).items_center().child(hint)
     });
+    // Only there if the system is set to reduce motion.
+    let fly = l.look.flies.map(|on| {
+        let knob = el().size(20.0, 20.0).radius(10.0).fill(Color::WHITE);
+        let slot = el()
+            .size(44.0, 26.0)
+            .radius(13.0)
+            .fill(if on { skin.accent() } else { skin.edge() })
+            .child(knob.absolute(if on { 21.0 } else { 3.0 }, 3.0));
+        let name = "Fly between places";
+        row()
+            .key("fly")
+            .role("switch")
+            .label(name)
+            .w_full()
+            .h(CELL)
+            .px(12.0)
+            .items_center()
+            .on_press(move |s: &mut State| act(s, Act::Fly(!on)))
+            .child(text(name).font(type_::BODY).color(skin.ink()).grow(1.0))
+            .child(slot)
+    });
     col()
         .w(width)
         .scroll(ScrollSpec {
@@ -232,4 +253,5 @@ pub fn places(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
         .child(title)
         .children(l.doc.marks.iter().enumerate().map(one))
         .children(hint)
+        .children(fly)
 }

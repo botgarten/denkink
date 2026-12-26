@@ -2480,7 +2480,7 @@ fn whoever_does_something_ends_a_warp() {
     assert_eq!((t.r.place(), t.b.cam), (&marks[1].at, marks[1].cam));
 }
 
-/// Near places are flown to, unless the system says that nothing should move.
+/// Near places are flown to, also if the system is set to reduce motion, unless that was turned off here.
 #[test]
 fn whoever_wants_it_calm_sees_nothing_move() {
     let mut t = Trial::new();
@@ -2496,7 +2496,15 @@ fn whoever_wants_it_calm_sees_nothing_move() {
     t.b.act(Act::GoToMark(0), &mut t.r).unwrap();
     assert!(!t.b.warps() && t.b.moving());
     (0..80).for_each(|_| _ = t.frame());
-    t.b.calm = true;
+    t.b.act(Act::GoToMark(1), &mut t.r).unwrap();
+    (0..80).for_each(|_| _ = t.frame());
+    assert_eq!(t.b.look.flies, None);
+    t.b.keep_calm(true);
+    assert_eq!(t.b.look.flies, Some(true));
+    t.b.act(Act::GoToMark(0), &mut t.r).unwrap();
+    assert!(!t.b.warps() && t.b.moving());
+    (0..80).for_each(|_| _ = t.frame());
+    t.act(Act::Fly(false));
     t.b.act(Act::GoToMark(1), &mut t.r).unwrap();
     assert!(t.b.warps());
     let (mut frames, mut gone) = (0, 0.0);

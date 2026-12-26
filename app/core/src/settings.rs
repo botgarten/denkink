@@ -85,6 +85,8 @@ pub struct Settings {
     pub thorough: bool,
     /// With what they are started, if it is there.
     pub by: By,
+    /// The view flies and warps to places, also if the system wants as little as possible to move.
+    pub fly: bool,
     /// Who draws here: a number that nobody else has. Things that are made here know it. 0: not chosen yet.
     pub me: u64,
 }
@@ -109,6 +111,7 @@ impl Default for Settings {
             talk: true,
             thorough: false,
             by: By::Claude,
+            fly: true,
             me: 0,
         }
     }
@@ -121,7 +124,7 @@ impl Settings {
             format!("{} {} {} {} {}", p.width, c[0], c[1], c[2], c[3])
         });
         format!(
-            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\ncards {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\nagents-auto {}\nagents-talk {}\nagents-thorough {}\nagents-by {}\nme {}\n",
+            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\ncards {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\nagents-auto {}\nagents-talk {}\nagents-thorough {}\nagents-by {}\nfly {}\nme {}\n",
             u8::from(self.dark),
             pens[0],
             pens[1],
@@ -136,6 +139,7 @@ impl Settings {
             u8::from(self.talk),
             u8::from(self.thorough),
             self.by as u8,
+            u8::from(self.fly),
             self.me
         )
     }
@@ -175,6 +179,7 @@ impl Settings {
                     let i = v.first().copied().unwrap_or(0);
                     s.by = By::ALL.get(i).copied().unwrap_or_default();
                 }
+                "fly" => s.fly = on,
                 "me" => s.me = v.first().map_or(0, |v| *v as u64),
                 _ => {}
             }
@@ -265,7 +270,7 @@ mod tests {
             assert_eq!(Settings::parse(&s.text()), s);
         }
         (s.dark, s.eraser, s.parts) = (true, 2, true);
-        (s.auto, s.talk, s.thorough) = (false, false, true);
+        (s.auto, s.talk, s.thorough, s.fly) = (false, false, true, false);
         s.by = By::OpenCode;
         s.introduce();
         assert_ne!(s.me, 0);

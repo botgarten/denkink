@@ -174,7 +174,7 @@ pub struct Board {
     arrow: Option<Pull>,
     flight: Option<Flight>,
     /// The person wants nothing to move that does not have to, says the system.
-    pub calm: bool,
+    calm: bool,
     /// All arrows that there were since the drawing was opened. Some may be gone.
     arrows: HashSet<Id>,
     /// The key that every stroke has, or had before it was gone. See `know`.
@@ -340,6 +340,8 @@ pub struct Look {
     pub talk: bool,
     pub thorough: bool,
     pub by: By,
+    /// If the system wants as little as possible to move: whether the view flies all the same.
+    pub flies: Option<bool>,
     /// Strokes are chosen, in one group, and locked.
     pub chosen: bool,
     /// And they were moved since: nothing is shown that they can be changed with.
@@ -381,6 +383,7 @@ impl Default for Look {
             auto: true,
             talk: true,
             thorough: false,
+            flies: None,
             by: By::Claude,
             chosen: false,
             folded: false,
@@ -510,6 +513,8 @@ pub enum Act {
     NameMark(usize, String),
     Pattern(Pattern),
     Dark(bool),
+    /// Whether the view flies to places also if the system wants it calm.
+    Fly(bool),
     /// The text in the field, the other end of what is marked, and the caret.
     Type(String, usize, usize),
     /// The field has taken what others have written, see `script::Retyped`.
@@ -821,6 +826,7 @@ impl Board {
         l.grip = self.grip.filter(|_| l.table).map(|g| (g, held));
         (l.auto, l.talk) = (self.settings.auto, self.settings.talk);
         (l.thorough, l.by) = (self.settings.thorough, self.settings.by);
+        l.flies = self.calm.then_some(self.settings.fly);
         (l.dark, l.pattern) = (s.dark, self.doc.pattern);
         l.dusk = self.dusk as f32;
     }
@@ -1515,6 +1521,14 @@ impl Board {
         }
     }
 
+    /// Hears from the system whether as little as possible should move.
+    pub fn keep_calm(&mut self, on: bool) {
+        if on != self.calm {
+            self.calm = on;
+            self.refresh();
+        }
+    }
+
     /// Starts to another view. Views at very different depths have no coordinates in common that
     /// are exact enough, so between them it warps.
     fn fly(&mut self, place: Place, cam: Camera, r: &mut TileRenderer) -> anyhow::Result<()> {
@@ -1544,7 +1558,8 @@ impl Board {
         let far = far
             || deeper.abs() > TOO_DEEP
             || way[0].hypot(way[1]) / self.size[0].max(1.0) > TOO_FAR * RISE.exp2();
-        let warp = if self.calm {
+        let calm = self.calm && !self.settings.fly;
+        let warp = if calm {
             r.warp(0.0).then_some(GIVE_WAY)
         } else if far {
             r.warp(if deeper < 0.0 { -1.0 } else { 1.0 })
@@ -1563,7 +1578,7 @@ impl Board {
         });
         if warp.is_some() {
             self.arrive(r);
-        } else if far || self.calm {
+        } else if far || calm {
             self.land(r);
         }
         Ok(())
@@ -2523,6 +2538,7 @@ impl Board {
                 }
             }
             Act::AgentsTalk(on) => self.settings.talk = on,
+            Act::Fly(on) => self.settings.fly = on,
             Act::AgentsThorough(on) => self.settings.thorough = on,
             Act::AgentsBy(by) => self.settings.by = by,
             Act::Took(n) => {

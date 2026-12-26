@@ -189,7 +189,7 @@ pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
         Panel::Menu => menu(s, skin),
         Panel::Paper => paper(s.look, skin),
         Panel::Layers => layers(s, c.naming.as_ref(), skin),
-        Panel::Marks => marks(s, c, skin),
+        Panel::Marks(_) => marks(s, c, skin),
         Panel::Search(_) => search(s, skin),
         Panel::Crew(_) => crate::seats::crew(s, c, skin),
         Panel::Helper(_) => crate::seats::helper(s, c, skin),
@@ -740,6 +740,37 @@ fn list(rows: Vec<El>) -> El {
 }
 
 /// The keys that do the same as the buttons.
+/// What is on or off.
+pub fn switch(
+    key: &'static str,
+    shown: &'static str,
+    on: bool,
+    does: fn(bool) -> Act,
+    height: f32,
+    skin: Skin,
+) -> El {
+    let knob = el().size(14.0, 14.0).radius(7.0).fill(Color::WHITE);
+    let slot = el()
+        .size(30.0, 18.0)
+        .radius(9.0)
+        .fill(if on { skin.accent() } else { skin.edge() })
+        .child(knob.absolute(if on { 14.0 } else { 2.0 }, 2.0));
+    row()
+        .key(key)
+        .role("switch")
+        .label(shown)
+        .w_full()
+        .h(height)
+        .px(10.0)
+        .items_center()
+        .radius(8.0)
+        .cursor(Cursor::Default)
+        .hover(skin.quiet())
+        .on_press(move |s: &mut State| act(s, does(!on)))
+        .child(text(shown).font(type_::BODY).color(skin.ink()).grow(1.0))
+        .child(slot)
+}
+
 fn foot(keys: &'static str, skin: Skin) -> El {
     row().w_full().h(FOOT).items_center().center().child(
         text(keys)
@@ -912,6 +943,10 @@ fn marks(s: &Seen, c: &Controls, skin: Skin) -> El {
             Open::Marks,
         ))
         .child(list(rows))
+        .children(s.look.flies.map(|on| {
+            // Only there if the system is set to reduce motion.
+            switch("fly", "Fly between places", on, Act::Fly, ROW, skin)
+        }))
         .child(foot("↑↓ fly   ⌥↑↓ sort   ↩ name   ⌫ forget", skin))
 }
 

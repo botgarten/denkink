@@ -76,7 +76,8 @@ nobody can follow one in which what is seen doubles more than twelve times withi
   streaks are what has been drawn. Fine lines rush by, so empty paper moves as well.
 - While it goes fast, both are computed at half the size, on a phone at a third. What that costs is missing for tiles.
 - It begins with exactly what was seen and ends with exactly what comes. Whoever does anything but move the pointer ends it.
-- If the system is set to reduce motion, the views only give way to each other, for 0.24 s, also where one would fly.
+- If the system is set to reduce motion, the list of places has a switch, "Fly between places". It is on at first. Turned off,
+  the views only give way to each other, for 0.24 s, also where one would fly.
 
 | Time for a frame | Median | In the middle |
 |---|---:|---:|
