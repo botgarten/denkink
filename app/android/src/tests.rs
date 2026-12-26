@@ -724,6 +724,12 @@ fn files_from_elsewhere_come_in() {
     p.rt.update(|s, tx| on_open_url(s, "denkink://came/Boats.strokes", tx));
     wait(&mut p, &|p| p.strokes().len() == 1);
     assert_eq!(files(&folder), ["Boats"]);
+    std::fs::copy(&path, came.join("DOC-20261226-WA0004")).unwrap();
+    p.rt.update(|s, tx| on_open_url(s, "denkink://came/DOC-20261226-WA0004", tx));
+    wait(&mut p, &|_| files(&folder).contains(&"Drawing".to_string()));
+    std::fs::remove_file(folder.join("Drawing.strokes")).unwrap();
+    p.rt.update(|s, _| ask(s, Command::Open(folder.join("Boats.strokes"))));
+    p.frames(5);
     let png = denkink_core::photo::encode(&[90; 40 * 30 * 4], 40, 30).unwrap();
     std::fs::write(came.join("a.png"), png).unwrap();
     p.rt.update(|s, tx| on_open_url(s, "denkink://came/a.png", tx));
@@ -990,9 +996,17 @@ fn whoever_opens_the_invitation_first_is_in() {
     let open = |p: &mut Phone, i: usize| {
         let came = folders[i].join(CAME);
         std::fs::create_dir_all(&came).unwrap();
-        std::fs::copy(&file, came.join("a.denkink")).unwrap();
-        p.rt.update(|s, tx| on_open_url(s, "denkink://came/a.denkink", tx));
+        // The name that WhatsApp gives it.
+        std::fs::copy(&file, came.join("DOC-20261226-WA0003")).unwrap();
+        p.rt.update(|s, tx| on_open_url(s, "denkink://came/DOC-20261226-WA0003", tx));
     };
+    // Whoever opens the own one stays where they are.
+    open(&mut all[0], 0);
+    wait(&mut all, "a word about the own one", &|all| {
+        all[0].link().borrow().people.note.is_some()
+    });
+    assert!(session(&all[0]).is_some_and(|s| s.host));
+    all[0].link().borrow_mut().close();
     open(&mut all[1], 1);
     wait(&mut all, "the first one is in", &|all| {
         session(&all[1]).is_some_and(|s| s.state == denkink_core::session::State::Joined)

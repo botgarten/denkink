@@ -3,7 +3,7 @@
 
 use crate::canvas::Canvas;
 use crate::{Open, Shared};
-use anyhow::{Context as _, ensure};
+use anyhow::{Context as _, bail, ensure};
 use backend_capsule::{Shot, TileRenderer};
 use denkink_core::board::{Act, Board};
 use denkink_core::contacts::{self, Contacts, Next};
@@ -51,19 +51,27 @@ pub enum Arrived {
     Not(String),
 }
 
+/// What it is, by what is in it. Apps for messages give files names of their own, without the end that says so.
 fn read(name: &str, bytes: Vec<u8>) -> anyhow::Result<Arrived> {
     let path = Path::new(name);
-    if people::is_invitation(path) {
-        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
-        return Ok(Arrived::Invitation(text.into_owned()));
+    if let Some(link) = people::invitation_in(&bytes) {
+        return Ok(Arrived::Invitation(link));
     }
-    let is_drawing = path
+    if people::is_invitation(path) {
+        bail!("there is no invitation in it");
+    }
+    let named = path
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION));
-    if is_drawing {
+    if named || file::is_drawing(&bytes) {
         // One that cannot be read does not get a file here.
         file::decode(&bytes)?;
-        return Ok(Arrived::Drawing(title_of(path), bytes));
+        let title = if named {
+            title_of(path)
+        } else {
+            "Drawing".into()
+        };
+        return Ok(Arrived::Drawing(title, bytes));
     }
     Ok(Arrived::Act(Act::Image(photo::read(bytes)?, false)))
 }

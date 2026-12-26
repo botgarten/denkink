@@ -747,6 +747,11 @@ fn write_alone(path: &Path, b: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// It begins like one, whatever it is called.
+pub fn is_drawing(b: &[u8]) -> bool {
+    b.starts_with(MAGIC)
+}
+
 pub fn read(path: &Path) -> anyhow::Result<Document> {
     decode(&std::fs::read(path)?)
 }

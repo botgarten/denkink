@@ -147,6 +147,16 @@ pub fn is_invitation(path: &Path) -> bool {
     end.is_some_and(|e| e.eq_ignore_ascii_case(INVITATION))
 }
 
+/// The invitation in a file, whatever that is called. None: it is something else.
+pub fn invitation_in(b: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(b).ok().filter(|t| t.len() <= 4096)?;
+    text.contains(crate::link::SCHEME).then(|| text.into())
+}
+
+/// What one hears who opens the own one.
+pub const OWN: &str =
+    "This is your own invitation. Send it to somebody else, and they come to this drawing.";
+
 /// What is in such a file. It may come from anybody.
 pub fn read_invitation(path: &Path) -> anyhow::Result<String> {
     use std::io::Read as _;

@@ -9,7 +9,7 @@ use denkink_core::board::{Act, Seat, Sign, Way};
 use denkink_core::contacts::{self, One};
 use denkink_core::icons;
 use denkink_core::link::Invitation;
-use denkink_core::people::{Line, Order, Press, call_of, lines, state_of, write_invitation};
+use denkink_core::people::{Line, OWN, Order, Press, call_of, lines, state_of, write_invitation};
 use denkink_core::skin::Skin;
 use rune::tok::type_;
 use rune::{Color, El, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
@@ -37,7 +37,10 @@ pub fn invited_to(l: &mut Shared, text: &str) -> bool {
     let own = l.session.as_ref().and_then(|s| s.invitation()).cloned();
     match found {
         // The own one, or that of the session one is in.
-        Ok(i) if own.as_ref() == Some(&i) => {}
+        Ok(i) if own.as_ref() == Some(&i) => {
+            let host = l.session.as_ref().is_some_and(|s| s.is_host());
+            l.people.note = host.then(|| OWN.into());
+        }
         Ok(i) => {
             (l.people.invited, l.people.note) = (Some(i), None);
             if l.people.goes_at_once() {

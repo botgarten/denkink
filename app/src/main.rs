@@ -1152,7 +1152,10 @@ fn invited(state: &State, text: &str) -> bool {
     }
     match found {
         // The own one, or that of the session one is in.
-        Ok(i) if s.session.as_ref().and_then(|s| s.invitation()) == Some(&i) => {}
+        Ok(i) if s.session.as_ref().and_then(|s| s.invitation()) == Some(&i) => {
+            let host = s.session.as_ref().is_some_and(|s| s.is_host());
+            s.people.note = host.then(|| people::OWN.into());
+        }
         Ok(i) => {
             (s.people.invited, s.people.note) = (Some(i), None);
             if s.people.goes_at_once() {
