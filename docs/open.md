@@ -34,6 +34,8 @@
 
 ## Ideas for later
 
+- **From a doodle to a plan,** of any kind: five signs, one loop, and an agent that can read a folder. See
+  [doodle-to-plan.md](doodle-to-plan.md).
 - **While you are away.** A board without a window that keeps the drawing, an area "New" for what agents found,
   tasks with an end and a limit, and one card when you come back: this is new, this is unclear, this is
   yours to decide. It needs the board to be split from the renderer, which it calls almost everywhere today.
