@@ -18,7 +18,7 @@ Copyright (C) 2026 deemkeen
 
 Denkink is free software under the GNU Affero General Public License, version 3. You may use it, change it and pass it on
 under that license, whose text is below. It comes without any warranty. Its source is at
-https://github.com/deemkeen/denkink
+https://github.com/botgarten/denkink
 
 The name and the logo are not part of that.
 
