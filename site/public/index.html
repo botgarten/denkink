@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Denkink: an endless canvas for notes and ideas</title>
+<meta name="description" content="Sketch something, zoom into it, and go on thinking inside of it. Alone, with friends, or with a few agents. For the Mac and Android.">
+<meta name="theme-color" content="#fafaf7">
+<link rel="canonical" href="https://denkink.app/">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://denkink.app/">
+<meta property="og:title" content="Denkink. Think in ink. Without edges.">
+<meta property="og:description" content="An endless canvas for notes and ideas, on the Mac and on Android.">
+<meta property="og:image" content="https://denkink.app/media/link.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="fonts/denkink-bold.woff" as="font" type="font/woff" crossorigin>
+<link rel="preload" href="fonts/denkink-regular.woff" as="font" type="font/woff" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="paper.js" defer></script>
+<script src="loops.js" defer></script>
+<script src="along.js" defer></script>
+</head>
+<!--
+  Links that go out are placeholders for now. Each one is href="#todo-NAME":
+  #todo-download  #todo-source  #todo-along  #todo-agents  #todo-together  #todo-benchmarks  #todo-android  #todo-license  #todo-imprint  #todo-privacy
+-->
+<body>
+<a class="skip" href="#film">Skip the drawing</a>
+
+<header>
+  <a class="logo" href="#top" aria-label="Denkink">
+    <svg viewBox="175 270 680 505" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
+      <path stroke-width="73.3" d="M225.25 722.94C285.4 564.74 321.66 409.82 385.93 409.82C457.62 409.82 517.77 651.26 591.93 651.26C664.44 651.26 712.23 499.64 752.61 374.39"/>
+      <circle stroke-width="22" cx="752.61" cy="374.39" r="88.2"/>
+    </svg>
+    <span>Denk<i>ink</i></span>
+  </a>
+  <nav aria-label="Main">
+    <a href="#film">Film</a>
+    <a href="#agents">Agents</a>
+    <a href="#try">Try it</a>
+    <a href="#todo-source">Source</a>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="hero" id="paper">
+    <canvas aria-hidden="true"></canvas>
+    <div class="pad"></div>
+    <div class="words">
+      <h1>Think in ink. <br>Without edges.</h1>
+      <p>An endless canvas for notes and ideas, on the Mac and on Android. Sketch something, zoom into it, and go on thinking
+        inside of it.</p>
+      <p class="do"><a class="button" href="#film">Watch the film</a> <a href="#try">Try it</a></p>
+    </div>
+    <div class="hint">
+      <p id="say" aria-live="polite">Draw a box, and rest at its end.</p>
+      <button type="button" id="in" hidden>Go inside</button>
+      <button type="button" id="out" hidden>Back out</button>
+      <output id="deep" aria-label="Magnification"></output>
+    </div>
+  </section>
+
+  <section class="film" id="film" aria-label="The film">
+    <video controls preload="none" playsinline poster="media/film.jpg" width="1920" height="1080">
+      <source src="media/film.mp4" type="video/mp4">
+    </video>
+    <p>56 seconds, with sound. Every picture and every note of it is made by code. The scenes are staged: real agents take seconds
+      to minutes for what they do here in a beat.</p>
+  </section>
+
+  <section class="pair" aria-label="Drawing">
+    <article>
+      <video class="loop" controls muted loop playsinline preload="none" poster="media/neat.jpg" width="1280" height="720" aria-label="A shaky box, a circle and a line become a tram, a sun and a street, and the street is bent into a hill">
+        <source src="media/neat.mp4" type="video/mp4">
+      </video>
+      <h2>Rough in, neat out</h2>
+      <p>Rest at the end of a stroke, and it becomes a line, a box or a circle. Then bend it like a wire.</p>
+    </article>
+    <article>
+      <video class="loop" controls muted loop playsinline preload="none" poster="media/zoom.jpg" width="1280" height="720" aria-label="The view dives through the dot at the end of a word into the next word, again and again, up to a billion times closer">
+        <source src="media/zoom.mp4" type="video/mp4">
+      </video>
+      <h2>Zoom without a limit</h2>
+      <p>There is always room inside of a thought, and it stays sharp all the way down.</p>
+    </article>
+  </section>
+
+  <section class="along" id="along">
+    <div class="text">
+      <h2>Denk it!</h2>
+      <p>On the Mac, press it on empty paper and say what you are planning. Or just start to draw. As soon as your hand rests,
+        Claude Code or opencode thinks along, and asks what you have probably not thought of.</p>
+    </div>
+    <div class="scene">
+      <div class="asks">
+        <svg viewBox="0 0 76 84" aria-hidden="true"><path d="M30 6C8 22 38 36 24 48C14 58 16 70 22 78M62 6C40 22 70 36 56 48C46 58 48 70 54 78"/></svg>
+        <p>Will the grill’s smoke drift in through that open door?</p>
+      </div>
+      <svg class="doodle" viewBox="350 232 556 206" role="img" aria-label="Drawn by hand: a house with an open door, a grill, and three people">
+          <path d="M361 420C362 400 358 380 361 360C359 340 361 320 361 303C362 296 366 292 372 288L423 243Q430 238 437 243L470 273Q490 286 497 295Q501 300 500 312C498 335 502 355 500 375C499 390 502 400 501 412Q500 421 490 420C460 417 440 419 420 418C400 421 380 419 361 420"/>
+          <path d="M400 418C401 400 398 375 400 349C420 347 440 351 462 349C459 370 461 395 460 418"/>
+          <path d="M589 328C620 325 655 331 684 328Q691 329 688 337L672 373Q668 380 660 380C640 377 620 381 600 378Q597 360 593 343L589 328M610 380L595 430M666 380L680 430"/>
+          <path d="M767 299A13 13.500 0 1 1 793 299A13 13.500 0 1 1 767 299M780 312Q778 340 781 369M763 334Q780 337 798 333M781 369Q773 400 766 416M781 369Q788 398 794 414"/>
+          <path d="M817 299A13 13.500 0 1 1 843 299A13 13.500 0 1 1 817 299M830 312Q828 340 831 369M813 334Q830 337 848 333M831 369Q823 400 816 416M831 369Q838 398 844 414"/>
+          <path d="M867 299A13 13.500 0 1 1 893 299A13 13.500 0 1 1 867 299M880 312Q878 340 881 369M863 334Q880 337 898 333M881 369Q873 400 866 416M881 369Q888 398 894 414"/>
+      </svg>
+      <div class="then">
+        <button type="button" id="agree" hidden>Good point. What could be done?</button>
+        <ul id="ways" tabindex="-1" aria-label="What could be done">
+          <li><svg viewBox="0 0 100 84" aria-hidden="true"><path pathLength="1" d="M28 78C29 54 27 30 28 6C42 7 58 5 72 6C71 30 73 54 72 78"/><path pathLength="1" d="M13 78Q50 76 87 78"/><path pathLength="1" d="M58 44H64"/></svg>Close the door</li>
+          <li><svg viewBox="0 0 100 84" aria-hidden="true"><path pathLength="1" d="M8 24Q27 22 46 24L40 43Q27 45 15 43ZM19 44L13 68M36 44L42 68"/><path pathLength="1" d="M57 36Q74 34 92 36M80 23L92 36L80 49"/></svg>Move the grill away</li>
+          <li><svg viewBox="0 0 100 84" aria-hidden="true"><path pathLength="1" d="M22 34A28 28 0 1 1 78 34A28 28 0 1 1 22 34M50 62V78M33 78Q50 77 67 78"/><path pathLength="1" d="M50 34C39 25 43 13 50 13C57 13 61 25 50 34"/><path pathLength="1" transform="rotate(120 50 34)" d="M50 34C39 25 43 13 50 13C57 13 61 25 50 34"/><path pathLength="1" transform="rotate(240 50 34)" d="M50 34C39 25 43 13 50 13C57 13 61 25 50 34"/></svg>Put a fan in the door</li>
+        </ul>
+      </div>
+    </div>
+    <dl>
+      <div><dt>One question at a time</dt><dd>Agree, and a few ways to deal with it are drawn beside it. If you want none of its
+        questions, it falls silent until you ask.</dd></div>
+      <div><dt>It does what you say</dt><dd>“Sort everything.” “Compare the two.” “Find three grills under 200 €.” It is done
+        right on the canvas, and one undo takes it back.</dd></div>
+      <div><dt>You choose who sees it</dt><dd>The one you choose gets a picture of what your window shows, and passes it on
+        to its model. It searches the web only if you ask. Choose “Nobody”, and no picture is sent.</dd></div>
+    </dl>
+    <p class="more"><a href="#todo-along">How thinking along works</a></p>
+  </section>
+
+  <section class="agents" id="agents">
+    <div class="text">
+      <h2>Agents at the same table</h2>
+      <p>Call somebody over and talk to them where you think, on the canvas. They write cards, sketch and object, by the same rules
+        as people.</p>
+      <ul class="calls">
+        <li><b class="pink">@scout</b> where could we go in October?</li>
+        <li><b class="green">@designer</b> from now on, make everything green that I draw</li>
+        <li><b class="blue">@all</b> what did we forget?</li>
+      </ul>
+    </div>
+    <video class="loop" controls muted loop playsinline preload="none" poster="media/agents.jpg" width="1280" height="720" aria-label="Agents put down cards for a trip, one of them objects to August at 35 degrees, and the date becomes October">
+      <source src="media/agents.mp4" type="video/mp4">
+    </video>
+    <dl>
+      <div><dt>You decide</dt><dd>You let them in, you lock what must stay, and one button takes back what they did. They see the
+        table and nothing else of your drawing.</dd></div>
+      <div><dt>Bring your own</dt><dd>Denkink starts Claude Code or opencode, if one of them is installed on your Mac. Any other
+        program that speaks MCP can knock. Denkink has no model of its own and no key.</dd></div>
+    </dl>
+    <p class="more"><a href="#todo-agents">Rules, tools and safety</a></p>
+  </section>
+
+  <section class="together" id="together">
+    <h2>You don’t have to think alone</h2>
+    <dl>
+      <div><dt>No server of ours, no account</dt><dd>Share the drawing with a link or a QR code, and the devices talk to each
+        other.</dd></div>
+      <div><dt>Live, down to the single letter</dt><dd>You see lines while they are drawn, and texts while they are written.</dd></div>
+      <div><dt>With voices and faces</dt><dd>Talk while you draw, with your face in your seat on the canvas.</dd></div>
+      <div><dt>It comes back</dt><dd>A drawing that was shared once is shared again as soon as both have it open. If the line
+        breaks, draw on.</dd></div>
+    </dl>
+    <p class="more"><a href="#todo-together">Everything about drawing together</a></p>
+  </section>
+
+  <section class="strokes">
+    <video class="loop" controls muted loop playsinline preload="none" poster="media/strokes.jpg" width="1280" height="720" aria-label="Six cards become thousands, a hundred thousand strokes, which fly together into the sign of the app">
+      <source src="media/strokes.mp4" type="video/mp4">
+    </video>
+    <div class="text">
+      <h2>It stays fluid</h2>
+      <p>Also with a hundred thousand strokes on one canvas. The renderer is our own, and it won against <a href="#todo-benchmarks">Skia and Vello</a>.</p>
+    </div>
+  </section>
+
+  <section class="try" id="try">
+    <div class="text">
+      <h2>Try it</h2>
+      <p>For Macs with an Apple chip, and for phones with Android 10 or later. Denkink is a personal project and an early version,
+        and it has been tried on one phone so far.</p>
+      <p>macOS asks once whether you really want to open it. The page of the download says how.</p>
+      <p class="do"><a class="button" href="#todo-download">Download</a> <a href="#todo-source">Get the source</a></p>
+    </div>
+    <div class="shell">
+      <p>Or build it from source, on a Mac with Rust. To have a look, on paper that is only kept in a temporary folder:</p>
+      <pre tabindex="0"><code>cd app &amp;&amp; cargo run --release -- --try</code></pre>
+      <p>To keep it, as an app in your own Applications folder:</p>
+      <pre tabindex="0"><code>sh app/bundle.sh --install</code></pre>
+      <p>A phone needs <a href="#todo-android">a few more things</a>.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>The name is German <i lang="de">denken</i>, to think, and <i>ink</i>. These letters are the ones you write with in the app.</p>
+  <ul>
+    <li><a href="#todo-source">Source</a></li>
+    <li><a href="#todo-license">License: AGPL-3.0</a></li>
+    <li><a href="#todo-imprint">Imprint</a></li>
+    <li><a href="#todo-privacy">Privacy</a></li>
+  </ul>
+  <p>© 2026 deemkeen (botgarten)</p>
+</footer>
+</body>
+</html>

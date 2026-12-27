@@ -141,6 +141,7 @@ app/renderer/   builds the renderer's sources against Rune's graphics layer
 crates/         the renderer, and the benchmark with its other backends
 bench/          scripts that measure
 promo/          two films about the app and the pictures up here, made by code
+site/           the website, denkink.app
 trials/crdt/    why there is no finished library for merging
 vendor/         vello_encoding with one change, for the benchmark only
 ```

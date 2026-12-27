@@ -1,0 +1,221 @@
+/* The colors are those of the app and the film (app/core/src/brand.rs, promo/src/draw.rs). Blue is only for the
+   person: what you have drawn, and what you can press. */
+@font-face { font-family: Denkink; src: url(fonts/denkink-regular.woff) format("woff"); font-weight: 400; font-display: swap; }
+@font-face { font-family: Denkink; src: url(fonts/denkink-bold.woff) format("woff"); font-weight: 700; font-display: swap; }
+
+:root {
+  --paper: #fafaf7;
+  --ink: #1f2a4a;
+  --soft: #4c5571;
+  --night: #11131c;
+  --blue: #2676ff;
+  --press: #1c5fd8;
+  --yellow: #ffd021;
+  --green: #18c077;
+  --pink: #ff4d94;
+  --side: clamp(1.25rem, 5vw, 5.5rem);
+  --gap: clamp(5rem, 11vw, 10rem);
+  color-scheme: light;
+}
+
+*, ::before, ::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font: 400 1.1875rem/1.5 Denkink, ui-rounded, system-ui, sans-serif;
+}
+h1, h2, p, ul, dl, dd, pre { margin: 0; }
+ul { padding: 0; list-style: none; }
+i { font-style: normal; }
+[hidden] { display: none !important; }
+h1, h2 { font-weight: 700; line-height: 1.06; text-wrap: balance; }
+h2 { font-size: clamp(2.1rem, 5vw, 4.25rem); }
+p, dd { text-wrap: pretty; }
+a { color: inherit; text-decoration-color: var(--blue); text-decoration-thickness: .1em; text-underline-offset: .22em; }
+a:hover { color: var(--press); }
+:focus-visible { outline: 3px solid var(--blue); outline-offset: 4px; }
+video { display: block; width: 100%; height: auto; }
+
+.button, button {
+  display: inline-block;
+  padding: .5em 1.15em .55em;
+  border: 0;
+  border-radius: 99px;
+  background: var(--press);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  text-decoration: none;
+  cursor: pointer;
+}
+.button:hover, button:hover { background: var(--ink); color: #fff; }
+#out { background: none; box-shadow: inset 0 0 0 2px; color: inherit; }
+#out:hover { background: var(--ink); color: var(--paper); }
+.do { display: flex; flex-wrap: wrap; align-items: center; gap: .9rem 1.6rem; }
+
+.skip { position: absolute; left: var(--side); top: -5rem; z-index: 9; padding: .5rem 1rem; background: var(--paper); }
+.skip:focus { top: .5rem; }
+
+header {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 3;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 1.25rem var(--side);
+}
+header a { text-decoration: none; }
+nav { display: flex; gap: clamp(.9rem, 2.4vw, 2.2rem); }
+nav a:hover { text-decoration: underline; text-decoration-color: var(--blue); }
+.logo { display: flex; align-items: center; gap: .55rem; font-size: 1.5rem; font-weight: 700; }
+.logo:hover { color: var(--ink); }
+.logo svg { width: 2.4rem; height: 1.85rem; }
+.logo i { color: var(--blue); }
+
+/* The paper one can draw on. paper.js moves .words along with what is drawn. */
+.hero { position: relative; height: 100svh; min-height: 38rem; max-height: 68rem; overflow: hidden; }
+.hero canvas, .pad { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pad { touch-action: none; cursor: crosshair; }
+.words {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  padding: clamp(7rem, 17vh, 12rem) var(--side) 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+.words a { pointer-events: auto; }
+.words h1 { font-size: clamp(2.9rem, 8.4vw, 8.4rem); letter-spacing: -.012em; }
+.words p { max-width: 29em; margin-top: 1.5rem; }
+.words .do { margin-top: 2rem; }
+.hint {
+  position: absolute;
+  left: var(--side);
+  right: var(--side);
+  bottom: 1.6rem;
+  display: flex;
+  align-items: center;
+  gap: .8rem 1.2rem;
+  min-height: 2.9rem;
+  pointer-events: none;
+}
+.hint > * { pointer-events: auto; }
+.hint p { pointer-events: none; font-weight: 700; }
+.hint output { margin-left: auto; font-size: 1.35rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.hint sup { font-size: .68em; line-height: 0; }
+.hero.dark { --ink: #fafaf7; color: var(--ink); }
+.hero.dark #in:hover, .hero.dark #out:hover { background: var(--paper); color: var(--night); }
+.flood .logo i { color: inherit; }
+.night header { color: var(--paper); }
+
+.film { background: var(--night); color: #d9dbe4; padding: clamp(1.25rem, 4vw, 4rem) var(--side) clamp(2.5rem, 5vw, 4.5rem); }
+.film video { max-width: calc((100svh - 9rem) * 16 / 9); margin: 0 auto; }
+.film p { max-width: 44em; margin: 1.75rem auto 0; font-size: 1.0625rem; }
+
+/* Two scenes of the film, edge to edge and side by side. */
+.pair { display: grid; grid-template-columns: 1fr 1fr; }
+.pair h2 { padding: 2.2rem var(--side) 0; font-size: clamp(1.8rem, 3.1vw, 2.9rem); }
+.pair p { max-width: 27em; padding: .8rem var(--side) 0; box-sizing: content-box; }
+
+/* What the app does with a doodle: yours is blue, what somebody else thinks is pink, as on the canvas. */
+.along { --say: #d5175f; padding: var(--gap) var(--side) 0; }
+.along .text { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem clamp(2rem, 6vw, 6rem); align-items: end; }
+.scene { max-width: 56rem; margin: clamp(3rem, 6vw, 5rem) auto; }
+.scene svg { display: block; overflow: visible; fill: none; stroke: var(--say); stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.scene .doodle { width: 100%; stroke: var(--blue); stroke-width: 8; }
+.asks { display: flex; align-items: center; gap: 1.2rem; width: fit-content; margin: 0 0 1rem 40%; color: var(--say); }
+.asks svg { flex: none; width: 3.6rem; }
+.asks p { max-width: 15em; font-size: 1.6rem; line-height: 1.25; }
+/* The button and what it brings are in the same place, so nothing below them moves. */
+.then { display: grid; margin-top: 2.6rem; }
+.then > * { grid-area: 1 / 1; }
+#agree { place-self: center; }
+#ways { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.5rem; color: var(--say); font-size: 1.35rem; line-height: 1.25; text-align: center; }
+#ways:focus { outline: none; }
+#ways svg { width: 6.2rem; margin: 0 auto .7rem; }
+#ways.waits { visibility: hidden; }
+#ways li { transition: opacity .3s; }
+#ways path { stroke-dasharray: 1 2; transition: stroke-dashoffset .7s ease-out; }
+#ways li:nth-child(2), #ways li:nth-child(2) path { transition-delay: .15s; }
+#ways li:nth-child(3), #ways li:nth-child(3) path { transition-delay: .3s; }
+#ways.waits li { opacity: 0; transition: none; }
+#ways.waits path { stroke-dashoffset: 1; transition: none; }
+.along dl { grid-template-columns: repeat(3, 1fr); gap: 2.2rem clamp(2rem, 4vw, 4rem); }
+
+/* These scenes are on the same paper as the page, so they fade into it. */
+.agents video:not([controls]), .strokes video:not([controls]) {
+  mask-image: linear-gradient(to right, #0000, #000 7%, #000 93%, #0000), linear-gradient(#0000, #000 9%, #000 91%, #0000);
+  mask-composite: intersect;
+}
+.agents { padding: var(--gap) var(--side) 0; }
+.agents .text { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem clamp(2rem, 6vw, 6rem); align-items: start; }
+.agents h2 { grid-row: span 2; }
+.agents video { margin: 1.5rem auto 0; max-width: 80rem; }
+.calls { display: grid; gap: .8rem; }
+.calls b { padding: .1em .5em .16em; border-radius: 99px; }
+.pink { background: var(--pink); }
+.green { background: var(--green); }
+.blue { background: var(--press); color: #fff; }
+dl { display: grid; grid-template-columns: 1fr 1fr; gap: 2.2rem clamp(2rem, 6vw, 6rem); }
+dt { font-size: 1.45rem; font-weight: 700; line-height: 1.25; }
+dd { max-width: 31em; margin-top: .45rem; }
+.agents dl { margin-top: 1.5rem; }
+.more { margin-top: 2.4rem; }
+
+.together { margin-top: var(--gap); padding: var(--gap) var(--side); background: var(--yellow); }
+.together h2 { max-width: 11em; margin-bottom: clamp(2.5rem, 5vw, 4.5rem); }
+.together a { text-decoration-color: var(--ink); }
+.together a:hover { color: var(--ink); text-decoration-thickness: .2em; }
+
+.strokes { padding: clamp(3rem, 6vw, 5rem) var(--side) var(--gap); text-align: center; }
+.strokes video { max-width: 72rem; margin: 0 auto; }
+.strokes p { margin-top: 1rem; }
+
+.try { display: grid; grid-template-columns: 1fr 1fr; gap: 3rem clamp(2rem, 6vw, 6rem); padding: var(--gap) var(--side); background: var(--night); color: var(--paper); }
+.try p { max-width: 29em; }
+.try .text p { margin-top: 1.2rem; }
+.try .text .do { margin-top: 2rem; }
+.try a:hover { color: #fff; }
+.try .button:hover { background: #fff; color: var(--night); }
+.try :focus-visible { outline-color: #8db7ff; }
+.shell { min-width: 0; }
+.shell p { font-size: 1.0625rem; }
+pre { overflow-x: auto; margin: .6rem 0 1.8rem; padding: 1rem 1.2rem; border-radius: 10px; background: #1e2230; font: 1rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1.5rem 3rem; padding: 3rem var(--side); font-size: 1.0625rem; }
+footer > p:first-child { max-width: 27em; }
+footer ul { display: flex; flex-wrap: wrap; gap: .5rem 1.6rem; }
+
+@media (max-width: 760px) {
+  body { font-size: 1.125rem; }
+  header { padding-block: 1rem; }
+  nav a:nth-child(-n+2) { display: none; }
+  .hero { height: auto; min-height: 0; max-height: none; }
+  /* Above, one scrolls. Below, one draws. */
+  .words { position: relative; padding-top: 6rem; }
+  .pad { inset: auto 0 8.6rem; height: 22rem; }
+  .hero { padding-bottom: 31.5rem; }
+  .hint { bottom: 1.4rem; flex-wrap: wrap; align-content: start; height: 6.6rem; }
+  .hint p { flex: 0 0 100%; min-height: 2.6em; line-height: 1.3; }
+  .hint output { position: absolute; right: 0; bottom: 100%; }
+  .pair, .along .text, .agents .text, dl, .along dl, .try { grid-template-columns: 1fr; }
+  .asks { margin-left: 0; }
+  .asks p { font-size: 1.45rem; }
+  #ways { gap: .8rem; font-size: 1.125rem; }
+  #ways svg { width: 100%; max-width: 5.4rem; }
+  .pair article + article { margin-top: 3.5rem; }
+  .agents video, .strokes video { width: calc(100% + 2 * var(--side)); max-width: none; margin-inline: calc(-1 * var(--side)); }
+  .film { padding-inline: 0; }
+  .film p { padding-inline: var(--side); }
+  footer { flex-direction: column; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  #ways li, #ways path { transition: none !important; }
+}
