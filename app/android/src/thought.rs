@@ -119,7 +119,9 @@ fn look_around(l: &mut Shared) {
 
 fn hello(by: By, name: &str) -> String {
     let by = by.name();
-    format!("{by} of {name} thinks along for all. It gets pictures of this drawing.")
+    format!(
+        "{by} of {name} thinks along for all. It gets pictures of this drawing, and searches the web if somebody asks."
+    )
 }
 
 /// The answer to what is said. It is gone here at once.
@@ -145,10 +147,16 @@ pub fn view(l: &Shared, [from, to]: [[f32; 2]; 2], skin: Skin) -> Vec<El> {
     let pink = color(PENS[1]);
     let mut all = Vec::new();
     if let Some([x, y, w, h]) = v.busy {
-        let [x, y] = [x + w + 10.0, y + h / 2.0 - 3.0];
+        let does = v.state.does.as_deref();
+        let [mut x, mut y] = [x + w + 10.0, y + h / 2.0 - 3.0];
+        if does.is_some() {
+            // All of it can be read.
+            let far = (to[0] - thinking::DOES).max(from[0]);
+            (x, y) = (x.clamp(from[0], far), y - 10.0);
+        }
         if x > from[0] && x < to[0] && y > from[1] && y < to[1] {
             let t = v.since.elapsed().as_secs_f64();
-            let dots = thinking::dots(t, pink, l.calm);
+            let dots = thinking::waiting(t, does, pink, l.calm, skin);
             all.push(el().key("thinks").absolute(x, y).inert().child(dots));
         }
     }

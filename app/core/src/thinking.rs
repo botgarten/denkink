@@ -6,12 +6,16 @@
 use crate::board::{Beside, SHADOW, SHADOW_COLOR, Window};
 use crate::merge::{Reader, list, put};
 use crate::settings::By;
+use crate::skin::Skin;
 use anyhow::{bail, ensure};
-use rune::{Color, El, VectorScene, VectorShape, VectorStroke, canvas_vector, el, row};
+use rune::tok::type_;
+use rune::{Color, El, VectorScene, VectorShape, VectorStroke, canvas_vector, el, row, text};
 use std::fmt::Write as _;
 
 /// Small drawings are made in a field with sides of this length.
 pub const FIELD: f64 = 100.0;
+/// How wide it is at most what somebody says that they do.
+pub const DOES: f32 = 280.0;
 /// So many small drawings at once.
 pub const BLOCKS: usize = 8;
 
@@ -46,6 +50,8 @@ pub struct State {
     pub drawn: Option<String>,
     /// Where that is done, and how large that is, in points.
     pub spot: Option<(Beside, [f32; 2])>,
+    /// What it looks for there, in words.
+    pub does: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -145,6 +151,10 @@ impl State {
             spot.put(&mut out);
             size.iter().for_each(|v| out.extend(v.to_le_bytes()));
         }
+        // Older versions do not read on here.
+        if let Some(does) = &self.does {
+            put_text(&mut out, does);
+        }
         out
     }
 
@@ -185,6 +195,11 @@ impl State {
             );
             spot = Some((at, size));
         }
+        // Older versions do not say it.
+        let does = match r.0.is_empty() {
+            true => None,
+            false => Some(r.text(SHORT)?),
+        };
         Ok(Self {
             by: By::ALL.get(usize::from(by)).copied().unwrap_or_default(),
             blocks,
@@ -192,6 +207,7 @@ impl State {
             busy,
             drawn,
             spot,
+            does,
         })
     }
 }
@@ -309,6 +325,27 @@ pub fn part(d: &Drawing, [from, to]: [f64; 2]) -> Drawing {
     out
 }
 
+/// The points while somebody thinks, and what it looks for if that takes longer.
+pub fn waiting(t: f64, does: Option<&str>, color: Color, calm: bool, skin: Skin) -> El {
+    let dots = dots(t, color, calm);
+    let Some(does) = does else { return dots };
+    let words = text(does.to_string())
+        .font(type_::LABEL)
+        .color(color)
+        .max_lines(1);
+    row()
+        .gap(8.0)
+        .items_center()
+        .px(10.0)
+        .h(26.0)
+        .max_w(DOES)
+        .radius(13.0)
+        .fill(skin.fill())
+        .border(1.0, skin.edge())
+        .child(dots)
+        .child(words.min_w(0.0))
+}
+
 /// One after the other is lit while somebody thinks.
 pub fn dots(t: f64, color: Color, calm: bool) -> El {
     let lit = |i: usize| {
@@ -397,6 +434,7 @@ mod tests {
             busy: [true, false, true],
             drawn: Some("Hüpfburg".into()),
             spot: Some((b.beside([1.0, 2.0], &r), [30.0, 40.0])),
+            does: Some("searches for “Grill”".into()),
         }
     }
 
@@ -409,6 +447,14 @@ mod tests {
         assert_eq!((back.by, back.busy, back.drawn), (s.by, s.busy, s.drawn));
         assert_eq!(back.thought.unwrap().0, s.thought.unwrap().0);
         assert_eq!(back.spot.unwrap().1, [30.0, 40.0]);
+        assert_eq!(back.does, s.does);
+        // From a version that does not say it.
+        let older = State {
+            does: None,
+            ..state()
+        }
+        .encode();
+        assert_eq!(State::decode(&older).unwrap().does, None);
         let (b, r) = board();
         let mut b = b;
         b.size = [800.0, 600.0];

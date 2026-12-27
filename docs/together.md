@@ -132,7 +132,8 @@ What "Denk it!" does ([agents.md](agents.md)) works the same way:
   and decides. What is on the shelf stays.
 - **There is one.** If two start at the same moment, the one who shares decides, as with the table. Whoever joins does not bring along what is on
   in a drawing of their own.
-- **Everybody hears of it** when it starts or when they come in: "Claude Code of Mia thinks along for all. It gets pictures of this drawing."
+- **Everybody hears of it** when it starts or when they come in: "Claude Code of Mia thinks along for all. It gets pictures of this drawing, and
+  searches the web if somebody asks." Search words can hold what others have written there.
 - What it draws comes from the computer that it runs on, so only that person takes it back with undo. Everybody can move and erase it.
 - **Phones take part, without the shelf.** They see what is said, at the lower edge where the thumb is, with a pink point at what it is
   about. `✓` lets it be solved for everybody, `×` closes it on that phone. They hear who gets pictures of the drawing, too. Nothing of

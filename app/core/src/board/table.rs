@@ -28,6 +28,7 @@ use std::sync::Arc;
 mod clock;
 mod common;
 mod edge;
+mod finds;
 mod handover;
 mod shift;
 mod sketch;
@@ -37,6 +38,7 @@ pub use clock::{Keep, Plan as Times, span, step};
 pub(super) use common::Visit;
 pub use common::{signed, signed_again};
 pub use edge::{Grip, Tab, handles};
+pub use finds::{FINDS, Found};
 pub use handover::{Colleague, Handed};
 pub use shift::Shift;
 pub use sketch::{Mark, Sketch, color};
@@ -1681,17 +1683,28 @@ impl Board {
         let (place, form) = (t.place.clone(), Form::flat(at, t.pt));
         let color = plan.color.unwrap_or_else(|| self.color_of(plan.who));
         let layer = self.doc.layers[0].id;
-        let mut all = vec![s.frame(&form, plan.id, color, plan.card)];
+        self.build_on(plan, s, (&place, &form, layer), color)
+    }
+
+    /// The same anywhere on the canvas.
+    fn build_on(
+        &mut self,
+        plan: Plan,
+        s: Sizes,
+        (place, form, layer): (&Place, &Form, Id),
+        color: [u8; 4],
+    ) -> Vec<Drawn> {
+        let mut all = vec![s.frame(form, plan.id, color, plan.card)];
         if let Some((id, data)) = plan.image {
-            all.push(s.picture(&form, id, data));
+            all.push(s.picture(form, id, data));
         }
         for s in &mut all {
             s.set_extra(|e| (e.group, e.layer) = (plan.group, layer));
         }
         let all = all.into_iter().map(|s| Drawn::new(place.clone(), s));
         let mut all: Vec<Drawn> = all.collect();
-        for b in s.blocks(&form, [plan.title, plan.text], [0; 2]) {
-            all.extend(self.lettered((plan.who, plan.group), &place, &b));
+        for b in s.blocks(form, [plan.title, plan.text], [0; 2]) {
+            all.extend(self.lettered((plan.who, plan.group), place, &b));
         }
         all
     }

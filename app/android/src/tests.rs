@@ -1364,6 +1364,8 @@ fn any_color_comes_from_the_wheel() {
                 p.press(tool);
             }
             p.press(tool);
+            // The phone before this one was gone at once, so its last color may be kept or not.
+            p.press("color-0");
             p.press("colors");
             let (x, y) = p.rt.find("wheel").expect("the wheel");
             let [x, y] = [x, y].map(f64::from);
@@ -1533,6 +1535,7 @@ fn a_thought_of_somebody_else_is_seen_and_answered() {
             busy: [false; 3],
             drawn: None,
             spot: None,
+            does: None,
         };
         let link = p.link();
         let mut l = link.borrow_mut();
@@ -1591,6 +1594,31 @@ fn a_thought_of_somebody_else_is_seen_and_answered() {
             .unwrap()
             .wishes()
             .is_empty()
+    );
+    // While it searches one sees what for, also at the edge of a phone.
+    let does = |words: &str| {
+        let spot = all[0].canvas().borrow().beside([200.0, 420.0]);
+        let state = Told {
+            by: By::Claude,
+            blocks: Vec::new(),
+            thought: None,
+            busy: [false, false, true],
+            drawn: None,
+            spot: Some((spot, [120.0, 40.0])),
+            does: Some(words.into()),
+        };
+        mia.borrow_mut()
+            .session
+            .as_mut()
+            .unwrap()
+            .think_for_all(Some(state.encode()));
+    };
+    does("searches for “Kugelgrill 57 cm unter 150 Euro kaufen”");
+    wait(&mut all, "a search", &|all| sees(&all[1], "thinks"));
+    let r = all[1].rt.presented("thinks").unwrap().0;
+    assert!(
+        r[0] >= 0.0 && r[0] + r[2] <= PHONE.0 && r[2] > 150.0,
+        "{r:?}"
     );
     // It ends there.
     mia.borrow_mut()

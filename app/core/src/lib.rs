@@ -59,4 +59,6 @@ pub mod thinking;
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
 pub mod trial;
 pub mod vector;
+#[cfg(feature = "agents")]
+mod web;
 pub mod wheel;

@@ -24,7 +24,8 @@ Agents exist on the Mac only. On a phone one sees the table of somebody else and
 ## Thinking along, before there is a table
 
 In a new drawing somebody can think along from the first lines on, see [the concept](doodle-to-plan.md). It is another thing than
-an agent at the table: it has no tools at all, and only changes something if the person says so.
+an agent at the table: it has no tools but the search in the internet, uses that only for what the person asks for, and only changes
+something if the person says so.
 
 - **Empty paper asks who may think along:** Claude Code or opencode, whichever is installed. If both are, one chooses, and before that
   nobody gets anything. "Nobody" is there too. With none of them installed there is only the name of the app, as ever. The choice is kept in the file `thinks-along`.
@@ -51,6 +52,16 @@ an agent at the table: it has no tools at all, and only changes something if the
 - **Things are put into the form that says most about them:** a chain with arrows for steps, a ring for what begins again, a line of time
   for days and phases, columns to compare, a middle with others around it for a topic, or rows. There can be a large heading, new things
   with a drawing in their place among the others, and shorter words. What belongs together comes together.
+- **They search the internet if one asks for it:** "Find three grills under 200 €", "What does a tent cost?", or `✓` at a thought that cannot
+  be answered without facts. What they find comes on up to four cards beside what was meant, each with an image, one to three facts and
+  the page where it is. One undo takes all of them back. Tried once with Claude Code: two grills with images and prices after 20 s, at list
+  prices for $0.06. What needs no facts is done without searching, as before. Thoughts and blocks, which come by themselves, never search.
+- **One sees what they look for** beside the pink dots, on a phone too, and in a shared drawing everybody does: "searches for …", "reads …".
+- **What leaves this computer:** search words, which can hold words from the drawing. They are told to search only for the thing itself, and never
+  for names, addresses or other private things. That is a request to a model and no lock.
+- **Images are loaded by the app,** in `web.rs`, with the same rules as at the table: only `https`, only public hosts, at most 10 MB. If the address of
+  an image leads nowhere, it takes the one that the page has for those who link to it. If there is none, or if it takes longer than some
+  seconds, the card comes without. A card without a page is left out, and so are all cards of somebody who has not searched.
 - **The app works out the places itself,** in `board/forms.rs`: even gaps, and over nothing else. Lines that touch are one thing, so a house
   stays a house. The arrows hold on to the things and go with them when one moves them. In another form the old ones are gone. One undo
   takes everything back.

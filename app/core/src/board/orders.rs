@@ -36,6 +36,8 @@ pub enum Order {
     /// Lines, words, and where the middle goes.
     Draw(Vec<Vec<P>>, String, P),
     Write(String, P),
+    /// Something from the internet, on a card.
+    Card(Found),
 }
 
 impl Order {
@@ -274,6 +276,12 @@ impl Board {
         let used: HashSet<usize> = orders.iter().flat_map(arranged).collect();
         let mut orders: Vec<&Order> = orders.iter().collect();
         orders.sort_by_key(|o| o.turn());
+        let found: Vec<&Found> = (orders.iter())
+            .filter_map(|o| match o {
+                Order::Card(f) => Some(f),
+                _ => None,
+            })
+            .collect();
         for o in orders {
             match o {
                 Order::New(i, lines, words) => {
@@ -360,6 +368,8 @@ impl Board {
                     touched.extend(keys_of(&new));
                     self.put(&mut step, Vec::new(), new, r)?;
                 }
+                // All of them together, once everything else has its place.
+                Order::Card(_) => {}
                 Order::Write(words, middle) => {
                     let em = beside::LETTERS * 1.25;
                     let size = crate::font::Layout::new(words, 16.0).size;
@@ -377,6 +387,15 @@ impl Board {
                     self.put(&mut step, Vec::new(), new, r)?;
                 }
             }
+        }
+        if !found.is_empty() {
+            let taken = self.taken_by(&all, room, r);
+            // The first four are outside of the room.
+            let foot = taken.iter().skip(4).map(|t| t[3]);
+            let under = foot.fold(room[1], f64::max);
+            let new = self.found_cards(&found, &taken, under, color, r);
+            touched.extend(keys_of(&new));
+            self.put(&mut step, Vec::new(), new, r)?;
         }
         if step.pieces.is_empty() {
             return Ok(None);
@@ -429,6 +448,18 @@ impl Board {
         };
         let size = size.map(|v| v * self.scale);
         let middle = [0, 1].map(|i| (room[i] + room[i + 2] - size[i]) / 2.0);
+        let taken = self.taken_by(all, room, r);
+        let free = self.room_beside(middle, size, &taken, r);
+        free.unwrap_or([room[0], room[3] + 20.0 * self.scale])
+    }
+
+    /// Where nothing new goes, in pixels: outside of the room, and on what is there.
+    fn taken_by(
+        &self,
+        all: &BTreeMap<usize, Thing>,
+        room: [f64; 4],
+        r: &TileRenderer,
+    ) -> Vec<[f64; 4]> {
         let [w, h] = self.size;
         let mut taken = vec![
             [0.0, 0.0, room[0], h],
@@ -439,8 +470,7 @@ impl Board {
         // Their whole boxes: also an empty corner is a part of them.
         let areas = all.values().filter_map(|t| self.extent_of(&t.keys, r));
         taken.extend(areas.map(|b| self.to_pixels(b)));
-        let free = self.room_beside(middle, size, &taken, r);
-        free.unwrap_or([room[0], room[3] + 20.0 * self.scale])
+        taken
     }
 
     /// Writes other words where there are some, as high and in the same color.
@@ -911,6 +941,69 @@ mod tests {
         let me = b.doc.me;
         assert!(b.undo(me, &mut r).unwrap());
         assert_eq!(picture(&mut r), was);
+    }
+
+    /// Cards lie beside what they are about and on nothing, have their image and where it is from, and are one step.
+    #[test]
+    fn finds_lie_beside_what_they_are_about() {
+        let (mut b, mut r) = board();
+        sketch(&mut b, &mut r);
+        let room = [0.0, 0.0, b.size[0], b.size[1]];
+        let things = b.things_in_view(&mut r).unwrap();
+        let before = r.document().len();
+        let image = ImageData {
+            width: 4,
+            height: 3,
+            rgba: vec![200; 48],
+            file: Vec::new(),
+        };
+        let image = Arc::new(image);
+        // Once there is room for them in the window, and once there is hardly any.
+        for (count, foot) in [(1, 0.0), (3, 0.0), (2, 350.0)] {
+            let room = [room[0], room[1], room[2], room[3] - foot];
+            let one = |i: usize| {
+                Order::Card(Found {
+                    title: format!("Grill {i}"),
+                    text: "57 cm, 149 €".into(),
+                    source: "https://shop.example.com/a".into(),
+                    by: "Claude Code".into(),
+                    image: (i != 1).then(|| image.clone()),
+                    near: Some(things[0].area),
+                    ..Found::default()
+                })
+            };
+            let all: Vec<Order> = (0..count).map(one).collect();
+            assert!(
+                b.obey(&things, &all, room, [236, 44, 123, 255], &mut r)
+                    .unwrap()
+                    .is_some()
+            );
+            let all = r.document();
+            let frames: Vec<&Drawn> = (all.iter())
+                .filter(|d| d.stroke().extra().card.is_some())
+                .collect();
+            assert_eq!(frames.len(), count);
+            for f in &frames {
+                let card = f.stroke().extra().card.clone().unwrap();
+                assert_eq!(card.source, "https://shop.example.com/a");
+                assert!(card.agent && card.author == "Claude Code");
+            }
+            let images = all.iter().filter(|d| d.stroke().image().is_some()).count();
+            assert_eq!(images, if count == 3 { 2 } else { 1 });
+            let boxes: Vec<[f64; 4]> = (frames.iter())
+                .map(|f| b.to_pixels(b.extent_of(&[f.key], &r).unwrap()))
+                .collect();
+            let low = things.iter().map(|t| t.area[3]).fold(0.0, f64::max);
+            for (i, a) in boxes.iter().enumerate() {
+                assert!(a[1] < low + 40.0, "{count}: far below");
+                assert!(!things.iter().any(|t| overlap(a, &t.area)));
+                assert!(!boxes[i + 1..].iter().any(|o| overlap(a, o)));
+            }
+            let me = b.doc.me;
+            let there = r.document().len();
+            assert!(b.undo(me, &mut r).unwrap());
+            assert_eq!(r.document().len(), before, "of {there}, {count} cards");
+        }
     }
 
     #[test]

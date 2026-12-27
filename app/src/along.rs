@@ -22,7 +22,8 @@ use denkink_core::session::Session;
 use denkink_core::settings::By;
 use denkink_core::soft::ease;
 use denkink_core::thinking::{
-    Answer, BLOCKS, Block, Drawing, FIELD, State as Common, Thought, Wish, dots, ink, part, sketch,
+    Answer, BLOCKS, Block, DOES, Drawing, FIELD, State as Common, Thought, Wish, dots, ink, part,
+    sketch, waiting,
 };
 use rune::tok::type_;
 use rune::{
@@ -387,6 +388,8 @@ pub struct Mind {
     wish: Option<String>,
     /// What is being drawn because the person wants it.
     drawn: Option<String>,
+    /// What it looks for because the person wants something.
+    does: Option<String>,
     /// Another thought is wanted, now, and whether somebody thinks about that already.
     more: bool,
     wanted: bool,
@@ -453,6 +456,7 @@ impl Default for Mind {
             barred: false,
             wish: None,
             drawn: None,
+            does: None,
             more: false,
             wanted: false,
             unheard: 0,
@@ -1110,7 +1114,19 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
                 }
             }
             News::Answer(all) => propose(s, all, b, r, window),
-            News::Orders(all, answers, said) => s.mind.orders = Some((all, answers, said)),
+            News::Does(_, what) => s.mind.does = Some(what),
+            News::Orders(all, answers, said) => {
+                s.mind.orders = Some((all, answers, said));
+                if s.mind.order.is_none() {
+                    // Found after a thought, and nobody has written anything.
+                    s.mind.order = Some(Told {
+                        words: String::new(),
+                        things: b.things_in_view(r).unwrap_or_default(),
+                        corner: b.beside([0.0; 2], r),
+                        from: None,
+                    });
+                }
+            }
             News::Silent(Task::Order) => {
                 s.mind.solves = None;
                 not_done(s, "That was not understood. It is still on the card.");
@@ -1152,6 +1168,9 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
     let is_busy = |t| s.mind.all.as_ref().is_some_and(|a| a.is_busy(t));
     let answers = is_busy(Task::Answer) || is_busy(Task::Order);
     let busy = [is_busy(Task::Thought), is_busy(Task::Blocks), answers];
+    if !answers {
+        s.mind.does = None;
+    }
     if busy != s.mind.busy {
         if !s.mind.busy.contains(&true) {
             s.mind.began = now;
@@ -1239,7 +1258,7 @@ fn look_around(s: &mut Shared, b: &Board) {
                 state.by.name()
             ),
             false => format!(
-                "{} of {name} thinks along for all. It gets pictures of this drawing.",
+                "{} of {name} thinks along for all. It gets pictures of this drawing, and searches the web if somebody asks.",
                 state.by.name()
             ),
         };
@@ -1264,6 +1283,7 @@ fn look_around(s: &mut Shared, b: &Board) {
         m.new = (new, Instant::now());
     }
     (m.blocks, m.shelf, m.drawn) = (state.blocks, true, state.drawn);
+    m.does = state.does;
     if m.busy != state.busy {
         if !m.busy.contains(&true) {
             m.began = Instant::now();
@@ -1423,6 +1443,7 @@ fn tell_all(s: &mut Shared, b: &Board) {
             busy: m.busy,
             drawn: m.drawn.clone(),
             spot: m.solves.as_ref().map(|t| (t.spot.clone(), t.size)),
+            does: m.does.clone(),
         };
         state.encode()
     });
@@ -1661,8 +1682,9 @@ fn tell_them(s: &mut Shared, said: Said, b: &Board, r: &mut TileRenderer, by: By
     let small = (PICTURE / b.size[0].max(b.size[1])).min(1.0);
     let at = aim.as_ref().map(|a| b.look_beside(a, r).0);
     let which = at.and_then(|p| meant(&things, p, NEAR * b.scale));
+    let today = denkink_core::store::date(std::time::SystemTime::now());
     let mut told = format!(
-        "{} The person tells you: “{words}”\n{}\n",
+        "{} Today is {today}. The person tells you: “{words}”\n{}\n",
         begin_words(),
         listed(&things, small)
     );
@@ -1752,8 +1774,14 @@ fn carry_out(s: &mut Shared, b: &mut Board, r: &mut TileRenderer) {
     let there = told.from.as_ref().map(|f| (f.number, f.window.clone()));
     let goes_on = (s.mind.solves.as_ref()).is_none_or(|t| t.changes != b.changes);
     let window = there.as_ref().map(|t| &t.1);
-    let new = |o: &Order| matches!(o, Order::New(..) | Order::Draw(..) | Order::Write(..));
-    let takes = there.is_none() && !goes_on && orders.iter().any(new);
+    let new = |o: &Order| {
+        matches!(
+            o,
+            Order::New(..) | Order::Draw(..) | Order::Write(..) | Order::Card(_)
+        )
+    };
+    let mine = s.mind.solves.as_ref().is_none_or(|t| t.mine);
+    let takes = there.is_none() && mine && !goes_on && orders.iter().any(new);
     let (done, outside) = b.seen_from(window, r, |b, r| {
         let out = do_it(s, b, r, orders);
         if !answers.is_empty() {
@@ -1814,6 +1842,17 @@ fn do_it(
     for o in &mut orders {
         if let Order::Move(_, p) | Order::Draw(_, _, p) | Order::Write(_, p) = o {
             *p = [0, 1].map(|i| corner[i] + p[i] * by);
+        }
+    }
+    // What was found lies beside what it is about.
+    let near = s.mind.solves.as_ref().map(|t| {
+        let ([x, y], large) = b.look_beside(&t.spot, r);
+        let [w, h] = t.size.map(|v| f64::from(v) * large * b.scale);
+        [x, y, x + w, y + h]
+    });
+    for o in &mut orders {
+        if let Order::Card(f) = o {
+            f.near = near;
         }
     }
     let [w, h] = b.size.map(|v| (v / b.scale) as f32);
@@ -2255,7 +2294,7 @@ pub fn view(s: &Shared, name: &TextEdit, window: [f32; 2], skin: Skin) -> Vec<El
         .filter_map(|t| thought(t, m.calm, skin))
         .collect();
     if let Some(t) = &m.solves {
-        all.extend(solved(t, m, skin));
+        all.extend(solved(t, m, window, skin));
     }
     if let Some(area) = m.shelf_area(window) {
         let there = if m.aside { 0.0 } else { 1.0 };
@@ -2404,10 +2443,12 @@ fn taker(m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
 fn choice(m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
     let count = m.choices().len();
     let [x, y, w, h] = choice_card(window, count);
-    let words = text("Who may think along? They get a picture of what you see.")
-        .font(type_::LABEL)
-        .color(skin.pale())
-        .max_lines(1);
+    let words = text(
+        "Who may think along? They get a picture of what you see, and search the web if you ask.",
+    )
+    .font(type_::LABEL)
+    .color(skin.pale())
+    .max_lines(1);
     let card = el()
         .key("along-choice")
         .absolute(x, y)
@@ -2440,11 +2481,11 @@ fn chooses(m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
     let by = m.by();
     let words = match (by, m.who) {
         (Some(b), _) => format!(
-            "{} thinks along. It gets a picture of this drawing.",
+            "{} thinks along. It gets a picture of this drawing, and searches the web if you ask.",
             b.name()
         ),
         (None, Who::Nobody) => "Nobody thinks along, and nothing leaves this computer.".into(),
-        _ => "Who may think along? They get a picture of this drawing.".into(),
+        _ => "Who may think along? They get a picture of this drawing, and search the web if you ask.".into(),
     };
     let words = text(words)
         .font(type_::LABEL)
@@ -2710,7 +2751,10 @@ fn tell_card(t: &Tell, name: &TextEdit, aimed: bool, skin: Skin) -> El {
         .key("name")
         .color(skin.ink())
         .caret(skin.accent(), skin.chosen())
-        .placeholder("Sort, shorten, add, compare, or ask something", skin.pale())
+        .placeholder(
+            "Sort, add, compare, ask, or search for something",
+            skin.pale(),
+        )
         .w_full()
         .on_edit(|s: &mut State| &mut s.1.name)
         .on_submit(|s: &mut State, _| tell(s));
@@ -2790,19 +2834,23 @@ fn tell_card(t: &Tell, name: &TextEdit, aimed: bool, skin: Skin) -> El {
 }
 
 /// Beside a thought that the person agrees with: somebody thinks about it, and then what they draw.
-fn solved(t: &Solves, m: &Mind, skin: Skin) -> Vec<El> {
+fn solved(t: &Solves, m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
     let pink = pen(PINK, skin);
     let Some(ways) = &t.ways else {
         let since = m.began.elapsed().as_secs_f64();
+        let does = m.does.as_deref();
         let place = t.area.map(|[x, y, w, h]| {
-            row()
+            let e = row()
                 .key("thought-goes-on")
-                .absolute(x + w - 34.0, y)
-                .size(34.0, h)
-                .center()
-                .label("Somebody thinks about it")
+                .label(does.unwrap_or("Somebody thinks about it").to_string())
                 .inert()
-                .child(dots(since, pink, m.calm))
+                .child(waiting(since, does, pink, m.calm, skin));
+            if does.is_none() {
+                return e.absolute(x + w - 34.0, y).size(34.0, h).center();
+            }
+            // All of it can be read.
+            let far = (window[0] - DOES - 12.0).max(12.0);
+            e.absolute((x + w - 26.0).clamp(12.0, far), y + h / 2.0 - 13.0)
         });
         return place.into_iter().collect();
     };

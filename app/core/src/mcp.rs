@@ -3,6 +3,7 @@
 
 use crate::agents::{self, LARGEST};
 use crate::board::{TEXT, TITLE};
+use crate::web::{self, is_public, kind_of};
 use rune_base64::STANDARD;
 use rune_json::{Value, json};
 use std::io::{BufRead as _, Write as _};
@@ -316,24 +317,6 @@ pub fn tools(hired: bool) -> Value {
     Value::Array(all.into_iter().filter(fits).collect())
 }
 
-/// Only what everybody can see in the internet, not what lies in this house.
-fn is_public(address: &str) -> bool {
-    let Some(rest) = address.strip_prefix("https://") else {
-        return false;
-    };
-    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.');
-    let last = host.rsplit('.').next().unwrap_or("");
-    host.contains('.')
-        && host.chars().all(name)
-        && last.chars().any(|c| c.is_ascii_alphabetic())
-        && !matches!(
-            last,
-            "local" | "localhost" | "internal" | "lan" | "home" | "arpa"
-        )
-        && !address.chars().any(|c| c.is_whitespace() || c.is_control())
-}
-
 fn loaded() -> PathBuf {
     std::env::temp_dir().join(format!("denkink-images-{}", std::process::id()))
 }
@@ -354,21 +337,7 @@ fn load(agent: &str, socket: &Path, address: &str) -> Result<Value, String> {
     std::fs::create_dir_all(&folder).map_err(io)?;
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     let part = folder.join(format!("{}.part", NEXT.fetch_add(1, Ordering::Relaxed)));
-    let mut curl = std::process::Command::new("/usr/bin/curl");
-    curl.args(["--fail", "--silent", "--show-error", "--location"])
-        .args(["--proto", "=https", "--proto-redir", "=https"])
-        .args(["--max-redirs", "5", "--max-time", "60"])
-        .args(["--max-filesize", &LARGEST.to_string()])
-        .args(["--user-agent", "Denkink/0.1 (drawing app)"])
-        .arg("--output")
-        .arg(&part)
-        .arg("--")
-        .arg(address);
-    let done = curl.output().map_err(io)?;
-    if !done.status.success() {
-        let why = String::from_utf8_lossy(&done.stderr).trim().to_string();
-        return Err(format!("It could not be loaded: {why}"));
-    }
+    web::load(address, &part, LARGEST, 60)?;
     let begin = std::fs::read(&part).map_err(io)?;
     let Some(ending) = kind_of(&begin) else {
         let _ = std::fs::remove_file(&part);
@@ -377,32 +346,6 @@ fn load(agent: &str, socket: &Path, address: &str) -> Result<Value, String> {
     let path = part.with_extension(ending);
     std::fs::rename(&part, &path).map_err(io)?;
     Ok(json!({ "image": (path.to_string_lossy().into_owned()) }))
-}
-
-/// The ending for a file that begins like this.
-fn kind_of(file: &[u8]) -> Option<&'static str> {
-    match file {
-        [0x89, b'P', b'N', b'G', ..] => Some("png"),
-        [0xff, 0xd8, 0xff, ..] => Some("jpg"),
-        [b'G', b'I', b'F', b'8', ..] => Some("gif"),
-        [
-            b'R',
-            b'I',
-            b'F',
-            b'F',
-            _,
-            _,
-            _,
-            _,
-            b'W',
-            b'E',
-            b'B',
-            b'P',
-            ..,
-        ] => Some("webp"),
-        [_, _, _, _, b'f', b't', b'y', b'p', b'h', b'e', ..] => Some("heic"),
-        _ => None,
-    }
 }
 
 const CLOSED: &str =
