@@ -10,7 +10,7 @@ use crate::seats::pen;
 use crate::skin::Skin;
 use crate::{Shared, State, brand, icons, say, show_again};
 use backend_capsule::TileRenderer;
-use denkink_core::board::{Beside, Board, SMALL_LETTERS, Scene, Small, Tag};
+use denkink_core::board::{Beside, Board, SMALL_LETTERS, SMALL_SIDE, Scene, Small, Tag};
 use denkink_core::crew::along::{Along, BLOCKS, Block, Drawing, FIELD, News, Task, Thought};
 use denkink_core::file;
 use denkink_core::font::Layout;
@@ -72,8 +72,11 @@ const CARD: [f32; 2] = [560.0, 60.0];
 const THOUGHT: [f32; 2] = [306.0, 84.0];
 const SKETCH: f32 = 72.0;
 /// What could be done about it: beside each other with the words below, or below each other with the words to the right.
-const ROW: [f32; 2] = [164.0, 156.0];
-const LIST: [f32; 2] = [270.0, 86.0];
+const ROW: [f32; 2] = [116.0, 122.0];
+const LIST: [f32; 2] = [196.0, 58.0];
+const WAY: [f32; 2] = [64.0, 48.0];
+/// On the canvas a thought is so much smaller than over it, where it has to be read at once.
+const SMALLER: f32 = 1.5;
 /// Between the drawing in a thought and its edge, and what is left for its words.
 const INSIDE: f32 = 6.0;
 const WORDS: f32 = 180.0;
@@ -183,15 +186,15 @@ impl Ways {
         let [x, y] = self.at;
         let i = i as f32;
         if self.list {
-            ([x, y + i * LIST[1]], SKETCH)
+            ([x, y + i * LIST[1]], WAY[1])
         } else {
-            ([x + i * ROW[0], y], 96.0)
+            ([x + i * ROW[0], y], WAY[0])
         }
     }
 
     fn wrap(&self) -> f32 {
         if self.list {
-            LIST[0] - SKETCH - 14.0
+            LIST[0] - WAY[1] - 14.0
         } else {
             ROW[0] - 14.0
         }
@@ -890,8 +893,8 @@ fn agree(s: &mut Shared, t: Shown, b: &mut Board, r: &mut TileRenderer, by: By) 
         lines: &t.thought.drawing,
         words: &t.thought.question,
         corner: [0, 1].map(|i| px[i] + f64::from(inside[i]) * scale),
-        side: SKETCH.into(),
-        wrap: WORDS.into(),
+        side: f64::from(SKETCH / SMALLER),
+        wrap: f64::from(WORDS / SMALLER) + 10.0,
         right: true,
         letters: SMALL_LETTERS,
     };
@@ -921,12 +924,12 @@ fn propose(s: &mut Shared, all: Vec<Block>, b: &Board, r: &mut TileRenderer, win
     let mut best: Option<(f64, [f64; 2], bool)> = None;
     for (size, is_list) in [(row, false), (list, true)] {
         let size = size.map(|v| f64::from(v) * scale);
-        let below = from[1] + f64::from(THOUGHT[1] + 6.0) * scale;
+        let below = from[1] + f64::from(THOUGHT[1] / SMALLER + 6.0) * scale;
         let Some(at) = b.room_beside([from[0], below], size, &taken, r) else {
             continue;
         };
         let middle = |i: usize| at[i] + size[i] / 2.0 - from[i];
-        let far = (middle(0) - f64::from(THOUGHT[0]) / 2.0 * scale).hypot(middle(1));
+        let far = (middle(0) - f64::from(THOUGHT[0] / SMALLER) / 2.0 * scale).hypot(middle(1));
         if best.is_none_or(|b| far < b.0) {
             best = Some((far, at, is_list));
         }
@@ -964,7 +967,8 @@ fn solve(s: &mut Shared, b: &mut Board, r: &mut TileRenderer) {
         return;
     };
     let [x, y] = point(b, &solves.spot, r);
-    let area = Some([x, y, THOUGHT[0], THOUGHT[1]]);
+    // The points are where the words end, which are smaller now.
+    let area = Some([x, y, THOUGHT[0] / SMALLER + 20.0, THOUGHT[1]]);
     if solves.area != area {
         solves.area = area;
         s.new_view = true;
@@ -1304,7 +1308,8 @@ pub fn view(s: &Shared, name: &TextEdit, window: [f32; 2], skin: Skin) -> Vec<El
     if let Some((i, [x, y])) = m.hand
         && let Some(b) = m.blocks.get(i)
     {
-        const SIDE: f32 = 84.0;
+        // As large as it is going to be.
+        const SIDE: f32 = SMALL_SIDE as f32;
         all.push(
             sketch(&b.drawing, [SIDE, SIDE], skin.ink(), 2.0)
                 .absolute(x - SIDE / 2.0, y - SIDE / 2.0)
@@ -1609,14 +1614,14 @@ fn solved(t: &Solves, m: &Mind, skin: Skin) -> Vec<El> {
         let share = if m.calm { 1.0 } else { ease(ways.share(i)) };
         let ([x, y], side) = ways.place(i);
         let words = text(w.name.clone())
-            .font(type_::BODY)
+            .font(type_::LABEL)
             .color(pink)
             .max_lines(3)
             .opacity(share as f32);
         let at = if ways.list {
-            [side + 8.0, side / 2.0 - 10.0]
+            [side + 8.0, side / 2.0 - 8.0]
         } else {
-            [0.0, side + 10.0]
+            [0.0, side + 7.0]
         };
         el().key(format!("way-{i}"))
             .absolute(x, y)
@@ -1626,7 +1631,7 @@ fn solved(t: &Solves, m: &Mind, skin: Skin) -> Vec<El> {
                 &part(&w.drawing, [0.0, share]),
                 [side, side],
                 pink,
-                2.6,
+                2.2,
             ))
             .child(el().absolute(at[0], at[1]).w(ways.wrap()).child(words))
     };

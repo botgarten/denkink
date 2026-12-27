@@ -13,9 +13,10 @@ pub struct Beside {
 }
 
 /// Of a small drawing that is put down, in points, and the thickest line in which one can still see what it is.
-const SIDE: f64 = 112.0;
-const THICK: f64 = 5.0;
-pub const LETTERS: f64 = 17.0;
+pub const SIDE: f64 = 75.0;
+const THICK: f64 = 3.4;
+/// The words would be a little smaller beside that, but one has to read them.
+pub const LETTERS: f64 = 12.0;
 /// What has to stay free around something, in points.
 const AROUND: f64 = 10.0;
 
@@ -34,7 +35,51 @@ pub struct Small<'a> {
     pub letters: f64,
 }
 
+/// One line in two, in the middle of its longest part, where nobody sees it.
+fn halves(l: &[P]) -> Option<[Vec<P>; 2]> {
+    let long = |i: &usize| (l[i + 1][0] - l[*i][0]).hypot(l[i + 1][1] - l[*i][1]);
+    let i = (0..l.len().checked_sub(1)?).max_by(|a, b| long(a).total_cmp(&long(b)))?;
+    let middle = [0, 1].map(|k| (l[i][k] + l[i + 1][k]) / 2.0);
+    let first = l[..=i].iter().copied().chain([middle]);
+    let second = [middle].into_iter().chain(l[i + 1..].iter().copied());
+    Some([first.collect(), second.collect()])
+}
+
 impl Board {
+    /// Whether this belongs to a group of several lines, as a small drawing does. The hand moves that as a whole, or it would
+    /// be out of shape by mistake. A box with words in it is only one line, and so is what an arrow points at.
+    pub(super) fn is_figure(&self, d: &Drawn, r: &mut TileRenderer) -> bool {
+        let e = d.stroke().extra();
+        if e.group.is_none() || e.arrow.is_some() {
+            return false;
+        }
+        let (group, key) = (e.group, d.key);
+        let other = |(k, s): &(u64, &Stroke)| {
+            let e = s.extra();
+            *k != key
+                && e.group == group
+                && e.text.is_none()
+                && e.arrow.is_none()
+                && e.image.is_none()
+        };
+        // The others are nearly always close to it.
+        if let Some([a, b, c, d]) = r.bounds(&[key]) {
+            let far = (c - a).max(d - b) + SIDE * self.pt();
+            let near = [a - far, b - far, c + far, d + far];
+            if r.look(&near).iter().any(other) {
+                return true;
+            }
+        }
+        // To go through all of them is only needed once for each change.
+        let (changes, of, was) = self.figure.get();
+        if (changes, of) == (self.changes, group) {
+            return was;
+        }
+        let is = r.look(&[-1e12, -1e12, 1e12, 1e12]).iter().any(other);
+        self.figure.set((self.changes, group, is));
+        is
+    }
+
     /// Remembers what is at this pixel now.
     pub fn beside(&self, px: P, r: &TileRenderer) -> Beside {
         Beside {
@@ -194,7 +239,12 @@ impl Board {
             let group = self.doc.new_id();
             let corner = self.world(p.corner);
             let side = p.side * pt;
-            for l in p.lines {
+            // The hand would bend a single line, see `is_figure`.
+            let halves = match p.lines {
+                [l] => halves(l),
+                _ => None,
+            };
+            for l in halves.as_ref().map_or(p.lines, |h| &h[..]) {
                 let mut s = Stroke {
                     points: Vec::new(),
                     // As thick as it looks in a larger one.
@@ -432,6 +482,107 @@ mod tests {
         assert!(b.undo(me, &mut r).unwrap());
         assert_eq!(r.document().len(), before);
         assert!(b.put_pieces(&[], 100.0, pink, &mut r).unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_hand_does_not_bend_a_small_drawing() {
+        let (mut b, mut r) = board();
+        let wave = vec![vec![[0.0, 50.0], [50.0, 20.0], [100.0, 50.0]]];
+        let shape = |b: &Board, r: &TileRenderer, keys: &[u64]| -> Vec<P> {
+            let all: Vec<Drawn> = keys.iter().map(|k| r.drawn(*k).unwrap()).collect();
+            let all = all.iter().flat_map(|d| d.stroke().points.clone());
+            all.map(|p| b.pixel(p.map(f64::from)).map(f64::round))
+                .collect()
+        };
+        for lines in [cross(), wave] {
+            let small = Small {
+                lines: &lines,
+                words: "",
+                corner: [200.0, 200.0],
+                side: SIDE,
+                wrap: 100.0,
+                right: false,
+                letters: LETTERS,
+            };
+            let keys = b
+                .put_pieces(&[small], 100.0, [9, 9, 9, 255], &mut r)
+                .unwrap();
+            assert!(keys.len() > 1);
+            let was = shape(&b, &r, &keys);
+            // At the end of a line, where the hand would bend it.
+            let from = was[0];
+            b.handle(Instant::now(), Input::Use(Tool::Hand), &mut r)
+                .unwrap();
+            for e in [
+                Input::Move(from),
+                Input::Primary(true),
+                Input::Move([from[0] + 20.0, from[1] + 10.0]),
+                Input::Move([from[0] + 40.0, from[1] + 30.0]),
+                Input::Primary(false),
+            ] {
+                b.handle(Instant::now(), e, &mut r).unwrap();
+            }
+            let moved: Vec<P> = was.iter().map(|p| [p[0] + 40.0, p[1] + 30.0]).collect();
+            assert_eq!(shape(&b, &r, &keys), moved);
+            let me = b.doc.me;
+            assert!(b.undo(me, &mut r).unwrap() && b.undo(me, &mut r).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_box_with_words_is_no_figure() {
+        let (mut b, mut r) = board();
+        let group = b.doc.new_id();
+        let add = |b: &mut Board, r: &mut TileRenderer, x: f64, arrow: bool| -> Drawn {
+            let id = b.doc.new_id();
+            let mut s = Stroke {
+                points: Vec::new(),
+                width: 2.0,
+                color: [9, 9, 9, 255],
+                pressure: Vec::new(),
+                curve: true,
+                handles: Vec::new(),
+                id,
+                extra: None,
+            };
+            shapes::put(&Shape::Lines(vec![[x, 0.0], [x + 40.0, 30.0]]), &mut s);
+            s.set_extra(|e| {
+                e.group = group;
+                e.arrow = arrow.then(Default::default);
+            });
+            let key = r.keys_at_end(1, 0, true)[0];
+            let d = Drawn::new(r.place().clone(), s).with_key(key);
+            let mut step = Step::default();
+            b.put(&mut step, Vec::new(), vec![d.clone()], r).unwrap();
+            b.note(step, r);
+            d
+        };
+        let d = add(&mut b, &mut r, 0.0, false);
+        assert!(!b.is_figure(&d, &mut r));
+        let text = b.letters(
+            (b.doc.me, group),
+            &r.place().clone(),
+            ([5.0, 20.0], 10.0, 0.0),
+            "Garten",
+            [9, 9, 9, 255],
+        );
+        let keys = r.keys_at_end(text.len(), 0, true);
+        let text: Vec<Drawn> = text
+            .into_iter()
+            .zip(keys)
+            .map(|(d, k)| d.with_key(k))
+            .collect();
+        let mut step = Step::default();
+        b.put(&mut step, Vec::new(), text, &mut r).unwrap();
+        b.note(step, &mut r);
+        let arrow = add(&mut b, &mut r, 60.0, true);
+        assert!(!b.is_figure(&d, &mut r) && !b.is_figure(&arrow, &mut r));
+        // Another line makes it one, also far away, and undoing that takes it back.
+        let far = add(&mut b, &mut r, 90_000.0, false);
+        assert!(b.is_figure(&d, &mut r) && b.is_figure(&far, &mut r));
+        let me = b.doc.me;
+        assert!(b.undo(me, &mut r).unwrap());
+        assert!(!b.is_figure(&d, &mut r));
     }
 
     #[test]

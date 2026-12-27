@@ -37,7 +37,7 @@ mod share;
 mod table;
 mod writing;
 pub use asking::{FOOT, HEAD, Question, SIDE};
-pub use beside::{Beside, LETTERS as SMALL_LETTERS, Small};
+pub use beside::{Beside, LETTERS as SMALL_LETTERS, SIDE as SMALL_SIDE, Small};
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
 pub use table::{
     Answer, Call, Colleague, Doing, Grip, Handed, Is, Keep, Mark as Marked, New, Shift, Sketch,
@@ -125,6 +125,8 @@ pub struct Board {
     history: History,
     /// Counts what changed the drawing.
     pub changes: u64,
+    /// After so many changes this group was one of several lines, or not, see `is_figure`.
+    figure: std::cell::Cell<(u64, Id, bool)>,
     /// The view of paper on which nothing was done yet.
     pub blank: Option<Camera>,
     pub look: Look,
@@ -670,6 +672,7 @@ impl Board {
             goes_on: false,
             history: History::default(),
             changes: 0,
+            figure: Default::default(),
             look: Look::default(),
             settings: Settings::default(),
             select: Select::default(),
@@ -3570,8 +3573,9 @@ impl Board {
             };
             let Some(mut hold) = hold else { continue };
             let line = hold.is_line() || s.points.len() == 2 && s.image().is_none();
-            // Letters stay as they are, and shift moves everything as it is.
-            if e.text.is_some() || self.select.also == Also::Add {
+            // Letters stay as they are, shift moves everything as it is, and so does a group of several lines.
+            let whole = e.text.is_some() || self.select.also == Also::Add;
+            if whole || hold.is_line() && self.is_figure(&d, r) {
                 hold = Hold::Whole;
             }
             if line {
