@@ -138,6 +138,8 @@ pub enum Naming {
     Block,
     /// What the person plans, in a drawing that is still empty.
     Plan,
+    /// What the person tells somebody who thinks along.
+    Tell,
 }
 
 #[derive(Clone)]
@@ -686,7 +688,8 @@ impl Controls {
                 | Naming::Me
                 | Naming::Model
                 | Naming::Block
-                | Naming::Plan,
+                | Naming::Plan
+                | Naming::Tell,
             )
             | None => true,
         };

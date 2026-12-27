@@ -38,7 +38,7 @@ mod share;
 mod table;
 mod writing;
 pub use asking::{FOOT, HEAD, Question, SIDE};
-pub use beside::{Beside, LETTERS as SMALL_LETTERS, SIDE as SMALL_SIDE, Small, Written};
+pub use beside::{Beside, LETTERS as SMALL_LETTERS, SIDE as SMALL_SIDE, Small};
 pub use orders::{Order, Thing};
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
 pub use table::{

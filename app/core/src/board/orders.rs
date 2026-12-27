@@ -163,9 +163,9 @@ impl Board {
         [px(a, 0), px(b, 1), px(c, 0), px(d, 1)]
     }
 
-    /// Everything that can be seen, in the order in which one reads. Without the text `but`, what is locked, and arrows that
-    /// hold on to something, because they go along with that. None: there is too much of it.
-    pub fn things_in_view(&self, but: Id, r: &mut TileRenderer) -> Option<Vec<Thing>> {
+    /// Everything that can be seen, in the order in which one reads. Without what is locked, and arrows that hold on to
+    /// something, because they go along with that. None: there is too much of it.
+    pub fn things_in_view(&self, r: &mut TileRenderer) -> Option<Vec<Thing>> {
         let (from, to) = (self.world([0.0; 2]), self.world(self.size));
         let view = [from[0], from[1], to[0], to[1]];
         let mut keys: Vec<u64> = r.look(&view).into_iter().map(|l| l.0).collect();
@@ -177,7 +177,7 @@ impl Board {
         let follows = |a: Arrow| a.from.is_some() || a.to.is_some();
         let free = |d: &Drawn| {
             let e = d.stroke().extra();
-            !e.locked && !e.arrow.is_some_and(follows) && (e.group != but || but.is_none())
+            !e.locked && !e.arrow.is_some_and(follows)
         };
         let mut all: Vec<Drawn> = keys
             .iter()
@@ -274,13 +274,12 @@ impl Board {
         Some(things)
     }
 
-    /// Does all of it in one step, and takes away the text `said` in which it was asked for. `room`: where there is nothing
+    /// Does all of it in one step. `room`: where there is nothing
     /// of the window over the canvas. Gives back where everything is that was touched, in pixels; None if nothing was done.
     pub fn obey(
         &mut self,
         things: &[Thing],
         orders: &[Order],
-        said: Id,
         room: [f64; 4],
         color: [u8; 4],
         r: &mut TileRenderer,
@@ -375,12 +374,6 @@ impl Board {
         }
         let me = self.doc.me;
         self.pull_along(me, &mut step, r)?;
-        // The person has said it, and it is done.
-        let own = |d: &Drawn| said.is_some() && d.stroke().extra().group == said;
-        let before: Vec<Drawn> = r.document().into_iter().filter(own).collect();
-        if !before.is_empty() {
-            self.put(&mut step, before, Vec::new(), r)?;
-        }
         self.drop_along(me, &mut step, r)?;
         self.note(step, r);
         self.refresh();
@@ -520,8 +513,7 @@ mod tests {
         let (mut b, mut r) = board();
         sketch(&mut b, &mut r);
         write(&mut b, &mut r, "Garten", [300.0, 200.0]);
-        let said = write(&mut b, &mut r, "Sortier alles!", [600.0, 200.0]);
-        let all = b.things_in_view(said, &mut r).unwrap();
+        let all = b.things_in_view(&mut r).unwrap();
         let seen: Vec<_> = all
             .iter()
             .map(|t| (t.keys.len(), &t.words[..], t.written))
@@ -537,7 +529,7 @@ mod tests {
         );
         // Outside of the window there is nothing that anybody could mean.
         b.cam.center = [5000.0, 0.0];
-        assert!(b.things_in_view(said, &mut r).unwrap().is_empty());
+        assert!(b.things_in_view(&mut r).unwrap().is_empty());
     }
 
     #[test]
@@ -546,7 +538,6 @@ mod tests {
         sketch(&mut b, &mut r);
         write(&mut b, &mut r, "Garten", [420.0, 210.0]);
         write(&mut b, &mut r, "bleibt", [150.0, 90.0]);
-        let said = write(&mut b, &mut r, "Sortier alles!", [600.0, 200.0]);
         let picture = |r: &mut TileRenderer| -> Vec<Vec<[f32; 2]>> {
             r.document()
                 .iter()
@@ -554,7 +545,7 @@ mod tests {
                 .collect()
         };
         let was = picture(&mut r);
-        let things = b.things_in_view(said, &mut r).unwrap();
+        let things = b.things_in_view(&mut r).unwrap();
         let of = |w: &str| things.iter().position(|t| t.words == w).unwrap();
         let drawn: Vec<usize> = (0..things.len()).filter(|i| !things[*i].written).collect();
         let (title, stays) = (of("Garten"), of("bleibt"));
@@ -565,7 +556,7 @@ mod tests {
         ];
         let orders = [Order::Rows(rows), Order::Color(vec![drawn[0]], [1, 2, 3])];
         let area = b
-            .obey(&things, &orders, said, ROOM, PINK, &mut r)
+            .obey(&things, &orders, ROOM, PINK, &mut r)
             .unwrap()
             .unwrap();
         assert!(
@@ -581,15 +572,8 @@ mod tests {
         assert!(!overlap(&s, &own) && s == things[stays].area);
         let color = |i: usize| r.drawn(things[i].keys[0]).unwrap().stroke().color;
         assert_eq!(color(drawn[0]), [1, 2, 3, 255]);
-        // What was asked for is done, so it is not there any more.
-        let said_there = |r: &mut TileRenderer| {
-            let all = r.document();
-            all.iter().any(|d| d.stroke().extra().group == said)
-        };
-        assert!(!said_there(&mut r) && b.look.can_undo);
         let me = b.doc.me;
         assert!(b.undo(me, &mut r).unwrap());
-        assert!(said_there(&mut r));
         assert_eq!(picture(&mut r), was);
     }
 
@@ -597,7 +581,7 @@ mod tests {
     fn single_orders_are_followed() {
         let (mut b, mut r) = board();
         sketch(&mut b, &mut r);
-        let things = b.things_in_view(Id::NONE, &mut r).unwrap();
+        let things = b.things_in_view(&mut r).unwrap();
         let count = r.document().len();
         let orders = [
             Order::Move(vec![0], [500.0, 200.0]),
@@ -609,14 +593,13 @@ mod tests {
             ),
             Order::Write("Fertig".into(), [300.0, 600.0]),
         ];
-        b.obey(&things, &orders, Id::NONE, ROOM, PINK, &mut r)
-            .unwrap();
+        b.obey(&things, &orders, ROOM, PINK, &mut r).unwrap();
         let a = b.to_pixels(b.extent_of(&things[0].keys, &r).unwrap());
         assert!(
             ((a[0] + a[2]) / 2.0 - 500.0).abs() < 0.5 && ((a[1] + a[3]) / 2.0 - 200.0).abs() < 0.5
         );
         assert!(things[1].keys.iter().all(|k| r.drawn(*k).is_none()));
-        let new = b.things_in_view(Id::NONE, &mut r).unwrap();
+        let new = b.things_in_view(&mut r).unwrap();
         assert!(new.iter().any(|t| t.words == "Baum") && new.iter().any(|t| t.words == "Fertig"));
         let me = b.doc.me;
         assert!(b.undo(me, &mut r).unwrap());
@@ -625,7 +608,7 @@ mod tests {
         let changes = b.changes;
         let none = [Order::Remove(vec![42]), Order::Rows(vec![vec![vec![77]]])];
         assert!(
-            b.obey(&things, &none, Id::NONE, ROOM, PINK, &mut r)
+            b.obey(&things, &none, ROOM, PINK, &mut r)
                 .unwrap()
                 .is_none()
         );
@@ -657,13 +640,12 @@ mod tests {
             [s.points[0], s.points[1]]
         };
         let was = arrow(&mut r);
-        let things = b.things_in_view(Id::NONE, &mut r).unwrap();
+        let things = b.things_in_view(&mut r).unwrap();
         // The arrow is not one of them, because it goes along.
         assert_eq!(things.len(), 2);
         let i = usize::from(things[0].area[0] < things[1].area[0]);
         let orders = [Order::Move(vec![i], [850.0, 200.0])];
-        b.obey(&things, &orders, Id::NONE, ROOM, PINK, &mut r)
-            .unwrap();
+        b.obey(&things, &orders, ROOM, PINK, &mut r).unwrap();
         let new = arrow(&mut r);
         let tip = b.to_pixels([new[1][0], new[1][1], 0.0, 0.0].map(f64::from));
         assert!(

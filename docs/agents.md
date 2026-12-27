@@ -41,14 +41,15 @@ an agent at the table: it has no tools at all, and only changes something if the
   has gone on drawing meanwhile.
 - **What they draw stays in shape:** each drawing is a group, which the hand (`D`) moves as a whole and does not bend, and which the eraser takes as a whole. Whoever wants to
   change a line of it takes the group apart first.
-- **A question that one writes is answered.** Once a text with a question mark is on the canvas, one to three short answers with small
-  drawings come right below it, also if they had fallen silent. Each is answered once; changed, or deleted and written again, it is
-  a new one. Their own questions in pink are not answered, and neither is what is written by hand with the pen.
-- **What one writes with an exclamation mark is done:** "Sort everything!", "Make the house red and draw a tree beside it!" They get a
-  numbered list of the things in the window, and say what stands beside what, what goes where, gets another color, is removed, drawn or
-  written. The app works out the places itself: rows with even gaps, beginning at the same edge, and over nothing else. Lines that touch
-  are one thing, so a house stays a house, and arrows come along. The sentence goes away once it is done. One undo takes everything
-  back, and the sentence is there again without being done once more. A shout such as "Party!" and the plan itself are left alone.
+- **One tells them something on a card.** The first button on the shelf opens it. Dragged out of the shelf, it is a pointer: where one lets
+  go of it is what one means, that thing gets a frame, and the card opens beside it. The pointer can be dragged on, and back onto the
+  card if one means nothing in particular. Return sends it. Whoever draws on instead finds their words on the card the next time,
+  Escape throws them away. It is a question or something to do, and they know which.
+- **A question gets one to three short answers** with small drawings, right beside what was meant.
+- **What they shall do is done:** "Sort everything", "Make this red and draw a tree beside it". They get a numbered list of the things in
+  the window, and say what stands beside what, what goes where, gets another color, is removed, drawn or written. The app works out
+  the places itself: rows with even gaps, beginning at the same edge, and over nothing else. Lines that touch are one thing, so a
+  house stays a house, and arrows come along. One undo takes everything back.
 - **The shelf at the left edge** has up to eight small drawings that fit the plan. A press puts one in the middle, a drag where one
   wants it. There it is like drawn by hand, in the color of the pen, and one undo takes it back. `+` asks for something else by its name.
 - **One sees that somebody is at it:** three pink dots go on in the place of `?` while they think, and a line scribbles at the top of the
@@ -58,7 +59,7 @@ an agent at the table: it has no tools at all, and only changes something if the
   thought at once, and wakes it again.
 - **It begins on its own only in new drawings.** `×` on the shelf ends it for this drawing. "Think along with Claude Code" in the `…`
   menu brings it back, also in a drawing that was opened, and "Stop thinking along" ends it there too. If nobody was chosen yet, one
-  does that first. Questions that were written before are not answered then. It is not there while a drawing is shared, or once there
+  does that first. It is not there while a drawing is shared, or once there
   is a table.
 - **All drawings of theirs have the same size** on the canvas, 56 points, however much of their field the programs have used.
 - **It is only shown over the canvas.** Nothing of it is in the drawing, in its file or in what others see before one takes it.

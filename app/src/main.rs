@@ -843,7 +843,12 @@ fn tell_name(state: &State) {
         Naming::Layer(id) => act(state, Act::NameLayer(id, name)),
         Naming::Mark(i) => act(state, Act::NameMark(i, name)),
         Naming::Me => state.0.borrow_mut().people.name = session::clean_name(&name),
-        Naming::Drawing(_) | Naming::Role(_) | Naming::Model | Naming::Block | Naming::Plan => {}
+        Naming::Drawing(_)
+        | Naming::Role(_)
+        | Naming::Model
+        | Naming::Block
+        | Naming::Plan
+        | Naming::Tell => {}
     };
     if let Some(n) = named.as_mut().filter(|n| Some(&n.what) == now.as_ref()) {
         if n.text != text {
@@ -866,6 +871,7 @@ fn tell_name(state: &State) {
         }
         // However the field was left, what is in it is not lost.
         Naming::Plan => along::plan(&mut state.0.borrow_mut(), &n.text),
+        Naming::Tell => along::left(&mut state.0.borrow_mut(), &n.text),
         // Nothing is left of the name but its last letter.
         what if n.text.trim().is_empty() => name(&what, n.old),
         Naming::Me => {
@@ -1988,7 +1994,7 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
             // On to the next one.
             let role = matches!(
                 state.0.borrow().controls.naming,
-                Some(Naming::Role(_) | Naming::Model | Naming::Block | Naming::Plan)
+                Some(Naming::Role(_) | Naming::Model | Naming::Block | Naming::Plan | Naming::Tell)
             );
             if k.pressed && naming && !role && matches!(way(key), Some([0, _])) {
                 end_naming(state);
@@ -2114,6 +2120,10 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         other => other,
     };
     let taken = along::point(s, points);
+    if let Some(words) = along::opens(s) {
+        state.1.name = TextEdit::new(&words);
+        tx.focus_when_shown("name", false);
+    }
     let (goes, changed) = s.controls.route(points, window, look, &s.doc);
     let changed = changed || taken;
     let open = s.controls.open;
