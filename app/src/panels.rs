@@ -209,31 +209,21 @@ pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
     }
 }
 
-const NAMES: [[&str; 6]; 2] = [
-    ["Ink", "Pink", "Orange", "Green", "Blue", "Violet"],
-    ["Yellow", "Green", "Blue", "Pink", "Orange", "Violet"],
-];
-
 fn colors(look: Look, skin: Skin) -> El {
-    let marker = look.pen() == MARKER && !look.chosen;
-    let palette = if look.chosen {
-        crate::cursor::COLORS
-    } else {
-        look.palette()
-    };
+    let marker = look.paints() == MARKER;
+    let palette = look.palette();
     let swatch = |(i, &c): (usize, &[u8; 4])| {
         let number = (i + 1).to_string();
-        let bright = !look.chosen && matches!(look.pen(), MARKER | 3);
-        let name = NAMES[usize::from(bright)][i];
-        let on = !look.chosen && c == look.color;
+        let on = look.current() == Some(c);
         let shown = if marker {
-            solid(look, c)
+            // Strong enough to be seen on a button.
+            rgba([c[0] - c[0] / 12, c[1] - c[1] / 12, c[2] - c[2] / 12, 255])
         } else {
             rgba(look.shown(c))
         };
         skin.button(
             format!("color-{i}"),
-            [name, number.as_str()],
+            [look.names()[i], number.as_str()],
             on,
             dot(20.0, shown),
         )
@@ -407,7 +397,7 @@ fn fill(look: Look, skin: Skin) -> El {
         ));
     let Some(f) = now else { return kinds };
     let swatch = |(i, c): (usize, &[u8; 4])| {
-        let name = NAMES[0][i];
+        let name = ["Ink", "Pink", "Orange", "Green", "Blue", "Violet"][i];
         let on = f.color == Some([c[0], c[1], c[2]]);
         let inside = dot(20.0, rgba(look.shown(*c)));
         skin.button(format!("inside-{i}"), [name, ""], on, inside)

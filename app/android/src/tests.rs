@@ -1352,6 +1352,39 @@ fn a_shared_drawing_goes_on_by_itself() {
     }
 }
 
+/// A line of the pen is chosen after the marker was used. It gets the colors of the pen, and the one that is pressed.
+#[test]
+fn what_is_chosen_keeps_its_own_colors() {
+    use denkink_core::cursor::{COLORS, MARKERS};
+    let folder = folder("colors");
+    let mut p = Phone::new(&folder);
+    p.draw(&[[60.0, 250.0], [320.0, 250.0]]);
+    p.press("brush");
+    p.press("marker");
+    p.draw(&[[60.0, 420.0], [320.0, 420.0]]);
+    p.press("select");
+    for (y, palette) in [(250.0, COLORS), (420.0, MARKERS), (250.0, COLORS)] {
+        p.tap([190.0, y]);
+        assert!(p.look().chosen);
+        assert_eq!(p.look().palette(), palette);
+        for i in [1, 3] {
+            p.press(&format!("color-{i}"));
+            p.frames(2);
+            assert_eq!(p.look().current(), Some(palette[i]));
+            let all = p.strokes();
+            assert_eq!(
+                all.iter()
+                    .filter(|d| d.stroke().color == palette[i])
+                    .count(),
+                1
+            );
+        }
+        p.press("nothing");
+        p.press("select");
+    }
+    std::fs::remove_dir_all(folder).ok();
+}
+
 /// The phone sleeps until something asks for another picture. So whatever comes from another thread has to ask for as many
 /// as it takes until it can be seen.
 #[test]

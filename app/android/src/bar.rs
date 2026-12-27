@@ -33,11 +33,6 @@ const COLORS: usize = 6;
 /// The widest line or dot that is shown on a button.
 const LARGEST: f64 = 26.0;
 
-const NAMES: [[&str; 6]; 2] = [
-    ["Ink", "Pink", "Orange", "Green", "Blue", "Violet"],
-    ["Yellow", "Green", "Blue", "Pink", "Orange", "Violet"],
-];
-
 /// Where the controls are. Upright, the tools are below, where the thumb is. If the phone lies, that would be the
 /// little height there is, so they are at the left, everything else is at the right, and the middle is free.
 #[derive(Clone, Copy)]
@@ -667,15 +662,20 @@ fn colors(look: Look, skin: Skin) -> El {
 }
 
 fn swatches(look: Look, skin: Skin) -> Vec<El> {
-    let names = NAMES[usize::from(look.pen() == MARKER)];
     let one = |(i, c): (usize, [u8; 4])| {
-        let on = look.color == c;
+        let on = look.current() == Some(c);
+        let [r, g, b, _] = c;
+        // Strong enough to be seen on a button, whatever shines through on paper.
+        let shown = match look.paints() {
+            MARKER => [r, g, b, 255],
+            _ => look.shown(c),
+        };
         button(
             skin,
             format!("color-{i}"),
-            names[i],
+            look.names()[i],
             on,
-            dot(24.0, solid(look, c)),
+            dot(24.0, rgba(shown)),
         )
         .on_press(move |s: &mut State| push(s, Input::Color(i as u8)))
     };

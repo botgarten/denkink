@@ -365,6 +365,8 @@ pub struct Look {
     pub folded: bool,
     pub grouped: bool,
     pub locked: bool,
+    /// The pen whose colors belong to what is chosen, and its color, if all of it has the same one.
+    pub of_chosen: (usize, Option<[u8; 4]>),
     /// What is inside of a chosen shape, if it is one, with the color that is seen.
     pub fill: Option<Option<Fill>>,
     /// The arrows have gaps in their line: those that are chosen, or else those that come. None: what is chosen has none.
@@ -408,6 +410,7 @@ impl Default for Look {
             folded: false,
             grouped: false,
             locked: false,
+            of_chosen: (0, None),
             fill: None,
             dashed: Some(false),
             holding: false,
@@ -478,8 +481,36 @@ impl Look {
         [WIDTHS_PT, MARKERS_PT, LETTERS_PT, WIDTHS_PT, LETTERS_PT][self.pen()]
     }
 
+    /// The pen whose colors can be chosen: that of what is chosen, or else the one in use.
+    pub fn paints(&self) -> usize {
+        if self.chosen {
+            self.of_chosen.0
+        } else {
+            self.pen()
+        }
+    }
+
+    /// The colors to choose from. What is shown and what is done with it both come from here, or a color would become
+    /// another one.
     pub fn palette(&self) -> [[u8; 4]; 6] {
-        [COLORS, MARKERS, COLORS, GLOWS, COLORS][self.pen()]
+        [COLORS, MARKERS, COLORS, GLOWS, COLORS][self.paints()]
+    }
+
+    /// What they are called.
+    pub fn names(&self) -> [&'static str; 6] {
+        match self.paints() {
+            MARKER | 3 => ["Yellow", "Green", "Blue", "Pink", "Orange", "Violet"],
+            _ => ["Ink", "Pink", "Orange", "Green", "Blue", "Violet"],
+        }
+    }
+
+    /// The one that it has now. None: what is chosen has several.
+    pub fn current(&self) -> Option<[u8; 4]> {
+        if self.chosen {
+            self.of_chosen.1
+        } else {
+            Some(self.color)
+        }
     }
 
     pub fn width_pt(&self) -> f64 {
@@ -841,6 +872,7 @@ impl Board {
             l.tool == Tool::Hand && (self.held.is_some() || self.select.dragging() || self.panning);
         l.grouped = self.select.grouped;
         l.locked = self.select.locked;
+        l.of_chosen = (self.select.pen, self.select.color);
         l.fill = self.select.seen.filter(|_| l.chosen && !l.locked);
         l.dashed = match l.chosen {
             true => self.select.dashed.filter(|_| !l.locked),
@@ -3216,7 +3248,12 @@ impl Board {
             Input::Color(i) => {
                 let i = usize::from(i).min(COLORS.len() - 1);
                 if chosen {
-                    self.recolor(r, |alpha| if alpha < 255 { MARKERS[i] } else { COLORS[i] })?;
+                    // The one that is shown. Among other lines, those of a marker can still be seen through.
+                    let [red, green, blue, own] = self.look.palette()[i];
+                    let marker = own < 255;
+                    self.recolor(r, |alpha| {
+                        [red, green, blue, if marker { own } else { alpha }]
+                    })?;
                 } else {
                     let pen = self.look.pen();
                     self.settings.pens[pen].color = self.look.palette()[i];
@@ -4034,6 +4071,65 @@ mod tests {
         assert_eq!(play(&mut b, &mut r, &[Input::Redo]), 3);
         assert_eq!(play(&mut b, &mut r, &[Input::Undo; 5]), 0);
         assert_eq!(play(&mut b, &mut r, &[Input::Redo; 5]), 3);
+    }
+
+    /// Whatever pen is in use, the colors that are shown for what is chosen are the ones that it gets.
+    #[test]
+    fn what_is_chosen_gets_the_color_that_is_shown() {
+        let nibs = [Nib::Pen, Nib::Marker, Nib::Glow];
+        let own = [COLORS, MARKERS, GLOWS];
+        let line = |b: &mut Board, r: &mut TileRenderer, nib: Nib, y: f64| {
+            play(b, r, &[Input::Nib(nib)]);
+            stroke(b, r, &[[20.0, y], [180.0, y]]);
+        };
+        for (k, first) in nibs.into_iter().enumerate() {
+            for last in nibs {
+                let (mut b, mut r) = board();
+                r.init(200, 100).unwrap();
+                b.size = [200.0, 100.0];
+                line(&mut b, &mut r, first, 30.0);
+                line(&mut b, &mut r, last, 80.0);
+                play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
+                let id = r.document().iter().map(Drawn::id).min().unwrap();
+                let color = |r: &mut TileRenderer, id: Id| {
+                    let all = r.document();
+                    all.iter().find(|d| d.id() == id).unwrap().stroke().color
+                };
+                let key = r.document().iter().find(|d| d.id() == id).unwrap().key;
+                b.select.set(vec![key], &r);
+                b.refresh();
+                assert_eq!(b.look.palette(), own[k], "{first:?} after {last:?}");
+                assert_eq!(b.look.current(), Some(color(&mut r, id)));
+                for i in 0..6 {
+                    let shown = b.look.palette()[i];
+                    play(&mut b, &mut r, &[Input::Color(i as u8)]);
+                    assert_eq!(color(&mut r, id), shown, "{first:?} after {last:?}");
+                    assert_eq!(b.look.current(), Some(shown));
+                }
+                // Both together: one color for all, and what one can see through stays so.
+                play(&mut b, &mut r, &[Input::All]);
+                let alphas = |r: &mut TileRenderer| -> Vec<bool> {
+                    let all = r.document();
+                    all.iter().map(|d| d.stroke().color[3] < 255).collect()
+                };
+                let before = alphas(&mut r);
+                for i in 0..6 {
+                    let shown = b.look.palette()[i];
+                    play(&mut b, &mut r, &[Input::Color(i as u8)]);
+                    let all = r.document();
+                    let same = |d: &Drawn| d.stroke().color[..3] == shown[..3];
+                    assert!(all.iter().all(same), "{first:?} and {last:?}");
+                    assert_eq!(alphas(&mut r), before);
+                }
+                // The pens keep their own colors.
+                play(&mut b, &mut r, &[Input::Leave, Input::Nib(last)]);
+                assert_eq!(
+                    b.look.palette(),
+                    own[nibs.iter().position(|n| *n == last).unwrap()]
+                );
+                assert_eq!(b.look.current(), Some(b.look.color));
+            }
+        }
     }
 
     /// Three lines, one below the other, and the tool to choose them.

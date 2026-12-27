@@ -7,6 +7,7 @@ use crate::body::flat;
 use crate::cursor;
 use crate::input::Also;
 use crate::region::{self, Wall};
+use crate::settings::{MARKER, Nib};
 use crate::smooth::Line;
 use backend_capsule::{Face, Lines, Motion, TileRenderer};
 use bench_core::{
@@ -149,6 +150,9 @@ pub struct Select {
     pub figure: bool,
     /// The same with the color that is seen, also if it is that of the line.
     pub seen: Option<Option<Fill>>,
+    /// The pen whose colors belong to it, and its color, if all of it has the same one.
+    pub pen: usize,
+    pub color: Option<[u8; 4]>,
     /// There are arrows among it, and all of them have gaps in their line.
     pub dashed: Option<bool>,
     /// There is a text among it that is no card and no word on an arrow.
@@ -250,6 +254,19 @@ impl Select {
     /// After a change of the strokes or of the units.
     pub fn update(&mut self, r: &TileRenderer) {
         self.keys.retain(|&k| r.drawn(k).is_some());
+        let lines = self.keys.iter().filter_map(|&k| r.drawn(k));
+        let lines: Vec<_> = lines.filter(|d| d.stroke().image().is_none()).collect();
+        let is =
+            |what: fn(&Stroke) -> bool| !lines.is_empty() && lines.iter().all(|d| what(d.stroke()));
+        self.pen = if is(|s| s.color[3] < 255 && !only_fill(s)) {
+            MARKER
+        } else if is(|s| s.extra().glow) {
+            Nib::Glow.pen()
+        } else {
+            Nib::Pen.pen()
+        };
+        let mut colors = lines.iter().map(|d| color_of(d.stroke()));
+        self.color = colors.next().filter(|c| colors.all(|d| d == *c));
         let arrows = self.keys.iter().filter_map(|&k| r.drawn(k));
         let gaps = arrows.filter(|d| d.stroke().extra().arrow.is_some());
         self.dashed = gaps.map(|d| d.stroke().is_dashed()).reduce(|a, b| a && b);
@@ -690,6 +707,15 @@ fn is_alone(key: u64, r: &TileRenderer) -> bool {
 /// Color between lines of others, without a line of its own.
 pub fn only_fill(s: &Stroke) -> bool {
     s.color[3] == 0 && s.extra().fill.is_some()
+}
+
+/// The color that one sees of it.
+fn color_of(s: &Stroke) -> [u8; 4] {
+    let inside = s.extra().fill.and_then(|f| f.color);
+    match inside.filter(|_| only_fill(s)) {
+        Some([r, g, b]) => [r, g, b, 255],
+        None => s.color,
+    }
 }
 
 /// What some strokes go around together, if none does so alone.
