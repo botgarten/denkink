@@ -55,6 +55,9 @@ pub fn answer(l: &mut Shared) {
         Some(false) => l.note = Some(refused("camera")),
         _ => {}
     }
+    if may.is_some() {
+        l.wake();
+    }
     let answers = std::mem::take(&mut *l.answers.lock().expect("an answer"));
     for (device, yes) in answers {
         let (order, name) = match device {

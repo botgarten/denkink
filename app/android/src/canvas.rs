@@ -359,6 +359,8 @@ impl Canvas {
         let Some(store) = &mut l.store else { return };
         if let Some(Err(e)) = store.finished() {
             l.note = Some(format!("Not saved: {e:#}"));
+            l.due.store(true, Ordering::Relaxed);
+            l.waker.iter().for_each(|w| w());
         }
         if self.board.changes != self.told {
             self.told = self.board.changes;

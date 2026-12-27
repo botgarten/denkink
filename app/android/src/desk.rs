@@ -138,7 +138,12 @@ fn painter(l: &mut Shared) -> &mut Painter {
 
 impl Canvas {
     pub fn obey(&mut self, l: &mut Shared, r: &mut TileRenderer, gpu: Option<&Gpu>) {
-        for a in std::mem::take(&mut *l.arrived.clone().lock().expect("files")) {
+        let arrived = std::mem::take(&mut *l.arrived.clone().lock().expect("files"));
+        if !arrived.is_empty() {
+            // What becomes of it is seen with the next picture, and nobody else asks for one.
+            l.wake();
+        }
+        for a in arrived {
             match a {
                 Arrived::Act(a) => l.acts.push(a),
                 Arrived::Not(why) => l.note = Some(why),
@@ -355,6 +360,8 @@ impl Canvas {
                     contacts::Event::Called => {}
                     contacts::Event::Declined(name) => {
                         l.note = Some(format!("{name} does not come now."));
+                        l.due.store(true, std::sync::atomic::Ordering::Relaxed);
+                        l.waker.iter().for_each(|w| w());
                     }
                     contacts::Event::IsIt(who, id) => {
                         let folder = l.store.as_ref().map(Store::folder);

@@ -1352,6 +1352,52 @@ fn a_shared_drawing_goes_on_by_itself() {
     }
 }
 
+/// The phone sleeps until something asks for another picture. So whatever comes from another thread has to ask for as many
+/// as it takes until it can be seen.
+#[test]
+fn a_photo_is_there_without_another_touch() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let folder = folder("photo");
+    let mut p = Phone::new(&folder);
+    p.frames(20);
+    let asked = Arc::new(AtomicBool::new(false));
+    let flag = asked.clone();
+    p.link().borrow_mut().waker = Some(Arc::new(move || flag.store(true, Ordering::Relaxed)));
+    let came = folder.join(crate::desk::CAME);
+    std::fs::create_dir_all(&came).unwrap();
+    let px = vec![200; 40 * 30 * 4];
+    let png = denkink_core::photo::encode(&px, 40, 30).unwrap();
+    for (name, bytes, count) in [
+        ("Photo.jpg", png.clone(), 1),
+        ("Photo.jpg", png, 2),
+        ("Photo.jpg", b"no photo".to_vec(), 2),
+    ] {
+        std::fs::write(came.join(name), bytes).unwrap();
+        p.rt.update(|s, tx| on_open_url(s, &format!("denkink://came/{name}"), tx));
+        // Until nobody has asked for a while.
+        let mut last = Instant::now();
+        while last.elapsed() < Duration::from_millis(400) {
+            if asked.swap(false, Ordering::Relaxed) {
+                p.frame();
+                last = Instant::now();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(p.strokes().len(), count);
+        assert!(p.link().borrow().acts.is_empty());
+    }
+    assert!(
+        p.link()
+            .borrow()
+            .note
+            .as_ref()
+            .unwrap()
+            .contains("Could not read")
+    );
+    std::fs::remove_dir_all(folder).ok();
+}
+
 /// Somebody lets a program think along. On a phone one sees what it says and can agree, and has no shelf for the rest.
 #[test]
 fn a_thought_of_somebody_else_is_seen_and_answered() {
