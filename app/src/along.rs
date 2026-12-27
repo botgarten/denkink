@@ -1361,7 +1361,7 @@ fn carry_out(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 
             Err(e) => eprintln!("it could not be done: {e:#}"),
         }
     });
-    let new = |o: &Order| matches!(o, Order::Draw(..) | Order::Write(..));
+    let new = |o: &Order| matches!(o, Order::New(..) | Order::Draw(..) | Order::Write(..));
     if done && !goes_on && orders.iter().any(new) {
         take_in_hand(b, r);
     }
@@ -2255,7 +2255,7 @@ fn tell_card(t: &Tell, name: &TextEdit, aimed: bool, skin: Skin) -> El {
         .key("name")
         .color(skin.ink())
         .caret(skin.accent(), skin.chosen())
-        .placeholder("Sort everything, or ask something", skin.pale())
+        .placeholder("Sort, shorten, add, compare, or ask something", skin.pale())
         .w_full()
         .on_edit(|s: &mut State| &mut s.1.name)
         .on_submit(|s: &mut State, _| tell(s));

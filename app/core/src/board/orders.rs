@@ -1,6 +1,7 @@
 //! What somebody does on the canvas because the person tells them to: they say what belongs together and what shall become
 //! of it, and here it is worked out where everything goes. All of it is one step for undoing.
 
+use super::forms::{self, Form, Placed};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -16,28 +17,51 @@ pub struct Thing {
     pub area: [f64; 4],
 }
 
+/// The first number of things that are new. Before that are those of the list.
+pub const NEW: usize = 1000;
+
 /// What shall be done. Things are known by their places in the list, and several of them stay as they are to each other.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
-    /// Below each other, each from left to right.
-    Rows(Vec<Vec<Vec<usize>>>),
+    /// Something new, by its number: lines in a field of 100 by 100, or none, and words that belong to it.
+    New(usize, Vec<Vec<P>>, String),
+    /// Other words in the place of those that are there.
+    Words(Vec<usize>, String),
+    Remove(Vec<usize>),
+    /// A heading, or nothing, and forms below each other: each has lists of things.
+    Arrange(Vec<usize>, Vec<(Form, Vec<Vec<Vec<usize>>>)>),
     /// Its middle goes there, in pixels.
     Move(Vec<usize>, P),
     Color(Vec<usize>, [u8; 3]),
-    Remove(Vec<usize>),
-    /// Lines in a field of 100 by 100, words that belong to them, and where the middle goes.
+    /// Lines, words, and where the middle goes.
     Draw(Vec<Vec<P>>, String, P),
     Write(String, P),
 }
+
+impl Order {
+    /// First there has to be everything, in its last size, and then it gets its place.
+    fn turn(&self) -> u8 {
+        match self {
+            Self::New(..) => 0,
+            Self::Words(..) => 1,
+            Self::Remove(_) => 2,
+            Self::Arrange(..) => 3,
+            _ => 4,
+        }
+    }
+}
+
+/// Arrows and lines that only show a form have this color: nearly that of what comes from somebody, but nobody can choose it.
+/// So they are known, and go when the form does. Everything else is told by what it is.
+pub(super) const FORM: [u8; 4] = [236, 44, 125, 255];
+/// How high the letters of a heading are at least, in points.
+const HEADING: f64 = 28.0;
 
 /// More than that is not looked at, and nobody could say anything sensible about it.
 const STROKES: usize = 4000;
 const THINGS: usize = 80;
 /// Lines that come so close to each other belong together, in points.
 const CLOSE: f64 = 9.0;
-/// Between things in a row, and between rows, in points.
-const GAP: P = [44.0, 36.0];
-
 /// Which ones belong together: each points to another one, or to itself.
 struct Joined(Vec<usize>);
 
@@ -76,47 +100,6 @@ fn around(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
 
 fn overlap(a: &[f64; 4], b: &[f64; 4]) -> bool {
     a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
-}
-
-/// The upper left corners of boxes with these sizes, in rows below each other. What is below each other begins at the same
-/// place, and what is beside each other has its middle at the same height. Rows that are too long are broken.
-fn grid(mut rows: Vec<Vec<(usize, P)>>, gap: P, wide: f64) -> (Vec<(usize, P)>, P) {
-    let columns = |rows: &[Vec<(usize, P)>]| {
-        // A heading alone in its row is no column.
-        let mut all: Vec<f64> = Vec::new();
-        for row in rows.iter().filter(|r| r.len() > 1) {
-            for (i, (_, size)) in row.iter().enumerate() {
-                match all.get_mut(i) {
-                    Some(w) => *w = w.max(size[0]),
-                    None => all.push(size[0]),
-                }
-            }
-        }
-        all
-    };
-    let long = |all: &[f64]| all.iter().sum::<f64>() + gap[0] * all.len().saturating_sub(1) as f64;
-    while long(&columns(&rows)) > wide
-        && let Some(i) = (0..rows.len()).max_by_key(|i| (rows[*i].len(), usize::MAX - i))
-        && rows[i].len() > 1
-    {
-        let half = rows[i].len().div_ceil(2);
-        let rest = rows[i].split_off(half);
-        rows.insert(i + 1, rest);
-    }
-    let columns = columns(&rows);
-    let (mut out, mut size, mut y) = (Vec::new(), [0.0f64; 2], 0.0);
-    for row in rows.iter().filter(|r| !r.is_empty()) {
-        let high = row.iter().map(|(_, s)| s[1]).fold(0.0, f64::max);
-        let mut x = 0.0;
-        for (i, (of, s)) in row.iter().enumerate() {
-            out.push((*of, [x, y + (high - s[1]) / 2.0]));
-            size[0] = size[0].max(x + s[0]);
-            x += columns.get(i).copied().unwrap_or(s[0]).max(s[0]) + gap[0];
-        }
-        size[1] = y + high;
-        y += high + gap[1];
-    }
-    (out, size)
 }
 
 /// Goes along a line in steps of about this length, in the coordinates of this world.
@@ -177,7 +160,7 @@ impl Board {
         let follows = |a: Arrow| a.from.is_some() || a.to.is_some();
         let free = |d: &Drawn| {
             let e = d.stroke().extra();
-            !e.locked && !e.arrow.is_some_and(follows)
+            !e.locked && !e.arrow.is_some_and(follows) && d.stroke().color != FORM
         };
         let mut all: Vec<Drawn> = keys
             .iter()
@@ -287,39 +270,79 @@ impl Board {
         self.show_active(r);
         let mut step = Step::default();
         let mut touched: Vec<u64> = Vec::new();
-        let mut moved: HashSet<usize> = HashSet::new();
-        let keys = |list: &[usize]| -> Vec<u64> {
-            let there = list.iter().filter_map(|i| things.get(*i));
-            there.flat_map(|t| t.keys.iter().copied()).collect()
-        };
+        let mut all: BTreeMap<usize, Thing> = things.iter().cloned().enumerate().collect();
+        let used: HashSet<usize> = orders.iter().flat_map(arranged).collect();
+        let mut orders: Vec<&Order> = orders.iter().collect();
+        orders.sort_by_key(|o| o.turn());
         for o in orders {
-            let mut shifts: Vec<(Vec<u64>, P)> = Vec::new();
             match o {
-                Order::Rows(rows) => shifts = self.rows(things, rows, &mut moved, room, r),
-                Order::Move(list, to) => {
-                    let keys = keys(list);
-                    if let Some(b) = self.extent_of(&keys, r) {
-                        let to = self.world(*to);
-                        let by = [0, 1].map(|i| to[i] - (b[i] + b[i + 2]) / 2.0);
-                        shifts.push((keys, by));
+                Order::New(i, lines, words) => {
+                    let (side, letters, wrap) = if lines.is_empty() {
+                        (0.0, beside::LETTERS * 1.25, 16.0 * beside::LETTERS * 1.25)
+                    } else {
+                        (beside::SIDE, beside::LETTERS, beside::SIDE * 1.8)
+                    };
+                    let size = crate::font::Layout::new(words, wrap / letters).size;
+                    let wide = (size[0] * letters).max(side);
+                    let size = [wide, side + (size[1] + 1.5) * letters];
+                    let there = (!used.contains(i)).then_some(&all);
+                    let corner = self.spot_for(size, there, room, r);
+                    let small = Small {
+                        lines,
+                        words,
+                        corner,
+                        side,
+                        wrap,
+                        right: false,
+                        letters,
+                    };
+                    let new = self.strokes_of(&[small], 100.0, color, r);
+                    let thing = Thing {
+                        keys: keys_of(&new),
+                        words: words.clone(),
+                        written: lines.is_empty(),
+                        area: [0.0; 4],
+                    };
+                    touched.extend(&thing.keys);
+                    if !new.is_empty() && !all.contains_key(i) {
+                        self.put(&mut step, Vec::new(), new, r)?;
+                        all.insert(*i, thing);
                     }
                 }
-                Order::Color(list, [red, green, blue]) => {
-                    let keys = keys(list);
-                    let before: Vec<Drawn> = keys.iter().filter_map(|k| r.drawn(*k)).collect();
-                    let new =
-                        |d: &Drawn| d.changed(|s| s.color = [*red, *green, *blue, s.color[3]]);
-                    let after: Vec<Drawn> = before.iter().map(new).collect();
-                    touched.extend(keys);
-                    if !before.is_empty() {
-                        self.put(&mut step, before, after, r)?;
+                Order::Words(list, words) => {
+                    for i in list {
+                        if let Some(t) = all.get_mut(i) {
+                            self.reword(t, words, &mut step, r)?;
+                            touched.extend(&t.keys);
+                        }
                     }
                 }
                 Order::Remove(list) => {
-                    let before: Vec<Drawn> =
-                        keys(list).iter().filter_map(|k| r.drawn(*k)).collect();
+                    let before = drawn_of(&all, list, r);
+                    list.iter().for_each(|i| drop(all.remove(i)));
                     if !before.is_empty() {
                         self.put(&mut step, before, Vec::new(), r)?;
+                    }
+                }
+                Order::Arrange(heading, parts) => {
+                    touched.extend(self.arrange(&all, heading, parts, room, &mut step, r)?);
+                }
+                Order::Move(list, to) => {
+                    let before = drawn_of(&all, list, r);
+                    if let Some(b) = extent(&before, CLOSE * self.pt(), r) {
+                        let to = self.world(*to);
+                        let by = [0, 1].map(|i| to[i] - (b[i] + b[i + 2]) / 2.0);
+                        touched.extend(self.bring(&before, 1.0, by, &mut step, r)?);
+                    }
+                }
+                Order::Color(list, [red, green, blue]) => {
+                    let before = drawn_of(&all, list, r);
+                    let new =
+                        |d: &Drawn| d.changed(|s| s.color = [*red, *green, *blue, s.color[3]]);
+                    let after: Vec<Drawn> = before.iter().map(new).collect();
+                    touched.extend(keys_of(&after));
+                    if !before.is_empty() {
+                        self.put(&mut step, before, after, r)?;
                     }
                 }
                 Order::Draw(lines, words, middle) => {
@@ -354,20 +377,6 @@ impl Board {
                     self.put(&mut step, Vec::new(), new, r)?;
                 }
             }
-            for (keys, shift) in shifts {
-                let before: Vec<Drawn> = keys.iter().filter_map(|k| r.drawn(*k)).collect();
-                let m = Motion {
-                    pivot: [0.0; 2],
-                    rotation: 0.0,
-                    scale: 1.0,
-                    shift,
-                };
-                let after = r.moved(&keys_of(&before), &m);
-                touched.extend(keys_of(&after));
-                if !before.is_empty() {
-                    self.put(&mut step, before, after, r)?;
-                }
-            }
         }
         if step.pieces.is_empty() {
             return Ok(None);
@@ -377,72 +386,395 @@ impl Board {
         self.drop_along(me, &mut step, r)?;
         self.note(step, r);
         self.refresh();
-        let there: Vec<u64> = touched
-            .into_iter()
-            .filter(|k| r.drawn(*k).is_some())
-            .collect();
-        Ok(Some(
-            self.extent_of(&there, r)
-                .map_or(room, |b| self.to_pixels(b)),
-        ))
+        touched.retain(|k| r.drawn(*k).is_some());
+        let area = self.extent_of(&touched, r);
+        Ok(Some(area.map_or(room, |b| self.to_pixels(b))))
     }
 
-    /// How far each has to go so that they stand in rows, about where they are now, and over nothing else.
-    fn rows(
+    /// Moves strokes, and makes them larger from their upper left corner on. The keys that they have then.
+    fn bring(
         &self,
-        things: &[Thing],
-        rows: &[Vec<Vec<usize>>],
-        moved: &mut HashSet<usize>,
+        before: &[Drawn],
+        scale: f64,
+        shift: P,
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<Vec<u64>> {
+        let Some(b) = extent(before, CLOSE * self.pt(), r) else {
+            return Ok(Vec::new());
+        };
+        let m = Motion {
+            pivot: [b[0], b[1]],
+            rotation: 0.0,
+            scale,
+            shift,
+        };
+        let after = r.moved(&keys_of(before), &m);
+        let keys = keys_of(&after);
+        self.put(step, before.to_vec(), after, r)?;
+        Ok(keys)
+    }
+
+    /// Where something new goes: as close to the middle as there is room beside everything. None there: it gets a place in a
+    /// form later, so this one does not matter.
+    fn spot_for(
+        &self,
+        size: P,
+        there: Option<&BTreeMap<usize, Thing>>,
         room: [f64; 4],
-        r: &TileRenderer,
-    ) -> Vec<(Vec<u64>, P)> {
-        let bounds = |list: &[usize]| {
-            let keys: Vec<u64> = list.iter().flat_map(|i| things[*i].keys.clone()).collect();
-            let area = self.extent_of(&keys, r).map(|b| self.to_pixels(b));
-            area.map(|a| (keys, a))
+        r: &mut TileRenderer,
+    ) -> P {
+        let Some(all) = there else {
+            return [room[0], room[1]];
         };
-        let mut cells: Vec<(Vec<u64>, [f64; 4])> = Vec::new();
-        let mut all: Vec<Vec<(usize, P)>> = Vec::new();
-        for row in rows {
-            let mut line = Vec::new();
-            for list in row {
-                // Nothing can be in two places.
-                let list: Vec<usize> = list.iter().copied().filter(|i| *i < things.len()).collect();
-                let list: Vec<usize> = list.into_iter().filter(|i| moved.insert(*i)).collect();
-                if let Some((keys, a)) = bounds(&list) {
-                    line.push((cells.len(), [a[2] - a[0], a[3] - a[1]]));
-                    cells.push((keys, a));
-                }
-            }
-            all.push(line);
+        let size = size.map(|v| v * self.scale);
+        let middle = [0, 1].map(|i| (room[i] + room[i + 2] - size[i]) / 2.0);
+        let [w, h] = self.size;
+        let mut taken = vec![
+            [0.0, 0.0, room[0], h],
+            [0.0, 0.0, w, room[1]],
+            [room[2], 0.0, w, h],
+            [0.0, room[3], w, h],
+        ];
+        // Their whole boxes: also an empty corner is a part of them.
+        let areas = all.values().filter_map(|t| self.extent_of(&t.keys, r));
+        taken.extend(areas.map(|b| self.to_pixels(b)));
+        let free = self.room_beside(middle, size, &taken, r);
+        free.unwrap_or([room[0], room[3] + 20.0 * self.scale])
+    }
+
+    /// Writes other words where there are some, as high and in the same color.
+    fn reword(
+        &mut self,
+        t: &mut Thing,
+        words: &str,
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        let all: Vec<Drawn> = t.keys.iter().filter_map(|k| r.drawn(*k)).collect();
+        let is_text = |d: &&Drawn| d.stroke().extra().text.is_some();
+        let old: Vec<Drawn> = all.iter().filter(is_text).cloned().collect();
+        let Some(first) = old.first() else {
+            return Ok(());
+        };
+        let (e, color) = (first.stroke().extra().clone(), first.stroke().color);
+        let Some(was) = &e.text else { return Ok(()) };
+        let em = f64::from(was.em[0]).hypot(f64::from(was.em[1]));
+        // A line that was short enough to have no end may get a long one now.
+        let wrap = match f64::from(was.wrap) {
+            0.0 if words.chars().count() > 28 => 16.0,
+            wrap => wrap,
+        };
+        let line = (was.at.map(f64::from), em, wrap);
+        let new = self.letters((self.doc.me, e.group), &first.place, line, words, color);
+        let keys = r.keys_at_end(new.len(), self.doc.rank(e.layer), true);
+        let new = new.iter().zip(keys);
+        let new: Vec<Drawn> = new
+            .map(|(d, k)| with(d, |x| x.layer = e.layer).with_key(k))
+            .collect();
+        let gone = keys_of(&old);
+        t.keys.retain(|k| !gone.contains(k));
+        t.keys.extend(keys_of(&new));
+        t.words = words.into();
+        self.put(step, old, new, r)
+    }
+
+    /// Puts things into forms, about where they are now, and over nothing else. The keys of everything that belongs to it.
+    fn arrange(
+        &mut self,
+        all: &BTreeMap<usize, Thing>,
+        heading: &[usize],
+        parts: &[(Form, Vec<Vec<Vec<usize>>>)],
+        room: [f64; 4],
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<Vec<u64>> {
+        struct Cell {
+            keys: Vec<u64>,
+            area: [f64; 4],
+            scale: f64,
         }
-        let Some(now) = cells.iter().map(|c| c.1).reduce(around) else {
-            return Vec::new();
+        let pt = self.scale;
+        let joined = std::iter::once(heading).chain(
+            parts
+                .iter()
+                .flat_map(|p| p.1.iter().flatten())
+                .map(|c| &c[..]),
+        );
+        for list in joined.filter(|l| l.len() > 1) {
+            self.come_together(all, list, step, r)?;
+        }
+        let mut moved: HashSet<usize> = HashSet::new();
+        let mut cells: Vec<Cell> = Vec::new();
+        let mut cell = |board: &Self, list: &[usize], heading: bool, r: &TileRenderer| {
+            // Nothing can be in two places.
+            let list = list
+                .iter()
+                .filter(|i| all.contains_key(i) && moved.insert(**i));
+            let list: Vec<usize> = list.copied().collect();
+            let drawn = drawn_of(all, &list, r);
+            let area = board.to_pixels(extent(&drawn, CLOSE * board.pt(), r)?);
+            let mut scale = 1.0;
+            if heading && drawn.iter().all(|d| d.stroke().extra().text.is_some()) {
+                let high = |d: &Drawn| {
+                    let em = d.stroke().extra().text.as_ref().map_or([0.0; 2], |t| t.em);
+                    f64::from(em[0].hypot(em[1])) * d.place.to(r.place()).scale / board.pt()
+                };
+                let high = drawn.iter().map(high).fold(0.0, f64::max);
+                scale = (HEADING / high.max(1.0)).clamp(1.0, 3.0);
+            }
+            let size = [area[2] - area[0], area[3] - area[1]].map(|v| v * scale);
+            cells.push(Cell {
+                keys: keys_of(&drawn),
+                area,
+                scale,
+            });
+            Some((cells.len() - 1, size))
         };
-        let gap = GAP.map(|v| v * self.scale);
-        let (places, size) = grid(all, gap, room[2] - room[0]);
+        let wide = room[2] - room[0];
+        let mut placed: Vec<Placed> = Vec::new();
+        if let Some(c) = cell(self, heading, true, r) {
+            placed.push(forms::place(Form::Rows, &[vec![c]], pt, wide));
+        }
+        for (form, lists) in parts {
+            let mut lines: Vec<Vec<forms::Cell>> = Vec::new();
+            for l in lists {
+                lines.push(l.iter().filter_map(|c| cell(self, c, false, r)).collect());
+            }
+            placed.push(forms::place(*form, &lines, pt, wide));
+        }
+        let Some(now) = cells.iter().map(|c| c.area).reduce(around) else {
+            return Ok(Vec::new());
+        };
+        // Above something round the heading stands in the middle, whichever of them is wider.
+        let round = matches!(parts, [(Form::Ring | Form::Center, _)]);
+        if let ([head, body], true) = (&mut placed[..], round) {
+            let by = (body.size[0] - head.size[0]) / 2.0;
+            head.at.iter_mut().for_each(|c| c.1[0] += by.max(0.0));
+            body.at.iter_mut().for_each(|c| c.1[0] += (-by).max(0.0));
+        }
+        let whole = forms::stack(placed, pt);
+        self.drop_forms(
+            &cells.iter().flat_map(|c| c.keys.clone()).collect(),
+            now,
+            step,
+            r,
+        )?;
         // About where they are, but inside of what one sees, if they fit in there.
-        let start = [0, 1].map(|i| now[i].min(room[i + 2] - size[i]).max(room[i]));
-        let mut at = start;
-        let stay: Vec<[f64; 4]> = (0..things.len())
-            .filter(|i| !moved.contains(i))
-            .filter_map(|i| bounds(&[i]).map(|b| b.1))
+        let mut at = [0, 1].map(|i| now[i].min(room[i + 2] - whole.size[i]).max(room[i]));
+        let stay = all.iter().filter(|(i, _)| !moved.contains(i));
+        let stay: Vec<[f64; 4]> = stay
+            .filter_map(|(_, t)| self.extent_of(&t.keys, r).map(|b| self.to_pixels(b)))
             .collect();
         for _ in 0..=stay.len() {
-            let own = [at[0], at[1], at[0] + size[0], at[1] + size[1]];
+            let own = [at[0], at[1], at[0] + whole.size[0], at[1] + whole.size[1]];
             let below = stay.iter().filter(|s| overlap(s, &own)).map(|s| s[3]);
             let Some(below) = below.reduce(f64::max) else {
                 break;
             };
-            at[1] = below + gap[1];
+            at[1] = below + 36.0 * pt;
         }
-        let shift = |(i, p): (usize, P)| {
-            let (keys, a) = &cells[i];
-            let by = [0, 1].map(|k| (at[k] + p[k] - a[k]) / self.cam.zoom);
-            (keys.clone(), by)
-        };
-        places.into_iter().map(shift).collect()
+        let mut touched = Vec::new();
+        for (i, p) in &whole.at {
+            let c = &mut cells[*i];
+            let by = [0, 1].map(|k| (at[k] + p[k] - c.area[k]) / self.cam.zoom);
+            let before: Vec<Drawn> = c.keys.iter().filter_map(|k| r.drawn(*k)).collect();
+            c.keys = self.bring(&before, c.scale, by, step, r)?;
+            touched.extend(&c.keys);
+        }
+        let mut lines: Vec<([P; 2], Option<Arrow>)> = Vec::new();
+        for (from, to) in &whole.links {
+            let mut ends = [[0.0; 2]; 2];
+            let mut held = [Id::NONE; 2];
+            for (k, i) in [from, to].into_iter().enumerate() {
+                held[k] = self.one_group(&cells[*i].keys, step, r)?;
+                let b = self.extent_of(&cells[*i].keys, r).unwrap_or_default();
+                ends[k] = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+            }
+            let [from, to] = held;
+            lines.push((ends, Some(Arrow { from, to })));
+        }
+        let world = |p: P| self.world([0, 1].map(|k| at[k] + p[k]));
+        lines.extend(whole.lines.iter().map(|l| (l.map(world), None)));
+        let layer = self.doc.active;
+        let keys = r.keys_at_end(lines.len(), self.doc.rank(layer), true);
+        let mut new = Vec::new();
+        for ((ends, link), key) in lines.into_iter().zip(keys) {
+            let mut s = self.arrow_stroke(ends);
+            let width = (2.4 * self.pt()) as f32;
+            s.points = shapes::arrow(ends[0], ends[1], width.into(), self.pt());
+            (s.width, s.color, s.id) = (width, FORM, self.doc.new_id());
+            s.handles.clear();
+            shapes::straighten(&mut s);
+            s.set_extra(|e| (e.layer, e.arrow) = (layer, Some(link.unwrap_or_default())));
+            let d = Drawn::new(r.place().clone(), s).with_key(key);
+            // Not from middle to middle, but from edge to edge.
+            let short = link.and_then(|a| self.pointed_anew(&d, a, r));
+            new.push(short.unwrap_or(d));
+        }
+        touched.extend(keys_of(&new));
+        if !new.is_empty() {
+            self.put(step, Vec::new(), new, r)?;
+        }
+        Ok(touched)
     }
+
+    /// Brings things together that belong together, if they are far apart: drawings beside each other, and words below them.
+    fn come_together(
+        &self,
+        all: &BTreeMap<usize, Thing>,
+        list: &[usize],
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        const NEAR: f64 = 28.0;
+        let near = NEAR * self.pt();
+        let some = list.iter().filter_map(|i| all.get(i));
+        let boxes: Vec<(&Thing, [f64; 4])> = some
+            .filter_map(|t| Some((t, self.extent_of(&t.keys, r)?)))
+            .collect();
+        let mut joined = Joined((0..boxes.len()).collect());
+        for (i, (_, a)) in boxes.iter().enumerate() {
+            let around = [a[0] - near, a[1] - near, a[2] + near, a[3] + near];
+            for (k, (_, b)) in boxes[..i].iter().enumerate() {
+                if overlap(&around, b) {
+                    joined.join(i, k);
+                }
+            }
+        }
+        // What is close to each other already was put there on purpose.
+        if joined.lists().len() < 2 {
+            return Ok(());
+        }
+        let (words, drawn): (Vec<_>, Vec<_>) = boxes.into_iter().partition(|b| b.0.written);
+        let width = |all: &[(&Thing, [f64; 4])], gap: f64| {
+            let own: f64 = all.iter().map(|(_, b)| b[2] - b[0]).sum();
+            own + gap * all.len().saturating_sub(1) as f64
+        };
+        let gap = 18.0 * self.pt();
+        let start = drawn
+            .first()
+            .or(words.first())
+            .map_or([0.0; 2], |b| [b.1[0], b.1[1]]);
+        let long = width(&drawn, gap);
+        let wide = words.iter().map(|(_, b)| b[2] - b[0]).fold(long, f64::max);
+        let high = drawn.iter().map(|(_, b)| b[3] - b[1]).fold(0.0, f64::max);
+        let mut x = start[0] + (wide - long) / 2.0;
+        for (t, b) in &drawn {
+            // They stand on the same ground.
+            let by = [x - b[0], start[1] + high - b[3]];
+            let before: Vec<Drawn> = t.keys.iter().filter_map(|k| r.drawn(*k)).collect();
+            self.bring(&before, 1.0, by, step, r)?;
+            x += b[2] - b[0] + gap;
+        }
+        let mut y = start[1]
+            + if drawn.is_empty() {
+                0.0
+            } else {
+                high + gap * 0.7
+            };
+        for (t, b) in &words {
+            let by = [start[0] + (wide - (b[2] - b[0])) / 2.0 - b[0], y - b[1]];
+            let before: Vec<Drawn> = t.keys.iter().filter_map(|k| r.drawn(*k)).collect();
+            self.bring(&before, 1.0, by, step, r)?;
+            y += b[3] - b[1] + gap * 0.5;
+        }
+        Ok(())
+    }
+
+    /// Takes away the arrows and lines of a form that things were in before.
+    fn drop_forms(
+        &self,
+        keys: &HashSet<u64>,
+        area: [f64; 4],
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        let all = r.document();
+        let own = groups_of(all.iter().filter(|d| keys.contains(&d.key)));
+        let goes = |d: &&Drawn| {
+            if d.stroke().color != FORM {
+                return false;
+            }
+            match d.stroke().extra().arrow {
+                Some(a) if a.from.is_some() || a.to.is_some() => {
+                    own.contains(&a.from) || own.contains(&a.to)
+                }
+                // The line of time is close to what stands on it.
+                _ => {
+                    let b = extent(std::slice::from_ref(*d), CLOSE * self.pt(), r);
+                    let near = 40.0 * self.scale;
+                    let area = [
+                        area[0] - near,
+                        area[1] - near,
+                        area[2] + near,
+                        area[3] + near,
+                    ];
+                    b.is_some_and(|b| overlap(&self.to_pixels(b), &area))
+                }
+            }
+        };
+        let old: Vec<Drawn> = all.iter().filter(goes).cloned().collect();
+        if old.is_empty() {
+            return Ok(());
+        }
+        self.put(step, old, Vec::new(), r)
+    }
+
+    /// The group that all of these are in, so that an arrow can hold on to it. If they are in none or in several, they get
+    /// a new one, and arrows that held on to one of those hold on to that.
+    fn one_group(
+        &mut self,
+        keys: &[u64],
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<Id> {
+        let before: Vec<Drawn> = keys.iter().filter_map(|k| r.drawn(*k)).collect();
+        let groups = groups_of(before.iter());
+        let first = before
+            .first()
+            .map_or(Id::NONE, |d| d.stroke().extra().group);
+        if first.is_some() && before.iter().all(|d| d.stroke().extra().group == first) {
+            return Ok(first);
+        }
+        let group = self.doc.new_id();
+        let after: Vec<Drawn> = before
+            .iter()
+            .map(|d| with(d, |e| e.group = group))
+            .collect();
+        self.put(step, before, after, r)?;
+        let (mut old, mut new) = (Vec::new(), Vec::new());
+        for (d, a) in self.arrows_there(r) {
+            let to = |i: Id| if groups.contains(&i) { group } else { i };
+            let held = Arrow {
+                from: to(a.from),
+                to: to(a.to),
+            };
+            if held != a {
+                new.push(with(&d, |e| e.arrow = Some(held)));
+                old.push(d);
+            }
+        }
+        if !old.is_empty() {
+            self.put(step, old, new, r)?;
+        }
+        Ok(group)
+    }
+}
+
+/// The strokes of these things that are still there.
+fn drawn_of(all: &BTreeMap<usize, Thing>, list: &[usize], r: &TileRenderer) -> Vec<Drawn> {
+    let keys = list.iter().filter_map(|i| all.get(i)).flat_map(|t| &t.keys);
+    keys.filter_map(|k| r.drawn(*k)).collect()
+}
+
+/// The things that get a place in a form.
+fn arranged(o: &Order) -> Vec<usize> {
+    let Order::Arrange(heading, parts) = o else {
+        return Vec::new();
+    };
+    let parts = parts.iter().flat_map(|p| p.1.iter().flatten().flatten());
+    heading.iter().chain(parts).copied().collect()
 }
 
 #[cfg(test)]
@@ -554,7 +886,10 @@ mod tests {
             vec![vec![title]],
             vec![vec![drawn[1]], vec![drawn[0]], vec![drawn[1], 99]],
         ];
-        let orders = [Order::Rows(rows), Order::Color(vec![drawn[0]], [1, 2, 3])];
+        let orders = [
+            Order::Color(vec![drawn[0]], [1, 2, 3]),
+            Order::Arrange(Vec::new(), vec![(Form::Rows, rows)]),
+        ];
         let area = b
             .obey(&things, &orders, ROOM, PINK, &mut r)
             .unwrap()
@@ -566,7 +901,7 @@ mod tests {
         let now = |i: usize| b.to_pixels(b.extent_of(&things[i].keys, &r).unwrap());
         let (t, a, c) = (now(title), now(drawn[1]), now(drawn[0]));
         assert!((t[0] - a[0]).abs() < 0.5 && t[3] < a[1], "{t:?} {a:?}");
-        assert!((c[0] - a[2] - GAP[0]).abs() < 0.5, "{a:?} {c:?}");
+        assert!((c[0] - a[2] - 44.0).abs() < 0.5, "{a:?} {c:?}");
         assert!(((a[1] + a[3]) - (c[1] + c[3])).abs() < 0.5);
         let (s, own) = (now(stays), around(around(t, a), c));
         assert!(!overlap(&s, &own) && s == things[stays].area);
@@ -606,7 +941,10 @@ mod tests {
         assert_eq!(r.document().len(), count);
         // Nothing that can be done is nothing to undo.
         let changes = b.changes;
-        let none = [Order::Remove(vec![42]), Order::Rows(vec![vec![vec![77]]])];
+        let none = [
+            Order::Remove(vec![42]),
+            Order::Arrange(vec![76], vec![(Form::Ring, vec![vec![vec![77]]])]),
+        ];
         assert!(
             b.obey(&things, &none, ROOM, PINK, &mut r)
                 .unwrap()
@@ -657,27 +995,153 @@ mod tests {
         assert_eq!(arrow(&mut r), was);
     }
 
+    fn arrows(r: &mut TileRenderer) -> Vec<Drawn> {
+        let all = r.document().into_iter();
+        all.filter(|d| d.stroke().extra().arrow.is_some()).collect()
+    }
+
     #[test]
-    fn a_grid_is_even_and_fits() {
-        let sizes = |n: usize| {
-            (0..n)
-                .map(|i| (i, [50.0 + 10.0 * (i % 3) as f64, 40.0]))
-                .collect()
+    fn a_form_has_arrows_that_hold_on_and_go_with_it() {
+        let (mut b, mut r) = board();
+        sketch(&mut b, &mut r);
+        write(&mut b, &mut r, "Garten", [420.0, 210.0]);
+        let was = r.document().len();
+        let cross = vec![
+            vec![[4.0, 4.0], [96.0, 96.0]],
+            vec![[96.0, 4.0], [4.0, 96.0]],
+        ];
+        let things = b.things_in_view(&mut r).unwrap();
+        assert_eq!(things.len(), 3);
+        let one = |i: usize| vec![i];
+        let ring = vec![one(0), one(1), one(2), one(NEW)];
+        let orders = [
+            Order::Arrange(one(NEW + 1), vec![(Form::Ring, vec![ring])]),
+            Order::New(NEW, cross, "Regen".into()),
+            Order::New(NEW + 1, Vec::new(), "Unser Fest".into()),
+        ];
+        let area = b
+            .obey(&things, &orders, ROOM, PINK, &mut r)
+            .unwrap()
+            .unwrap();
+        let four = arrows(&mut r);
+        assert_eq!(four.len(), 4);
+        for d in &four {
+            let a = d.stroke().extra().arrow.unwrap();
+            assert!(a.from.is_some() && a.to.is_some() && d.stroke().color == FORM);
+        }
+        let text = |r: &mut TileRenderer, w: &str| -> Vec<Drawn> {
+            let is =
+                |d: &Drawn| (d.stroke().extra().text.as_ref()).is_some_and(|t| &*t.content == w);
+            r.document().into_iter().filter(is).collect()
         };
-        let (all, size) = grid(
-            vec![vec![(99, [400.0, 20.0])], sizes(3), sizes(3)],
-            [10.0, 5.0],
-            900.0,
+        // The heading is the largest, and above everything.
+        let head = text(&mut r, "Unser Fest");
+        let em = |d: &Drawn| d.stroke().extra().text.as_ref().unwrap().em[0];
+        assert!((em(&head[0]) - 28.0).abs() < 0.1);
+        let top = b.to_pixels(extent(&head, 5.0, &r).unwrap());
+        assert!((top[1] - area[1]).abs() < 1.0, "{top:?} {area:?}");
+        // They are no things, and the house with its window is still one.
+        let now = b.things_in_view(&mut r).unwrap();
+        assert_eq!(now.len(), 5, "{now:?}");
+        // In another form the old arrows are gone.
+        let all = (0..5).map(one).collect();
+        let line = [Order::Arrange(Vec::new(), vec![(Form::Time, vec![all])])];
+        b.obey(&now, &line, ROOM, PINK, &mut r).unwrap();
+        let axis = arrows(&mut r);
+        assert_eq!(axis.len(), 1);
+        assert_eq!(axis[0].stroke().extra().arrow, Some(Arrow::default()));
+        // And so is the line of time in rows.
+        let now = b.things_in_view(&mut r).unwrap();
+        assert_eq!(now.len(), 5);
+        let rows = [Order::Arrange(
+            Vec::new(),
+            vec![(Form::Rows, vec![(0..5).map(one).collect()])],
+        )];
+        b.obey(&now, &rows, ROOM, PINK, &mut r).unwrap();
+        assert!(arrows(&mut r).is_empty());
+        let me = b.doc.me;
+        for n in [1, 4, 0] {
+            assert!(b.undo(me, &mut r).unwrap());
+            assert_eq!(arrows(&mut r).len(), n);
+        }
+        assert_eq!(r.document().len(), was);
+    }
+
+    #[test]
+    fn what_belongs_together_comes_together() {
+        let (mut b, mut r) = board();
+        sketch(&mut b, &mut r);
+        write(&mut b, &mut r, "Garten", [800.0, 650.0]);
+        let things = b.things_in_view(&mut r).unwrap();
+        let word = things.iter().position(|t| t.written).unwrap();
+        let drawn: Vec<usize> = (0..3).filter(|i| *i != word).collect();
+        let cell = vec![word, drawn[0], drawn[1]];
+        let one = |cell: Vec<usize>| {
+            [Order::Arrange(
+                Vec::new(),
+                vec![(Form::Rows, vec![vec![cell]])],
+            )]
+        };
+        b.obey(&things, &one(cell.clone()), ROOM, PINK, &mut r)
+            .unwrap();
+        let now = |b: &Board, r: &TileRenderer, i: usize| {
+            b.to_pixels(b.extent_of(&things[i].keys, r).unwrap())
+        };
+        let [w, a, c] = [word, drawn[0], drawn[1]].map(|i| now(&b, &r, i));
+        assert!(
+            (a[3] - c[3]).abs() < 0.5 && (c[0] - a[2] - 18.0).abs() < 0.5,
+            "{a:?} {c:?}"
         );
-        assert_eq!(all.len(), 7);
-        assert_eq!((all[1].1, all[4].1), ([0.0, 25.0], [0.0, 70.0]));
-        assert_eq!(all[2].1[0], all[5].1[0]);
-        assert_eq!(size, [400.0, 110.0]);
-        // Too long for the window, so it goes on in the next row.
-        let (all, size) = grid(vec![sizes(9)], [10.0, 5.0], 200.0);
-        assert!(size[0] <= 200.0 && all.len() == 9, "{size:?}");
-        // Something that is wider than the window alone cannot be broken.
-        let (all, _) = grid(vec![vec![(0, [500.0, 5.0])]], [10.0, 5.0], 200.0);
-        assert_eq!(all, [(0, [0.0, 0.0])]);
+        assert!(w[1] > a[3] && w[1] < a[3] + 20.0, "{w:?}");
+        assert!(((w[0] + w[2]) - (a[0] + c[2])).abs() < 1.0);
+        // Once they are close to each other they stay as they are.
+        b.obey(&things, &one(cell), ROOM, PINK, &mut r).unwrap();
+        for (i, was) in [(word, w), (drawn[0], a), (drawn[1], c)] {
+            assert!((0..4).all(|k| (now(&b, &r, i)[k] - was[k]).abs() < 0.5));
+        }
+    }
+
+    #[test]
+    fn words_are_changed_where_they_are() {
+        let (mut b, mut r) = board();
+        let group = write(&mut b, &mut r, "Wir muessen noch einkaufen", [300.0, 300.0]);
+        let things = b.things_in_view(&mut r).unwrap();
+        let orders = [Order::Words(vec![0], "Einkaufen".into())];
+        b.obey(&things, &orders, ROOM, PINK, &mut r).unwrap();
+        let now = b.things_in_view(&mut r).unwrap();
+        assert_eq!((now.len(), &now[0].words[..]), (1, "Einkaufen"));
+        assert!((now[0].area[0] - things[0].area[0]).abs() < 3.0);
+        let all = r.document();
+        assert!(all.iter().all(|d| d.stroke().extra().group == group));
+        assert!(all.iter().all(|d| d.stroke().color == [9, 9, 9, 255]));
+        // A drawing has no words that could be others.
+        let (mut b, mut r) = board();
+        sketch(&mut b, &mut r);
+        let things = b.things_in_view(&mut r).unwrap();
+        assert!(
+            b.obey(&things, &orders, ROOM, PINK, &mut r)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn what_is_new_and_in_no_form_goes_where_there_is_room() {
+        let (mut b, mut r) = board();
+        sketch(&mut b, &mut r);
+        let things = b.things_in_view(&mut r).unwrap();
+        let line = vec![vec![[4.0, 4.0], [96.0, 96.0]]];
+        let orders: Vec<Order> = (0..3)
+            .map(|i| Order::New(NEW + i, line.clone(), format!("Neu {i}")))
+            .collect();
+        b.obey(&things, &orders, ROOM, PINK, &mut r).unwrap();
+        let now = b.things_in_view(&mut r).unwrap();
+        assert_eq!(now.len(), 5);
+        for (i, a) in now.iter().enumerate() {
+            assert!(
+                now[..i].iter().all(|c| !overlap(&a.area, &c.area)),
+                "{now:?}"
+            );
+        }
     }
 }

@@ -30,6 +30,7 @@ mod asking;
 mod beside;
 mod cards;
 pub mod cowriting;
+mod forms;
 pub mod growing;
 mod hands;
 mod orders;
@@ -41,7 +42,8 @@ pub use asking::{FOOT, HEAD, Question, SIDE};
 pub use beside::{
     Beside, LETTERS as SMALL_LETTERS, SHADOW, SHADOW_COLOR, SIDE as SMALL_SIDE, Small,
 };
-pub use orders::{Order, Thing};
+pub use forms::Form;
+pub use orders::{NEW, Order, Thing};
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
 pub use table::{
     Answer, Call, Colleague, Doing, Grip, Handed, Is, Keep, Mark as Marked, New, Shift, Sketch,
@@ -2087,7 +2089,8 @@ impl Board {
             (map.at(s.points[i].map(f64::from)), b)
         });
         let width = f64::from(s.width) * map.scale;
-        let (points, handles) = self.pointed(ends, Bend::of(s), width);
+        let room = shapes::room(width);
+        let (points, handles) = self.pointed(ends, Bend::of(s), width, room);
         Stroke {
             points,
             handles,
@@ -2524,9 +2527,10 @@ impl Board {
         ends: [shapes::End; 2],
         bend: Bend,
         width: f64,
+        room: f64,
     ) -> (Vec<[f32; 2]>, Vec<[f32; 4]>) {
         let pt = self.pt();
-        let ends = bend.ends(&ends[0], &ends[1], shapes::room(width));
+        let ends = bend.ends(&ends[0], &ends[1], room);
         bend.arrow(ends, width, pt.min(width / 2.0))
     }
 
@@ -2544,7 +2548,10 @@ impl Board {
         };
         let ends = [(from, held(a.from)), (to, held(a.to))];
         let width = f64::from(s.width) * map.scale;
-        let (points, handles) = self.pointed(ends, Bend::of(s), width);
+        // The thin arrows of a form would touch the words that they lead to.
+        let far = if s.color == orders::FORM { 3.0 } else { 1.0 };
+        let room = shapes::room(width) * far;
+        let (points, handles) = self.pointed(ends, Bend::of(s), width, room);
         let new = Stroke {
             points,
             handles,

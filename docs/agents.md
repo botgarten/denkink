@@ -46,10 +46,14 @@ an agent at the table: it has no tools at all, and only changes something if the
   card if one means nothing in particular. Return sends it. Whoever draws on instead finds their words on the card the next time,
   Escape throws them away. It is a question or something to do, and they know which.
 - **A question gets one to three short answers** with small drawings, right beside what was meant.
-- **What they shall do is done:** "Sort everything", "Make this red and draw a tree beside it". They get a numbered list of the things in
-  the window, and say what stands beside what, what goes where, gets another color, is removed, drawn or written. The app works out
-  the places itself: rows with even gaps, beginning at the same edge, and over nothing else. Lines that touch are one thing, so a
-  house stays a house, and arrows come along. One undo takes everything back.
+- **What they shall do is done:** "Sort everything", "Reduce it to the main things", "Add what is missing", "Compare the two", "Show it as
+  a cycle", "Make this red and draw a tree beside it". They get a numbered list of the things in the window and say what becomes of them.
+- **Things are put into the form that says most about them:** a chain with arrows for steps, a ring for what begins again, a line of time
+  for days and phases, columns to compare, a middle with others around it for a topic, or rows. There can be a large heading, new things
+  with a drawing in their place among the others, and shorter words. What belongs together comes together.
+- **The app works out the places itself,** in `board/forms.rs`: even gaps, and over nothing else. Lines that touch are one thing, so a house
+  stays a house. The arrows hold on to the things and go with them when one moves them. In another form the old ones are gone. One undo
+  takes everything back.
 - **The shelf at the left edge** has up to eight small drawings that fit the plan. A press puts one in the middle, a drag where one
   wants it. There it is like drawn by hand, in the color of the pen, and one undo takes it back. `+` asks for something else by its name.
 - **One sees that somebody is at it:** three pink dots go on in the place of `?` while they think, and a line scribbles at the top of the
