@@ -6,6 +6,7 @@
 
 pub mod along;
 mod opencode;
+pub mod shared;
 mod traces;
 
 pub use opencode::Model;

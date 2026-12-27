@@ -3222,6 +3222,87 @@ fn give_table(m: &mut Meeting, i: usize, name: &str, busy: bool) {
     s.answer_table(number, Some(table));
 }
 
+/// Mia, Ben and Kim have one who thinks along for all of them. Everybody can wish for something, and only one has it.
+#[test]
+fn one_thinks_along_for_everybody() {
+    let mut m = Meeting::new(Trial::new(), "Mia");
+    for (name, number) in [("Ben", 7), ("Kim", 8)] {
+        m.come(name, number);
+        m.let_in(name);
+    }
+    let sees = |m: &Meeting, i: usize| {
+        let t = m.all[i].1.thinker()?;
+        Some((t.name.to_string(), t.state.to_vec()))
+    };
+    let of = |name: &str, state: &[u8]| Some((name.to_string(), state.to_vec()));
+    assert!((0..3).all(|i| m.all[i].1.can_think_together() && sees(&m, i).is_none()));
+    // A guest has it, and the others see that.
+    m.all[1].1.think_for_all(Some(b"one".to_vec()));
+    m.until("Ben", |m| {
+        sees(m, 0) == of("Ben", b"one") && sees(m, 2) == of("Ben", b"one")
+    });
+    assert!(sees(&m, 1).is_none());
+    // It goes on, and wishes come from everybody, with their names.
+    m.all[1].1.think_for_all(Some(b"two".to_vec()));
+    m.all[2].1.wish(b"tent");
+    m.all[0].1.wish(b"grill");
+    m.until("the state", |m| {
+        sees(m, 0) == of("Ben", b"two") && sees(m, 2) == of("Ben", b"two")
+    });
+    let mut all = Vec::new();
+    for _ in 0..200 {
+        m.frame();
+        all.extend(m.all[1].1.wishes());
+    }
+    all.sort_by(|a, b| a.name.cmp(&b.name));
+    let names: Vec<_> = all.iter().map(|w| (&w.name[..], &w.what[..])).collect();
+    assert_eq!(names, [("Kim", &b"tent"[..]), ("Mia", b"grill")]);
+    // Only the one who has asked hears the answer.
+    m.all[1].1.answer_wish(all[0].number, b"here");
+    let mut heard = [0, 0, 0];
+    for _ in 0..200 {
+        m.frame();
+        for i in 0..3 {
+            heard[i] += m.all[i].1.answers().len();
+        }
+    }
+    assert_eq!(heard, [0, 0, 1]);
+    // Somebody who has nothing cannot answer for them.
+    m.all[2].1.answer_wish(all[1].number, b"I am Ben");
+    (0..100).for_each(|_| m.frame());
+    assert!(m.all[0].1.answers().is_empty());
+    // Two have it at the same time: the first one counts, and the other one hears that.
+    m.all[2].1.think_for_all(Some(b"mine".to_vec()));
+    m.until("Kim to hear it", |m| sees(m, 2) == of("Ben", b"two"));
+    assert!(sees(&m, 1).is_none() && sees(&m, 0) == of("Ben", b"two"));
+    m.all[2].1.think_for_all(None);
+    // With the host it is always the host.
+    m.all[0].1.think_for_all(Some(b"host".to_vec()));
+    m.until("Mia", |m| {
+        sees(m, 1) == of("Mia", b"host") && sees(m, 2) == of("Mia", b"host")
+    });
+    assert!(sees(&m, 0).is_none());
+    m.all[1].1.think_for_all(None);
+    m.all[0].1.think_for_all(None);
+    m.until("nobody", |m| (0..3).all(|i| sees(m, i).is_none()));
+    // Whoever leaves takes it along, and whoever comes later sees it at once.
+    m.all[2].1.think_for_all(Some(b"kim".to_vec()));
+    m.until("Kim", |m| sees(m, 0) == of("Kim", b"kim"));
+    m.come("Lea", 9);
+    m.let_in("Lea");
+    m.until("Lea to see it", |m| sees(m, 3) == of("Kim", b"kim"));
+    m.all.remove(2);
+    m.until("nobody again", |m| (0..3).all(|i| sees(m, i).is_none()));
+    // Nonsense does no harm, and the line stays.
+    m.all[1].1.think_for_all(Some(b"ben".to_vec()));
+    m.until("Ben again", |m| sees(m, 0) == of("Ben", b"ben"));
+    m.all[0].1.wish(&vec![7; 20_000]);
+    m.all[0].1.wish(&[]);
+    (0..100).for_each(|_| m.frame());
+    assert!(m.all[1].1.wishes().iter().all(|w| w.what.is_empty()));
+    assert!((0..3).all(|i| m.all[i].1.is_ready()));
+}
+
 /// Mia, Ben and Kim give the table to each other: from the host to a guest, from there to another guest, and back.
 #[test]
 fn the_table_is_handed_over() {

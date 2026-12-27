@@ -21,6 +21,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 mod handover;
+mod thinking;
+pub use thinking::{Thinker, Wish};
 
 /// Seconds between two times that one tells where one points.
 const POINT: f64 = 0.04;
@@ -46,6 +48,8 @@ const SHOWS: u8 = 4;
 const CAME: u8 = 3;
 /// At the end of the first messages: this version can write in a text together with others.
 const WRITES: u8 = 1;
+/// And this: it shows somebody who thinks along, also if that is at another computer.
+const THINKS: u8 = if cfg!(feature = "agents") { 2 } else { 0 };
 
 /// How it stands, for the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -207,11 +211,14 @@ struct Peer {
     number: u64,
     inside: bool,
     came: Way,
-    /// Their version can write in a text together with others.
+    /// Their version can write in a text together with others, and shows somebody who thinks along.
     writes: bool,
+    thinks: bool,
     people: Vec<Person>,
     /// The table there, signed. Empty: there is none.
     table: Vec<u8>,
+    /// Who thinks along there, signed. Empty: nobody.
+    thought: Vec<u8>,
     /// What they have said to agents, until the board hears it.
     said: Option<Vec<u8>>,
 }
@@ -225,6 +232,7 @@ struct Welcome {
     contact: Option<(Key, Device)>,
     share: Option<ShareId>,
     writes: bool,
+    thinks: bool,
     version: Vec<(u64, u32)>,
     at: Place,
     cam: Camera,
@@ -278,6 +286,7 @@ pub struct Session {
     /// Who has the table, if that is somebody else.
     table_at: Option<Guest>,
     over: handover::Handover,
+    thinking: thinking::Thinking,
     /// The drawing while it comes, and what comes after it.
     welcome: Option<Welcome>,
     coming: Vec<Vec<u8>>,
@@ -330,7 +339,7 @@ fn hello(name: &str, number: u64, v: &[(u64, u32)], proof: Option<Vec<u8>>) -> H
     list(&mut b, name.as_bytes());
     put_version(&mut b, v);
     list(&mut b, &proof.unwrap_or_default());
-    b.push(WRITES);
+    b.push(WRITES | THINKS);
     Hello(b)
 }
 
@@ -440,6 +449,7 @@ impl Session {
             told_said: HashMap::new(),
             table_at: None,
             over: handover::Handover::default(),
+            thinking: thinking::Thinking::default(),
             welcome: None,
             coming: Vec::new(),
             later: Vec::new(),
@@ -725,6 +735,7 @@ impl Session {
         self.take_over(b, &mut events);
         self.tell_seats(b);
         self.tell_table(b);
+        self.think_together();
         self.tell_said(b);
         self.tell_points(now, b, r);
         events
@@ -773,7 +784,8 @@ impl Session {
                 let had = !version.is_empty();
                 // Older versions say nothing of it.
                 let proof = r2.list().unwrap_or_default();
-                let writes = r2.array().is_ok_and(|[b]| b & WRITES != 0);
+                let flags = r2.array().map_or(0, |[b]| b);
+                let (writes, thinks) = (flags & WRITES != 0, flags & 2 != 0);
                 let contact = contacts::proven(proof, &key, &self.link.id);
                 let blocked = contact.is_some_and(|c| self.blocked.contains(&c.0));
                 let waiting = self.peers.iter().filter(|p| !p.inside).count();
@@ -798,8 +810,10 @@ impl Session {
                     inside: false,
                     came: Way::Quiet,
                     writes,
+                    thinks,
                     people: Vec::new(),
                     table: Vec::new(),
+                    thought: Vec::new(),
                     said: None,
                 });
                 let trusted = contact.is_some_and(|c| self.trusted.contains(&c.0));
@@ -826,6 +840,7 @@ impl Session {
                 }
             }
             News::Message(guest, Kind::Over, m, _) => self.hear_over(guest, m, b, events)?,
+            News::Message(guest, Kind::Mind, m, _) => self.hear_thinking(guest, &m)?,
             News::Message(guest, Kind::Said, m, _) => {
                 if let Some(p) = self.peers.iter_mut().find(|p| p.guest == guest) {
                     p.said = Some(m);
@@ -962,7 +977,7 @@ impl Session {
         // Older versions do not read this.
         list(&mut m, &proof.unwrap_or_default());
         list(&mut m, &self.share.map_or(Vec::new(), |s| s.to_vec()));
-        m.push(WRITES);
+        m.push(WRITES | THINKS);
         self.link.send(&[guest], Kind::Welcome, m);
         self.link.send_made(guest, Kind::Parcel, move || {
             parcels.into_iter().map(Parcel::encode).collect()
@@ -996,6 +1011,7 @@ impl Session {
         self.peers.retain(|p| p.guest != guest);
         self.told.remove(&guest);
         self.told_table.remove(&guest);
+        self.thinking.told.remove(&guest);
         self.told_said.remove(&guest);
         self.wanted.retain(|w| w.0 != guest);
         self.asked.clear();
@@ -1023,11 +1039,13 @@ impl Session {
             contact: None,
             share: None,
             writes: false,
+            thinks: false,
         };
         if let (Some(i), Ok(proof)) = (&self.invitation, m.list()) {
             w.contact = contacts::proven(proof, &i.host(), &self.link.id);
             w.share = m.list().ok().and_then(|s| s.try_into().ok());
-            w.writes = m.array().is_ok_and(|[b]| b & WRITES != 0);
+            let flags = m.array().map_or(0, |[b]| b);
+            (w.writes, w.thinks) = (flags & WRITES != 0, flags & 2 != 0);
         }
         if let Some((key, device)) = w.contact {
             self.met.push(Event::Met(key, w.name.clone(), device));
@@ -1043,8 +1061,10 @@ impl Session {
             inside: true,
             came: Way::Quiet,
             writes: w.writes,
+            thinks: w.thinks,
             people: Vec::new(),
             table: Vec::new(),
+            thought: Vec::new(),
             said: None,
         }];
         let (came, name) = (self.came, w.name.clone());

@@ -12,6 +12,71 @@ pub struct Beside {
     zoom: f64,
 }
 
+impl Beside {
+    /// For somebody else.
+    pub fn put(&self, out: &mut Vec<u8>) {
+        crate::merge::put_place(out, &self.place);
+        for v in [self.at[0], self.at[1], self.zoom] {
+            out.extend(v.to_le_bytes());
+        }
+    }
+
+    pub fn read(r: &mut crate::merge::Reader) -> anyhow::Result<Self> {
+        let (place, at) = (r.place()?, [r.f64()?, r.f64()?]);
+        let zoom = r.f64()?;
+        let fits = zoom > 1e-9 && zoom < 1e9 && at.iter().all(|v| v.abs() < 1e13);
+        anyhow::ensure!(fits, "a place nobody can be at");
+        Ok(Self { place, at, zoom })
+    }
+}
+
+/// What a person sees of the canvas, who may be somewhere else.
+#[derive(Clone, Debug)]
+pub struct Window {
+    place: Place,
+    cam: Camera,
+    size: P,
+    scale: f64,
+}
+
+impl Window {
+    pub fn put(&self, out: &mut Vec<u8>) {
+        crate::merge::put_place(out, &self.place);
+        let (cam, size) = (&self.cam, self.size);
+        for v in [
+            cam.center[0],
+            cam.center[1],
+            cam.zoom,
+            size[0],
+            size[1],
+            self.scale,
+        ] {
+            out.extend(v.to_le_bytes());
+        }
+    }
+
+    pub fn read(r: &mut crate::merge::Reader) -> anyhow::Result<Self> {
+        let (place, cam) = (r.place()?, r.camera()?);
+        let (size, scale) = ([r.f64()?, r.f64()?], r.f64()?);
+        let fits = size.iter().all(|v| (50.0..20_000.0).contains(v));
+        anyhow::ensure!(
+            fits && (0.5..8.0).contains(&scale),
+            "no window is like that"
+        );
+        Ok(Self {
+            place,
+            cam,
+            size,
+            scale,
+        })
+    }
+
+    /// In points.
+    pub fn points(&self) -> P {
+        self.size.map(|v| v / self.scale)
+    }
+}
+
 /// Of a small drawing that is put down, in points, and the thickest line in which one can still see what it is.
 pub const SIDE: f64 = 56.0;
 const THICK: f64 = 2.8;
@@ -78,6 +143,39 @@ fn halves(l: &[P]) -> Option<[Vec<P>; 2]> {
 }
 
 impl Board {
+    pub fn window(&self, r: &TileRenderer) -> Window {
+        Window {
+            place: r.place().clone(),
+            cam: self.cam,
+            size: self.size,
+            scale: self.scale,
+        }
+    }
+
+    /// Does something as if the window here were that of somebody else. None: this one.
+    pub fn seen_from<T>(
+        &mut self,
+        w: Option<&Window>,
+        r: &mut TileRenderer,
+        does: impl FnOnce(&mut Self, &mut TileRenderer) -> T,
+    ) -> T {
+        let own = (self.cam, self.size, self.scale);
+        if let Some(w) = w {
+            let map = w.place.to(r.place());
+            let cam = Camera {
+                center: map.at(w.cam.center),
+                zoom: w.cam.zoom / map.scale,
+            };
+            // From very far away nobody can say where that is.
+            if cam.zoom.is_normal() && cam.center.iter().all(|v| v.is_finite()) {
+                (self.cam, self.size, self.scale) = (cam, w.size, w.scale);
+            }
+        }
+        let out = does(self, r);
+        (self.cam, self.size, self.scale) = own;
+        out
+    }
+
     /// Whether this belongs to a group of several lines, as a small drawing does. The hand moves that as a whole, or it would
     /// be out of shape by mistake. A box with words in it is only one line, and so is what an arrow points at.
     pub(super) fn is_figure(&self, d: &Drawn, r: &mut TileRenderer) -> bool {
@@ -541,6 +639,44 @@ mod tests {
         assert!(b.undo(me, &mut r).unwrap());
         assert_eq!(r.document().len(), before);
         assert!(b.put_pieces(&[], 100.0, pink, &mut r).unwrap().is_empty());
+    }
+
+    #[test]
+    fn somebody_else_sees_something_else() {
+        let (mut b, mut r) = board();
+        let here = b.window(&r);
+        let mut m = Vec::new();
+        Window {
+            cam: Camera {
+                center: [5000.0, -300.0],
+                zoom: 0.5,
+            },
+            size: [390.0, 700.0],
+            scale: 1.0,
+            ..here.clone()
+        }
+        .put(&mut m);
+        let there = Window::read(&mut crate::merge::Reader(&m)).unwrap();
+        assert_eq!(
+            (there.points(), here.points()),
+            ([390.0, 700.0], [400.0, 300.0])
+        );
+        let spot = b.seen_from(Some(&there), &mut r, |b, r| b.beside([195.0, 350.0], r));
+        assert_eq!((spot.at, spot.zoom), ([5000.0, -300.0], 0.5));
+        assert_eq!(
+            (b.cam.center, b.size, b.scale),
+            ([100.0, 50.0], [800.0, 600.0], 2.0)
+        );
+        let mut m = Vec::new();
+        spot.put(&mut m);
+        let back = Beside::read(&mut crate::merge::Reader(&m)).unwrap();
+        assert_eq!((back.at, back.zoom), (spot.at, spot.zoom));
+        // Whatever comes is read or refused.
+        for n in 0..m.len() {
+            assert!(Beside::read(&mut crate::merge::Reader(&m[..n])).is_err());
+        }
+        m.iter_mut().rev().take(8).for_each(|b| *b = 255);
+        assert!(Beside::read(&mut crate::merge::Reader(&m)).is_err());
     }
 
     #[test]

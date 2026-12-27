@@ -40,7 +40,7 @@ mod table;
 mod writing;
 pub use asking::{FOOT, HEAD, Question, SIDE};
 pub use beside::{
-    Beside, LETTERS as SMALL_LETTERS, SHADOW, SHADOW_COLOR, SIDE as SMALL_SIDE, Small,
+    Beside, LETTERS as SMALL_LETTERS, SHADOW, SHADOW_COLOR, SIDE as SMALL_SIDE, Small, Window,
 };
 pub use forms::Form;
 pub use orders::{NEW, Order, Thing};

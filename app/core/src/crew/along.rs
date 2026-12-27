@@ -236,7 +236,8 @@ impl Along {
         Self::with(programs, wake)
     }
 
-    fn with(programs: Vec<(By, PathBuf)>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
+    /// With these programs only, for tests with none.
+    pub fn with(programs: Vec<(By, PathBuf)>, wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         let (tell, news) = channel();
         Self {
             programs,

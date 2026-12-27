@@ -120,6 +120,22 @@ several have written is up to whoever held the pen at the end. Questions to agen
 - What agents can do is not more than before: the canvas, and searching the web. Whether an image may be loaded is
   asked where the table was opened.
 
+## One thinks along for all
+
+What "Denk it!" does ([agents.md](agents.md)) works the same way:
+
+- **Whoever has it on brings it for everybody.** Everybody sees the shelf, what is said and where something is being done. They take
+  blocks, agree, wish for something and write on the card, also without a program of their own. "Sort everything" is done as the one
+  who wrote it sees the drawing. What cannot be done is on their card again.
+- **Only the one who has brought it can end it.** Sharing a drawing does not stop it, and neither does the end of the session there.
+- **Everybody with Claude Code or opencode can start it** if nobody has, or sees "Take over" on the shelf. The one who has it is asked
+  and decides. What is on the shelf stays.
+- **There is one.** If two start at the same moment, the one who shares decides, as with the table. Whoever joins does not bring along what is on
+  in a drawing of their own.
+- **Everybody hears of it** when it starts or when they come in: "Claude Code of Mia thinks along for all. It gets pictures of this drawing."
+- What it draws comes from the computer that it runs on, so only that person takes it back with undo. Everybody can move and erase it.
+- Phones and older versions do not show it, and see only what is on the canvas. If the one who shares has an older version, it is off.
+
 ## Talking
 
 - **As soon as somebody else is in, a microphone stands beside the seats.** A click or ⇧M turns it on and off. It is always
@@ -247,6 +263,7 @@ How copies become the same is in [changes.md](changes.md#how-copies-become-the-s
 | What somebody holds in their hand | [hands.rs](../app/core/src/board/hands.rs) |
 | The table and what is said to agents, for everybody | [common.rs](../app/core/src/board/table/common.rs) |
 | Handing it over | [handover.rs](../app/core/src/session/handover.rs), [handover.rs](../app/core/src/board/table/handover.rs) |
+| Who thinks along for all, wishes and answers | [thinking.rs](../app/core/src/session/thinking.rs), [shared.rs](../app/core/src/crew/shared.rs), [along.rs](../app/src/along.rs) |
 | iroh, invitations, limits | [link.rs](../app/core/src/link.rs) |
 | Microphone, loudspeaker, mixing | [talk.rs](../app/core/src/talk.rs) |
 | Faces: lost pictures, thin lines, on and off | [face.rs](../app/core/src/face.rs) |

@@ -63,13 +63,13 @@ an agent at the table: it has no tools at all, and only changes something if the
   thought at once, and wakes it again.
 - **It begins on its own only in new drawings.** `×` on the shelf ends it for this drawing. "Think along with Claude Code" in the `…`
   menu brings it back, also in a drawing that was opened, and "Stop thinking along" ends it there too. If nobody was chosen yet, one
-  does that first. It is not there while a drawing is shared, or once there
-  is a table.
+  does that first. It is not there once there is a table here.
+- **In a shared drawing one brings it for all,** and everybody can use it, see [together.md](together.md#one-thinks-along-for-all).
 - **All drawings of theirs have the same size** on the canvas, 56 points, however much of their field the programs have used.
 - **They draw as in a sketchnote:** one symbol for one thing, known within a second, with simple figures, bubbles, flags and arrows. The
   programs are told so, see `STYLE`. The app itself makes the lines a little unsteady and puts a light shadow to the lower right, so
   that everything looks as if it came from one hand, whichever program it is.
-- **It is only shown over the canvas.** Nothing of it is in the drawing, in its file or in what others see before one takes it.
+- **It is only shown over the canvas.** Nothing of it is in the drawing or in its file before one takes it. Others in a session see it, too.
 
 `core/src/crew/along.rs` talks with the programs, `core/src/board/beside.rs` finds room and puts things down, and `src/along.rs`
 is what one sees.
