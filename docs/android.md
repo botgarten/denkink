@@ -39,7 +39,11 @@ app/android/    touch, the controls for it, a small Kotlin part
 
 - One finger draws. A finger hides what it draws, so small things are drawn by zooming in, which is what this canvas is good at.
 - Two fingers move and zoom, always. If the second finger comes just after the first, what the first began is taken back.
-- Tap with two fingers: undo. With three: redo. Hold: what is under it is chosen.
+- Tap with two fingers: undo. With three: redo.
+- A line whose end the finger holds for half a second becomes a neat line, rectangle, triangle or circle, and the phone gives a
+  short tick. The finger may tremble by 5 pt meanwhile. Lines are as smooth as on the Mac.
+- ⋯, Paste takes whatever was copied last, here or in another app: pictures, text, an invitation. Android tells the person that
+  Denkink looks at the clipboard, so it only does so then. Some browsers copy only the address of a picture; then Denkink says so.
 - Between the two bars above are two arrows as soon as there are two places: one to the next, one to the place before, round and
   round. Between them is which one it is, "3/8", and its name is shown for a moment. The list is below ⋯, Places. A swipe with
   three fingers does the same, but some phones take that for themselves: the POCO makes a picture of the screen.

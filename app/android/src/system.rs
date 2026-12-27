@@ -20,6 +20,7 @@ struct Java {
     sounds: jmethodID,
     clean: jmethodID,
     look: jmethodID,
+    paste: jmethodID,
 }
 
 // SAFETY: the machine is one for the whole process, and global references and methods belong to no thread.
@@ -68,6 +69,7 @@ unsafe extern "system" fn Java_local_denkink_DenkinkActivity_useContext(
             sounds: find(c"sounds", c"(I)Z"),
             clean: find(c"clean", c"(I)Z"),
             look: find(c"look", c"(I)Z"),
+            paste: find(c"paste", c"(J)Ljava/lang/String;"),
         };
         if JAVA.set(java).is_ok() {
             let context = (f.NewGlobalRef)(env, context);
@@ -107,6 +109,42 @@ pub fn send(path: &std::path::Path) -> bool {
         done && !failed
     });
     done == Some(true)
+}
+
+/// What another app has put on the clipboard after `since`, in ms since 1970. The first access shows the person that we
+/// look there, so only if they asked for it.
+pub fn paste(since: u64) -> crate::Pasted {
+    use crate::Pasted;
+    let Some(java) = JAVA.get().filter(|j| !j.paste.is_null()) else {
+        return Pasted::Nothing;
+    };
+    // SAFETY: the environment is the one of this thread, `paste` takes one long number and gives back a text or null, the
+    // buffer is as long as the text, and what was made here is given back.
+    let text = with_env(java, |env| unsafe {
+        let f = &(**env).v1_2;
+        let args = jvalue {
+            j: i64::try_from(since).unwrap_or(i64::MAX),
+        };
+        let found = (f.CallStaticObjectMethodA)(env, java.class, java.paste, &args);
+        if (f.ExceptionCheck)(env) {
+            (f.ExceptionClear)(env);
+            return None;
+        }
+        if found.is_null() {
+            return None;
+        }
+        let long = (f.GetStringLength)(env, found);
+        let mut units = vec![0u16; usize::try_from(long).unwrap_or(0)];
+        (f.GetStringRegion)(env, found, 0, long, units.as_mut_ptr());
+        (f.DeleteLocalRef)(env, found);
+        Some(String::from_utf16_lossy(&units))
+    });
+    match text.flatten() {
+        None => Pasted::Nothing,
+        Some(t) if t.is_empty() => Pasted::Files,
+        Some(t) if t.starts_with('\0') => Pasted::OnlyAddress,
+        Some(t) => Pasted::Text(t),
+    }
 }
 
 /// Calls a method that takes a number and says whether it has worked.

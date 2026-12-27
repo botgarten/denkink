@@ -9,6 +9,7 @@
 use super::cards::{Form, LARGE, SMALL, Sizes, WIDE, high, shown_source};
 use super::others::{Deed, Word};
 use super::{Board, P, Typed, groups_of, with, writing};
+use crate::body::Body;
 use crate::brand::PENS;
 use crate::font::Layout;
 use crate::input::Tool;
@@ -1781,8 +1782,13 @@ impl Board {
         });
         let t = self.table.as_ref().expect("asked before");
         let (place, pt) = (t.place.clone(), t.pt);
-        let [a, b] = boxes.map(|b| ([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0], Some(*b)));
-        let ends = bend.ends(a, b, 6.0 * pt);
+        let [a, b] = boxes.map(|b| {
+            (
+                [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0],
+                Some(Body::of_box(*b)),
+            )
+        });
+        let ends = bend.ends(&a, &b, shapes::room(2.5 * pt));
         let (points, handles) = bend.arrow(ends, 2.5 * pt, pt);
         let [red, green, blue] = PENS[self.others.color(who)];
         let mut s = Stroke {

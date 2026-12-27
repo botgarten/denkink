@@ -12,13 +12,13 @@ What one can do in the Mac app. `?` in the app shows all keys. What is different
 | Text | W. Letters are single strokes with round ends, so they are sharp at any zoom. Latin, Greek in part, Cyrillic |
 | Emojis | In texts, drawn by the system as small pictures. They move, turn and go with their text |
 | Hand | D. Corners and edges of straight shapes move alone, and a rectangle pulled at an edge stays one. Curves give way like a wire. Inside of a shape, on texts and images, or with ⇧ it moves the whole thing, on the ends of an arrow it aims anew, and beside everything it moves the canvas |
-| Inside of shapes | C colors what is chosen, or the shape at the pointer: plain, hatched, empty again. One can see through it, so a box around a text does not hide it. Other colors are in the panel of what is chosen, once there is something inside. The eraser rubs it out where no line is |
+| Inside of shapes | C colors what is chosen, or whatever lines go around at the pointer: plain, hatched, empty again. It does not matter in how many strokes that was drawn, and an opening up to about a third of its size counts as closed. If no single stroke goes around it, the color is a stroke of its own whose line cannot be seen, below the others. One can see through it, so a box around a text does not hide it. Other colors are in the panel of what is chosen, once there is something inside. The eraser rubs it out where no line is |
 | Glowing pen | S. Light around the line that gets weaker, 5 times as wide |
 | Soft changes | A drawn line glides into its neat shape (0.34 s), what the hand has pulled swings a little (0.42 s), an arrow glides to what it points at (0.15 s) and stays with it while that is moved. White and dark paper, and patterns, blend (0.24 s), a fill comes from the upper left corner (0.34 s). None of it holds anything up: whatever comes next puts everything into its place at once |
 | Looks like the film | `brand.rs` has the logo (a line and the ring of the pen), the name in the app's own letters, and the colors: ink, blue, warm white and night. What is in use is blue. The six pens have the film's colors, a little deeper, so that they can be read on both papers; pens that were left in one of the old colors get the new one in its place, drawings stay as they are. On empty paper the logo draws itself (1.7 s) and goes away with the first stroke, H hides it. The icons come from the same line, which a test compares |
 | Images | From files, the clipboard and other apps |
 | Shapes | Resting at the end of a stroke makes a line, rectangle, triangle, circle or ellipse |
-| Arrows | A. They hold on to what they point at |
+| Arrows | A. They hold on to what they point at and end just before its line, not at the box around it. How near depends on how wide the arrow is, not on the zoom |
 | Marker | M. Lies below ink and above images |
 | Any color, pipette | In the panel of the brush, I |
 | Erasing parts | In the panel of the eraser, with three sizes. A text goes as a whole. An image goes if nothing drawn on it was hit |

@@ -8,6 +8,7 @@
 pub mod agents;
 pub mod around;
 pub mod board;
+pub mod body;
 pub mod brand;
 pub mod change;
 pub mod contacts;
@@ -41,6 +42,7 @@ pub mod presence;
 pub mod previews;
 pub mod pull;
 pub mod qr;
+pub mod region;
 pub mod script;
 pub mod search;
 pub mod select;

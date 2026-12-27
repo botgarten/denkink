@@ -816,9 +816,8 @@ fn menu(look: Look, skin: Skin) -> El {
             s.link.borrow_mut().show(Open::Places)
         }))
         .child(item("Choose everything", true, |s, _| push(s, Input::All)))
-        .child(item("Paste", look.can_paste, |s, _| {
-            push(s, Input::Paste(false))
-        }))
+        // Whether another app has copied something is only known once somebody looks.
+        .child(item("Paste", true, |s, _| crate::paste(s)))
         .child(item("Insert photo…", true, insert))
         .child(item("Layers", true, |s, _| {
             s.link.borrow_mut().show(Open::Layers)

@@ -9,6 +9,7 @@ use denkink_core::link::Reach;
 use denkink_core::opens::Coming;
 use denkink_core::picture::Gpu;
 use denkink_core::settings::Settings;
+use denkink_core::smooth::Filter;
 use rune::compose::{Compositor, DeviceKey, Frame};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,10 +77,16 @@ pub struct Canvas {
     ticking: [Arc<AtomicBool>; 3],
 }
 
+/// A finger that rests still moves by so many points.
+const FINGER: f64 = 5.0;
+
 impl Canvas {
     pub fn new(link: Link) -> Self {
         let mut board = Board::new(HOME);
         board.asks_below = true;
+        // Lines as smooth as on the Mac, and one that ends in a finger that rests becomes a neat shape.
+        board.filter = Filter::Line;
+        board.steady = FINGER;
         Self {
             link,
             board,
@@ -238,6 +245,13 @@ impl Canvas {
         let gpu = self.gpu.clone();
         self.obey(l, r, gpu.as_ref());
         self.board.tick(now, r);
+        if std::mem::take(&mut self.board.copied) {
+            l.copied = Some(crate::millis());
+        }
+        l.snaps[0] = self.board.snaps;
+        if l.snaps[0] != l.snaps[1] {
+            l.wake();
+        }
         if self.coming.is_none() {
             self.meet(l, r);
         }

@@ -3,8 +3,10 @@
 //! Drawing around strokes chooses them, and so does a tap on one. Everything here is in the units
 //! of the canvas; `pt` is how long a point of the screen is in them.
 
+use crate::body::flat;
 use crate::cursor;
 use crate::input::Also;
+use crate::region::{self, Wall};
 use crate::smooth::Line;
 use backend_capsule::{Face, Lines, Motion, TileRenderer};
 use bench_core::{
@@ -143,6 +145,8 @@ pub struct Select {
     pub locked: bool,
     /// What is inside of the first one that goes around something, or None if none does.
     pub fill: Option<Option<Fill>>,
+    /// None of them goes around something, but all of them together do.
+    pub figure: bool,
     /// The same with the color that is seen, also if it is that of the line.
     pub seen: Option<Option<Fill>>,
     /// There is a text among it that is no card and no word on an arrow.
@@ -233,6 +237,11 @@ impl Select {
         let first = all.next().unwrap_or((Id::NONE, false));
         self.locked = first.1;
         self.grouped = first.0.is_some() && all.all(|a| a.0 == first.0);
+        let closed = |&k: &u64| {
+            r.drawn(k)
+                .is_some_and(|d| can_be_filled(d.stroke()) && !only_fill(d.stroke()))
+        };
+        self.figure = !self.keys.iter().any(closed) && figure(&self.keys, r).is_some();
         self.update(r);
     }
 
@@ -250,6 +259,9 @@ impl Select {
                 ..f
             })
         });
+        if self.figure && self.fill.is_none() {
+            (self.fill, self.seen) = (Some(None), Some(None));
+        }
         let drawn = || self.keys.iter().filter_map(|&k| r.drawn(k));
         let more = |d: &backend_capsule::Drawn| {
             d.stroke().extra().card.is_some() || d.stroke().extra().arrow.is_some()
@@ -569,6 +581,122 @@ pub fn shape_at(at: P, pt: f64, r: &mut TileRenderer) -> Option<u64> {
         }
     }
     best.map(|b| b.1)
+}
+
+/// Whether something is at a place of which its box says so: what goes around something is only on its line and inside.
+pub fn is_at(d: &backend_capsule::Drawn, at: P, near: f64, r: &TileRenderer) -> bool {
+    let (s, map) = (d.stroke(), r.place().to(&d.place));
+    let (at, near) = (map.at(at), near * map.scale);
+    s.extra().text.is_some()
+        || !area::is_closed(s)
+        || area::holds(s, at)
+        || distance(s, at, at, near, near) <= near
+}
+
+/// Where color goes.
+pub enum Spot {
+    /// One stroke goes around it.
+    Stroke(u64),
+    /// Several do, and among them is this one.
+    Between(Vec<P>, u64),
+}
+
+/// The lines that hold color back, and whose they are.
+fn walls(all: impl Iterator<Item = u64>, r: &TileRenderer) -> (Vec<u64>, Vec<Wall>) {
+    let wall = |k: u64| {
+        let d = r.drawn(k)?;
+        let (s, e) = (d.stroke(), d.stroke().extra());
+        let line = e.text.is_none() && e.arrow.is_none() && s.image().is_none();
+        if !line || s.color[3] < 255 {
+            return None;
+        }
+        let map = d.place.to(r.place());
+        let points: Vec<P> = flat(s).into_iter().map(|p| map.at(p)).collect();
+        let fine = points.iter().flatten().all(|v| v.is_finite());
+        fine.then_some((
+            k,
+            Wall {
+                points,
+                half: f64::from(s.width) / 2.0 * map.scale,
+            },
+        ))
+    };
+    all.filter_map(wall).unzip()
+}
+
+/// What somebody means who wants color at this place. `view`: what they see.
+pub fn spot(at: P, view: [f64; 4], pt: f64, r: &mut TileRenderer) -> Option<Spot> {
+    /// With more there is no figure any more, and it would take long.
+    const MANY: usize = 3000;
+    let one = shape_at(at, pt, r);
+    let size = [view[2] - view[0], view[3] - view[1]];
+    let wide = [
+        view[0] - size[0] / 2.0,
+        view[1] - size[1] / 2.0,
+        view[2] + size[0] / 2.0,
+        view[3] + size[1] / 2.0,
+    ];
+    let mut keys: Vec<u64> = r.look(&wide).into_iter().map(|l| l.0).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    if keys.len() > MANY {
+        return one.map(Spot::Stroke);
+    }
+    let (keys, walls) = walls(keys.into_iter(), r);
+    let Some(found) = region::find(&walls, at, view, pt) else {
+        return one.map(Spot::Stroke);
+    };
+    // In the units of this place.
+    let large = |k: u64| {
+        let d = r.drawn(k)?;
+        let (_, size) = area::outline(d.stroke())?;
+        Some(size * d.place.to(r.place()).scale.powi(2))
+    };
+    let touched: Vec<u64> = found.walls.iter().map(|&i| keys[i]).collect();
+    if let Some(k) = one
+        && let Some(size) = large(k)
+        // A line through a shape makes two of it, but whatever only cuts something off does not.
+        && (size < found.size * 1.25 && !touched.is_empty()
+            && (touched.contains(&k) || is_alone(k, r))
+            || touched.contains(&k) && found.size > size * 0.6
+            || touched.contains(&k) && r.drawn(k)?.stroke().extra().fill.is_some())
+    {
+        return Some(Spot::Stroke(k));
+    }
+    // One that is too open for that in general, but nearly all of what is around this place.
+    for &k in &touched {
+        let d = r.drawn(k)?;
+        let same = large(k).is_some_and(|s| (s / found.size - 1.0).abs() < 0.15);
+        let inside = area::holds(d.stroke(), r.place().to(&d.place).at(at));
+        if same && inside && !d.stroke().extra().locked {
+            return Some(Spot::Stroke(k));
+        }
+    }
+    match touched.first() {
+        Some(&k) => Some(Spot::Between(found.outline, k)),
+        None => one.map(Spot::Stroke),
+    }
+}
+
+fn is_alone(key: u64, r: &TileRenderer) -> bool {
+    r.drawn(key).is_some_and(|d| only_fill(d.stroke()))
+}
+
+/// Color between lines of others, without a line of its own.
+pub fn only_fill(s: &Stroke) -> bool {
+    s.color[3] == 0 && s.extra().fill.is_some()
+}
+
+/// What some strokes go around together, if none does so alone.
+pub fn figure(keys: &[u64], r: &TileRenderer) -> Option<(Vec<P>, u64)> {
+    const MANY: usize = 60;
+    if !(1..=MANY).contains(&keys.len()) {
+        return None;
+    }
+    let (keys, walls) = walls(keys.iter().copied(), r);
+    let found = region::figure(&walls)?;
+    let &first = found.walls.first()?;
+    Some((found.outline, keys[first]))
 }
 
 /// This stroke and those of its group.

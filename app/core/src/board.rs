@@ -1,5 +1,6 @@
 //! What the pointer does to the canvas. Knows nothing about windows or the GPU's frame.
 
+use crate::body::Body;
 use crate::change::{History, ORDER, PLACE_BITS, Piece, Step};
 use crate::cursor::{
     COLORS, ERASER, ERASERS_PT, GLOWS, LETTERS_PT, MARKERS, MARKERS_PT, WIDTHS_PT,
@@ -74,7 +75,7 @@ const TOO_FAR: f64 = 8.0;
 const RISE: f64 = 6.0;
 /// Around everything when it is shown.
 const ROOM_PT: f64 = 48.0;
-/// Between an arrow and what it points at.
+/// About so much an arrow keeps away from what it points at.
 const GAP_PT: f64 = 6.0;
 /// The width of a line at no pressure at all, as a part of the full one.
 /// How far beside a line the hand can take it, and how much of a curve gives way at least, to each
@@ -102,6 +103,10 @@ pub struct Board {
     panning: bool,
     live: Option<Stroke>,
     pub filter: Filter,
+    /// Points that a pointer can move by and still rests.
+    pub steady: f64,
+    /// So many lines became neat shapes.
+    pub snaps: u32,
     smoother: Option<Smoother>,
     line: Option<Growing>,
     /// Where the clock of the filters starts.
@@ -237,7 +242,7 @@ struct Fade {
 struct Along {
     arrow: Drawn,
     /// What it holds on to, before the move, and whether that moves.
-    ends: [(Option<[f64; 4]>, bool); 2],
+    ends: [(Option<Body>, bool); 2],
 }
 
 /// The part of the live stroke that `Line` still works on.
@@ -619,6 +624,12 @@ fn words_beside(arrow: &Drawn, all: &[Drawn]) -> Vec<Drawn> {
     if words { own } else { Vec::new() }
 }
 
+/// What an arrow holds on to if it is these strokes.
+fn body(keys: &[u64], r: &TileRenderer) -> Option<Body> {
+    let all: Vec<Drawn> = keys.iter().filter_map(|&k| r.drawn(k)).collect();
+    Body::of(&all, r.place())
+}
+
 fn groups_of<'a>(all: impl Iterator<Item = &'a Drawn>) -> HashSet<Id> {
     let groups = all.map(|d| d.stroke().extra().group);
     groups.filter(|g| g.is_some()).collect()
@@ -645,6 +656,8 @@ impl Board {
             panning: false,
             live: None,
             filter: Filter::None,
+            steady: STILL_PT,
+            snaps: 0,
             smoother: None,
             line: None,
             start: Instant::now(),
@@ -714,6 +727,8 @@ impl Board {
             asks_below: self.asks_below,
             pointer: self.pointer,
             filter: self.filter,
+            steady: self.steady,
+            snaps: self.snaps,
             changes: self.changes,
             clip: self.clip.take(),
             settings: self.settings,
@@ -1257,7 +1272,7 @@ impl Board {
         if parts {
             let here = r.place().clone();
             hit.retain(|d| {
-                if d.stroke().extra().arrow.is_some() {
+                if d.stroke().extra().arrow.is_some() || select::only_fill(d.stroke()) {
                     return true;
                 }
                 // In the coordinates of the stroke, which can be from another depth.
@@ -1844,6 +1859,7 @@ impl Board {
                 _ => None,
             };
             self.shaped = Some(line);
+            self.snaps = self.snaps.wrapping_add(1);
             self.line = None;
             self.drawn = 0;
             self.making.becomes_another();
@@ -2003,11 +2019,11 @@ impl Board {
                 m.push(d.key);
             }
         }
-        let boxes: HashMap<Id, Option<[f64; 4]>> = members
+        let bodies: HashMap<Id, Option<Body>> = members
             .iter()
-            .map(|(g, keys)| (*g, r.bounds(keys)))
+            .map(|(g, keys)| (*g, body(keys, r)))
             .collect();
-        let end = |g: Id| (boxes.get(&g).copied().flatten(), moving.contains(&g));
+        let end = |g: Id| (bodies.get(&g).cloned().flatten(), moving.contains(&g));
         self.along = arrows
             .into_iter()
             .map(|(d, a)| Along {
@@ -2040,18 +2056,13 @@ impl Board {
 
     /// One of them if what it holds on to has moved like this, in the coordinates of `here`.
     fn arrow_along(&self, a: &Along, m: &Motion, here: &Place) -> Stroke {
-        let moved = |b: [f64; 4]| {
-            let c = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map(|p| m.at(p));
-            let edge = |i: usize, f: fn(f64, f64) -> f64| c.iter().map(|p| p[i]).reduce(f);
-            let least = [0, 1].map(|i| edge(i, f64::min).expect("four"));
-            let most = [0, 1].map(|i| edge(i, f64::max).expect("four"));
-            [least[0], least[1], most[0], most[1]]
-        };
         let s = a.arrow.stroke();
         let map = a.arrow.place.to(here);
         let ends = [0, 1].map(|i| {
-            let (b, moves) = a.ends[i];
-            let b = b.map(|b| if moves { moved(b) } else { b });
+            let (b, moves) = &a.ends[i];
+            let b = b
+                .as_ref()
+                .map(|b| if *moves { b.moved(m) } else { b.clone() });
             (map.at(s.points[i].map(f64::from)), b)
         });
         let width = f64::from(s.width) * map.scale;
@@ -2066,15 +2077,26 @@ impl Board {
 
     // --- What is inside of shapes ---
 
-    /// Of what is chosen, or of the shape at the pointer.
+    /// Of what is chosen, or of what lines go around at the pointer.
     fn fill(&mut self, what: Inside, r: &mut TileRenderer) -> anyhow::Result<()> {
-        let (at, pt) = (self.world(self.pointer), self.pt());
-        let found = match self.select.fill {
-            Some(fill) => Some(fill),
-            None if !self.select.keys.is_empty() => None,
-            None => select::shape_at(at, pt, r)
-                .and_then(|k| r.drawn(k))
-                .map(|d| d.stroke().extra().fill),
+        let spot = if self.select.keys.is_empty() {
+            let (at, pt) = (self.world(self.pointer), self.pt());
+            let half = self.size.map(|v| v / self.cam.zoom / 2.0);
+            let c = self.cam.center;
+            let view = [
+                c[0] - half[0],
+                c[1] - half[1],
+                c[0] + half[0],
+                c[1] + half[1],
+            ];
+            select::spot(at, view, pt, r)
+        } else {
+            None
+        };
+        let found = match &spot {
+            Some(select::Spot::Stroke(k)) => r.drawn(*k).map(|d| d.stroke().extra().fill),
+            Some(select::Spot::Between(..)) => Some(None),
+            None => self.select.fill,
         };
         // The first one says what comes next for all.
         let Some(first) = found else { return Ok(()) };
@@ -2088,11 +2110,79 @@ impl Board {
             let color = old.or(first).and_then(|f| f.color);
             hatch.map(|hatch| Fill { hatch, color })
         };
-        if self.select.keys.is_empty() {
-            let key = select::shape_at(at, pt, r);
-            return self.fill_with(key.into_iter().collect(), |d| new(d.0, d.1), r);
+        match spot {
+            Some(select::Spot::Stroke(k)) => self.fill_with(vec![k], |d| new(d.0, d.1), r),
+            Some(select::Spot::Between(outline, by)) => match hatch {
+                Some(hatch) => self.fill_between(outline, by, hatch, r).map(|_| ()),
+                None => Ok(()),
+            },
+            None => {
+                let whole = |d: Drawn| select::can_be_filled(d.stroke());
+                let any = self
+                    .select
+                    .keys
+                    .iter()
+                    .filter_map(|&k| r.drawn(k))
+                    .any(whole);
+                if let (false, Some(hatch)) = (any, hatch) {
+                    let Some((outline, by)) = select::figure(&self.select.keys, r) else {
+                        return Ok(());
+                    };
+                    let new = self.fill_between(outline, by, hatch, r)?;
+                    // It belongs to what is chosen, so the panel shows it and can change it.
+                    let mut keys = self.select.keys.clone();
+                    keys.extend(new);
+                    self.select.set(keys, r);
+                    return Ok(());
+                }
+                self.fill_chosen(r, new)
+            }
         }
-        self.fill_chosen(r, new)
+    }
+
+    /// Color that belongs to no single line: a stroke that shows only what is inside of it, below all lines. `by`: a line
+    /// beside it, whose color it has.
+    fn fill_between(
+        &mut self,
+        outline: Vec<P>,
+        by: u64,
+        hatch: bool,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<Option<u64>> {
+        let Some(line) = r.drawn(by) else {
+            return Ok(None);
+        };
+        let scale = line.place.to(r.place()).scale;
+        let [red, green, blue, _] = line.stroke().color;
+        let mut points: Vec<[f32; 2]> = outline.iter().map(|p| p.map(|v| v as f32)).collect();
+        points.extend(points.first().copied());
+        let mut s = Stroke {
+            points,
+            width: (f64::from(line.stroke().width) * scale) as f32,
+            color: [red, green, blue, 0],
+            pressure: Vec::new(),
+            curve: true,
+            handles: Vec::new(),
+            id: self.doc.new_id(),
+            extra: None,
+        };
+        shapes::straighten(&mut s);
+        let layer = line.stroke().extra().layer;
+        s.set_extra(|e| {
+            e.layer = layer;
+            e.fill = Some(Fill {
+                hatch,
+                color: Some([red, green, blue]),
+            });
+        });
+        let key = self.below_ink(&s, layer, r);
+        let new = Drawn::new(r.place().clone(), s).with_key(key);
+        let b = bench_core::cull::bbox(new.stroke()).map(f64::from);
+        self.soften(Some(b), SHADE, r);
+        let mut step = Step::default();
+        self.put(&mut step, Vec::new(), vec![new], r)?;
+        self.note(step, r);
+        Ok(Some(key))
     }
 
     fn fill_chosen(
@@ -2118,7 +2208,10 @@ impl Board {
             let old = s.extra().fill;
             let new = f((s.color, old));
             if new != old {
-                after.push(with(&d, |e| e.fill = new));
+                // Color without a line is nothing without its color.
+                if new.is_some() || !select::only_fill(s) {
+                    after.push(with(&d, |e| e.fill = new));
+                }
                 before.push(d);
             }
         }
@@ -2155,7 +2248,9 @@ impl Board {
             let plain = r
                 .drawn(k)
                 .is_some_and(|d| d.stroke().extra().arrow.is_none() && d.stroke().color[3] == 255);
-            fits && plain
+            // In a corner of the box around a circle there is nothing yet.
+            let there = || r.drawn(k).is_some_and(|d| select::is_at(&d, at, near, r));
+            fits && plain && there()
         });
         // A text in a box: the box is meant.
         let is_text = |k: u64| {
@@ -2178,6 +2273,16 @@ impl Board {
         }
         let keys = select::members(&HashSet::from([group]), r);
         r.bounds(&keys)
+    }
+
+    /// The lines of a stroke and its group, for an arrow.
+    fn body_of(&self, key: u64, r: &mut TileRenderer) -> Option<Body> {
+        let group = r.drawn(key)?.stroke().extra().group;
+        if group.is_none() {
+            return body(&[key], r);
+        }
+        let keys = select::members(&HashSet::from([group]), r);
+        body(&keys, r)
     }
 
     fn arrow_stroke(&self, ends: [P; 2]) -> Stroke {
@@ -2206,9 +2311,10 @@ impl Board {
         }
         let to = self.world(self.pointer);
         let aim = self.target(to, r).filter(|k| p.of != Some(*k));
-        let from = p.of.and_then(|k| self.box_of(k, r));
-        let at = aim.and_then(|k| self.box_of(k, r));
-        let ends = shapes::ends((p.from, from), (to, at), GAP_PT * self.pt());
+        let from = p.of.and_then(|k| self.body_of(k, r));
+        let at = aim.and_then(|k| self.body_of(k, r));
+        let width = WIDTHS_PT[self.settings.pens[0].width] * self.pt();
+        let ends = shapes::ends(&(p.from, from), &(to, at), shapes::room(width));
         Some((ends, aim))
     }
 
@@ -2399,7 +2505,7 @@ impl Board {
         width: f64,
     ) -> (Vec<[f32; 2]>, Vec<[f32; 4]>) {
         let pt = self.pt();
-        let ends = bend.ends(ends[0], ends[1], GAP_PT * pt);
+        let ends = bend.ends(&ends[0], &ends[1], shapes::room(width));
         bend.arrow(ends, width, pt.min(width / 2.0))
     }
 
@@ -2412,7 +2518,7 @@ impl Board {
         let mut held = |g: Id| {
             g.is_some().then(|| {
                 let keys = select::members(&HashSet::from([g]), r);
-                r.bounds(&keys)
+                body(&keys, r)
             })?
         };
         let ends = [(from, held(a.from)), (to, held(a.to))];
@@ -2756,7 +2862,7 @@ impl Board {
         let from = std::mem::replace(&mut self.pointer, p);
         self.measure_speed(at, from, p);
         let still = self.still.1;
-        if (still[0] - p[0]).hypot(still[1] - p[1]) > STILL_PT * self.scale {
+        if (still[0] - p[0]).hypot(still[1] - p[1]) > self.steady * self.scale {
             self.still = (at, p);
         }
         if self.panning {
@@ -3126,7 +3232,21 @@ impl Board {
     /// `f` gets how opaque a stroke is.
     fn recolor(&mut self, r: &mut TileRenderer, f: impl Fn(u8) -> [u8; 4]) -> anyhow::Result<()> {
         self.edit(r, None, |_, old| {
-            let new = |d: &Drawn| d.changed(|s| s.color = f(s.color[3]));
+            let new = |d: &Drawn| {
+                d.changed(|s| {
+                    if select::only_fill(s) {
+                        let [red, green, blue, _] = f(255);
+                        s.color = [red, green, blue, 0];
+                        s.set_extra(|e| {
+                            if let Some(f) = &mut e.fill {
+                                f.color = Some([red, green, blue]);
+                            }
+                        });
+                    } else {
+                        s.color = f(s.color[3]);
+                    }
+                })
+            };
             old.iter().map(new).collect()
         })
     }
@@ -3150,7 +3270,7 @@ impl Board {
         self.finish_extra(&mut s, landed.map(|d| d.id()).or(self.making.id));
         self.making.is_done();
         let key = if s.color[3] < 255 {
-            let key = self.below_ink(&s, r);
+            let key = self.below_ink(&s, self.doc.active, r);
             r.finish_live_at(s, key)?;
             key
         } else {
@@ -3168,9 +3288,8 @@ impl Board {
 
     /// A marker goes below everything in its layer, as real ink would shine through it, but above the
     /// images that it touches.
-    fn below_ink(&self, s: &Stroke, r: &mut TileRenderer) -> u64 {
+    fn below_ink(&self, s: &Stroke, layer: Id, r: &mut TileRenderer) -> u64 {
         let view = bench_core::cull::bbox(s).map(f64::from);
-        let layer = self.doc.active;
         let images = r.look(&view).into_iter().filter(|l| l.1.image().is_some());
         let images: Vec<u64> = images.map(|l| l.0).collect();
         let own = |k: &&u64| {
@@ -3541,12 +3660,12 @@ impl Board {
                 ..s.clone()
             }
         };
-        let (bend, room) = (Bend::of(s), GAP_PT * self.pt());
+        let (bend, room) = (Bend::of(s), shapes::room(width));
         if let Some(part) = h.bend {
             let mut held = |g: Id| {
                 g.is_some().then(|| {
                     let keys = select::members(&HashSet::from([g]), r);
-                    r.bounds(&keys)
+                    body(&keys, r)
                 })?
             };
             let (from, to) = ((ends[0], held(link.from)), (ends[1], held(link.to)));
@@ -3554,8 +3673,8 @@ impl Board {
             let was = map.at(shapes::at(s, part));
             let now = self.world(self.pointer);
             let goal = [0, 1].map(|i| was[i] + now[i] - h.from[i]);
-            let bend = bend.pulled(from, to, room, (part, goal), 4.0 * self.pt());
-            return Some((drawn(bend, bend.ends(from, to, room)), None));
+            let bend = bend.pulled(&from, &to, room, (part, goal), 4.0 * self.pt());
+            return Some((drawn(bend, bend.ends(&from, &to, room)), None));
         }
         let other = if h.end == 0 { link.to } else { link.from };
         let there = other
@@ -3566,14 +3685,14 @@ impl Board {
         let mut held = [
             (
                 self.world(self.pointer),
-                aim.and_then(|k| self.box_of(k, r)),
+                aim.and_then(|k| self.body_of(k, r)),
             ),
-            (ends[1 - h.end], there.and_then(|t| r.bounds(&t))),
+            (ends[1 - h.end], there.and_then(|t| body(&t, r))),
         ];
         if h.end == 1 {
             held.swap(0, 1);
         }
-        Some((drawn(bend, bend.ends(held[0], held[1], room)), aim))
+        Some((drawn(bend, bend.ends(&held[0], &held[1], room)), aim))
     }
 
     /// `keep`: what is held stays as it is now.
@@ -4646,6 +4765,186 @@ mod tests {
         };
         assert_eq!(links.len(), 2);
         assert!(links[1].from > links[0].to && links[1].to != links[1].from);
+    }
+
+    /// It ends at the line of a figure and not at the box around it, and as near whatever the zoom is.
+    #[test]
+    fn arrows_come_close_to_round_things() {
+        let gaps = |zoom: f64| {
+            let (mut b, mut r) = board();
+            r.init(200, 100).unwrap();
+            b.cam.zoom = zoom;
+            let circle = Shape::Ellipse([600.0, 450.0], [100.0; 2]);
+            let key = shape(&mut b, &mut r, &circle);
+            let half = f64::from(r.drawn(key).unwrap().stroke().width) / 2.0;
+            let middle = b.world([600.0, 450.0]);
+            play(&mut b, &mut r, &[Input::Use(Tool::Arrow)]);
+            // In the corner of its box there is nothing to hold on to.
+            play(&mut b, &mut r, &at([505.0, 355.0]));
+            let corner = b.world([505.0, 355.0]);
+            assert_eq!(b.target(corner, &mut r), None);
+            play(&mut b, &mut r, &at([300.0, 150.0]));
+            play(&mut b, &mut r, &[Input::Primary(true)]);
+            play(&mut b, &mut r, &at([560.0, 420.0]));
+            play(&mut b, &mut r, &[Input::Primary(false)]);
+            let away = |b: &mut Board, r: &mut TileRenderer, m: P| {
+                b.land_change(r).unwrap();
+                let all = r.document();
+                let a = all.iter().find(|d| d.stroke().extra().arrow.is_some());
+                let s = a.unwrap().stroke().clone();
+                let tip = s.points[1].map(f64::from);
+                let away = (tip[0] - m[0]).hypot(tip[1] - m[1]) - 100.0 / zoom - half;
+                away / f64::from(s.width)
+            };
+            let first = away(&mut b, &mut r, middle);
+            // Moved while one sees it from far away, it is as near as before.
+            b.cam.zoom = zoom / 8.0;
+            play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
+            let key = r
+                .document()
+                .iter()
+                .find(|d| d.stroke().extra().arrow.is_none())
+                .unwrap()
+                .key;
+            b.select.set(vec![key], &r);
+            play(&mut b, &mut r, &[Input::Nudge([40.0, 0.0])]);
+            let now = r.bounds(&[key]).unwrap();
+            let middle = [(now[0] + now[2]) / 2.0, (now[1] + now[3]) / 2.0];
+            [first, away(&mut b, &mut r, middle)]
+        };
+        for zoom in [2.0, 0.5, 9.0] {
+            for gap in gaps(zoom) {
+                assert!((gap - 1.2).abs() < 0.1, "{zoom}: {gap}");
+            }
+        }
+    }
+
+    /// Color goes where lines go around something, whoever drew them and in how many strokes.
+    #[test]
+    fn color_fills_what_several_lines_go_around() {
+        let (mut b, mut r) = board();
+        r.init(200, 100).unwrap();
+        let fills = |r: &mut TileRenderer| -> Vec<(usize, bool)> {
+            let all = r.document();
+            let all = all.iter().filter_map(|d| {
+                let s = d.stroke();
+                s.extra().fill.map(|f| (usize::from(s.color[3]), f.hatch))
+            });
+            all.collect()
+        };
+        // Straight, as by a hand that does not only give its corners.
+        let straight = |c: &[P]| -> Vec<P> {
+            let part = |w: &[P]| {
+                let (a, b) = (w[0], w[1]);
+                (0..20).map(move |i| [0, 1].map(|k| between(a[k], b[k], f64::from(i) / 20.0)))
+            };
+            let all = c.windows(2).flat_map(part);
+            all.chain(c.last().copied()).collect()
+        };
+        // A large box, and in it a small one from two strokes that do not quite meet.
+        stroke(
+            &mut b,
+            &mut r,
+            &straight(&[
+                [50.0, 50.0],
+                [750.0, 50.0],
+                [750.0, 550.0],
+                [50.0, 550.0],
+                [50.0, 50.0],
+            ]),
+        );
+        stroke(
+            &mut b,
+            &mut r,
+            &straight(&[[200.0, 200.0], [400.0, 200.0], [400.0, 400.0]]),
+        );
+        stroke(
+            &mut b,
+            &mut r,
+            &straight(&[[390.0, 408.0], [200.0, 400.0], [200.0, 215.0]]),
+        );
+        play(&mut b, &mut r, &at([300.0, 300.0]));
+        let next = [Input::Fill(Inside::Next)];
+        play(&mut b, &mut r, &next);
+        assert_eq!(fills(&mut r), [(0, false)], "only the small one");
+        let new = r.document()[0].clone();
+        let (_, size) = bench_core::area::outline(new.stroke()).unwrap();
+        assert!((size / 10_000.0 - 1.0).abs() < 0.06, "{size}");
+        assert!(select::only_fill(new.stroke()));
+        // Once more it is hatched, and then empty again, without anything that is left.
+        play(&mut b, &mut r, &next);
+        assert_eq!(fills(&mut r), [(0, true)]);
+        play(&mut b, &mut r, &next);
+        assert!(fills(&mut r).is_empty() && r.document().len() == 3);
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(fills(&mut r), [(0, true)]);
+        play(&mut b, &mut r, &[Input::Undo, Input::Undo]);
+        assert!(r.document().len() == 3);
+        // Beside it, the large one is meant.
+        play(&mut b, &mut r, &at([600.0, 300.0]));
+        play(&mut b, &mut r, &next);
+        assert_eq!(fills(&mut r), [(255, false)]);
+        // Then the small one again: it is not the large one that changes.
+        play(&mut b, &mut r, &at([300.0, 300.0]));
+        play(&mut b, &mut r, &next);
+        assert_eq!(fills(&mut r).len(), 2);
+        // The eraser takes it away as a whole.
+        play(&mut b, &mut r, &[Input::Undo, Input::Undo]);
+        // The same for two strokes that are chosen, as on a phone.
+        let keys = keys_of(&r.document())[1..].to_vec();
+        play(&mut b, &mut r, &[Input::Use(Tool::Select)]);
+        b.select.set(keys.clone(), &r);
+        assert_eq!(b.select.fill, Some(None));
+        play(&mut b, &mut r, &[Input::Fill(Inside::Hatching)]);
+        assert_eq!((fills(&mut r), b.select.keys.len()), (vec![(0, true)], 3));
+        play(&mut b, &mut r, &[Input::Color(1)]);
+        let all = r.document();
+        let new = all.iter().find(|d| select::only_fill(d.stroke())).unwrap();
+        let [red, green, blue, _] = COLORS[1];
+        assert_eq!(
+            new.stroke().extra().fill.unwrap().color,
+            Some([red, green, blue])
+        );
+        play(&mut b, &mut r, &[Input::Fill(Inside::Nothing)]);
+        assert!(fills(&mut r).is_empty() && b.select.fill == Some(None));
+        // One of them alone goes around nothing.
+        b.select.set(keys[..1].to_vec(), &r);
+        assert_eq!(b.select.fill, None);
+    }
+
+    /// A line that goes on after it has come back has color only where it goes around something.
+    #[test]
+    fn ends_that_go_too_far_get_no_color() {
+        let turn = |from: f64, to: f64| -> Vec<P> {
+            let at = |i: i32| {
+                let t = f64::from(i) / 120.0;
+                let a = (from + (to - from) * t).to_radians();
+                // Its end crosses its beginning and goes on outside.
+                let out = 100.0
+                    + 30.0 * ((t - 0.85) / 0.15).clamp(0.0, 1.0)
+                    + 30.0 * ((0.1 - t) / 0.1).clamp(0.0, 1.0);
+                [out * a.cos(), out * a.sin()]
+            };
+            (0..=120).map(at).collect()
+        };
+        let s = Stroke {
+            points: turn(20.0, 395.0)
+                .iter()
+                .map(|p| p.map(|v| v as f32))
+                .collect(),
+            width: 2.0,
+            color: COLORS[0],
+            pressure: Vec::new(),
+            curve: true,
+            handles: Vec::new(),
+            id: Id::NONE,
+            extra: None,
+        };
+        let (ring, _) = bench_core::area::outline(&s).unwrap();
+        let end = s.points.last().unwrap().map(f64::from);
+        let far = |p: &P| (p[0] - end[0]).hypot(p[1] - end[1]);
+        assert!(ring.iter().map(far).fold(f64::MAX, f64::min) > 5.0);
+        assert!(bench_core::area::holds(&s, [0.0, 0.0]));
     }
 
     #[test]

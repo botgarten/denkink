@@ -60,6 +60,7 @@ impl Phone {
     pub fn frame(&mut self) {
         self.time += 1.0 / 120.0;
         let now = self.begun + Duration::from_secs_f64(self.time);
+        NOW.set(Some(now));
         let (canvas, link) = (self.canvas(), self.link());
         let size = [self.size.0, self.size.1].map(|v| f64::from(v) * *TEST_SCALE);
         canvas
@@ -265,7 +266,8 @@ fn nothing_flashes_when_it_is_moved() {
             p.draw(&[[40.0, y], [200.0, y + 60.0], [340.0, y]]);
         }
         p.press("select");
-        p.tap([200.0, 260.0]);
+        // Beside the corner, which is a little round.
+        p.tap([120.0, 230.0]);
         assert!(p.look().chosen);
         p.frames(60);
         let bright = |p: &Phone| {
@@ -274,13 +276,13 @@ fn nothing_flashes_when_it_is_moved() {
             all as f64 / px.len() as f64
         };
         let before = bright(&p);
-        p.touch(1, TouchPhase::Started, [200.0, 260.0]);
+        p.touch(1, TouchPhase::Started, [120.0, 230.0]);
         let mut all = vec![bright(&p)];
         for i in 0..60 {
-            p.touch(1, TouchPhase::Moved, [200.0 + f64::from(i), 260.0]);
+            p.touch(1, TouchPhase::Moved, [120.0 + f64::from(i), 230.0]);
             all.push(bright(&p));
         }
-        p.touch(1, TouchPhase::Ended, [260.0, 260.0]);
+        p.touch(1, TouchPhase::Ended, [180.0, 230.0]);
         for _ in 0..30 {
             p.frame();
             all.push(bright(&p));
@@ -2043,4 +2045,88 @@ fn the_arrows_for_places_have_their_own_place() {
         }
         std::fs::remove_dir_all(folder).ok();
     }
+}
+
+thread_local! {
+    /// The time of the last frame.
+    pub static NOW: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// What another app has copied, and when.
+    pub static COPIED: std::cell::RefCell<Option<(u64, Pasted)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A line that ends in a finger that rests becomes what it was meant to be, also if the finger trembles.
+#[test]
+fn a_finger_that_rests_makes_a_neat_shape() {
+    let folder = folder("neat");
+    let mut p = Phone::new(&folder);
+    let ring = |i: u32| {
+        let (sin, cos) = (f64::from(i) / 60.0 * std::f64::consts::TAU).sin_cos();
+        [190.0 + cos * 90.0, 400.0 + sin * 86.0 + f64::from(i % 3)]
+    };
+    let draw = |p: &mut Phone, rests: usize| {
+        p.touch(1, TouchPhase::Started, ring(0));
+        for i in 1..=60 {
+            p.touch(1, TouchPhase::Moved, ring(i));
+            p.frame();
+        }
+        for i in 0..rests {
+            // As a finger does it: not still, but it goes nowhere.
+            if i % 7 == 0 {
+                let [x, y] = ring(60);
+                let off = [0.0, 1.5, -1.8, 2.0][i / 7 % 4];
+                p.touch(1, TouchPhase::Moved, [x + off, y - off]);
+            }
+            p.frame();
+        }
+        p.touch(1, TouchPhase::Ended, ring(60));
+        p.frames(80);
+    };
+    draw(&mut p, 5);
+    let points = |p: &Phone, i: usize| p.strokes()[i].stroke().points.len();
+    assert_ne!(points(&p, 0), 9);
+    assert_eq!(p.link().borrow().snaps, [0, 0]);
+    draw(&mut p, 100);
+    // Eight arcs, and the hand has felt it.
+    assert_eq!((p.strokes().len(), points(&p, 1)), (2, 9));
+    assert_eq!(p.link().borrow().snaps, [1, 1]);
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// Whatever was copied last is what comes, from here or from another app.
+#[test]
+fn what_was_copied_elsewhere_can_be_pasted() {
+    let folder = folder("paste");
+    let mut p = Phone::new(&folder);
+    let paste = |p: &mut Phone, what: Option<(u64, Pasted)>| {
+        COPIED.set(what);
+        p.press("more");
+        p.press("Paste");
+        p.frames(3);
+    };
+    paste(&mut p, None);
+    assert!(
+        p.link()
+            .borrow()
+            .people
+            .said
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("Nothing")
+    );
+    paste(&mut p, Some((5, Pasted::Text("Milk".into()))));
+    let words = p.strokes().len();
+    assert!(words > 0);
+    // Copied here after that: what the other app has is older.
+    push(&p.rt.state, Input::All);
+    push(&p.rt.state, Input::Copy);
+    p.frames(3);
+    paste(&mut p, Some((5, Pasted::Text("Eggs and more".into()))));
+    assert_eq!(p.strokes().len(), 2 * words);
+    // And the other way round.
+    let later = millis() + 60_000;
+    paste(&mut p, Some((later, Pasted::OnlyAddress)));
+    assert!(p.link().borrow().note.as_ref().unwrap().contains("address"));
+    assert_eq!(p.strokes().len(), 2 * words);
+    std::fs::remove_dir_all(folder).ok();
 }
