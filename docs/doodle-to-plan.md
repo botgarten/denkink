@@ -114,6 +114,7 @@ The goal: somebody who has never seen Denkink has decided one thing of a plan of
 **The first surprise comes within 20 seconds.** *Decided:* people have to see early that it is clever. So nobody asks whether help is wanted. As soon
 as the hand rests, one thing appears beside the doodle, drawn and with one short question: what the person has probably not thought of, and what
 would change the plan the most. It is not put there again if it is ignored, and fades. If nothing good comes to mind, there is silence.
+*Decided:* whoever agrees gets something for it: a few ways to deal with it are drawn right there. So a question becomes a talk.
 
 Tried on December 27, 2026 with ten doodles made for it, one request each, Claude Code as Denkink starts it for "Quick", without tools and already
 running: the question was there after 1.7 s (median, 1.1 to 4.9), with a small drawing after 1.6 to 5.3 s, for $0.008 at list prices. It was never

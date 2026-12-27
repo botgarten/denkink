@@ -8,9 +8,9 @@
 use crate::controls::{Naming, Open, Rect, STRIP};
 use crate::seats::pen;
 use crate::skin::Skin;
-use crate::{Shared, State, icons, say, show_again};
+use crate::{Shared, State, brand, icons, say, show_again};
 use backend_capsule::TileRenderer;
-use denkink_core::board::{Beside, Board};
+use denkink_core::board::{Beside, Board, Small};
 use denkink_core::crew::along::{Along, BLOCKS, Block, Drawing, FIELD, News, Task, Thought};
 use denkink_core::file;
 use denkink_core::input::Input;
@@ -52,8 +52,14 @@ const PICTURE: f64 = 1000.0;
 /// Points. Of a thought, and of the drawing in it.
 const THOUGHT: [f32; 2] = [306.0, 84.0];
 const SKETCH: f32 = 72.0;
+/// What could be done about it: beside each other with the words below, or below each other with the words to the right.
+const ROW: [f32; 2] = [164.0, 156.0];
+const LIST: [f32; 2] = [270.0, 86.0];
+/// Between the drawing in a thought and its edge, and what is left for its words.
+const INSIDE: f32 = 6.0;
+const WORDS: f32 = 180.0;
 /// Of the shelf at the left edge, and of one block on it.
-const SHELF: f32 = 88.0;
+const SHELF: f32 = 106.0;
 const CELL: f32 = 60.0;
 const HEAD: f32 = 26.0;
 const FOOT: f32 = 34.0;
@@ -129,6 +135,55 @@ struct Shown {
     over: bool,
 }
 
+/// The person agrees with a thought, and somebody draws what could be done about it.
+struct Solves {
+    /// Where the thought is on the canvas, and on the screen.
+    spot: Beside,
+    area: Option<Rect>,
+    ways: Option<Ways>,
+}
+
+/// It draws itself over the canvas first, and is put there after that.
+struct Ways {
+    all: Vec<Block>,
+    spot: Beside,
+    at: [f32; 2],
+    /// Below each other.
+    list: bool,
+    since: Instant,
+}
+
+impl Ways {
+    /// The corner of one of them, points, and how large its drawing is.
+    fn place(&self, i: usize) -> ([f32; 2], f32) {
+        let [x, y] = self.at;
+        let i = i as f32;
+        if self.list {
+            ([x, y + i * LIST[1]], SKETCH)
+        } else {
+            ([x + i * ROW[0], y], 96.0)
+        }
+    }
+
+    fn wrap(&self) -> f32 {
+        if self.list {
+            LIST[0] - SKETCH - 14.0
+        } else {
+            ROW[0] - 14.0
+        }
+    }
+
+    /// They follow each other more slowly than the blocks on the shelf: this is what one waits for.
+    fn share(&self, i: usize) -> f64 {
+        let since = self.since.elapsed().as_secs_f64();
+        ((since - i as f64 * DRAWS * 0.6) / DRAWS).clamp(0.0, 1.0)
+    }
+
+    fn is_drawn(&self) -> bool {
+        self.share(self.all.len().saturating_sub(1)) >= 1.0
+    }
+}
+
 /// What the person has taken. `at`: where it was let go, points.
 struct Taken {
     drawing: Drawing,
@@ -163,6 +218,9 @@ pub struct Mind {
     /// A block in the hand, and where that is.
     hand: Option<(usize, [f32; 2])>,
     taken: Vec<Taken>,
+    /// A thought that the person agrees with, and what comes after that.
+    agreed: Option<Shown>,
+    solves: Option<Solves>,
     wish: Option<String>,
     /// What is being drawn because the person wants it.
     drawn: Option<String>,
@@ -173,8 +231,8 @@ pub struct Mind {
     unheard: u32,
     /// So many blocks are new, since then.
     new: (usize, Instant),
-    /// Somebody thinks, or draws blocks, and since when one of them does.
-    busy: [bool; 2],
+    /// Somebody thinks, draws blocks, or draws what could be done, and since when one of them does.
+    busy: [bool; 3],
     began: Instant,
     /// The system wants as little as possible to move.
     calm: bool,
@@ -207,13 +265,15 @@ impl Default for Mind {
             shelf: false,
             hand: None,
             taken: Vec::new(),
+            agreed: None,
+            solves: None,
             wish: None,
             drawn: None,
             more: false,
             wanted: false,
             unheard: 0,
             new: (0, Instant::now()),
-            busy: [false; 2],
+            busy: [false; 3],
             began: Instant::now(),
             calm: false,
             aside: false,
@@ -250,7 +310,8 @@ impl Mind {
     /// How long until somebody may be asked. None: not before something else has changed.
     fn waits(&self, now: Instant) -> Option<Duration> {
         let enough = self.asked >= MOST || self.unheard >= UNHEARD;
-        if self.shown.is_some() || enough || self.little == Some(self.changes) {
+        let talks = self.shown.is_some() || self.solves.is_some();
+        if talks || enough || self.little == Some(self.changes) {
             return None;
         }
         let rested = now.saturating_duration_since(self.since);
@@ -347,6 +408,7 @@ impl Mind {
                 .shown
                 .as_ref()
                 .is_some_and(|t| t.since.elapsed().as_secs_f64() < DRAWS + 0.1)
+            || self.solves.as_ref().is_some_and(|s| s.ways.is_some())
     }
 
     /// The person did not want the thought.
@@ -502,6 +564,11 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
                     say(s, format!("There is no drawing of “{what}”."));
                 }
             }
+            News::Answer(all) => propose(s, all, b, r, window),
+            News::Silent(Task::Answer) => {
+                s.mind.solves = None;
+                say(s, "Nothing comes to mind that helps.".into());
+            }
             News::Silent(Task::Thought) => {
                 if std::mem::take(&mut s.mind.wanted) {
                     say(s, "Nothing else comes to mind.".into());
@@ -516,6 +583,10 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
         }
     }
     follow(s, b, r, now);
+    if let Some(t) = s.mind.agreed.take() {
+        agree(s, t, b, r, by);
+    }
+    solve(s, b, r);
     if let Some(wish) = s.mind.wish.take() {
         let words = format!("{} Only this one, and only one line: {wish}", begin_words());
         s.mind.drawn = Some(wish);
@@ -526,7 +597,7 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
         let words = thought_words(&s.mind.said);
         ask(s, b, r, by, Task::Thought, words);
     }
-    let busy = [Task::Thought, Task::Blocks];
+    let busy = [Task::Thought, Task::Blocks, Task::Answer];
     let busy = busy.map(|t| s.mind.all.as_ref().is_some_and(|a| a.is_busy(t)));
     if busy != s.mind.busy {
         if !s.mind.busy.contains(&true) {
@@ -629,27 +700,162 @@ fn ask(s: &mut Shared, b: &Board, r: &mut TileRenderer, by: By, task: Task, word
     s.new_view = true;
 }
 
+/// Where nothing is put, because the window has something there: px.
+fn kept_free([w, h]: [f32; 2], scale: f64) -> Vec<[f64; 4]> {
+    let all = [
+        [0.0, 0.0, w, STRIP + 4.0],
+        [0.0, h - BELOW, w, h],
+        // The buttons for others, and the shelf.
+        [w - 170.0, 0.0, w, 84.0],
+        [0.0, 0.0, EDGE + SHELF + 6.0, h],
+    ];
+    all.map(|t| t.map(|v| f64::from(v) * scale)).to_vec()
+}
+
+/// Puts something of somebody else on the canvas. It does not count as something that the person has done.
+fn put(s: &mut Shared, all: &[Small], b: &mut Board, r: &mut TileRenderer) {
+    let [red, green, blue] = brand::PENS[PINK];
+    let before = b.changes;
+    if let Err(e) = b.put_pieces(all, FIELD, [red, green, blue, 255], r) {
+        eprintln!("it could not be put there: {e:#}");
+    }
+    let by = b.changes - before;
+    (s.mind.changes, s.mind.asked_at) = (s.mind.changes + by, s.mind.asked_at + by);
+    s.new_view = true;
+}
+
+/// The thought becomes a part of the drawing where it is, and somebody thinks about what could be done.
+fn agree(s: &mut Shared, t: Shown, b: &mut Board, r: &mut TileRenderer, by: By) {
+    let (px, _) = b.look_beside(&t.spot, r);
+    let scale = b.scale;
+    let inside = [INSIDE, (THOUGHT[1] - SKETCH) / 2.0];
+    let small = Small {
+        lines: &t.thought.drawing,
+        words: &t.thought.question,
+        corner: [0, 1].map(|i| px[i] + f64::from(inside[i]) * scale),
+        side: SKETCH.into(),
+        wrap: WORDS.into(),
+        right: true,
+    };
+    put(s, &[small], b, r);
+    s.mind.solves = Some(Solves {
+        spot: t.spot,
+        area: t.area,
+        ways: None,
+    });
+    let words = format!(
+        "{} The thought was: “{}”",
+        begin_words(),
+        t.thought.question
+    );
+    ask(s, b, r, by, Task::Answer, words);
+}
+
+/// Finds a place for what could be done, close to the thought that it is about.
+fn propose(s: &mut Shared, all: Vec<Block>, b: &Board, r: &mut TileRenderer, window: [f32; 2]) {
+    let Some(solves) = &s.mind.solves else { return };
+    let scale = b.scale;
+    let (from, _) = b.look_beside(&solves.spot, r);
+    let taken = kept_free(window, scale);
+    let count = all.len() as f32;
+    let row = [ROW[0] * count, ROW[1]];
+    let list = [LIST[0], LIST[1] * count];
+    let mut best: Option<(f64, [f64; 2], bool)> = None;
+    for (size, is_list) in [(row, false), (list, true)] {
+        let size = size.map(|v| f64::from(v) * scale);
+        let below = from[1] + f64::from(THOUGHT[1] + 6.0) * scale;
+        let Some(at) = b.room_beside([from[0], below], size, &taken, r) else {
+            continue;
+        };
+        let middle = |i: usize| at[i] + size[i] / 2.0 - from[i];
+        let far = (middle(0) - f64::from(THOUGHT[0]) / 2.0 * scale).hypot(middle(1));
+        if best.is_none_or(|b| far < b.0) {
+            best = Some((far, at, is_list));
+        }
+    }
+    let (at, list) = match best {
+        Some((_, at, list)) => (at, list),
+        None => {
+            // Nothing is covered. The canvas goes on below the window.
+            say(
+                s,
+                "There is no room here, so it is below what you see.".into(),
+            );
+            ([from[0], b.size[1] + 24.0 * scale], false)
+        }
+    };
+    if let Some(solves) = &mut s.mind.solves {
+        solves.ways = Some(Ways {
+            all,
+            spot: b.beside(at, r),
+            at: at.map(|v| (v / scale) as f32),
+            list,
+            since: Instant::now(),
+        });
+    }
+}
+
+/// What could be done goes along with the canvas while it draws itself, and is put there once it is drawn and the hand
+/// is free.
+fn solve(s: &mut Shared, b: &mut Board, r: &mut TileRenderer) {
+    let scale = b.scale;
+    let point = |b: &Board, spot: &Beside, r: &TileRenderer| {
+        b.look_beside(spot, r).0.map(|v| (v / scale) as f32)
+    };
+    let Some(solves) = &mut s.mind.solves else {
+        return;
+    };
+    let [x, y] = point(b, &solves.spot, r);
+    let area = Some([x, y, THOUGHT[0], THOUGHT[1]]);
+    if solves.area != area {
+        solves.area = area;
+        s.new_view = true;
+    }
+    let Some(ways) = &mut solves.ways else { return };
+    ways.at = point(b, &ways.spot, r);
+    let free = !b.pressed() && !b.look.typing && !b.moving();
+    if !free || !(s.mind.calm || ways.is_drawn()) {
+        return;
+    }
+    let Some(ways) = s.mind.solves.take().and_then(|s| s.ways) else {
+        return;
+    };
+    let small = |(i, w): (usize, &Block)| {
+        let (at, side) = ways.place(i);
+        (at.map(|v| f64::from(v) * scale), side, w.clone())
+    };
+    let all: Vec<_> = ways.all.iter().enumerate().map(small).collect();
+    let all: Vec<Small> = all
+        .iter()
+        .map(|(corner, side, w)| Small {
+            lines: &w.drawing,
+            words: &w.name,
+            corner: *corner,
+            side: f64::from(*side),
+            wrap: ways.wrap().into(),
+            right: ways.list,
+        })
+        .collect();
+    put(s, &all, b, r);
+}
+
 /// Finds a place for what somebody has said.
 fn show(s: &mut Shared, t: Thought, b: &Board, r: &mut TileRenderer, window: [f32; 2]) {
     let size = THOUGHT.map(|v| f64::from(v) * b.scale);
     // What it is about is beside the place that it names, not below it.
     let wanted = [0, 1].map(|i| (t.at[i] / s.mind.picture[i]).clamp(0.0, 1.0) * b.size[i]);
     let wanted = [wanted[0] - size[0] * 0.15, wanted[1] - size[1] / 2.0];
-    let [w, h] = window;
-    let mut taken = vec![[0.0, 0.0, w, STRIP + 4.0], [0.0, h - BELOW, w, h]];
-    // The buttons for others, and the shelf.
-    taken.push([w - 170.0, 0.0, w, 84.0]);
-    taken.push([0.0, 0.0, EDGE + SHELF + 6.0, h]);
-    let taken: Vec<[f64; 4]> = taken
-        .into_iter()
-        .map(|t| t.map(|v| f64::from(v) * b.scale))
-        .collect();
+    let taken = kept_free(window, b.scale);
     let room = b.room_beside(wanted, size, &taken, r);
     let below = [
         (b.size[0] - size[0]) / 2.0,
         b.size[1] - f64::from(BELOW) * b.scale - size[1],
     ];
     s.mind.said.push(t.question.clone());
+    if let (Some(by), Some(a)) = (s.mind.by(), &mut s.mind.all) {
+        // In case that the person agrees.
+        a.prepare(by, Task::Answer);
+    }
     s.mind.shown = Some(Shown {
         spot: b.beside(room.unwrap_or(below), r),
         thought: t,
@@ -760,12 +966,7 @@ fn press(state: &mut State, does: Does, tx: &mut Tx) {
             if let Some(t) = s.mind.shown.take() {
                 // It was of use, so there may be more of that.
                 (s.mind.asked, s.mind.unheard) = (0, 0);
-                let half = [SKETCH / 2.0 + 4.0, THOUGHT[1] / 2.0];
-                s.mind.taken.push(Taken {
-                    at: t.area.map(|a| [a[0] + half[0], a[1] + half[1]]),
-                    drawing: t.thought.drawing,
-                    words: t.thought.question,
-                });
+                s.mind.agreed = Some(t);
             }
         }
         Does::Close => s.mind.unwanted(UNHEARD),
@@ -907,6 +1108,9 @@ pub fn view(s: &Shared, name: &TextEdit, window: [f32; 2], skin: Skin) -> Vec<El
         .iter()
         .filter_map(|t| thought(t, m.calm, skin))
         .collect();
+    if let Some(t) = &m.solves {
+        all.extend(solved(t, m, skin));
+    }
     if let Some(area) = m.shelf_area(window) {
         let there = if m.aside { 0.0 } else { 1.0 };
         let areas = m.areas(window, wishes);
@@ -1016,7 +1220,7 @@ fn thought(t: &Shown, calm: bool, skin: Skin) -> Option<El> {
         .size(w - 34.0, h)
         .items_center()
         .gap(8.0)
-        .px(6.0)
+        .px(INSIDE)
         .inert();
     if !t.thought.drawing.is_empty() {
         let there = t.since.elapsed().as_secs_f64() / DRAWS;
@@ -1045,7 +1249,7 @@ fn thought(t: &Shown, calm: bool, skin: Skin) -> Option<El> {
         ))
         .child(small(
             "thought-keep",
-            "Put it on the canvas",
+            "Good point. What could be done?",
             &icons::DONE,
             Does::Keep,
             own(36.0),
@@ -1055,6 +1259,51 @@ fn thought(t: &Shown, calm: bool, skin: Skin) -> Option<El> {
         all = all.radius(14.0).fill(skin.fill()).border(1.0, skin.edge());
     }
     Some(all.transition(Transition::opacity()))
+}
+
+/// Beside a thought that the person agrees with: somebody thinks about it, and then what they draw.
+fn solved(t: &Solves, m: &Mind, skin: Skin) -> Vec<El> {
+    let pink = pen(PINK, skin);
+    let Some(ways) = &t.ways else {
+        let since = m.began.elapsed().as_secs_f64();
+        let place = t.area.map(|[x, y, w, h]| {
+            row()
+                .key("thought-goes-on")
+                .absolute(x + w - 34.0, y)
+                .size(34.0, h)
+                .center()
+                .label("Somebody thinks about it")
+                .inert()
+                .child(dots(since, pink, m.calm))
+        });
+        return place.into_iter().collect();
+    };
+    let one = |(i, w): (usize, &Block)| {
+        let share = if m.calm { 1.0 } else { ease(ways.share(i)) };
+        let ([x, y], side) = ways.place(i);
+        let words = text(w.name.clone())
+            .font(type_::BODY)
+            .color(pink)
+            .max_lines(3)
+            .opacity(share as f32);
+        let at = if ways.list {
+            [side + 8.0, side / 2.0 - 10.0]
+        } else {
+            [0.0, side + 10.0]
+        };
+        el().key(format!("way-{i}"))
+            .absolute(x, y)
+            .size(side + ways.wrap(), side + 60.0)
+            .inert()
+            .child(sketch(
+                &part(&w.drawing, [0.0, share]),
+                [side, side],
+                pink,
+                2.6,
+            ))
+            .child(el().absolute(at[0], at[1]).w(ways.wrap()).child(words))
+    };
+    ways.all.iter().enumerate().map(one).collect()
 }
 
 fn shelf(m: &Mind, area: Rect, areas: &[(Rect, Does)], name: &TextEdit, skin: Skin) -> Vec<El> {
@@ -1069,7 +1318,7 @@ fn shelf(m: &Mind, area: Rect, areas: &[(Rect, Does)], name: &TextEdit, skin: Sk
         .shadow(4.0, 18.0, skin.shade())
         .label("Drawings to copy");
     let since = m.began.elapsed().as_secs_f64();
-    let [thinks, draws] = m.busy;
+    let [thinks, draws, _] = m.busy;
     let label = |words: &str| {
         text(words.to_string())
             .font(type_::LABEL)
@@ -1325,6 +1574,46 @@ mod tests {
     }
 
     #[test]
+    fn whoever_agrees_gets_ways_to_deal_with_it() {
+        let mut m = Mind::default();
+        m.begin(true);
+        (m.changes, m.since) = (9, Instant::now());
+        assert!(m.waits(Instant::now()).is_some());
+        let r = TileRenderer::new(512, [Duration::ZERO; 2], 1 << 20);
+        let b = Board::new(crate::HOME);
+        let spot = || b.beside([100.0, 100.0], &r);
+        let ways = |list| Ways {
+            all: vec![block("a"), block("b"), block("c")],
+            spot: spot(),
+            at: [200.0, 300.0],
+            list,
+            since: Instant::now(),
+        };
+        // Nobody begins with something else meanwhile.
+        m.solves = Some(Solves {
+            spot: spot(),
+            area: None,
+            ways: None,
+        });
+        assert!(m.waits(Instant::now()).is_none() && !m.moves());
+        // None lies on another one, and one after the other is drawn.
+        for list in [false, true] {
+            let w = ways(list);
+            for i in 1..3 {
+                let ((a, side), (b, _)) = (w.place(i - 1), w.place(i));
+                let far = if list { b[1] - a[1] } else { b[0] - a[0] };
+                assert!(far > side && w.share(i) <= w.share(i - 1), "{list} {i}");
+            }
+            assert!(!w.is_drawn());
+        }
+        let mut w = ways(false);
+        w.since = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        assert!(w.is_drawn());
+        m.solves.as_mut().unwrap().ways = Some(w);
+        assert!(m.moves());
+    }
+
+    #[test]
     fn a_part_of_a_drawing_has_a_part_of_its_length() {
         let d: Drawing = vec![
             vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]],
@@ -1348,12 +1637,12 @@ mod tests {
         let mut m = Mind::default();
         m.begin(true);
         assert!(!m.moves());
-        m.busy = [true, false];
+        m.busy = [true, false, false];
         assert!(m.moves());
         // Whoever wants it calm sees that somebody is at it, but nothing moves.
         m.calm = true;
         assert!(!m.moves());
-        (m.calm, m.busy) = (false, [false; 2]);
+        (m.calm, m.busy) = (false, [false; 3]);
         m.take_in(vec![block("a"), block("b")]);
         assert!(m.moves() && m.share(0) < 0.5 && m.share(1) <= m.share(0));
         assert_eq!(m.share(2), 1.0);

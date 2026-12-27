@@ -19,6 +19,19 @@ const LETTERS: f64 = 17.0;
 /// What has to stay free around something, in points.
 const AROUND: f64 = 10.0;
 
+/// A small drawing with words that somebody else puts on the canvas.
+pub struct Small<'a> {
+    pub lines: &'a [Vec<P>],
+    pub words: &'a str,
+    /// Its upper left corner, in pixels.
+    pub corner: P,
+    /// Of the drawing, and where the lines of the words are broken, in points.
+    pub side: f64,
+    pub wrap: f64,
+    /// The words are to its right, and not below it.
+    pub right: bool,
+}
+
 impl Board {
     /// Remembers what is at this pixel now.
     pub fn beside(&self, px: P, r: &TileRenderer) -> Beside {
@@ -130,9 +143,9 @@ impl Board {
         }))
     }
 
-    /// Puts a small drawing on the canvas, with words below it, as if the person had made it: in the color and the width of
-    /// the pen. `lines` are in a field with sides of `field`, and `middle` is where it goes, in pixels. It is one step
-    /// for undoing, and it is chosen, so that it can be moved at once.
+    /// Puts a small drawing on the canvas as if the person had made it: in the color and the width of the pen. `lines` are
+    /// in a field with sides of `field`, and `middle` is where it goes, in pixels. It is one step for undoing, and it is
+    /// chosen, so that it can be moved at once.
     pub fn put_beside(
         &mut self,
         lines: &[Vec<P>],
@@ -144,46 +157,76 @@ impl Board {
         self.land(r);
         self.travel(r);
         self.use_tool(Tool::Select, r)?;
+        let color = self.settings.pens[Nib::Pen.pen()].color;
+        let piece = Small {
+            lines,
+            words,
+            corner: middle.map(|v| v - SIDE / 2.0 * self.scale),
+            side: SIDE,
+            wrap: 14.0 * LETTERS,
+            right: false,
+        };
+        let keys = self.put_pieces(&[piece], field, color, r)?;
+        self.select.set(keys, r);
+        Ok(())
+    }
+
+    /// Puts what somebody else has drawn on the canvas, in one step for undoing. Each piece is a group. The tool in use and
+    /// what is chosen stay as they are, because the person may be in the middle of something. The keys of what is new.
+    pub fn put_pieces(
+        &mut self,
+        pieces: &[Small],
+        field: f64,
+        color: [u8; 4],
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<Vec<u64>> {
         self.show_active(r);
         let place = r.place().clone();
         let pt = self.scale / self.cam.zoom;
         let pen = self.settings.pens[Nib::Pen.pen()];
-        let (layer, group) = (self.doc.active, self.doc.new_id());
-        let to = self.world(middle);
-        let corner = to.map(|v| v - SIDE / 2.0 * pt);
+        let width = WIDTHS_PT[pen.width.min(WIDTHS_PT.len() - 1)].min(THICK);
+        let layer = self.doc.active;
         let mut after = Vec::new();
-        for l in lines {
-            let mut s = Stroke {
-                points: Vec::new(),
-                width: (WIDTHS_PT[pen.width.min(WIDTHS_PT.len() - 1)].min(THICK) * pt) as f32,
-                color: pen.color,
-                pressure: Vec::new(),
-                curve: true,
-                handles: Vec::new(),
-                id: self.doc.new_id(),
-                extra: None,
-            };
-            let at = |p: &P| [0, 1].map(|i| corner[i] + p[i] / field * SIDE * pt);
-            shapes::put(&Shape::Lines(l.iter().map(at).collect()), &mut s);
-            s.tidy();
-            s.set_extra(|e| (e.layer, e.group) = (layer, group));
-            after.push(Drawn::new(place.clone(), s));
-        }
-        if !words.is_empty() {
+        for p in pieces {
+            let group = self.doc.new_id();
+            let corner = self.world(p.corner);
+            let side = p.side * pt;
+            for l in p.lines {
+                let mut s = Stroke {
+                    points: Vec::new(),
+                    // As thick as it looks in a larger one.
+                    width: (width * (p.side / SIDE).min(1.0) * pt) as f32,
+                    color,
+                    pressure: Vec::new(),
+                    curve: true,
+                    handles: Vec::new(),
+                    id: self.doc.new_id(),
+                    extra: None,
+                };
+                let at = |p: &P| [0, 1].map(|i| corner[i] + p[i] / field * side);
+                shapes::put(&Shape::Lines(l.iter().map(at).collect()), &mut s);
+                s.tidy();
+                s.set_extra(|e| (e.layer, e.group) = (layer, group));
+                after.push(Drawn::new(place.clone(), s));
+            }
+            if p.words.is_empty() {
+                continue;
+            }
             let em = LETTERS * pt;
-            let below = if lines.is_empty() {
-                0.0
-            } else {
-                SIDE * pt + em * 0.6
+            let wrap = p.wrap / LETTERS;
+            let drawn = !p.lines.is_empty();
+            let high = crate::font::Layout::new(p.words, wrap).size[1] * em + 0.82 * em;
+            let from = match (p.right, drawn) {
+                (_, false) => corner,
+                (true, _) => [corner[0] + side + 8.0 * pt, corner[1] + (side - high) / 2.0],
+                (false, _) => [corner[0], corner[1] + side + em * 0.6],
             };
-            let at = [corner[0], corner[1] + below + em];
-            let who = (self.doc.me, group);
-            let text = self.letters(who, &place, (at, em, 14.0), words, pen.color);
-            let own = |d: &Drawn| with(d, |e| e.layer = layer);
-            after.extend(text.iter().map(own));
+            let at = [from[0], from[1] + 0.82 * em];
+            let text = self.letters((self.doc.me, group), &place, (at, em, wrap), p.words, color);
+            after.extend(text.iter().map(|d| with(d, |e| e.layer = layer)));
         }
         if after.is_empty() {
-            return Ok(());
+            return Ok(Vec::new());
         }
         // On top of everything in its layer, as if it had just been drawn.
         let keys = r.keys_at_end(after.len(), self.doc.rank(layer), true);
@@ -195,8 +238,7 @@ impl Board {
         let mut step = Step::default();
         self.put(&mut step, Vec::new(), after.clone(), r)?;
         self.note(step, r);
-        self.select.set(keys_of(&after), r);
-        Ok(())
+        Ok(keys_of(&after))
     }
 }
 
@@ -337,6 +379,53 @@ mod tests {
         let changes = b.changes;
         b.put_beside(&[], 100.0, "", [0.0; 2], &mut r).unwrap();
         assert_eq!(b.changes, changes);
+    }
+
+    #[test]
+    fn what_somebody_else_puts_there_does_not_disturb() {
+        let (mut b, mut r) = board();
+        draw(
+            &mut b,
+            &mut r,
+            &[[100.0, 100.0], [300.0, 120.0], [400.0, 300.0]],
+        );
+        let before = r.document().len();
+        let lines = cross();
+        let piece = |x: f64, right: bool| Small {
+            lines: &lines,
+            words: "Zelt leihen",
+            corner: [x, 300.0],
+            side: 40.0,
+            wrap: 100.0,
+            right,
+        };
+        let pink = [236, 44, 124, 255];
+        let all = [piece(100.0, false), piece(400.0, true)];
+        let keys = b.put_pieces(&all, 100.0, pink, &mut r).unwrap();
+        // The brush is still in the hand, and nothing is chosen.
+        assert!(b.look.tool == Tool::Brush && b.chosen(&r).is_empty());
+        let new: Vec<Drawn> = keys.iter().map(|k| r.drawn(*k).unwrap()).collect();
+        assert_eq!(r.document().len(), before + new.len());
+        assert!(new.iter().all(|d| d.stroke().color == pink));
+        assert_eq!(groups_of(new.iter()).len(), 2);
+        // The words are below the first drawing, and to the right of the second.
+        let edges = |right: bool, text: bool| {
+            let n = groups_of(new[..1].iter());
+            let keys: Vec<u64> = new
+                .iter()
+                .filter(|d| n.contains(&d.stroke().extra().group) != right)
+                .filter(|d| d.stroke().extra().text.is_some() == text)
+                .map(|d| d.key)
+                .collect();
+            r.bounds(&keys).unwrap()
+        };
+        assert!(edges(false, true)[1] > edges(false, false)[3]);
+        assert!(edges(true, true)[0] > edges(true, false)[2]);
+        // All of it is one step.
+        let me = b.doc.me;
+        assert!(b.undo(me, &mut r).unwrap());
+        assert_eq!(r.document().len(), before);
+        assert!(b.put_pieces(&[], 100.0, pink, &mut r).unwrap().is_empty());
     }
 
     #[test]
