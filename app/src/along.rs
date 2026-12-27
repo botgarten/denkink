@@ -72,9 +72,10 @@ const CARD: [f32; 2] = [560.0, 60.0];
 const THOUGHT: [f32; 2] = [306.0, 84.0];
 const SKETCH: f32 = 72.0;
 /// What could be done about it: beside each other with the words below, or below each other with the words to the right.
-const ROW: [f32; 2] = [116.0, 122.0];
-const LIST: [f32; 2] = [196.0, 58.0];
-const WAY: [f32; 2] = [64.0, 48.0];
+const ROW: [f32; 2] = [112.0, 116.0];
+const LIST: [f32; 2] = [204.0, 66.0];
+/// Every drawing on the canvas is as large as the others.
+const WAY: f32 = SMALL_SIDE as f32;
 /// On the canvas a thought is so much smaller than over it, where it has to be read at once.
 const SMALLER: f32 = 1.5;
 /// Between the drawing in a thought and its edge, and what is left for its words.
@@ -188,15 +189,15 @@ impl Ways {
         let [x, y] = self.at;
         let i = i as f32;
         if self.list {
-            ([x, y + i * LIST[1]], WAY[1])
+            ([x, y + i * LIST[1]], WAY)
         } else {
-            ([x + i * ROW[0], y], WAY[0])
+            ([x + i * ROW[0], y], WAY)
         }
     }
 
     fn wrap(&self) -> f32 {
         if self.list {
-            LIST[0] - WAY[1] - 14.0
+            LIST[0] - WAY - 14.0
         } else {
             ROW[0] - 14.0
         }
@@ -262,6 +263,11 @@ pub struct Mind {
     known: Vec<String>,
     open: Vec<Written>,
     looked: Option<u64>,
+    /// Asked for in the menu: somebody shall think along in this drawing, and first it has to be said who.
+    turns: bool,
+    choosing: bool,
+    /// Nobody can think along here now.
+    barred: bool,
     wish: Option<String>,
     /// What is being drawn because the person wants it.
     drawn: Option<String>,
@@ -315,6 +321,9 @@ impl Default for Mind {
             known: Vec::new(),
             open: Vec::new(),
             looked: None,
+            turns: false,
+            choosing: false,
+            barred: false,
             wish: None,
             drawn: None,
             more: false,
@@ -405,6 +414,13 @@ impl Mind {
     /// Everything that can be pressed, and what that does.
     fn areas(&self, window: [f32; 2], wishes: bool) -> Vec<(Rect, Does)> {
         let mut all = Vec::new();
+        if self.choosing {
+            let choices = self.choices();
+            let card = choice_card(window, choices.len());
+            let all = in_card(card, choices.len()).into_iter();
+            let all = all.zip(choices.into_iter().map(Does::Choose));
+            return all.chain([(card, Does::Card)]).collect();
+        }
         if self.blank && self.writes.is_some() {
             let [x, y, w, h] = card(window);
             // The button is found first, because it lies in the card.
@@ -511,6 +527,20 @@ fn places(window: [f32; 2], count: usize) -> Vec<Rect> {
     (0..count).map(one).collect()
 }
 
+/// Where one chooses in a drawing that is not empty any more: above the bar.
+fn choice_card(window: [f32; 2], count: usize) -> Rect {
+    let [w, h] = [(count as f32 * 118.0 + 24.0).max(330.0), 84.0];
+    let x = ((window[0] - w) / 2.0).round();
+    [x, window[1] - BELOW - h - 8.0, w, h]
+}
+
+/// The buttons in it.
+fn in_card([x, y, w, _]: Rect, count: usize) -> Vec<Rect> {
+    let left = x + (w - count as f32 * 118.0) / 2.0;
+    let one = |i: usize| [left + i as f32 * 118.0, y + 38.0, 118.0, 34.0];
+    (0..count).map(one).collect()
+}
+
 /// Of the button that begins.
 fn begin_at(window: [f32; 2]) -> Option<Rect> {
     const SIZE: [f32; 2] = [148.0, 44.0];
@@ -561,6 +591,53 @@ fn wake_in(s: &Shared, left: Duration) {
 /// Whether the question on empty paper is there, in the place of the name.
 pub fn asks(s: &Shared) -> bool {
     s.mind.blank && s.mind.writes.is_some()
+}
+
+/// What the menu says about it, and whether that can be done now.
+pub fn in_menu(s: &Shared) -> (String, bool) {
+    let m = &s.mind;
+    let can = s.by_hand && !m.found.is_empty() && !m.blank && !m.barred && !s.pad.on;
+    let words = match m.by() {
+        Some(_) if m.on && can => "Stop thinking along".into(),
+        Some(by) => format!("Think along with {}", by.name()),
+        None => "Think along…".into(),
+    };
+    (words, can)
+}
+
+/// Turns it on or off in this drawing, however old it is.
+pub fn turn(s: &mut Shared) {
+    if !in_menu(s).1 {
+        return;
+    }
+    match s.mind.by() {
+        Some(_) if s.mind.on => s.mind.begin(false),
+        Some(_) => s.mind.turns = true,
+        // Also after one has chosen nobody.
+        None => s.mind.choosing = !s.mind.choosing,
+    }
+    show_again(s);
+}
+
+/// Somebody begins to think along in a drawing in which there is something already.
+fn join(s: &mut Shared, b: &Board, r: &mut TileRenderer, by: By) {
+    s.mind.changes = b.changes;
+    s.mind.begin(true);
+    let m = &mut s.mind;
+    // What was asked long ago is not meant for them.
+    m.known = b
+        .written_questions(r)
+        .into_iter()
+        .map(|q| q.words)
+        .collect();
+    m.looked = Some(b.changes);
+    // The person waits for something, so they are told as well if there is nothing.
+    (m.shelf, m.wanted, m.at_once) = (true, true, true);
+    let words = format!(
+        "{} thinks along. It gets a picture of what you see.",
+        by.name()
+    );
+    say(s, words);
 }
 
 /// Escape: what is in the field is not wanted, and one can choose again.
@@ -666,6 +743,15 @@ pub fn step(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, alone: bool) {
     if s.mind.on && (!alone || others) {
         s.mind.begin(false);
         s.new_view = true;
+    }
+    s.mind.barred = !alone || others;
+    s.mind.choosing &= !blank && !s.mind.barred;
+    if std::mem::take(&mut s.mind.turns)
+        && !blank
+        && !s.mind.barred
+        && let Some(by) = s.mind.by()
+    {
+        join(s, b, r, by);
     }
     if s.mind.on && !blank {
         go_on(s, b, r, window);
@@ -773,8 +859,10 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
         if s.mind.solves.is_none() {
             begin_to_think(s, b, r, by, now);
         }
-        // The first lines come after that, and they are thought about like the first ones.
-        (s.mind.asked, s.mind.last) = (0, None);
+        if s.mind.plan.is_some() {
+            // The first lines come after that, and they are thought about like the first ones.
+            (s.mind.asked, s.mind.last) = (0, None);
+        }
         return;
     }
     let free = !b.pressed() && !b.look.typing && !b.moving();
@@ -920,7 +1008,7 @@ fn agree(s: &mut Shared, t: Shown, b: &mut Board, r: &mut TileRenderer, by: By) 
         lines: &t.thought.drawing,
         words: &t.thought.question,
         corner: [0, 1].map(|i| px[i] + f64::from(inside[i]) * scale),
-        side: f64::from(SKETCH / SMALLER),
+        side: WAY.into(),
         wrap: f64::from(WORDS / SMALLER) + 10.0,
         right: true,
         letters: SMALL_LETTERS,
@@ -928,7 +1016,7 @@ fn agree(s: &mut Shared, t: Shown, b: &mut Board, r: &mut TileRenderer, by: By) 
     put(s, &[small], b, r);
     s.mind.solves = Some(Solves {
         spot: t.spot,
-        size: [THOUGHT[0] / SMALLER - 24.0, SKETCH / SMALLER + 12.0],
+        size: [THOUGHT[0] / SMALLER - 24.0, WAY + 6.0],
         area: None,
         ways: None,
     });
@@ -1221,6 +1309,7 @@ fn press(state: &mut State, does: Does, tx: &mut Tx) {
             {
                 eprintln!("could not save who thinks along: {e:#}");
             }
+            s.mind.turns = std::mem::take(&mut s.mind.choosing) && who != Who::Nobody;
         }
         Does::Keep => {
             if let Some(t) = s.mind.shown.take() {
@@ -1231,7 +1320,13 @@ fn press(state: &mut State, does: Does, tx: &mut Tx) {
         }
         Does::Close => s.mind.unwanted(UNHEARD),
         Does::More => s.mind.more = true,
-        Does::End => s.mind.begin(false),
+        Does::End => {
+            s.mind.begin(false);
+            say(
+                s,
+                "Nobody thinks along here any more. It is in the … menu.".into(),
+            );
+        }
         Does::Block(_) | Does::Wish | Does::Field | Does::Begin | Does::Card | Does::Write => {}
     }
     show_again(s);
@@ -1356,6 +1451,9 @@ fn small(
 /// Everything of this over the canvas.
 pub fn view(s: &Shared, name: &TextEdit, window: [f32; 2], skin: Skin) -> Vec<El> {
     let m = &s.mind;
+    if m.choosing && !s.pad.on && !s.controls.hidden && s.controls.open.is_none() {
+        return choice(m, window, skin);
+    }
     if !m.on || s.pad.on || s.controls.hidden || s.controls.open == Some(Open::Gallery) {
         return Vec::new();
     }
@@ -1425,35 +1523,11 @@ fn letters(words: &str) -> (Drawing, [f64; 2]) {
     (all.collect(), [l.size[0], l.size[1] + 1.15])
 }
 
-/// On empty paper: who thinks along, and the button that begins.
-fn chooses(m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
-    let (Some(y), Some([x, top, w, h])) = (asks_at(window), begin_at(window)) else {
-        return Vec::new();
-    };
-    if m.found.is_empty() {
-        return Vec::new();
-    }
+/// The buttons for who thinks along, in these places.
+fn pills(m: &Mind, at: Vec<Rect>, skin: Skin) -> Vec<El> {
     let by = m.by();
-    let words = match (by, m.who) {
-        (Some(b), _) => format!(
-            "{} thinks along. It gets a picture of this drawing.",
-            b.name()
-        ),
-        (None, Who::Nobody) => "Nobody thinks along, and nothing leaves this computer.".into(),
-        _ => "Who may think along? They get a picture of this drawing.".into(),
-    };
-    let words = text(words)
-        .font(type_::LABEL)
-        .color(skin.pale())
-        .max_lines(1);
-    let line = row()
-        .absolute(0.0, y)
-        .size(window[0], 20.0)
-        .center()
-        .inert();
-    let mut all = vec![line.child(words)];
-    let choices = m.choices();
-    for ([x, y, w, h], who) in places(window, choices.len()).into_iter().zip(choices) {
+    let mut all = Vec::new();
+    for ([x, y, w, h], who) in at.into_iter().zip(m.choices()) {
         let on = match who {
             Who::This(b) => by == Some(b),
             _ => m.who == who,
@@ -1484,6 +1558,66 @@ fn chooses(m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
                 ),
         );
     }
+    all
+}
+
+/// Who thinks along in a drawing that is not empty any more.
+fn choice(m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
+    let count = m.choices().len();
+    let [x, y, w, h] = choice_card(window, count);
+    let words = text("Who may think along? They get a picture of what you see.")
+        .font(type_::LABEL)
+        .color(skin.pale())
+        .max_lines(1);
+    let card = el()
+        .key("along-choice")
+        .absolute(x, y)
+        .size(w, h)
+        .radius(16.0)
+        .fill(skin.fill())
+        .border(1.0, skin.edge())
+        .shadow(4.0, 18.0, skin.shade())
+        .child(
+            row()
+                .absolute(0.0, 10.0)
+                .size(w, 20.0)
+                .center()
+                .child(words),
+        )
+        .transition(Transition::opacity());
+    let mut all = vec![card];
+    all.extend(pills(m, in_card([x, y, w, h], count), skin));
+    all
+}
+
+/// On empty paper: who thinks along, and the button that begins.
+fn chooses(m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
+    let (Some(y), Some([x, top, w, h])) = (asks_at(window), begin_at(window)) else {
+        return Vec::new();
+    };
+    if m.found.is_empty() {
+        return Vec::new();
+    }
+    let by = m.by();
+    let words = match (by, m.who) {
+        (Some(b), _) => format!(
+            "{} thinks along. It gets a picture of this drawing.",
+            b.name()
+        ),
+        (None, Who::Nobody) => "Nobody thinks along, and nothing leaves this computer.".into(),
+        _ => "Who may think along? They get a picture of this drawing.".into(),
+    };
+    let words = text(words)
+        .font(type_::LABEL)
+        .color(skin.pale())
+        .max_lines(1);
+    let line = row()
+        .absolute(0.0, y)
+        .size(window[0], 20.0)
+        .center()
+        .inert();
+    let mut all = vec![line.child(words)];
+    all.extend(pills(m, places(window, m.choices().len()), skin));
     let ready = m.has_chosen();
     let (fill, over, ink) = if ready {
         (
@@ -2033,6 +2167,58 @@ mod tests {
         assert!(w.is_drawn());
         m.solves.as_mut().unwrap().ways = Some(w);
         assert!(m.moves());
+    }
+
+    #[test]
+    fn the_menu_turns_it_on_and_off() {
+        let mut s = Shared {
+            by_hand: true,
+            ..Shared::default()
+        };
+        // Without any program there is nothing to turn on.
+        turn(&mut s);
+        assert!(!in_menu(&s).1 && !s.mind.turns && !s.mind.choosing);
+        s.mind.found = vec![By::Claude, By::OpenCode];
+        assert_eq!(in_menu(&s), ("Think along…".into(), true));
+        // Nobody was chosen yet, so that comes first.
+        turn(&mut s);
+        assert!(s.mind.choosing && !s.mind.turns);
+        let areas = s.mind.areas(WINDOW, false);
+        let ([x, y, w, h], last) = *areas.last().unwrap();
+        assert_eq!((areas.len(), last), (4, Does::Card));
+        for (a, _) in &areas[..3] {
+            assert!(
+                holds([x, y, w, h], [a[0], a[1]])
+                    && holds([x, y, w, h], [a[0] + a[2], a[1] + a[3]])
+            );
+        }
+        s.mind.choosing = false;
+        // Nobody has been chosen, so nobody can stop.
+        (s.mind.on, s.mind.who) = (true, Who::Nobody);
+        assert_eq!(in_menu(&s).0, "Think along…");
+        s.mind.on = false;
+        s.mind.who = Who::This(By::OpenCode);
+        assert_eq!(in_menu(&s).0, "Think along with opencode");
+        turn(&mut s);
+        assert!(s.mind.turns);
+        s.mind.on = true;
+        assert_eq!(in_menu(&s), ("Stop thinking along".into(), true));
+        turn(&mut s);
+        assert!(!s.mind.on);
+        // On empty paper one chooses there, and not with others or at a table.
+        for bar in [
+            |m: &mut Mind| m.blank = true,
+            |m: &mut Mind| m.barred = true,
+        ] {
+            let mut s = Shared {
+                by_hand: true,
+                ..Shared::default()
+            };
+            s.mind.found = vec![By::Claude];
+            assert!(in_menu(&s).1);
+            bar(&mut s.mind);
+            assert!(!in_menu(&s).1);
+        }
     }
 
     #[test]

@@ -13,8 +13,8 @@ pub struct Beside {
 }
 
 /// Of a small drawing that is put down, in points, and the thickest line in which one can still see what it is.
-pub const SIDE: f64 = 75.0;
-const THICK: f64 = 3.4;
+pub const SIDE: f64 = 56.0;
+const THICK: f64 = 2.8;
 /// The words would be a little smaller beside that, but one has to read them.
 pub const LETTERS: f64 = 12.0;
 /// What has to stay free around something, in points.

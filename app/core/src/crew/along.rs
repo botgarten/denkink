@@ -540,6 +540,7 @@ fn read(task: Task, said: &str) -> News {
                     .filter_map(|n| n.parse::<f64>().ok());
                 let at = [at.next()?, at.next()?];
                 let drawing = drawing(lines.next().unwrap_or("")).unwrap_or_default();
+                let drawing = filled(drawing);
                 Some(News::Thought(Thought {
                     question,
                     at,
@@ -564,7 +565,7 @@ fn read(task: Task, said: &str) -> News {
                 };
                 Some(Block {
                     name: plain(name, long)?,
-                    drawing,
+                    drawing: filled(drawing),
                 })
             };
             let all: Vec<Block> = lines.filter_map(one).take(most).collect();
@@ -573,6 +574,29 @@ fn read(task: Task, said: &str) -> News {
         }
     };
     news.unwrap_or(News::Silent(task))
+}
+
+/// As large as the field allows. They leave more or less room around what they draw, and beside each other everything shall
+/// have the same size.
+fn filled(mut d: Drawing) -> Drawing {
+    const EDGE: f64 = 4.0;
+    let mut area = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for p in d.iter().flatten() {
+        for i in 0..2 {
+            area[i] = area[i].min(p[i]);
+            area[i + 2] = area[i + 2].max(p[i]);
+        }
+    }
+    let long = (area[2] - area[0]).max(area[3] - area[1]);
+    if !(1.0..1e6).contains(&long) {
+        return d;
+    }
+    let by = (FIELD - 2.0 * EDGE) / long;
+    let middle = [0, 1].map(|i| (area[i] + area[i + 2]) / 2.0);
+    for p in d.iter_mut().flatten() {
+        *p = [0, 1].map(|i| FIELD / 2.0 + (p[i] - middle[i]) * by);
+    }
+    d
 }
 
 /// Without the number that it has in a list.
@@ -898,6 +922,26 @@ mod tests {
         assert!(matches!(read(Task::Reply, bad), News::Answer(b) if b[0].drawing.is_empty()));
         assert_eq!(read(Task::Answer, bad), News::Silent(Task::Answer));
         assert_eq!(read(Task::Reply, "SILENT"), News::Silent(Task::Reply));
+        // However much of the field they use, all have the same size and are in the middle.
+        for d in [
+            "M40 40 L60 45",
+            "M0 0 H10 V90",
+            "M5 5 H95 V95 H5 Z",
+            "M80 10 V30",
+        ] {
+            let News::Blocks(all) = read(Task::Blocks, &format!("a | {d}")) else {
+                panic!("{d}")
+            };
+            let of = |i: usize| all[0].drawing.iter().flatten().map(move |p| p[i]);
+            let ends = [0, 1].map(|i| (of(i).fold(99.0, f64::min), of(i).fold(0.0, f64::max)));
+            let long = ends.map(|(a, b)| b - a);
+            assert!((long[0].max(long[1]) - 92.0).abs() < 0.01, "{d}: {long:?}");
+            assert!(
+                ends.iter().all(|(a, b)| (a + b - 100.0).abs() < 0.01),
+                "{d}"
+            );
+        }
+        assert_eq!(filled(Vec::new()), Drawing::new());
         assert_eq!(
             read(Task::Answer, "Leider nein."),
             News::Silent(Task::Answer)

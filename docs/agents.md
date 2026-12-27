@@ -50,8 +50,11 @@ an agent at the table: it only looks, has no tools at all, and changes nothing.
 - **Later** it speaks again only if at least six things are new, after 45 seconds or more. It goes by what one does: `✓` lets it go on, two
   thoughts in a row that nobody wants, or `×`, make it fall silent, and so do six that nobody takes. `?` on the shelf asks for another
   thought at once, and wakes it again.
-- **It is not there** in drawings that were opened, while a drawing is shared, or once there is a table. `×` on the shelf ends it for
-  this drawing.
+- **It begins on its own only in new drawings.** `×` on the shelf ends it for this drawing. "Think along with Claude Code" in the `…`
+  menu brings it back, also in a drawing that was opened, and "Stop thinking along" ends it there too. If nobody was chosen yet, one
+  does that first. Questions that were written before are not answered then. It is not there while a drawing is shared, or once there
+  is a table.
+- **All drawings of theirs have the same size** on the canvas, 56 points, however much of their field the programs have used.
 - **It is only shown over the canvas.** Nothing of it is in the drawing, in its file or in what others see before one takes it.
 
 `core/src/crew/along.rs` talks with the programs, `core/src/board/beside.rs` finds room and puts things down, and `src/along.rs`

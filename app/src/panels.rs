@@ -540,7 +540,7 @@ fn open(s: &mut State, what: Open) {
 }
 
 /// Name, keys, whether it needs a file, and what it does. None: a line between groups.
-pub const ITEMS: [Option<(&str, &str, bool, Action)>; 20] = [
+pub const ITEMS: [Option<(&str, &str, bool, Action)>; 21] = [
     Some(("Search…", "⌘F", false, crate::open_search)),
     Some(("Show everything", "F", false, |s, _| {
         push(s, Input::Go(View::All))
@@ -551,6 +551,9 @@ pub const ITEMS: [Option<(&str, &str, bool, Action)>; 20] = [
     Some(("Places", "K", false, |s, _| open(s, Open::Marks))),
     Some(("Layers", "L", false, |s, _| open(s, Open::Layers))),
     Some(("Paper", "P", false, |s, _| open(s, Open::Paper))),
+    Some((ALONG, "", false, |s, _| {
+        crate::along::turn(&mut s.0.borrow_mut())
+    })),
     Some((TABLE, "J", false, |s, _| crate::turn_table(s))),
     Some(("Draw together…", "⇧J", true, |s, _| {
         open(s, Open::People)
@@ -576,6 +579,8 @@ pub const ITEMS: [Option<(&str, &str, bool, Action)>; 20] = [
 ];
 const EXPORT: &str = "Export…";
 /// Agents may work where one looks now.
+/// Somebody looks at this drawing and says what they think, see `along`.
+const ALONG: &str = "Think along…";
 const TABLE: &str = "Open a table for agents";
 
 fn menu(s: &Seen, skin: Skin) -> El {
@@ -593,6 +598,7 @@ fn menu(s: &Seen, skin: Skin) -> El {
         };
         let shown = match name {
             EXPORT if look.chosen => "Export what is chosen…",
+            ALONG => &s.along.0,
             TABLE if look.table => "Close the table",
             TABLE if look.visits => "Go to the table",
             _ => name,
@@ -613,7 +619,8 @@ fn menu(s: &Seen, skin: Skin) -> El {
         if more {
             e = e.child(icon(&icons::NEXT, 14.0).color(skin.pale()));
         }
-        if file && !files || name == "Redo" && !look.can_redo {
+        let barred = name == ALONG && !s.along.1;
+        if file && !files || barred || name == "Redo" && !look.can_redo {
             return e.opacity(0.35);
         }
         e.hover(skin.quiet())

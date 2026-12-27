@@ -720,6 +720,8 @@ pub struct Seen<'a> {
     pub search: &'a crate::search::Search,
     pub peek: Option<&'a crate::Peek>,
     pub find: &'a TextEdit,
+    /// What the menu says about thinking along, and whether that is possible.
+    pub along: (String, bool),
 }
 
 impl Controls {

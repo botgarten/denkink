@@ -650,6 +650,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         search: &shared.search,
         peek: shared.peek.as_ref(),
         find: &state.1.find,
+        along: along::in_menu(&shared),
     });
     let [r, g, b, _] = look.shown([255; 4]);
     let paper = Color::srgba_u8(r, g, b, 255);
