@@ -17,6 +17,11 @@ fn set<T: std::str::FromStr>(name: &str, or: T) -> T {
     v.and_then(|v| v.parse().ok()).unwrap_or(or)
 }
 
+thread_local! {
+    /// So many photos were asked for.
+    pub static PHOTOS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) struct Phone {
     pub rt: Runtime<State>,
     pub time: f64,
@@ -357,7 +362,7 @@ fn a_thumb_can_hit_everything() {
     all(
         &mut p,
         &[
-            "undo", "redo", "more", "brush", "eraser", "text", "arrow", "select", "hand",
+            "undo", "redo", "more", "brush", "eraser", "text", "arrow", "picture", "select", "hand",
         ],
     );
     p.press("brush");
@@ -368,6 +373,23 @@ fn a_thumb_can_hit_everything() {
             "width-5",
         ],
     );
+    p.press("arrow");
+    p.press("arrow");
+    all(
+        &mut p,
+        &["whole-arrow", "dashed-arrow", "color-0", "width-5"],
+    );
+    p.press("dashed-arrow");
+    p.frames(2);
+    assert_eq!(p.look().dashed, Some(true));
+    // A photo leaves the tool as it is.
+    p.press("picture");
+    all(&mut p, &["take-photo", "insert-picture"]);
+    let before = PHOTOS.get();
+    p.press("take-photo");
+    p.frames(3);
+    assert_eq!((PHOTOS.get() - before, p.look().tool), (1, Tool::Arrow));
+    assert!(p.rt.find("take-photo").is_none());
     p.press("eraser");
     p.press("eraser");
     all(&mut p, &["whole", "parts", "eraser-0", "eraser-2"]);
@@ -1784,7 +1806,7 @@ fn whatever_the_fingers_do() {
     };
     let mut p = begin(&folder);
     let glass = if lies { [842, 388] } else { [385, 720] };
-    const KEYS: [&str; 54] = [
+    const KEYS: [&str; 59] = [
         "ask",
         "ask",
         "ask-send",
@@ -1811,6 +1833,11 @@ fn whatever_the_fingers_do() {
         "width-5",
         "whole",
         "parts",
+        "picture",
+        "take-photo",
+        "whole-arrow",
+        "dashed-arrow",
+        "dashed",
         "card",
         "group",
         "lock",

@@ -78,6 +78,8 @@ pub struct Settings {
     pub eraser: usize,
     /// The eraser takes only what it touches, not whole strokes.
     pub parts: bool,
+    /// Arrows get gaps in their line.
+    pub dashed: bool,
     /// Agents load images without asking, and go on talking with each other without waiting for the person.
     pub auto: bool,
     pub talk: bool,
@@ -107,6 +109,7 @@ impl Default for Settings {
             pressure: false,
             eraser: 1,
             parts: false,
+            dashed: false,
             auto: true,
             talk: true,
             thorough: false,
@@ -124,7 +127,7 @@ impl Settings {
             format!("{} {} {} {} {}", p.width, c[0], c[1], c[2], c[3])
         });
         format!(
-            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\ncards {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\nagents-auto {}\nagents-talk {}\nagents-thorough {}\nagents-by {}\nfly {}\nme {}\n",
+            "palette 2\ndark {}\npen {}\nmarker {}\nletters {}\nglow {}\ncards {}\nuse-marker {}\npressure {}\neraser {}\nparts {}\ndashed {}\nagents-auto {}\nagents-talk {}\nagents-thorough {}\nagents-by {}\nfly {}\nme {}\n",
             u8::from(self.dark),
             pens[0],
             pens[1],
@@ -135,6 +138,7 @@ impl Settings {
             u8::from(self.pressure),
             self.eraser,
             u8::from(self.parts),
+            u8::from(self.dashed),
             u8::from(self.auto),
             u8::from(self.talk),
             u8::from(self.thorough),
@@ -172,6 +176,7 @@ impl Settings {
                 "pressure" => s.pressure = on,
                 "eraser" => s.eraser = v.first().copied().unwrap_or(1).min(2),
                 "parts" => s.parts = on,
+                "dashed" => s.dashed = on,
                 "agents-auto" => s.auto = on,
                 "agents-talk" => s.talk = on,
                 "agents-thorough" => s.thorough = on,

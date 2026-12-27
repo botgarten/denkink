@@ -41,6 +41,7 @@ pub const GROUPS: [(&str, &[Key]); 6] = [
             ("Text", &["W"]),
             ("Card", &["W", "W"]),
             ("Arrow", &["A"]),
+            ("Dashed arrow", &["A", "A"]),
             ("Choose", &["V"]),
             ("Move and bend", &["D"]),
             ("Take a color", &["I"]),

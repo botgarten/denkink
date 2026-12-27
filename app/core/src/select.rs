@@ -149,6 +149,8 @@ pub struct Select {
     pub figure: bool,
     /// The same with the color that is seen, also if it is that of the line.
     pub seen: Option<Option<Fill>>,
+    /// There are arrows among it, and all of them have gaps in their line.
+    pub dashed: Option<bool>,
     /// There is a text among it that is no card and no word on an arrow.
     pub words: bool,
     /// Arrows that hold on to them. While they are moved, `Board` shows these where they will be.
@@ -248,6 +250,9 @@ impl Select {
     /// After a change of the strokes or of the units.
     pub fn update(&mut self, r: &TileRenderer) {
         self.keys.retain(|&k| r.drawn(k).is_some());
+        let arrows = self.keys.iter().filter_map(|&k| r.drawn(k));
+        let gaps = arrows.filter(|d| d.stroke().extra().arrow.is_some());
+        self.dashed = gaps.map(|d| d.stroke().is_dashed()).reduce(|a, b| a && b);
         let drawn = self.keys.iter().filter_map(|&k| r.drawn(k));
         let first = drawn.into_iter().find(|d| can_be_filled(d.stroke()));
         self.fill = first.as_ref().map(|d| d.stroke().extra().fill);

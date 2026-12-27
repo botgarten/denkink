@@ -72,6 +72,18 @@ pub static ARROW: Icon = Icon::svg(
     "denkink-arrow",
     r#"<svg viewBox="0 0 20 20"><path d="M4 16L16 4M8.500 4H16V11.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
+pub static DASHED: Icon = Icon::svg(
+    "denkink-dashed",
+    r#"<svg viewBox="0 0 20 20"><path d="M4 16L5.500 14.500M8 12L10 10M12.500 7.500L16 4M8.500 4H16V11.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static PICTURE: Icon = Icon::svg(
+    "denkink-picture",
+    r#"<svg viewBox="0 0 20 20"><path d="M5 4H15A1.500 1.500 0 0 1 16.500 5.500V14.500A1.500 1.500 0 0 1 15 16H5A1.500 1.500 0 0 1 3.500 14.500V5.500A1.500 1.500 0 0 1 5 4M3.500 13.500L7.500 9.500L11 13L13 11L16.500 14.500M12.900 7.600L13 7.600" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+pub static PHOTO: Icon = Icon::svg(
+    "denkink-photo",
+    r#"<svg viewBox="0 0 20 20"><path d="M4.500 6H6.500L8 4H12L13.500 6H15.500A1.500 1.500 0 0 1 17 7.500V14A1.500 1.500 0 0 1 15.500 15.500H4.500A1.500 1.500 0 0 1 3 14V7.500A1.500 1.500 0 0 1 4.500 6M10 7.800A2.700 2.700 0 1 1 9.990 7.800" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
 pub static PEN: Icon = Icon::svg(
     "denkink-pen",
     r#"<svg viewBox="0 0 20 20"><path d="M4 16L5 12.500L13.500 4L16 6.500L7.500 15L4 16M12 5.500L14.500 8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,

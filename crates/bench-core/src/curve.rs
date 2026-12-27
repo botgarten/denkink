@@ -87,7 +87,13 @@ impl<F: FnMut(P, f64)> Simplifier<F> {
             self.window = None;
             self.slopes = ANY_SLOPE;
             self.farthest = 0.0;
-            self.accept(p, width);
+            if !self.accept(p, width) {
+                // The width jumps at one place, so both points stay.
+                (self.emit)(p, width);
+                (self.anchor, self.last) = ((p, width), (p, width));
+                self.pending = false;
+                return;
+            }
         }
         self.last = (p, width);
         self.pending = true;

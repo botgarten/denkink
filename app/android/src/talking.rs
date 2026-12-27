@@ -49,6 +49,12 @@ fn turn(s: &State, device: Device) {
 
 /// The answers of the system, which can come long after the press.
 pub fn answer(l: &mut Shared) {
+    let may = l.may_photo.lock().expect("an answer").take();
+    match may {
+        Some(true) if !crate::photo() => l.note = Some("There is no camera here.".into()),
+        Some(false) => l.note = Some(refused("camera")),
+        _ => {}
+    }
     let answers = std::mem::take(&mut *l.answers.lock().expect("an answer"));
     for (device, yes) in answers {
         let (order, name) = match device {
@@ -58,13 +64,17 @@ pub fn answer(l: &mut Shared) {
         if yes {
             l.orders.push(order);
         } else {
-            l.note = Some(format!(
-                "Android does not let Denkink use the {name}. You can change that in the settings of the phone, below \
-                 Apps, Denkink, Permissions."
-            ));
+            l.note = Some(refused(name));
         }
         l.wake();
     }
+}
+
+fn refused(name: &str) -> String {
+    format!(
+        "Android does not let Denkink use the {name}. You can change that in the settings of the phone, below Apps, \
+         Denkink, Permissions."
+    )
 }
 
 /// `end`: the upper right corner of all this. `lies`: from there it goes to the left, else down.

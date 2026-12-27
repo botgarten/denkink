@@ -102,6 +102,8 @@ struct Unit {
 
 pub(crate) struct Item {
     pub stroke: Stroke,
+    /// What is drawn of it, if that is another line: one with gaps.
+    gaps: Option<Box<Stroke>>,
     pub origin: [f32; 2],
     pub bbox: [f32; 4],
     /// The number that the renderer gave it last.
@@ -114,9 +116,25 @@ impl Item {
         Self {
             origin: [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0],
             bbox: b,
+            gaps: stroke.is_dashed().then(|| stroke.with_gaps().into()),
             stroke,
             id: AtomicU32::new(u32::MAX),
         }
+    }
+
+    /// The line that is drawn.
+    pub(crate) fn line(&self) -> &Stroke {
+        self.gaps.as_deref().unwrap_or(&self.stroke)
+    }
+
+    /// The same at another place or in another size. What is drawn keeps the number of its points.
+    pub(crate) fn moved(&self, moves: impl Fn(&mut Stroke)) -> Self {
+        let mut s = self.stroke.clone();
+        moves(&mut s);
+        let mut new = Self::new(s);
+        new.gaps.clone_from(&self.gaps);
+        new.gaps.iter_mut().for_each(|g| moves(g));
+        new
     }
 
     fn style(&self) -> [u32; 4] {
@@ -130,7 +148,7 @@ impl Item {
             bbox: self.bbox,
             width: self.stroke.width,
             alpha: self.stroke.color[3],
-            points: self.stroke.points.len() as u32,
+            points: self.line().points.len() as u32,
             image: self.stroke.image().is_some(),
             glow: self.stroke.extra().glow,
             part: match self.stroke.extra().part {
@@ -274,7 +292,7 @@ fn build(device: &wgpu::Device, job: Job, items: &[Arc<Item>]) -> Built {
     };
     let mut widths: Vec<f64> = Vec::new();
     for (u, item) in job.units.iter().zip(items) {
-        let s = &item.stroke;
+        let s = item.line();
         let o = item.origin.map(f64::from);
         let local = |p: [f64; 2]| [(p[0] - o[0]) as f32, (p[1] - o[1]) as f32];
         if job.level < PIECES_FROM {
@@ -890,7 +908,7 @@ impl LodRenderer {
 
     /// Cuts the newest stroke into pieces.
     fn add_pieces(&mut self, i: u32) {
-        let s = &self.items[i as usize].stroke;
+        let s = self.items[i as usize].line();
         let last = s.points.len() - 1;
         for from in (0..last).step_by(PIECE) {
             let to = (from + PIECE).min(last);
@@ -1224,7 +1242,7 @@ impl LodRenderer {
             for p in pieces.clone() {
                 let u = self.pieces[p as usize];
                 self.piece_boxes[p as usize] =
-                    piece_box(&item.stroke, u.from as usize, u.to as usize);
+                    piece_box(item.line(), u.from as usize, u.to as usize);
             }
             let g = self.gpu.as_mut().expect("init");
             g.images.add(&g.target, i, &item);
@@ -1360,6 +1378,9 @@ impl LodRenderer {
         unchanged: usize,
         zoom: f64,
     ) -> Vec<Group> {
+        if s.is_dashed() {
+            return self.live_in(place, &s.with_gaps(), 0, zoom);
+        }
         self.allow_widths(!s.pressure.is_empty());
         let id = self.live_style(place);
         let cut = self.tolerance(zoom);

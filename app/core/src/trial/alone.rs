@@ -2,6 +2,77 @@
 
 use super::*;
 
+/// Arrows with gaps: from far and near, moved, bent, taken back, chosen, in the file and as SVG.
+#[test]
+fn arrows_are_dashed() {
+    let mut t = Trial::new();
+    let dashed = |t: &mut Trial| -> Vec<bool> {
+        let all = t.r.document();
+        let arrows = all.iter().filter(|d| d.stroke().extra().arrow.is_some());
+        arrows.map(|d| d.stroke().is_dashed()).collect()
+    };
+    for (i, x) in [100.0, 700.0].into_iter().enumerate() {
+        t.input(Input::Use(Tool::Brush));
+        t.drag(&[[x, 500.0], [x + 60.0, 560.0], [x + 120.0, 500.0]]);
+        t.input(Input::Use(Tool::Arrow));
+        t.input(Input::Dashed(i == 1));
+        t.input(Input::Size(2 + 2 * i as u8));
+        t.drag(&[[x + 60.0, 530.0], [x + 200.0, 300.0], [x + 400.0, 120.0]]);
+    }
+    assert_eq!(dashed(&mut t), [false, true]);
+    t.input(Input::Size(1));
+    t.drag(&[[100.0, 700.0], [600.0, 720.0], [1100.0, 700.0]]);
+    // Too short for a gap.
+    t.drag(&[[1200.0, 700.0], [1210.0, 700.0], [1218.0, 700.0]]);
+    t.check();
+    save(&mut t, "dashed");
+    // While it is pulled it looks as it will be.
+    t.input(Input::Move([1000.0, 600.0]));
+    t.input(Input::Primary(true));
+    t.input(Input::Move([1200.0, 400.0]));
+    t.frame();
+    now(&mut t, "dashed-pulled");
+    t.input(Input::Cancel);
+    // Bent, and with what it holds on to.
+    t.input(Input::Use(Tool::Hand));
+    t.drag(&[[600.0, 710.0], [600.0, 740.0], [600.0, 780.0]]);
+    t.drag(&[[700.0, 500.0], [680.0, 560.0], [660.0, 600.0]]);
+    t.check();
+    assert_eq!(dashed(&mut t), [false, true, true, true]);
+    save(&mut t, "dashed-bent");
+    for (way, n) in [(1.0, 30), (1.0, 60), (-1.0, 90), (-1.0, 30), (1.0, 30)] {
+        (0..n).for_each(|_| t.input(Input::Wheel(way)));
+        t.check();
+        save(&mut t, &format!("dashed-{way}-{n}"));
+    }
+    // Those that are chosen, both ways, and one undo for all.
+    t.input(Input::All);
+    assert_eq!(t.b.look.dashed, Some(false));
+    t.input(Input::Dashed(true));
+    assert_eq!(
+        (dashed(&mut t), t.b.look.dashed),
+        (vec![true; 4], Some(true))
+    );
+    t.input(Input::Dashed(false));
+    assert_eq!(dashed(&mut t), [false; 4]);
+    t.input(Input::Undo);
+    t.input(Input::Undo);
+    assert_eq!(dashed(&mut t), [false, true, true, true]);
+    t.check();
+    // Moved and made larger with the frame.
+    t.input(Input::All);
+    t.drag(&[[600.0, 400.0], [640.0, 420.0], [660.0, 430.0]]);
+    t.check();
+    let doc = t.b.picture(&mut t.r);
+    let bytes = crate::file::encode(&doc.strokes, &doc.at, doc.cam, &doc.doc);
+    let back = crate::file::decode(&bytes).unwrap();
+    assert_eq!(back.strokes.iter().filter(|s| s.1.is_dashed()).count(), 3);
+    // Without an arrow, nothing is said about it.
+    t.input(Input::Leave);
+    t.input(Input::Use(Tool::Brush));
+    assert_eq!(t.b.look.dashed, Some(true));
+}
+
 /// All looks of a shape and of light, on both papers and from far and near.
 #[test]
 fn shapes_are_filled_and_lines_glow() {

@@ -78,7 +78,7 @@ fn solid(look: Look, c: [u8; 4]) -> Color {
     })
 }
 
-pub fn tools(look: Look, skin: Skin) -> El {
+pub fn tools(look: Look, images: bool, skin: Skin) -> El {
     let ink = solid(look, look.color);
     let brush = match look.nib {
         Nib::Marker => el().size(20.0, 11.0).radius(3.0).fill(ink),
@@ -109,6 +109,12 @@ pub fn tools(look: Look, skin: Skin) -> El {
         _ => brush,
     };
     let sign = |tool, i| skin.sign_if(look.tool == tool, i);
+    let dashed = look.tool == Tool::Arrow && look.dashed == Some(true);
+    let arrow = if dashed {
+        &icons::DASHED
+    } else {
+        &icons::ARROW
+    };
     let undo = skin.button("undo", ["Undo", "U"], false, skin.sign(&icons::UNDO));
     cells()
         .child(tool("brush", ["Brush", "B"], Tool::Brush, brush))
@@ -142,8 +148,13 @@ pub fn tools(look: Look, skin: Skin) -> El {
             "arrow",
             ["Arrow", "A"],
             Tool::Arrow,
-            sign(Tool::Arrow, &icons::ARROW),
+            sign(Tool::Arrow, arrow),
         ))
+        .children(images.then(|| {
+            let help = ["Insert an image", "⇧⌘I"];
+            skin.button("image", help, false, skin.sign(&icons::PICTURE))
+                .on_press(crate::choose_images)
+        }))
         .child(tool(
             "select",
             ["Select", "V"],
@@ -295,6 +306,9 @@ fn brush(look: Look, skin: Skin) -> El {
             .child(kind("marker", ["Marker", "M"], &icons::MARKER, Nib::Marker))
             .child(kind("glow", ["Glowing pen", "S"], &icons::GLOW, Nib::Glow));
     }
+    if look.tool == Tool::Arrow {
+        head = head.children(lines(look, skin));
+    }
     if look.tool == Tool::Brush && look.nib != Nib::Marker {
         let help = [
             "Lines get thicker when you press, thinner when you hurry",
@@ -326,6 +340,20 @@ fn brush(look: Look, skin: Skin) -> El {
         .child(head)
         .child(colors(look, skin))
         .child(widths(look, skin))
+}
+
+/// Of an arrow: whole, or with gaps.
+fn lines(look: Look, skin: Skin) -> Vec<El> {
+    let kind = |(key, name, i, dashed): (&'static str, &str, &'static rune::Icon, bool)| {
+        let on = look.dashed == Some(dashed);
+        skin.button(key, [name, "A"], on, skin.sign_if(on, i))
+            .on_press(move |s: &mut State| push(s, Input::Dashed(dashed)))
+    };
+    let all = [
+        ("whole-arrow", "Arrow", &icons::ARROW, false),
+        ("dashed-arrow", "Dashed arrow", &icons::DASHED, true),
+    ];
+    all.into_iter().map(kind).collect()
 }
 
 fn eraser(look: Look, skin: Skin) -> El {
@@ -467,6 +495,11 @@ fn chosen(look: Look, skin: Skin) -> El {
         .children(look.words.then(|| {
             skin.button("card", ["Make a card", ""], false, skin.sign(&icons::CARD))
                 .on_press(|s: &mut State| crate::act(s, Act::IntoCards))
+        }))
+        .children(look.dashed.map(|on| {
+            let help = ["Dashed arrow", ""];
+            skin.button("dashed", help, on, skin.sign_if(on, &icons::DASHED))
+                .on_press(move |s: &mut State| push(s, Input::Dashed(!on)))
         }))
         .child(el().grow(1.0))
         .child(does(

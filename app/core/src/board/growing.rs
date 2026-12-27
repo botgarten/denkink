@@ -599,7 +599,11 @@ impl Board {
         let mut m = std::mem::take(&mut self.making);
         m.id = Some(id);
         let s = match (arrow, &self.live) {
-            (Some(ends), _) => Cow::Owned(self.arrow_stroke(ends)),
+            (Some(ends), _) => {
+                // As a line with gaps, which every version can show.
+                let s = self.arrow_stroke(ends);
+                Cow::Owned(if s.is_dashed() { s.with_gaps() } else { s })
+            }
             (_, Some(s)) => Cow::Borrowed(s),
             _ => unreachable!("something is drawn"),
         };

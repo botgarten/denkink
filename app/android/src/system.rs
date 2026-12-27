@@ -22,6 +22,7 @@ struct Java {
     look: jmethodID,
     paste: jmethodID,
     notices: jmethodID,
+    photo: jmethodID,
 }
 
 // SAFETY: the machine is one for the whole process, and global references and methods belong to no thread.
@@ -72,6 +73,7 @@ unsafe extern "system" fn Java_app_denkink_DenkinkActivity_useContext(
             look: find(c"look", c"(I)Z"),
             paste: find(c"paste", c"(J)Ljava/lang/String;"),
             notices: find(c"notices", c"(I)Z"),
+            photo: find(c"photo", c"(I)Z"),
         };
         if JAVA.set(java).is_ok() {
             let context = (f.NewGlobalRef)(env, context);
@@ -170,6 +172,11 @@ fn call(which: impl Fn(&Java) -> jmethodID, n: jint) -> bool {
 /// Shows who made what is in the app. False: that is not possible now.
 pub fn notices() -> bool {
     call(|j| j.notices, 0)
+}
+
+/// Lets another app take a photo, which comes like one that was shared. False: that is not possible now.
+pub fn photo() -> bool {
+    call(|j| j.photo, 0)
 }
 
 type Answer = Box<dyn FnOnce(bool) + Send>;

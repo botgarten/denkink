@@ -215,6 +215,9 @@ pub fn derive(s: &Stroke, map: &Map, reach: f64) -> (Vec<Stroke>, bool) {
             false,
         );
     }
+    if s.is_dashed() {
+        return derive(&s.with_gaps(), map, reach);
+    }
     if map.scale > 1.0 {
         return closer(s, map, reach);
     }

@@ -23,6 +23,8 @@
 //!            1 if an agent wrote it u8 and the id of the card it is about
 //!   checksum of everything before it, u64
 //!
+//! An arrow with pressure is a dashed one, see `bench_core::dash`. Versions that do not know this show its whole line.
+//!
 //! An id is the place of a participant in their list and a number, both like the differences below. Of a
 //! stroke, it is by how much its number is higher than that of the one before.
 //!

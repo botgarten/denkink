@@ -98,6 +98,8 @@ pub enum Input {
     Nib(Nib),
     /// What is inside of the chosen shapes, or of the one at the pointer.
     Fill(Inside),
+    /// Arrows have gaps in their line: those that are chosen, or else those that come.
+    Dashed(bool),
     /// One of the colors for it.
     FillColor(u8),
     /// The line follows how hard is pressed.
@@ -178,6 +180,7 @@ impl Input {
             Self::Nib(n) => format!("marker,{},0", n as u8),
             Self::Fill(f) => format!("fill,{},0", f as u8),
             Self::FillColor(i) => format!("fill-color,{i},0"),
+            Self::Dashed(on) => format!("dashed,{},0", u8::from(on)),
             Self::UsePressure(on) => format!("use-pressure,{},0", u8::from(on)),
             Self::Pressure(p) => format!("pressure,{p:.3},0"),
             Self::Parts(on) => format!("parts,{},0", u8::from(on)),
@@ -211,6 +214,7 @@ impl Input {
             "marker" => Self::Nib(*Nib::ALL.get(a as usize)?),
             "fill" => Self::Fill(*Inside::ALL.get(a as usize)?),
             "fill-color" => Self::FillColor(a as u8),
+            "dashed" => Self::Dashed(a != 0.0),
             "use-pressure" => Self::UsePressure(a != 0.0),
             "pressure" => Self::Pressure(a as f32),
             "parts" => Self::Parts(a != 0.0),

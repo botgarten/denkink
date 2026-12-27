@@ -26,7 +26,8 @@ const APART: f32 = 8.0;
 const TURNS: f32 = 92.0;
 const TURNS_LEAST: f32 = 74.0;
 /// So many are in the bar. If they are one below the other, they can be a little lower, but not less than this.
-const TOOLS: f32 = 6.0;
+/// With the button for pictures, which is only in the menu where there is no room for it.
+const TOOLS: f32 = 7.0;
 const LEAST: f32 = 42.0;
 const COLORS: usize = 6;
 /// The widest line or dot that is shown on a button.
@@ -46,6 +47,8 @@ struct Room {
     left: f32,
     right: f32,
     lies: bool,
+    /// How many of them there are.
+    tools: f32,
     /// How high a button beside the canvas is. None: not all of them fit there, as above a keyboard.
     beside: Option<f32>,
 }
@@ -54,15 +57,22 @@ impl Room {
     fn new(l: &Shared, window: [f32; 2]) -> Self {
         let top = l.safe[0] + APART;
         let bottom = |keyboard: f32| window[1] - (l.safe[2] + EDGE).max(keyboard + APART);
-        let cell = |keyboard: f32| ((bottom(keyboard) - top - 2.0 * PADDING) / TOOLS).min(CELL);
+        let high = |keyboard: f32| bottom(keyboard) - top - 2.0 * PADDING;
         let fits = |c: &f32| *c >= LEAST;
-        let lies = window[0] > window[1] && fits(&cell(0.0));
+        let lies = window[0] > window[1] && fits(&(high(0.0) / (TOOLS - 1.0)));
+        let all = match lies {
+            true => fits(&(high(l.keyboard) / TOOLS)),
+            false => window[0] >= TOOLS * CELL + 2.0 * PADDING + APART,
+        };
+        let tools = if all { TOOLS } else { TOOLS - 1.0 };
+        let cell = |keyboard: f32| (high(keyboard) / tools).min(CELL);
         Self {
             top,
             bottom: bottom(l.keyboard),
             left: l.safe[3] + EDGE,
             right: window[0] - l.safe[1] - EDGE,
             lies,
+            tools,
             beside: Some(cell(l.keyboard)).filter(|c| lies && fits(c)),
         }
     }
@@ -105,6 +115,7 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
     // Whoever writes needs the letters, and the way out.
     let writes = look.typing || asks && l.keyboard > 0.0;
     let stands = room.beside.is_none();
+    let count = room.tools as usize;
     // The tools are below then, and what belongs to them above.
     let above = if stands && !(asks && writes) {
         bottom - surface_height(1) - APART
@@ -132,9 +143,13 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
     if look.typing {
         all.extend(typing(l, edit, room, window, skin));
     } else if let Some(cell) = room.beside {
-        let high = TOOLS * cell + 2.0 * PADDING;
+        let high = room.tools * cell + 2.0 * PADDING;
         let y = top + (bottom - top - high) / 2.0;
-        let bar = float(skin, "bar", col().children(tools(look, skin, cell)));
+        let bar = float(
+            skin,
+            "bar",
+            col().children(tools(look, l.open, skin, cell).into_iter().take(count)),
+        );
         all.push(bar.absolute(room.left, y));
         let home = float(skin, "home", col().children(home(l, skin)));
         let corner = float(skin, "corner", col().children(corner(l, skin)));
@@ -143,7 +158,11 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
         all.push(corner.absolute(x, y + high - surface_height(3)));
     } else {
         if !writes {
-            let bar = float(skin, "bar", row().children(tools(look, skin, CELL)));
+            let bar = float(
+                skin,
+                "bar",
+                row().children(tools(look, l.open, skin, CELL).into_iter().take(count)),
+            );
             all.push(at_bottom(bar, window, bottom - surface_height(1)));
         }
         // Above a keyboard on a phone that lies, there is only room for what one writes.
@@ -178,6 +197,7 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
     }
     let panel = match l.open {
         Some(Open::Tool) => panel(look, skin),
+        Some(Open::Picture) => Some((1, pictures(skin))),
         Some(_) => None,
         None => {
             let shows = look.tool == Tool::Select && look.chosen && !look.folded;
@@ -204,12 +224,18 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
             Some(cell) => {
                 // Beside its tool.
                 let at = [Tool::Brush, Tool::Eraser, Tool::Text, Tool::Arrow];
+                let picture = l.open == Some(Open::Picture);
                 let own = |t: &Tool| match look.tool {
                     Tool::Card | Tool::Ask => *t == Tool::Text,
                     tool => *t == tool,
                 };
-                let i = at.iter().position(own).unwrap_or(4) as f32;
-                let first = top + (bottom - top - TOOLS * cell) / 2.0;
+                let i = if picture {
+                    Some(4)
+                } else {
+                    at.iter().position(own)
+                };
+                let i = i.unwrap_or(5) as f32;
+                let first = top + (bottom - top - room.tools * cell) / 2.0;
                 let y = first + (i + 0.5) * cell - high / 2.0;
                 e.absolute(from, y.min(bottom - high).max(top))
             }
@@ -356,7 +382,7 @@ fn choose(s: &mut State, tool: Tool, look: Look) {
 }
 
 /// `cell`: how high each of them is.
-fn tools(look: Look, skin: Skin, cell: f32) -> [El; 6] {
+fn tools(look: Look, open: Option<Open>, skin: Skin, cell: f32) -> [El; 7] {
     let ink = solid(look, look.color);
     let brush = match (look.tool, look.nib) {
         (Tool::Brush | Tool::Eraser | Tool::Select | Tool::Hand, Nib::Marker) => {
@@ -378,6 +404,22 @@ fn tools(look: Look, skin: Skin, cell: f32) -> [El; 6] {
             .on_press(move |s: &mut State| choose(s, tool, look))
     };
     let with = |key, name, t: Tool, i| tool(key, name, t, sign(skin, look.tool == t, i));
+    let dashed = look.tool == Tool::Arrow && look.dashed == Some(true);
+    let arrow = if dashed {
+        &icons::DASHED
+    } else {
+        &icons::ARROW
+    };
+    // It leaves the tool in use, because nothing is drawn with it.
+    let on = open == Some(Open::Picture);
+    let inside = sign(skin, on, &icons::PICTURE);
+    let picture = button(skin, "picture", "Photo or picture", on, inside)
+        .h(cell)
+        .on_press(move |s: &mut State| {
+            let mut l = s.link.borrow_mut();
+            l.open = (!on).then_some(Open::Picture);
+            l.wake();
+        });
     let writes = match look.tool {
         Tool::Card => with("text", "Card", Tool::Card, &icons::CARD),
         Tool::Ask => with("text", "Question to agents", Tool::Ask, &icons::ASK),
@@ -387,9 +429,10 @@ fn tools(look: Look, skin: Skin, cell: f32) -> [El; 6] {
         tool("brush", "Brush", Tool::Brush, brush),
         with("eraser", "Eraser", Tool::Eraser, &icons::ERASER),
         writes,
-        with("arrow", "Arrow", Tool::Arrow, &icons::ARROW),
+        with("arrow", "Arrow", Tool::Arrow, arrow),
         with("select", "Select", Tool::Select, &icons::SELECT),
         with("hand", "Move and bend", Tool::Hand, &icons::HAND),
+        picture,
     ]
 }
 
@@ -509,7 +552,12 @@ fn panel(look: Look, skin: Skin) -> Option<(usize, El)> {
                 .child(colors(look, skin))
                 .child(widths(look, skin)),
         ),
-        Tool::Arrow => (2, below(colors(look, skin)).child(widths(look, skin))),
+        Tool::Arrow => (
+            3,
+            below(lines(look, skin))
+                .child(colors(look, skin))
+                .child(widths(look, skin)),
+        ),
         Tool::Text => (
             3,
             below(kinds(look, skin))
@@ -522,6 +570,36 @@ fn panel(look: Look, skin: Skin) -> Option<(usize, El)> {
         Tool::Eraser => (1, eraser(look, skin)),
         Tool::Select | Tool::Hand | Tool::Pipette => return None,
     })
+}
+
+/// Where a picture comes from.
+fn pictures(skin: Skin) -> El {
+    let one = |key: &'static str, name: &'static str, i: &'static Icon| {
+        row()
+            .key(key)
+            .role("button")
+            .label(name)
+            .h(CELL)
+            .px(14.0)
+            .gap(8.0)
+            .items_center()
+            .radius(13.0)
+            .child(icon(i, 22.0).color(skin.ink()))
+            .child(text(name).font(type_::BODY).color(skin.ink()))
+    };
+    row()
+        .child(
+            one("take-photo", "Take a photo", &icons::PHOTO)
+                .on_press(|s: &mut State| crate::take_photo(s)),
+        )
+        .child(
+            one("insert-picture", "From photos", &icons::PICTURE).on_press(
+                |s: &mut State, tx: &mut Tx| {
+                    s.link.borrow_mut().close();
+                    insert(s, tx);
+                },
+            ),
+        )
 }
 
 fn nibs(look: Look, skin: Skin) -> El {
@@ -548,6 +626,20 @@ fn nibs(look: Look, skin: Skin) -> El {
             &icons::PIPETTE,
             Input::Use(Tool::Pipette),
         ))
+}
+
+/// Of an arrow: whole, or with gaps.
+fn lines(look: Look, skin: Skin) -> El {
+    let kind = |(key, name, i, dashed): (&'static str, &'static str, _, bool)| {
+        let on = look.dashed == Some(dashed);
+        button(skin, key, name, on, sign(skin, on, i))
+            .on_press(move |s: &mut State| push(s, Input::Dashed(dashed)))
+    };
+    let all = [
+        ("whole-arrow", "Arrow", &icons::ARROW, false),
+        ("dashed-arrow", "Dashed arrow", &icons::DASHED, true),
+    ];
+    row().children(all.map(kind))
 }
 
 fn kinds(look: Look, skin: Skin) -> El {
@@ -710,8 +802,14 @@ fn chosen(look: Look, skin: Skin) -> (usize, El) {
         )
         .on_press(|s: &mut State| act(s, Act::IntoCards))
     });
+    let dashed = look.dashed.map(|on| {
+        let inside = sign(skin, on, &icons::DASHED);
+        button(skin, "dashed", "Dashed arrow", on, inside)
+            .on_press(move |s: &mut State| push(s, Input::Dashed(!on)))
+    });
     let last = row()
         .children(cards)
+        .children(dashed)
         .child(does(skin, "copy", "Copy", &icons::COPY, Input::Copy))
         .child(does(
             skin,
@@ -831,6 +929,7 @@ fn menu(look: Look, skin: Skin) -> El {
         // Whether another app has copied something is only known once somebody looks.
         .child(item("Paste", true, |s, _| crate::paste(s)))
         .child(item("Insert photo…", true, insert))
+        .child(item("Take a photo", true, |s, _| crate::take_photo(s)))
         .child(item("Layers", true, |s, _| {
             s.link.borrow_mut().show(Open::Layers)
         }))

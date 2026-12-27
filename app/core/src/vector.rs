@@ -119,7 +119,9 @@ fn parts(s: &Stroke) -> Vec<Part> {
             out.push(Part::Line(s));
         }
     }
-    if s.color[3] > 0 {
+    if s.is_dashed() {
+        out.extend(s.dashes().into_iter().map(Part::Line));
+    } else if s.color[3] > 0 {
         out.push(Part::Line(s.clone()));
     }
     out

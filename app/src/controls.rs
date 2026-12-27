@@ -34,7 +34,9 @@ pub const FOOT: f32 = 24.0;
 /// Where any color can be chosen.
 pub const FIELD: [f32; 2] = [226.0, 132.0];
 /// The tools, undoing, and the menu.
-const CELLS: usize = 8;
+const CELLS: usize = 9;
+/// In a window that is narrower, the button for images is only in the menu.
+const NARROW: f32 = 640.0;
 
 /// Of the search: how wide it is, the field, a hit, and the most hits without scrolling. It lies in the
 /// upper left corner, below the buttons of the window.
@@ -246,7 +248,8 @@ pub fn length(cells: usize) -> f32 {
 }
 
 fn bar(window: [f32; 2]) -> Rect {
-    let (w, h) = (length(CELLS), length(1));
+    let cells = CELLS - usize::from(window[0] < NARROW);
+    let (w, h) = (length(cells), length(1));
     // Whole points stay sharp.
     let x = ((window[0] - w) / 2.0).round();
     [x, window[1] - MARGIN - h, w, h]
@@ -742,7 +745,11 @@ impl Controls {
         if self.open.is_none() {
             all.extend(seats::said(s, self.face, skin));
         }
-        all.push(surface("bar", bar(s.window)).child(panels::tools(s.look, skin)));
+        all.push(surface("bar", bar(s.window)).child(panels::tools(
+            s.look,
+            s.window[0] >= NARROW,
+            skin,
+        )));
         if let Some(area) = keys::hint_area(s.window).filter(|_| !s.pad) {
             all.push(keys::hint(area, self.lit, self.hint_aside, skin));
         }

@@ -367,6 +367,8 @@ pub struct Look {
     pub locked: bool,
     /// What is inside of a chosen shape, if it is one, with the color that is seen.
     pub fill: Option<Option<Fill>>,
+    /// The arrows have gaps in their line: those that are chosen, or else those that come. None: what is chosen has none.
+    pub dashed: Option<bool>,
     /// The hand has something, or moves the canvas.
     pub holding: bool,
     pub can_undo: bool,
@@ -407,6 +409,7 @@ impl Default for Look {
             grouped: false,
             locked: false,
             fill: None,
+            dashed: Some(false),
             holding: false,
             can_undo: false,
             can_redo: false,
@@ -839,6 +842,10 @@ impl Board {
         l.grouped = self.select.grouped;
         l.locked = self.select.locked;
         l.fill = self.select.seen.filter(|_| l.chosen && !l.locked);
+        l.dashed = match l.chosen {
+            true => self.select.dashed.filter(|_| !l.locked),
+            false => Some(s.dashed),
+        };
         l.can_undo = !self.history.of(self.doc.me, 0).is_empty();
         l.can_redo = !self.history.of(self.doc.me, 1).is_empty();
         l.can_paste = self.clip.is_some();
@@ -2068,8 +2075,14 @@ impl Board {
         let line = |a: &Along| {
             let s = self.arrow_along(a, &m, r.place());
             let p: Vec<P> = s.points.iter().map(|p| p.map(f64::from)).collect();
+            let line = if s.is_dashed() {
+                let all = s.dashes();
+                all[..all.len() - 1].iter().map(shapes::shaft).collect()
+            } else {
+                vec![shapes::shaft(&s)]
+            };
             Lines {
-                runs: vec![shapes::shaft(&s), vec![p[2], p[1], p[4]]],
+                runs: line.into_iter().chain([vec![p[2], p[1], p[4]]]).collect(),
                 width: f64::from(s.width),
                 color: s.color,
             }
@@ -2328,6 +2341,10 @@ impl Board {
             extra: None,
         };
         shapes::straighten(&mut s);
+        if self.settings.dashed {
+            s.set_extra(|e| e.arrow = Some(Arrow::default()));
+            s.set_dashed(true);
+        }
         s
     }
 
@@ -3119,6 +3136,7 @@ impl Board {
                 | Input::Nudge(_)
                 | Input::Fill(_)
                 | Input::FillColor(_)
+                | Input::Dashed(_)
         );
         if chosen && self.select.locked && changes {
             return Ok(());
@@ -3170,6 +3188,16 @@ impl Board {
                     fill.map(|f| Fill { color: own, ..f })
                 })?;
             }
+            Input::Dashed(on) if chosen => {
+                self.edit(r, None, |_, old| {
+                    let new = |d: &Drawn| match d.stroke().extra().arrow {
+                        Some(_) => d.changed(|s| s.set_dashed(on)),
+                        None => d.clone(),
+                    };
+                    old.iter().map(new).collect()
+                })?;
+            }
+            Input::Dashed(on) => self.settings.dashed = on,
             Input::UsePressure(on) => self.settings.pressure = on,
             Input::Parts(on) => self.settings.parts = on,
             Input::Size(i) if self.look.tool == Tool::Eraser => {

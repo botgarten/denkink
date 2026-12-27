@@ -5,6 +5,7 @@ pub mod area;
 pub mod camera;
 pub mod cull;
 pub mod curve;
+mod dash;
 pub mod deep;
 mod extra;
 mod id;

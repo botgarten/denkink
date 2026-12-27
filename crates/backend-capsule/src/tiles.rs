@@ -1374,7 +1374,12 @@ impl TileRenderer {
         let (center, reach) = view;
         map.offset = [0, 1].map(|i| map.offset[i] - center[i]);
         let tolerance = self.lod.tolerance(self.last_zoom);
-        let pieces = derive(stroke, &map, reach).0;
+        let pieces = if stroke.is_dashed() {
+            let all = stroke.dashes();
+            all.iter().flat_map(|s| derive(s, &map, reach).0).collect()
+        } else {
+            derive(stroke, &map, reach).0
+        };
         let is_halo = |s: &&Stroke| s.extra().part == Some(Part::Halo);
         let halos = pieces.iter().filter(is_halo).count();
         let area = pieces.iter().find_map(|s| {
@@ -2057,8 +2062,7 @@ impl TileRenderer {
         let (sin, cos) = sel.rotation.sin_cos();
         std::thread::spawn(move || {
             // One thread is enough, and more would take time away from the frames.
-            let moved = old.into_iter().map(|item| {
-                let mut s = item.stroke.clone();
+            let moves = |s: &mut Stroke| {
                 for p in &mut s.points {
                     let v = [0, 1].map(|k| (f64::from(p[k]) - pivot[k]) * scale);
                     *p = [
@@ -2073,9 +2077,8 @@ impl TileRenderer {
                     *h = [from[0], from[1], to[0], to[1]].map(|v| v as f32);
                 }
                 s.width *= scale as f32;
-                Item::new(s)
-            });
-            let moved = moved.collect();
+            };
+            let moved = old.iter().map(|item| item.moved(moves)).collect();
             // Nobody listens any more if another document was loaded.
             let _ = tell.send(moved);
         });

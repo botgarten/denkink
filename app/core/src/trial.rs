@@ -594,6 +594,7 @@ fn anything(t: &mut Trial, d: &mut Dice) {
         ),
         35 => {
             t.input(Input::UsePressure(d.next(2) == 0));
+            t.input(Input::Dashed(d.next(2) == 0));
             t.input(Input::Pressure(0.4));
         }
         31 => t.input(

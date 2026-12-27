@@ -606,6 +606,7 @@ impl Board {
             (s.width, s.color, s.id) = (width, FORM, self.doc.new_id());
             s.handles.clear();
             shapes::straighten(&mut s);
+            s.set_dashed(false);
             s.set_extra(|e| (e.layer, e.arrow) = (layer, Some(link.unwrap_or_default())));
             let d = Drawn::new(r.place().clone(), s).with_key(key);
             // Not from middle to middle, but from edge to edge.

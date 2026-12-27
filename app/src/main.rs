@@ -1837,6 +1837,8 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
                 Some(Input::Use(Tool::Ask))
             }
             "w" => Some(Input::Use(Tool::Text)),
+            // Once more: with gaps, or without.
+            "a" if look.tool == Tool::Arrow => Some(Input::Dashed(look.dashed != Some(true))),
             "a" => Some(Input::Use(Tool::Arrow)),
             "d" => Some(Input::Use(Tool::Hand)),
             "i" => Some(Input::Use(Tool::Pipette)),

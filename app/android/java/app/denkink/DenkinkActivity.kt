@@ -11,7 +11,9 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.net.Uri
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.widget.Toast
 import dev.rune.RuneActivity
 import dev.rune.RuneShareProvider
 import java.io.File
@@ -54,6 +56,22 @@ class DenkinkActivity : RuneActivity() {
         val what = requestCode - ASKS
         if (what !in DEVICES.indices) return super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         answered(what, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+    }
+
+    /** The camera app has taken a photo, or the person did not want one after all. */
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != SHOT) return super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK) {
+            Shots.file(this).delete()
+            return
+        }
+        thread {
+            val to = File(File(filesDir, "Denkink/came").apply { mkdirs() }, "Photo.jpg")
+            if (runCatching { Shots.keep(this, to) }.isFailure) to.delete()
+            Shots.file(this).delete()
+            // Also if it is not there: then the library says so.
+            runOnUiThread { if (!isDestroyed) runeView.handleOpenUrl("denkink://came/${to.name}") }
+        }
     }
 
     /** A drawing that was opened in another app. An invitation is a link, and goes on as one. */
@@ -111,6 +129,7 @@ class DenkinkActivity : RuneActivity() {
         private var here = WeakReference<DenkinkActivity>(null)
 
         private const val ASKS = 7300
+        private const val SHOT = 7310
         private val DEVICES = arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
 
         /** Whether the app may use the microphone or the camera. The answer comes later, see `answered`. */
@@ -167,6 +186,23 @@ class DenkinkActivity : RuneActivity() {
             // Some browsers put a sign that stands for the picture in place of a text.
             if (picture && text.all { it.isWhitespace() || it == '\uFFFC' }) return PICTURE
             return text.ifBlank { null }
+        }
+
+        /** Lets the camera app take a photo. Denkink has to be allowed to use the camera for that. The number means nothing. */
+        @JvmStatic
+        fun photo(@Suppress("UNUSED_PARAMETER") n: Int): Boolean {
+            val activity = here.get()?.takeIf { !it.isDestroyed } ?: return false
+            val to = Shots.address(activity)
+            val what = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+                .putExtra(MediaStore.EXTRA_OUTPUT, to)
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            what.clipData = ClipData.newRawUri(null, to)
+            activity.runOnUiThread {
+                runCatching { activity.startActivityForResult(what, SHOT) }.onFailure {
+                    Toast.makeText(activity, "There is no app that can take a photo.", Toast.LENGTH_LONG).show()
+                }
+            }
+            return true
         }
 
         private const val PICTURE = "\u0000picture"

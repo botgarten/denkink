@@ -33,7 +33,7 @@ app/android/    touch, the controls for it, a small Kotlin part
 - **One core, two shells.** A stroke, a file and a message are the same on both by construction.
 - **Agents are a feature of the core** (`agents`), on for the Mac and off for Android. `crew`, `mcp` and `agents` are then not
   compiled. What draws the table of somebody else stays.
-- **As little Kotlin as possible:** the context for iroh, permissions, echo and the camera. The rest is Rune's.
+- **As little Kotlin as possible:** the context for iroh, permissions, echo, the camera, and the photo that another app takes ([Shots.kt](../app/android/java/app/denkink/Shots.kt)). The rest is Rune's.
 - Rune's Android host never calls `on_window_event`, so input comes through `El::on_touch`.
 
 ## How it feels in the hand
@@ -56,6 +56,9 @@ app/android/    touch, the controls for it, a small Kotlin part
 - Drawings save themselves, also when the app goes to the background: Android may end an app there at any time without a word.
 - Drawings and photos come in from the app's own dialog, from "open with" and from "share" of other apps. Drawings, PNG and PDF go
   out over the share sheet. There is no sync between devices: a drawing goes over as a file, or by sharing it live.
+- The last button of the tools brings a picture: from the photos of the phone, or a new one that the camera app of the phone takes. That one
+  is made upright and at most 2048 px long, and nothing goes along that the camera has noted, such as where it was taken. It
+  does not get into the photos of the phone. On a phone that lies and has little room, both are only below ⋯.
 - A question to agents has a field at the tools. A tap on the canvas tells where the question belongs.
 - A phone can also be the one who shares, as long as the app is in front.
 

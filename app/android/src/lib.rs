@@ -60,6 +60,8 @@ pub const PHONE: (f32, f32) = (385.0, 836.0);
 enum Open {
     /// What the tool in use can be set to.
     Tool,
+    /// A photo or a picture.
+    Picture,
     Menu,
     Layers,
     Places,
@@ -118,6 +120,8 @@ struct Shared {
     orders: Vec<Order>,
     /// What the system says to the wish to use the microphone or the camera.
     answers: Arc<Mutex<Vec<(talking::Device, bool)>>>,
+    /// Whether the camera may be used to take a photo now.
+    may_photo: Arc<Mutex<Option<bool>>>,
     /// Whose face was made large.
     large: Option<u16>,
     /// Where they are kept, and they themselves.
@@ -255,6 +259,31 @@ fn begin(folder: PathBuf) -> Rc<RefCell<Canvas>> {
 /// Asks the system, and that the person if it is the first time.
 #[cfg(target_os = "android")]
 use system::may_use;
+
+#[cfg(target_os = "android")]
+use system::photo;
+
+/// Only the phone has an app for that.
+#[cfg(not(target_os = "android"))]
+fn photo() -> bool {
+    #[cfg(test)]
+    tests::PHOTOS.set(tests::PHOTOS.get() + 1);
+    cfg!(test)
+}
+
+/// Asks whether the camera may be used, and then lets the system's app take a photo. The answer can come long after that.
+fn take_photo(s: &State) {
+    let (may, wake) = {
+        let mut l = s.link.borrow_mut();
+        l.open = None;
+        l.wake();
+        (l.may_photo.clone(), l.waking())
+    };
+    may_use(talking::Device::Camera, move |yes| {
+        *may.lock().expect("an answer") = Some(yes);
+        wake();
+    });
+}
 
 /// The window on the Mac is only for looking at it, and tests ask nobody.
 #[cfg(not(target_os = "android"))]
