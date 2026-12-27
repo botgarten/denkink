@@ -106,12 +106,28 @@ What has to be safe about it:
 
 *Decided:* three things matter most: a good beginning, agents that are easy to handle, and that new roles can be added.
 
-**The beginning is the first doodle,** no tour. The empty canvas asks one thing: "What are you planning?" One draws or writes. Only when there is
-something and the hand has rested for a while, the host offers to join. Each sign is explained when it is of use for the first time, in one line.
+**The beginning is the first doodle,** no tour. The empty canvas asks one thing: "What are you planning?" One draws or writes. Each
+sign is explained when it is of use for the first time, in one line.
 The goal: somebody who has never seen Denkink has decided one thing of a plan of their own within five minutes, and nobody helped.
 
-The largest hurdle is not in the canvas: agents need Claude Code or opencode, installed and signed in. So the first minutes have to be good
-without agents, and whoever wants one is led through that in Denkink, step by step, and comes back to the same doodle.
+**The first surprise comes within 20 seconds.** *Decided:* people have to see early that it is clever. So nobody asks whether help is wanted. As soon
+as the hand rests, one thing appears beside the doodle, drawn and with one short question: what the person has probably not thought of, and what
+would change the plan the most. It is not put there again if it is ignored, and fades. If nothing good comes to mind, there is silence.
+
+Tried on December 27, 2026 with ten doodles made for it, one request each, Claude Code as Denkink starts it for "Quick", without tools and already
+running: the question was there after 1.7 s (median, 1.1 to 4.9), with a small drawing after 1.6 to 5.3 s, for $0.008 at list prices. It was never
+silent, also not for a doodle that said only "holiday, August". Real scribbles and real plans have not been tried.
+
+**Which program thinks along** is found by itself and always said, before anything goes to a model: below "What are you planning?", with a switch. *Decided:* Claude Code or opencode are there if they are installed, and that is
+enough. Whoever uses Denkink is told which one it is, and is asked if both are there.
+
+| Installed | Below the first question |
+|---|---|
+| one of them | "Claude Code thinks along", and a switch |
+| both | "Who thinks along?" with the buttons Claude Code, opencode and Nobody |
+| none | Nothing. The button "Think with me" says what is needed. Signs and plan work without it |
+
+Proposal: the choice is kept, and can be changed below "More". If the program is there but not signed in, the host says that in one sentence.
 
 **Handling is three things:** call, answer, send away.
 
@@ -121,6 +137,18 @@ without agents, and whoever wants one is led through that in Denkink, step by st
 - *Send away:* the same button.
 
 All else goes behind one line "More": which program, which model, quick or thorough, how often it looks, going on alone. They keep good values.
+
+**Blocks to draw with.** *Decided:* an agent gets some small drawings ready at the edge that fit the doodle, to be copied, and adds more when they are
+needed. For a party in the garden: a tent, a bench, a string of lights, a fridge. Whoever cannot draw can plan as well, also with a finger.
+
+- They lie at the edge of the window and not on the canvas, at most eight at a time. A drag or a press puts one on the canvas.
+- They are drawn with the pen and the color that one uses. On the canvas they are strokes like all others: to be bent, colored, erased.
+- More of them: the agent follows what is drawn, one can write "bouncy castle" into the shelf, or drag a drawing of one's own there.
+- A block has a name, so that agents know that it is a tent, and do not have to guess it from strokes.
+- A role brings its own: cupboards with real sizes, screens of a phone, or the cards of an event storming. Without an agent there are a few simple ones
+  and those that one has kept.
+- Blocks are also quiet hints. Whoever sees a fridge there thinks of the drinks, and nobody had to ask.
+- They are made by a request of their own, so that the first question does not wait for them.
 
 **New roles come from use,** not from writing prompts:
 
@@ -137,6 +165,7 @@ the role. Before it is used for the first time, one sees what it says and who it
 - Diagrams of things. A sketch by an agent is one drawing: no box in it can be moved or asked about alone. It has to be made of cards and arrows.
 - The view of the plan, and Markdown of it.
 - The folder.
+- A shelf for blocks, and drawings that have a name.
 - One button to call somebody, a host, and roles as files.
 
 ## Is it general enough?
