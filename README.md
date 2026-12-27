@@ -1,34 +1,115 @@
+[![Denkink. Think in ink. Without edges. On the right, a trip to Lisbon as cards on a canvas: three agents have put them there, and a person has drawn a ring around the pastry.](docs/images/title.webp)](promo/denkink-promo.mp4)
+
+<p align="center">
+  <a href="promo/denkink-promo.mp4"><strong>Watch the film · 1 min</strong></a> ·
+  <a href="#try-it">Try it</a> ·
+  <a href="#your-first-five-minutes">First five minutes</a> ·
+  <a href="docs/agents.md">Agents</a> ·
+  <a href="#how-it-works">How it works</a>
+</p>
+
 # Denkink
 
-An endless canvas for notes and ideas, on the Mac and on Android. The name is German *denken*, to think, and *ink*.
+**An endless canvas for notes and ideas, on the Mac and on Android.** Sketch something, zoom into it, and go on thinking inside
+of it. Alone, with friends, or with a few agents that sit down at the same table.
 
-![A table on the canvas where a person and agents plan Christmas](docs/images/table.jpg)
+The name is German *denken*, to think, and *ink*.
 
-- **Zoom without a limit.** There is always room inside of a thought. 100,000 strokes stay fluent.
-- **Draw together,** from device to device, without a server of ours and without an account. With voices and faces, live down to
-  the single letter.
-- **Agents at the same table.** Claude Code or opencode write cards, sketch and object, on the canvas and by the same rules as
-  people. Denkink has no model of its own and no key.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/neat.webp" alt="A shaky box, a circle and a line become a tram, a sun and a street, and the street is bent into a hill"></td>
+    <td width="50%"><img src="docs/images/zoom.webp" alt="The view dives through the dot at the end of a word into the next word, again and again, up to a billion times closer"></td>
+  </tr>
+  <tr>
+    <td valign="top"><strong>Rough in, neat out.</strong> Rest at the end of a stroke, and it becomes a line, a box or a circle. Then bend it like a wire.</td>
+    <td valign="top"><strong>Zoom without a limit.</strong> There is always room inside of a thought, and it stays sharp all the way down.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/images/agents.webp" alt="Agents put down cards for a trip, one of them objects to August at 35 degrees, and the date becomes October"></td>
+    <td width="50%"><img src="docs/images/strokes.webp" alt="Six cards become thousands, a hundred thousand strokes, which fly together into the sign of the app"></td>
+  </tr>
+  <tr>
+    <td valign="top"><strong>Agents at the same table.</strong> They write cards, sketch and object, by the same rules as people.</td>
+    <td valign="top"><strong>100,000 strokes, still fluid.</strong> The renderer is our own. It won against <a href="docs/benchmarks/README.md">Skia and Vello</a>.</td>
+  </tr>
+</table>
 
-It is a private project. It runs on macOS and on one Android phone so far.
+<sub>Scenes from the film, which is made by code. They show what the app does, but they are staged: real agents take seconds to
+minutes. To see the app itself, watch it [plan Christmas](promo/denkink-christmas.mp4).</sub>
+
+## Think together
+
+- **Without a server of ours, without an account.** Share the drawing with a link or a QR code, and the devices talk to each other,
+  over [iroh](https://www.iroh.computer).
+- **Live, down to the single letter.** You see lines while they are drawn, and texts while they are written.
+- **With voices and faces.** Talk while you draw, with your face in your seat on the canvas.
+- **It comes back.** A drawing that was shared once is shared again as soon as both have it open. If the line breaks, draw on.
+
+[Everything about drawing together](docs/together.md)
+
+## Think with agents
+
+Press `J` for a table, call somebody with `+`, and talk to them where you think, on the canvas:
+
+> `@scout` where could we go in October?
+>
+> `@designer` from now on, make everything green that I draw
+>
+> `@all` what did we forget?
+
+- **They are members, not a button.** They write real cards. Everybody may change them, and each one says who wrote it.
+- **You decide.** You let them in, you lock what must stay, and one button takes back what they did. They see the table and
+  nothing else of your drawing.
+- **Bring your own.** Denkink starts Claude Code or opencode, if one of them is installed on your Mac. Any other program that speaks
+  MCP can knock. Denkink has no model of its own and no key.
+
+[Rules, tools and safety](docs/agents.md)
 
 ## Try it
 
-It needs a Mac and Rust. The first build fetches [Rune](https://github.com/anomalyco/rune), which the window is built on.
+It is a private project. It runs on macOS and on one Android phone so far, and there is nothing to download yet: it is built from
+source. That needs a Mac and Rust. The first build fetches [Rune](https://github.com/anomalyco/rune), which the window is built on.
 
-```sh
-sh app/bundle.sh --install         # Denkink.app in ~/Applications
-sh app/android/build.sh --install  # on a phone, see docs/android.md for what this needs
-```
-
-Or without installing anything, on paper that is only kept in a temporary folder:
+**Have a look,** without installing anything, on paper that is only kept in a temporary folder:
 
 ```sh
 cd app && cargo run --release -- --try
 ```
 
-Drawings are in `~/Library/Application Support/Denkink`, with daily copies in `Backups`. Messages of the installed app go to
+**Keep it,** as Denkink.app in `~/Applications`:
+
+```sh
+sh app/bundle.sh --install
+```
+
+**On a phone,** see [Android](docs/android.md) for what this needs:
+
+```sh
+sh app/android/build.sh --install
+```
+
+<details>
+<summary>Where your drawings are</summary>
+
+They are in `~/Library/Application Support/Denkink`, with daily copies in `Backups`. Messages of the installed app go to
 `~/Library/Logs/Denkink.log`.
+
+</details>
+
+## Your first five minutes
+
+| Do this | And see |
+|---|---|
+| Draw a box, and rest at its end | It becomes neat |
+| `D`, and pull at a line | It bends |
+| Zoom into the box, and write inside with `W` | There is room, however small it was |
+| `W` once more, and click | A card. Its first line is the title |
+| `F` | Everything at once |
+| `N` | Dark paper |
+| `J`, then `+` | A table, and who could sit down at it |
+| `⇧J` | An invitation for somebody else |
+| `⌘F` | Search in all drawings, also with typos |
+| `?` | All other keys |
 
 ## How it works
 
@@ -41,9 +122,13 @@ Drawings are in `~/Library/Application Support/Denkink`, with daily copies in `B
 | [Changes, ids and undo](docs/changes.md) | What a drawing is made of so that several can write to it |
 | [The renderer](docs/renderer.md) | Strokes, levels, tiles, deep zoom |
 | [Benchmarks](docs/benchmarks/README.md) | Against Skia and Vello, latency, a million strokes |
+| [The films](promo/README.md) | How every picture and every sound of them is made by code |
 | [What is open](docs/open.md) | Not tried, not built, ideas |
 
-## What is where
+## Work on it
+
+<details>
+<summary>What is where</summary>
 
 ```
 app/            the app for the Mac, and a workspace of its own
@@ -52,12 +137,15 @@ app/android/    the app for Android, on the same core
 app/renderer/   builds the renderer's sources against Rune's graphics layer
 crates/         the renderer, and the benchmark with its other backends
 bench/          scripts that measure
-promo/          two films about the app, made by code
+promo/          two films about the app and the pictures up here, made by code
 trials/crdt/    why there is no finished library for merging
 vendor/         vello_encoding with one change, for the benchmark only
 ```
 
-## Tests
+</details>
+
+<details>
+<summary>Tests</summary>
 
 ```sh
 cargo test --release -p bench-core -p backend-capsule          # the renderer
@@ -68,3 +156,5 @@ cargo test --profile quick -p denkink -p denkink-android       # both windows
 
 `target/release/denkink --help` has what the app can do from a terminal, such as playing back a recorded stroke
 (`--replay traces/sketching.csv`) or drawing with made-up others (`--others 3`).
+
+</details>

@@ -279,9 +279,9 @@ const COATS: [(Color, Inks); 5] = [
 ];
 type Inks = [Color; 2];
 const ON_PAPER: Inks = [INK, BLUE];
-const NAME: &str = "Denkink";
+pub const NAME: &str = "Denkink";
 /// So many of its letters are from "denken", the others are "ink".
-const DENK: usize = 4;
+pub const DENK: usize = 4;
 const TAGLINE: &str = "An infinite canvas for your ideas.";
 const TAG_AT: P = [0.0, 318.0];
 const TAG_SIZE: f64 = 72.0;

@@ -125,12 +125,12 @@ fn cell_at(c: [i64; 2]) -> P {
 
 /// Where something lies on the canvas.
 #[derive(Clone, Copy)]
-struct Spot {
-    at: P,
-    angle: f64,
-    size: f64,
+pub struct Spot {
+    pub at: P,
+    pub angle: f64,
+    pub size: f64,
     /// Less than 1 while it is turned around.
-    wide: f64,
+    pub wide: f64,
 }
 
 impl Spot {
@@ -398,7 +398,10 @@ fn tram(o: &mut On, m: P, k: f64) {
 }
 
 fn card(s: &mut Stage, i: usize, t: f64) {
-    let spot = spot(i, t);
+    card_at(s, i, t, spot(i, t));
+}
+
+pub fn card_at(s: &mut Stage, i: usize, t: f64, spot: Spot) {
     if spot.size <= 0.01 {
         return;
     }

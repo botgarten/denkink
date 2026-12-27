@@ -8,12 +8,16 @@ samples, no other fonts.
 
 It needs macOS (the system draws the emojis) and ffmpeg.
 
+The picture at the top of the main README and the four loops below it are made here as well, by `./readme.sh`. It also needs
+`cwebp` and `img2webp`, which come with `brew install webp`.
+
 | File | What it does |
 |---|---|
 | `src/score.rs` | When everything happens. The music and the pictures both follow it |
 | `src/music.rs` | A small synthesizer: drums, bass, chords, a tune, and the sounds of what is seen |
 | `src/film.rs` | The scenes that are cut on the beat, and the end |
 | `src/world.rs` | From 0:20 to 0:50 one single shot: four lights, six cards and 100,000 strokes on one canvas |
+| `src/title.rs` | The picture at the top of the main README |
 | `src/draw.rs` | Lines, letters and ways to move them |
 | `src/gpu.rs` | Up to 28 exposures for each picture, so what moves is blurred like in a camera |
 

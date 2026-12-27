@@ -3,21 +3,23 @@
 //!     promo film [out.mp4]      everything
 //!     promo music               only target/music.wav
 //!     promo still 12.5 …        pictures at these seconds, target/still-*.png
+//!     promo title             the picture above the README, target/title.png
 //!     promo sheet FROM TO N     one picture with many small ones, target/sheet.png
 
 mod carol;
 mod draw;
 mod film;
-#[path = "../../app/src/font.rs"]
+#[path = "../../app/core/src/font.rs"]
 #[allow(dead_code)]
 mod font;
 mod gpu;
 mod music;
-#[path = "../../app/src/photo.rs"]
+#[path = "../../app/core/src/photo.rs"]
 #[allow(dead_code)]
 mod photo;
 mod score;
-#[path = "../../app/src/shapes.rs"]
+mod title;
+#[path = "../../app/core/src/shapes.rs"]
 #[allow(dead_code)]
 mod shapes;
 mod world;
@@ -123,6 +125,14 @@ fn main() -> anyhow::Result<()> {
                 )?;
                 save_png(&target.join(format!("still-{a}.png")), &p, W, H)?;
             }
+        }
+        "title" => {
+            let p = gpu.picture(&[title::moment(&places)], &title::LOOK)?;
+            // Only the middle of its height is used.
+            let row = (W * 4) as usize;
+            let from = ((H - title::HIGH) / 2) as usize * row;
+            let p = &p[from..from + title::HIGH as usize * row];
+            save_png(&target.join("title.png"), p, W, title::HIGH)?;
         }
         "sheet" => {
             let (from, to, n) = (number(1)?, number(2)?, number(3)? as u32);
