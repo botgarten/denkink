@@ -164,7 +164,7 @@ cargo test --profile quick -p denkink -p denkink-android       # both windows
 
 ## License
 
-Copyright © 2026 deemkeen. Denkink is free software under the [GNU Affero General Public License, version 3](LICENSE). Use it, change
+Copyright © 2026 deemkeen (botgarten). Denkink is free software under the [GNU Affero General Public License, version 3](LICENSE). Use it, change
 it and pass it on, also for money. Whoever passes it on, changed or not, or lets others use a changed one over a network, has to
 offer them its source under the same license, and leaves the notices about who made it in place.
 

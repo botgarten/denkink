@@ -14,7 +14,7 @@ import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 ABOUT = """Denkink
-Copyright (C) 2026 deemkeen
+Copyright (C) 2026 deemkeen (botgarten)
 
 Denkink is free software under the GNU Affero General Public License, version 3. You may use it, change it and pass it on
 under that license, whose text is below. It comes without any warranty. Its source is at
