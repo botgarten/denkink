@@ -62,6 +62,9 @@ an agent at the table: it has no tools at all, and only changes something if the
   does that first. It is not there while a drawing is shared, or once there
   is a table.
 - **All drawings of theirs have the same size** on the canvas, 56 points, however much of their field the programs have used.
+- **They draw as in a sketchnote:** one symbol for one thing, known within a second, with simple figures, bubbles, flags and arrows. The
+  programs are told so, see `STYLE`. The app itself makes the lines a little unsteady and puts a light shadow to the lower right, so
+  that everything looks as if it came from one hand, whichever program it is.
 - **It is only shown over the canvas.** Nothing of it is in the drawing, in its file or in what others see before one takes it.
 
 `core/src/crew/along.rs` talks with the programs, `core/src/board/beside.rs` finds room and puts things down, and `src/along.rs`

@@ -17,6 +17,11 @@ pub const SIDE: f64 = 56.0;
 const THICK: f64 = 2.8;
 /// The words would be a little smaller beside that, but one has to read them.
 pub const LETTERS: f64 = 12.0;
+/// To the lower right of each line there is a light shadow: so far away, as parts of the side, so much wider than the line, and
+/// its color, which one can see through.
+pub const SHADOW: f64 = 0.04;
+const SHADOW_WIDE: f64 = 1.15;
+pub const SHADOW_COLOR: [u8; 4] = [104, 112, 134, 72];
 /// What has to stay free around something, in points.
 const AROUND: f64 = 10.0;
 
@@ -292,11 +297,19 @@ impl Board {
                 [l] => halves(l),
                 _ => None,
             };
-            for l in halves.as_ref().map_or(p.lines, |h| &h[..]) {
+            let lines = halves.as_ref().map_or(p.lines, |h| &h[..]);
+            // All shadows are below all lines.
+            let shaded = p.lines.iter().map(|l| (l, true));
+            for (l, shadow) in shaded.chain(lines.iter().map(|l| (l, false))) {
+                let (off, wide, color) = if shadow {
+                    (SHADOW * side, SHADOW_WIDE, SHADOW_COLOR)
+                } else {
+                    (0.0, 1.0, color)
+                };
                 let mut s = Stroke {
                     points: Vec::new(),
                     // As thick as it looks in a larger one.
-                    width: (width * (p.side / SIDE).min(1.0) * pt) as f32,
+                    width: (width * (p.side / SIDE).min(1.0) * pt * wide) as f32,
                     color,
                     pressure: Vec::new(),
                     curve: true,
@@ -304,7 +317,7 @@ impl Board {
                     id: self.doc.new_id(),
                     extra: None,
                 };
-                let at = |p: &P| [0, 1].map(|i| corner[i] + p[i] / field * side);
+                let at = |p: &P| [0, 1].map(|i| corner[i] + p[i] / field * side + off);
                 shapes::put(&Shape::Lines(l.iter().map(at).collect()), &mut s);
                 s.tidy();
                 s.set_extra(|e| (e.layer, e.group) = (layer, group));
@@ -451,8 +464,12 @@ mod tests {
         assert!(group.is_some() && new.iter().all(|d| d.stroke().extra().group == group));
         // In the pen that is used, and where it was put.
         let pen = b.settings.pens[Nib::Pen.pen()];
-        assert!(new.iter().all(|d| d.stroke().color == pen.color));
-        let keys = keys_of(&new[..2]);
+        // Each line has a shadow, which is below all of them.
+        let shadow = |d: &&&Drawn| d.stroke().color == SHADOW_COLOR;
+        assert_eq!(new.iter().take_while(|d| shadow(&d)).count(), CROSS.len());
+        let own = new.iter().skip(CROSS.len());
+        assert!(own.clone().all(|d| d.stroke().color == pen.color));
+        let keys = keys_of(&new[CROSS.len()..][..2]);
         let around = r.bounds(&keys).unwrap();
         let (from, to) = (
             b.pixel([around[0], around[1]]),
@@ -498,7 +515,13 @@ mod tests {
         assert!(b.look.tool == Tool::Brush && b.chosen(&r).is_empty() && b.look.can_undo);
         let new: Vec<Drawn> = keys.iter().map(|k| r.drawn(*k).unwrap()).collect();
         assert_eq!(r.document().len(), before + new.len());
-        assert!(new.iter().all(|d| d.stroke().color == pink));
+        let shadow = |d: &&Drawn| d.stroke().color == SHADOW_COLOR;
+        assert_eq!(new.iter().filter(shadow).count(), 2 * lines.len());
+        assert!(
+            new.iter()
+                .filter(|d| !shadow(d))
+                .all(|d| d.stroke().color == pink)
+        );
         assert_eq!(groups_of(new.iter()).len(), 2);
         // The words are below the first drawing, and to the right of the second.
         let edges = |right: bool, text: bool| {

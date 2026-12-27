@@ -12,7 +12,7 @@ use crate::{Shared, State, brand, icons, say, show_again};
 use backend_capsule::TileRenderer;
 use bench_core::camera::Camera;
 use denkink_core::board::{
-    Beside, Board, Order, SMALL_LETTERS, SMALL_SIDE, Scene, Small, Tag, Thing,
+    Beside, Board, Order, SHADOW, SHADOW_COLOR, SMALL_LETTERS, SMALL_SIDE, Scene, Small, Tag, Thing,
 };
 use denkink_core::crew::along::{Along, BLOCKS, Block, Drawing, FIELD, News, Task, Thought};
 use denkink_core::file;
@@ -1775,8 +1775,22 @@ fn dots(t: f64, color: Color, calm: bool) -> El {
 
 fn sketch(d: &Drawing, size: [f32; 2], color: Color, width: f32) -> El {
     let side = size[0].min(size[1]);
-    let lines = ink(d, f64::from(side) / FIELD, [side, side], color, width);
-    el().size(size[0], size[1]).center().child(lines)
+    let by = f64::from(side) / FIELD;
+    let [r, g, b, a] = SHADOW_COLOR;
+    let off = SHADOW as f32 * side;
+    let shadow = ink(
+        d,
+        by,
+        [side, side],
+        Color::srgba_u8(r, g, b, a),
+        width * 1.15,
+    );
+    let lines = ink(d, by, [side, side], color, width);
+    let both = el()
+        .size(side, side)
+        .child(shadow.absolute(off, off))
+        .child(lines.absolute(0.0, 0.0));
+    el().size(size[0], size[1]).center().child(both)
 }
 
 /// Lines, so many times larger, on a sheet of this size.
