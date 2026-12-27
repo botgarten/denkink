@@ -15,7 +15,7 @@ pub struct Beside {
 /// Of a small drawing that is put down, in points, and the thickest line in which one can still see what it is.
 const SIDE: f64 = 112.0;
 const THICK: f64 = 5.0;
-const LETTERS: f64 = 17.0;
+pub const LETTERS: f64 = 17.0;
 /// What has to stay free around something, in points.
 const AROUND: f64 = 10.0;
 
@@ -30,6 +30,8 @@ pub struct Small<'a> {
     pub wrap: f64,
     /// The words are to its right, and not below it.
     pub right: bool,
+    /// How high its letters are, in points.
+    pub letters: f64,
 }
 
 impl Board {
@@ -165,6 +167,7 @@ impl Board {
             side: SIDE,
             wrap: 14.0 * LETTERS,
             right: false,
+            letters: LETTERS,
         };
         let keys = self.put_pieces(&[piece], field, color, r)?;
         self.select.set(keys, r);
@@ -212,8 +215,8 @@ impl Board {
             if p.words.is_empty() {
                 continue;
             }
-            let em = LETTERS * pt;
-            let wrap = p.wrap / LETTERS;
+            let em = p.letters * pt;
+            let wrap = p.wrap / p.letters;
             let drawn = !p.lines.is_empty();
             let high = crate::font::Layout::new(p.words, wrap).size[1] * em + 0.82 * em;
             let from = match (p.right, drawn) {
@@ -238,6 +241,8 @@ impl Board {
         let mut step = Step::default();
         self.put(&mut step, Vec::new(), after.clone(), r)?;
         self.note(step, r);
+        // Nobody has pressed anything, and still there is something to undo now.
+        self.refresh();
         Ok(keys_of(&after))
     }
 }
@@ -398,12 +403,13 @@ mod tests {
             side: 40.0,
             wrap: 100.0,
             right,
+            letters: LETTERS,
         };
         let pink = [236, 44, 124, 255];
         let all = [piece(100.0, false), piece(400.0, true)];
         let keys = b.put_pieces(&all, 100.0, pink, &mut r).unwrap();
         // The brush is still in the hand, and nothing is chosen.
-        assert!(b.look.tool == Tool::Brush && b.chosen(&r).is_empty());
+        assert!(b.look.tool == Tool::Brush && b.chosen(&r).is_empty() && b.look.can_undo);
         let new: Vec<Drawn> = keys.iter().map(|k| r.drawn(*k).unwrap()).collect();
         assert_eq!(r.document().len(), before + new.len());
         assert!(new.iter().all(|d| d.stroke().color == pink));

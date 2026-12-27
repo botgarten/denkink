@@ -26,8 +26,12 @@ Agents exist on the Mac only. On a phone one sees the table of somebody else and
 In a new drawing somebody can think along from the first lines on, see [the concept](doodle-to-plan.md). It is another thing than
 an agent at the table: it only looks, has no tools at all, and changes nothing.
 
-- **Empty paper asks "What are you planning?"** and says who thinks along: Claude Code or opencode, whichever is installed. If both are,
-  one chooses, and before that nobody gets anything. "Nobody" is always there too. The choice is kept in the file `thinks-along`.
+- **Empty paper asks who may think along:** Claude Code or opencode, whichever is installed. If both are, one chooses, and before that
+  nobody gets anything. "Nobody" is there too. With none of them installed there is only the name of the app, as ever. The choice is kept in the file `thinks-along`.
+- **"Denk it!" begins.** The pointer of whoever thinks along writes "What are you planning?", and a card for the answer lies below, ready
+  to type. Return writes it as a heading on the paper, in the color of the pen, and they think about it at once: there are blocks to
+  copy before the first line is drawn. The words go along with every later question too. Escape goes back. One can also just draw,
+  before "Denk it!" or after it, and what is in the card then becomes the heading as well. In a small window there is no room for this.
 - **Once the hand has rested for about two seconds,** a picture of what the window shows goes to that program, which was started
   while one drew. It answers with one question and a small drawing, shown in pink where there is room beside the drawing. `×` takes it
   away, and so does drawing over it. After 40 seconds it goes by itself. It may also say nothing.

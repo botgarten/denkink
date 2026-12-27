@@ -675,7 +675,7 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     }
     let seen = !pad.on && !shared.controls.hidden;
     let skin = panels::Skin { dark: look.dusk };
-    if let Some(since) = shared.hello.filter(|_| seen) {
+    if let Some(since) = shared.hello.filter(|_| seen && !along::asks(&shared)) {
         let t = since.elapsed().as_secs_f64();
         page = page.child(logo::hello(cx.window_size().into(), skin, t));
     }
@@ -842,7 +842,7 @@ fn tell_name(state: &State) {
         Naming::Layer(id) => act(state, Act::NameLayer(id, name)),
         Naming::Mark(i) => act(state, Act::NameMark(i, name)),
         Naming::Me => state.0.borrow_mut().people.name = session::clean_name(&name),
-        Naming::Drawing(_) | Naming::Role(_) | Naming::Model | Naming::Block => {}
+        Naming::Drawing(_) | Naming::Role(_) | Naming::Model | Naming::Block | Naming::Plan => {}
     };
     if let Some(n) = named.as_mut().filter(|n| Some(&n.what) == now.as_ref()) {
         if n.text != text {
@@ -863,6 +863,8 @@ fn tell_name(state: &State) {
                 ask(&state.0, Command::Rename(path, n.text));
             }
         }
+        // However the field was left, what is in it is not lost.
+        Naming::Plan => along::plan(&mut state.0.borrow_mut(), &n.text),
         // Nothing is left of the name but its last letter.
         what if n.text.trim().is_empty() => name(&what, n.old),
         Naming::Me => {
@@ -1978,13 +1980,14 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         if typing || naming {
             let escape = matches!(key, LogicalKey::Named(n) if n == "Escape");
             if k.pressed && escape && naming {
+                along::gives_up(&mut state.0.borrow_mut());
                 end_naming(state);
                 return true;
             }
             // On to the next one.
             let role = matches!(
                 state.0.borrow().controls.naming,
-                Some(Naming::Role(_) | Naming::Model | Naming::Block)
+                Some(Naming::Role(_) | Naming::Model | Naming::Block | Naming::Plan)
             );
             if k.pressed && naming && !role && matches!(way(key), Some([0, _])) {
                 end_naming(state);

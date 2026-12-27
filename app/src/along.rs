@@ -10,9 +10,10 @@ use crate::seats::pen;
 use crate::skin::Skin;
 use crate::{Shared, State, brand, icons, say, show_again};
 use backend_capsule::TileRenderer;
-use denkink_core::board::{Beside, Board, Small};
+use denkink_core::board::{Beside, Board, SMALL_LETTERS, Scene, Small, Tag};
 use denkink_core::crew::along::{Along, BLOCKS, Block, Drawing, FIELD, News, Task, Thought};
 use denkink_core::file;
+use denkink_core::font::Layout;
 use denkink_core::input::Input;
 use denkink_core::settings::By;
 use denkink_core::soft::ease;
@@ -48,6 +49,24 @@ const AFTER: f64 = 0.09;
 const STAYS: Duration = Duration::from_secs(40);
 /// The longer side of the picture that is looked at, px.
 const PICTURE: f64 = 1000.0;
+
+/// What is written on empty paper, how high its letters are, and how long that takes in seconds.
+const QUESTION: &str = "What are you planning?";
+const QUESTION_PT: f64 = 40.0;
+const WRITES: f64 = 1.7;
+/// So long whoever has written it stays there, and so long they take to go.
+const LINGERS: f64 = 1.6;
+const LEAVES: f64 = 0.4;
+/// Of the plan that the person has written, on the canvas: its letters, and the longest line.
+const PLAN_PT: f64 = 30.0;
+const PLAN_WIDE: f64 = 640.0;
+/// Onto the paper.
+static WRITE: rune::Icon = rune::Icon::svg(
+    "denkink-write",
+    r#"<svg viewBox="0 0 20 20"><path d="M4 10H16M11 5L16 10L11 15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+/// The card where it is written.
+const CARD: [f32; 2] = [560.0, 60.0];
 
 /// Points. Of a thought, and of the drawing in it.
 const THOUGHT: [f32; 2] = [306.0, 84.0];
@@ -111,6 +130,11 @@ const FILE: &str = "thinks-along";
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Does {
     Choose(Who),
+    /// Asks the person what they plan.
+    Begin,
+    /// The field for that, and the button that ends it.
+    Card,
+    Write,
     Keep,
     Close,
     /// Takes this block into the hand.
@@ -218,6 +242,13 @@ pub struct Mind {
     /// A block in the hand, and where that is.
     hand: Option<(usize, [f32; 2])>,
     taken: Vec<Taken>,
+    /// Since when the question on empty paper is written.
+    writes: Option<Instant>,
+    /// What the person has just written about their plan, and what they had written in the beginning.
+    planned: Option<String>,
+    plan: Option<String>,
+    /// Somebody can think about that at once.
+    at_once: bool,
     /// A thought that the person agrees with, and what comes after that.
     agreed: Option<Shown>,
     solves: Option<Solves>,
@@ -265,6 +296,10 @@ impl Default for Mind {
             shelf: false,
             hand: None,
             taken: Vec::new(),
+            writes: None,
+            planned: None,
+            plan: None,
+            at_once: false,
             agreed: None,
             solves: None,
             wish: None,
@@ -357,13 +392,18 @@ impl Mind {
     /// Everything that can be pressed, and what that does.
     fn areas(&self, window: [f32; 2], wishes: bool) -> Vec<(Rect, Does)> {
         let mut all = Vec::new();
+        if self.blank && self.writes.is_some() {
+            let [x, y, w, h] = card(window);
+            // The button is found first, because it lies in the card.
+            let button = [x + w - h + 8.0, y + 8.0, h - 16.0, h - 16.0];
+            return vec![(button, Does::Write), ([x, y, w, h], Does::Card)];
+        }
         if self.blank {
-            let choices = self.choices();
-            let choices = choices.into_iter().map(Does::Choose);
-            return places(window, choices.len())
-                .into_iter()
-                .zip(choices)
-                .collect();
+            let choices: Vec<_> = self.choices().into_iter().map(Does::Choose).collect();
+            let begin = begin_at(window).filter(|_| self.has_chosen());
+            let begin = begin.map(|r| (r, Does::Begin));
+            let all = places(window, choices.len()).into_iter().zip(choices);
+            return all.chain(begin).collect();
         }
         if let Some([x, y, w, _]) = self.shown.as_ref().and_then(|s| s.area) {
             all.push(([x + w - 30.0, y + 6.0, 24.0, 24.0], Does::Close));
@@ -417,6 +457,15 @@ impl Mind {
         self.unheard += by;
     }
 
+    /// With two programs it has to be said which one may think along, before anything begins. With none nothing does.
+    fn has_chosen(&self) -> bool {
+        match self.found.len() {
+            0 => false,
+            1 => true,
+            _ => self.who != Who::Unsaid,
+        }
+    }
+
     /// What there is to choose from on empty paper. Empty: there is nobody who could think along.
     fn choices(&self) -> Vec<Who> {
         if self.found.is_empty() {
@@ -431,9 +480,9 @@ fn holds([x, y, w, h]: Rect, p: [f32; 2]) -> bool {
     (x..=x + w).contains(&p[0]) && (y..=y + h).contains(&p[1])
 }
 
-/// Where the question on empty paper begins: below the name, and above the bar. None: there is no room.
+/// Where it is said on empty paper who thinks along: below the name, and above the bar. None: there is no room.
 fn asks_at(window: [f32; 2]) -> Option<f32> {
-    let y = (window[1] / 2.0 + 112.0).min(window[1] - BELOW - 128.0);
+    let y = (window[1] / 2.0 + 112.0).min(window[1] - BELOW - 122.0);
     (y > window[1] / 2.0 + 90.0).then_some(y.round())
 }
 
@@ -445,8 +494,26 @@ fn places(window: [f32; 2], count: usize) -> Vec<Rect> {
     };
     let wide = count as f32 * SIZE[0];
     let left = ((window[0] - wide) / 2.0).round();
-    let one = |i: usize| [left + i as f32 * SIZE[0], y + 62.0, SIZE[0], SIZE[1]];
+    let one = |i: usize| [left + i as f32 * SIZE[0], y + 26.0, SIZE[0], SIZE[1]];
     (0..count).map(one).collect()
+}
+
+/// Of the button that begins.
+fn begin_at(window: [f32; 2]) -> Option<Rect> {
+    const SIZE: [f32; 2] = [148.0, 44.0];
+    let x = ((window[0] - SIZE[0]) / 2.0).round();
+    asks_at(window).map(|y| [x, y + 74.0, SIZE[0], SIZE[1]])
+}
+
+/// Where the plan is written: in the upper half, below the question.
+fn card(window: [f32; 2]) -> Rect {
+    let w = CARD[0].min(window[0] - 40.0);
+    let x = ((window[0] - w) / 2.0).round();
+    [x, question_at(window) + 86.0, w, CARD[1]]
+}
+
+fn question_at(window: [f32; 2]) -> f32 {
+    (window[1] * 0.24).max(STRIP + 24.0).round()
 }
 
 fn waker(s: &Shared) -> impl Fn() + Send + Sync + use<> {
@@ -478,6 +545,70 @@ fn wake_in(s: &Shared, left: Duration) {
     });
 }
 
+/// Whether the question on empty paper is there, in the place of the name.
+pub fn asks(s: &Shared) -> bool {
+    s.mind.blank && s.mind.writes.is_some()
+}
+
+/// Escape: what is in the field is not wanted, and one can choose again.
+pub fn gives_up(s: &mut Shared) {
+    s.mind.writes = None;
+}
+
+/// What the person has written about their plan. It counts as well if they have just begun to draw instead of ending the
+/// field, but not in a drawing that has been opened meanwhile.
+pub fn plan(s: &mut Shared, words: &str) {
+    let asked = s.mind.writes.take().is_some();
+    let words: String = words.trim().chars().take(200).collect();
+    if asked && s.mind.on && !words.is_empty() {
+        s.mind.planned = Some(words);
+    }
+    s.new_view = true;
+}
+
+/// Writes the plan on the paper, where the question was, and lets somebody think about it.
+fn write_plan(
+    s: &mut Shared,
+    words: String,
+    b: &mut Board,
+    r: &mut TileRenderer,
+    window: [f32; 2],
+) {
+    let size = Layout::new(&words, PLAN_WIDE / PLAN_PT).size;
+    let size = [size[0] * PLAN_PT, (size[1] + 1.15) * PLAN_PT];
+    let top = [
+        (f64::from(window[0]) - size[0]) / 2.0,
+        f64::from(STRIP) + 26.0,
+    ];
+    let [top, size] = [top, size].map(|v| v.map(|v| v * b.scale));
+    // Whoever has begun to draw meanwhile may have drawn there.
+    let room = b.room_beside(top, size, &kept_free(window, b.scale), r);
+    let corner = if s.mind.blank {
+        top
+    } else {
+        room.unwrap_or(top)
+    };
+    let small = Small {
+        lines: &[],
+        words: &words,
+        corner,
+        side: 0.0,
+        wrap: PLAN_WIDE,
+        right: false,
+        letters: PLAN_PT,
+    };
+    // These are the words of the person, so they are in their color.
+    let color = b.settings.pens[0].color;
+    if let Err(e) = b.put_pieces(&[small], FIELD, color, r) {
+        eprintln!("the plan could not be written: {e:#}");
+        return;
+    }
+    s.mind.changes = b.changes;
+    // Whoever draws already is left alone until their hand rests.
+    (s.mind.plan, s.mind.at_once) = (Some(words), s.mind.blank);
+    s.new_view = true;
+}
+
 /// Once in each frame. `alone`: there is a drawing, and nothing else goes on with the window.
 pub fn step(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, alone: bool) {
     if !s.by_hand {
@@ -507,6 +638,15 @@ pub fn step(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, alone: bool) {
             s.mind.begin(true);
         }
         s.new_view = true;
+    }
+    let free = !b.pressed() && !b.look.typing && !b.moving();
+    if free && let Some(words) = s.mind.planned.take_if(|_| s.mind.on && alone) {
+        write_plan(s, words, b, r, window);
+    }
+    let writes = |t: Instant| t.elapsed().as_secs_f64() < WRITES + LINGERS + LEAVES + 0.1;
+    if blank && s.mind.writes.is_some_and(writes) {
+        s.new_view = true;
+        wake_in(s, BEAT / 2);
     }
     // Others are not asked whether they want that, so it is not done where they are. And with a table there are agents.
     let others = s.session.is_some() || b.shared.is_some() || b.table.is_some();
@@ -610,13 +750,21 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
         s.new_view = true;
         wake_in(s, BEAT);
     }
+    if std::mem::take(&mut s.mind.at_once) {
+        begin_to_think(s, b, r, by, now);
+        // The first lines come after that, and they are thought about like the first ones.
+        (s.mind.asked, s.mind.last) = (0, None);
+        return;
+    }
     let free = !b.pressed() && !b.look.typing && !b.moving();
     if let Some(left) = s.mind.waits(now).filter(|_| free) {
         if !left.is_zero() {
             wake_in(s, left);
         } else {
             let (lines, written) = b.begun(r);
-            if lines < LINES && !written {
+            // The plan alone was thought about already.
+            let enough = lines >= LINES || written && s.mind.plan.is_none();
+            if !enough {
                 s.mind.little = Some(b.changes);
             } else {
                 begin_to_think(s, b, r, by, now);
@@ -672,7 +820,10 @@ fn begin_to_think(s: &mut Shared, b: &Board, r: &mut TileRenderer, by: By, now: 
     (m.asked_at, m.last) = (b.changes, Some(now));
     m.asked += 1;
     let words = thought_words(&m.said);
-    ask(s, b, r, by, Task::Thought, words);
+    // Whoever is still being listened to does not say something else at the same time.
+    if m.shown.is_none() {
+        ask(s, b, r, by, Task::Thought, words);
+    }
     let mut words = begin_words();
     if !s.mind.blocks.is_empty() {
         let names: Vec<&str> = s.mind.blocks.iter().map(|b| &*b.name).collect();
@@ -685,7 +836,13 @@ fn begin_to_think(s: &mut Shared, b: &Board, r: &mut TileRenderer, by: By, now: 
     ask(s, b, r, by, Task::Blocks, words);
 }
 
-fn ask(s: &mut Shared, b: &Board, r: &mut TileRenderer, by: By, task: Task, words: String) {
+fn ask(s: &mut Shared, b: &Board, r: &mut TileRenderer, by: By, task: Task, mut words: String) {
+    if let Some(plan) = &s.mind.plan {
+        let _ = write!(
+            words,
+            " The person has written what they plan: “{plan}”. That says what it is about, also if little is drawn yet."
+        );
+    }
     let Some(paint) = b.paint_view(PICTURE, r) else {
         return;
     };
@@ -736,6 +893,7 @@ fn agree(s: &mut Shared, t: Shown, b: &mut Board, r: &mut TileRenderer, by: By) 
         side: SKETCH.into(),
         wrap: WORDS.into(),
         right: true,
+        letters: SMALL_LETTERS,
     };
     put(s, &[small], b, r);
     s.mind.solves = Some(Solves {
@@ -834,6 +992,7 @@ fn solve(s: &mut Shared, b: &mut Board, r: &mut TileRenderer) {
             side: f64::from(*side),
             wrap: ways.wrap().into(),
             right: ways.list,
+            letters: SMALL_LETTERS,
         })
         .collect();
     put(s, &all, b, r);
@@ -948,6 +1107,22 @@ pub fn point(s: &mut Shared, e: Input) -> bool {
 }
 
 fn press(state: &mut State, does: Does, tx: &mut Tx) {
+    if does == Does::Begin {
+        {
+            let s = &mut *state.0.borrow_mut();
+            s.mind.writes = Some(Instant::now());
+            if let (Some(by), Some(a)) = (s.mind.by(), &mut s.mind.all) {
+                // While one writes there is time to start.
+                a.prepare(by, Task::Thought);
+                a.prepare(by, Task::Blocks);
+            }
+        }
+        crate::begin_naming(state, Naming::Plan, "", tx);
+        return show_again(&mut state.0.borrow_mut());
+    }
+    if does == Does::Write {
+        return end_plan(state);
+    }
     if does == Does::Wish {
         crate::begin_naming(state, Naming::Block, "", tx);
         return show_again(&mut state.0.borrow_mut());
@@ -972,7 +1147,7 @@ fn press(state: &mut State, does: Does, tx: &mut Tx) {
         Does::Close => s.mind.unwanted(UNHEARD),
         Does::More => s.mind.more = true,
         Does::End => s.mind.begin(false),
-        Does::Block(_) | Does::Wish | Does::Field => {}
+        Does::Block(_) | Does::Wish | Does::Field | Does::Begin | Does::Card | Does::Write => {}
     }
     show_again(s);
 }
@@ -1051,7 +1226,12 @@ fn dots(t: f64, color: Color, calm: bool) -> El {
 
 fn sketch(d: &Drawing, size: [f32; 2], color: Color, width: f32) -> El {
     let side = size[0].min(size[1]);
-    let by = f64::from(side) / FIELD;
+    let lines = ink(d, f64::from(side) / FIELD, [side, side], color, width);
+    el().size(size[0], size[1]).center().child(lines)
+}
+
+/// Lines, so many times larger, on a sheet of this size.
+fn ink(d: &Drawing, by: f64, size: [f32; 2], color: Color, width: f32) -> El {
     let mut path = String::new();
     for l in d {
         for (i, p) in l.iter().enumerate() {
@@ -1060,10 +1240,8 @@ fn sketch(d: &Drawing, size: [f32; 2], color: Color, width: f32) -> El {
         }
     }
     let line = VectorShape::svg(&path).stroke(VectorStroke::new(color, width));
-    let scene = VectorScene::new(side, side).shape(line);
-    el().size(size[0], size[1])
-        .center()
-        .child(canvas_vector(&scene, 0.0).size(side, side))
+    let scene = VectorScene::new(size[0], size[1]).shape(line);
+    canvas_vector(&scene, 0.0).size(size[0], size[1])
 }
 
 fn small(
@@ -1096,8 +1274,11 @@ pub fn view(s: &Shared, name: &TextEdit, window: [f32; 2], skin: Skin) -> Vec<El
     if !m.on || s.pad.on || s.controls.hidden || s.controls.open == Some(Open::Gallery) {
         return Vec::new();
     }
+    if asks(s) {
+        return question(m, name, window, skin);
+    }
     if m.blank {
-        return asks(m, window, skin);
+        return chooses(m, window, skin);
     }
     if matches!(s.controls.open, Some(Open::Keys | Open::Search)) {
         return Vec::new();
@@ -1134,36 +1315,57 @@ pub fn view(s: &Shared, name: &TextEdit, window: [f32; 2], skin: Skin) -> Vec<El
     all
 }
 
-/// On empty paper: what one plans, and who thinks along.
-fn asks(m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
-    let Some(y) = asks_at(window) else {
+/// The lines of some words, whose letters are 1 high, and how large all of it is.
+fn letters(words: &str) -> (Drawing, [f64; 2]) {
+    let l = Layout::new(words, 0.0);
+    let line = |l: &denkink_core::font::Line| {
+        let ends = l.points.windows(2).zip(l.handles.windows(2));
+        let first = l.points.first().copied().into_iter();
+        let rest = ends.flat_map(|(p, h)| {
+            let a = [p[0][0] + h[0][2], p[0][1] + h[0][3]];
+            let b = [p[1][0] + h[1][0], p[1][1] + h[1][1]];
+            let (p, q) = (p[0], p[1]);
+            (1..=6).map(move |k| {
+                let t = f64::from(k) / 6.0;
+                let u = 1.0 - t;
+                let k = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+                [0, 1].map(|i| k[0] * p[i] + k[1] * a[i] + k[2] * b[i] + k[3] * q[i])
+            })
+        });
+        // The first row stands on 0.
+        first.chain(rest).map(|[x, y]| [x, y + 0.85]).collect()
+    };
+    let all = l.lines.iter().filter(|l| l.emoji.is_none()).map(line);
+    (all.collect(), [l.size[0], l.size[1] + 1.15])
+}
+
+/// On empty paper: who thinks along, and the button that begins.
+fn chooses(m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
+    let (Some(y), Some([x, top, w, h])) = (asks_at(window), begin_at(window)) else {
         return Vec::new();
     };
-    let line = |y: f32, h: f32, words: String, font, color| {
-        row()
-            .absolute(0.0, y)
-            .size(window[0], h)
-            .center()
-            .inert()
-            .child(text(words).font(font).color(color).max_lines(1))
-    };
-    let mut all = vec![
-        line(
-            y,
-            28.0,
-            "What are you planning?".into(),
-            type_::TITLE,
-            skin.ink(),
-        ),
-        line(
-            y + 28.0,
-            22.0,
-            "Just draw, or write it down.".into(),
-            type_::BODY,
-            skin.pale(),
-        ),
-    ];
+    if m.found.is_empty() {
+        return Vec::new();
+    }
     let by = m.by();
+    let words = match (by, m.who) {
+        (Some(b), _) => format!(
+            "{} thinks along. It gets a picture of this drawing.",
+            b.name()
+        ),
+        (None, Who::Nobody) => "Nobody thinks along, and nothing leaves this computer.".into(),
+        _ => "Who may think along? They get a picture of this drawing.".into(),
+    };
+    let words = text(words)
+        .font(type_::LABEL)
+        .color(skin.pale())
+        .max_lines(1);
+    let line = row()
+        .absolute(0.0, y)
+        .size(window[0], 20.0)
+        .center()
+        .inert();
+    let mut all = vec![line.child(words)];
     let choices = m.choices();
     for ([x, y, w, h], who) in places(window, choices.len()).into_iter().zip(choices) {
         let on = match who {
@@ -1196,17 +1398,142 @@ fn asks(m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
                 ),
         );
     }
-    let words = match (by, m.found.is_empty(), m.who) {
-        (Some(b), _, _) => format!(
-            "{} thinks along. It gets a picture of this drawing.",
-            b.name()
-        ),
-        (None, true, _) => String::new(),
-        (None, _, Who::Nobody) => "Nobody thinks along, and nothing leaves this computer.".into(),
-        _ => "Who may think along? They get a picture of this drawing.".into(),
+    let ready = m.has_chosen();
+    let (fill, over, ink) = if ready {
+        (
+            brand::color(brand::BLUE),
+            brand::clear(brand::BLUE, 0.86),
+            Color::WHITE,
+        )
+    } else {
+        (skin.quiet(), skin.quiet(), skin.pale())
     };
-    all.push(line(y + 100.0, 20.0, words, type_::LABEL, skin.pale()));
+    let words = text("Denk it!").font(type_::TITLE).color(ink).max_lines(1);
+    let begin = el()
+        .key("along-begin")
+        .role("button")
+        .label("Denk it! Asks what you are planning")
+        .absolute(x, top)
+        .size(w, h)
+        .center()
+        .radius(h / 2.0)
+        .fill(fill)
+        .hover(over)
+        .child(words);
+    all.push(if ready {
+        begin
+            .cursor(Cursor::Default)
+            .keyboard_focus_only()
+            .on_press(|s: &mut State, tx: &mut Tx| press(s, Does::Begin, tx))
+    } else {
+        begin.inert()
+    });
     all
+}
+
+/// Somebody writes on empty paper and asks what one plans, and the card for the answer lies below.
+fn question(m: &Mind, name: &TextEdit, window: [f32; 2], skin: Skin) -> Vec<El> {
+    let since = m.writes.map_or(1e3, |t| t.elapsed().as_secs_f64());
+    let by = m.by();
+    let color = if by.is_some() {
+        pen(PINK, skin)
+    } else {
+        skin.ink()
+    };
+    let (all, [wide, high]) = letters(QUESTION);
+    // On a narrow window it is smaller.
+    let pt = QUESTION_PT.min((f64::from(window[0]) - 60.0) / wide);
+    let size = [wide * pt, high * pt].map(|v| v as f32);
+    let (left, top) = (((window[0] - size[0]) / 2.0).round(), question_at(window));
+    // Not eased: a hand writes at the same speed all the time.
+    let share = if m.calm {
+        1.0
+    } else {
+        (since / WRITES).clamp(0.0, 1.0)
+    };
+    let written = part(&all, [0.0, share]);
+    let last = written.last().and_then(|l| l.last()).copied();
+    let mut out = vec![
+        el().key("question")
+            .absolute(left, top)
+            .size(size[0], size[1])
+            .label(QUESTION)
+            .inert()
+            .child(ink(&written, pt, size, color, (0.095 * pt) as f32)),
+    ];
+    let there = 1.0 - ((since - WRITES - LINGERS) / LEAVES).clamp(0.0, 1.0);
+    if let (Some(by), Some([x, y]), true) = (by, last, there > 0.0 && !m.calm) {
+        let scene = Scene {
+            tags: vec![Tag {
+                // It is one word, or the sign would only be as wide as the first one.
+                name: by.name().replace(' ', "\u{a0}"),
+                color: PINK,
+                agent: true,
+                at: [left + (x * pt) as f32, top + (y * pt) as f32],
+                there: there as f32,
+            }],
+            ..Scene::default()
+        };
+        let nothing = |_: &State, _| {};
+        out.extend(crate::seats::on_paper(&scene, None, true, nothing, skin));
+    }
+    let [x, y, w, h] = card(window);
+    let field = text_input(name, type_::TITLE)
+        .key("name")
+        .color(skin.ink())
+        .caret(skin.accent(), skin.chosen())
+        .placeholder("A party, a move, an app, a week in Lisbon …", skin.pale())
+        .w_full()
+        .single_line()
+        .on_edit(|s: &mut State| &mut s.1.name)
+        .on_submit(|s: &mut State, _| end_plan(s));
+    let full = !name.text.trim().is_empty();
+    let button = el()
+        .key("plan-write")
+        .role("button")
+        .label("Write it on the paper")
+        .size(h - 16.0, h - 16.0)
+        .center()
+        .radius((h - 16.0) / 2.0)
+        .fill(if full {
+            brand::color(brand::BLUE)
+        } else {
+            skin.quiet()
+        })
+        .cursor(Cursor::Default)
+        .keyboard_focus_only()
+        .on_press(|s: &mut State, tx: &mut Tx| press(s, Does::Write, tx))
+        .child(icon(&WRITE, 19.0).color(if full { Color::WHITE } else { skin.pale() }));
+    out.push(
+        row()
+            .key("plan-card")
+            .absolute(x, y)
+            .size(w, h)
+            .pl(20.0)
+            .pr(8.0)
+            .gap(10.0)
+            .items_center()
+            .radius(16.0)
+            .fill(skin.fill())
+            .border(1.5, skin.accent())
+            .shadow(6.0, 24.0, skin.shade())
+            .child(el().grow(1.0).min_w(0.0).child(field))
+            .child(button)
+            .transition(Transition::opacity()),
+    );
+    let hint = text("Return writes it on the paper. Or just start to draw.")
+        .font(type_::LABEL)
+        .color(skin.pale())
+        .max_lines(1);
+    out.push(
+        row()
+            .absolute(0.0, y + h + 12.0)
+            .size(window[0], 20.0)
+            .center()
+            .inert()
+            .child(hint),
+    );
+    out
 }
 
 fn thought(t: &Shown, calm: bool, skin: Skin) -> Option<El> {
@@ -1453,6 +1780,14 @@ fn shelf(m: &Mind, area: Rect, areas: &[(Rect, Does)], name: &TextEdit, skin: Sk
     all
 }
 
+/// The plan is written. Without a word the field stays.
+fn end_plan(state: &mut State) {
+    if !state.1.name.text.trim().is_empty() {
+        crate::end_naming(state);
+    }
+    show_again(&mut state.0.borrow_mut());
+}
+
 /// Somebody shall draw what is in the field.
 fn wish(state: &mut State) {
     let words: String = state.1.name.text.trim().chars().take(60).collect();
@@ -1687,8 +2022,9 @@ mod tests {
         for n in 0..=BLOCKS {
             m.blocks = (0..n).map(|i| block(&i.to_string())).collect();
             for window in [WINDOW, [700.0, 480.0], [1920.0, 1200.0]] {
-                for blank in [false, true] {
-                    m.blank = blank;
+                for blank in [None, Some(false), Some(true)] {
+                    m.blank = blank.is_some();
+                    m.writes = (blank == Some(true)).then(Instant::now);
                     let areas = m.areas(window, true);
                     for ([x, y, w, h], does) in &areas {
                         assert!(*x >= 0.0 && x + w <= window[0], "{does:?} {window:?}");
@@ -1712,6 +2048,77 @@ mod tests {
         // In a low window there are fewer.
         assert!((1..BLOCKS).contains(&blocks([700.0, 480.0])));
         assert!(m.areas([700.0, 200.0], false).is_empty());
+    }
+
+    #[test]
+    fn the_plan_is_kept_however_the_field_is_left() {
+        let mut s = Shared::default();
+        (s.mind.on, s.mind.blank) = (true, true);
+        assert!(!asks(&s));
+        s.mind.writes = Some(Instant::now());
+        assert!(asks(&s));
+        // The button lies on the card and is found before it.
+        let areas = s.mind.areas(WINDOW, false);
+        let ([x, y, w, h], does) = areas[0];
+        assert_eq!(does, Does::Write);
+        assert!(holds(areas[1].0, [x, y]) && holds(areas[1].0, [x + w, y + h]));
+        plan(&mut s, "   ");
+        assert!(!asks(&s) && s.mind.planned.is_none());
+        s.mind.writes = Some(Instant::now());
+        plan(&mut s, " Gartenfest mit 20 Leuten ");
+        assert_eq!(
+            s.mind.planned.take().as_deref(),
+            Some("Gartenfest mit 20 Leuten")
+        );
+        // Escape gives it up.
+        s.mind.writes = Some(Instant::now());
+        gives_up(&mut s);
+        plan(&mut s, "Gartenfest");
+        assert!(s.mind.planned.is_none());
+        // One has begun to draw instead of ending it.
+        (s.mind.writes, s.mind.blank) = (Some(Instant::now()), false);
+        plan(&mut s, "Gartenfest");
+        assert!(s.mind.planned.take().is_some());
+        // Another drawing is there now.
+        (s.mind.writes, s.mind.on) = (Some(Instant::now()), false);
+        plan(&mut s, "Gartenfest");
+        assert!(s.mind.planned.is_none());
+    }
+
+    #[test]
+    fn nothing_begins_before_one_has_chosen() {
+        let begins = |who, found: &[By]| {
+            let mut m = Mind::default();
+            (m.on, m.blank, m.who, m.found) = (true, true, who, found.to_vec());
+            m.areas(WINDOW, false).iter().any(|a| a.1 == Does::Begin)
+        };
+        let both = [By::Claude, By::OpenCode];
+        assert!(!begins(Who::Unsaid, &both));
+        assert!(begins(Who::This(By::OpenCode), &both) && begins(Who::Nobody, &both));
+        assert!(begins(Who::Unsaid, &both[..1]));
+        // Without any of them the app is as it was before there was all this.
+        for who in [Who::Unsaid, Who::Nobody, Who::This(By::Claude)] {
+            let mut m = Mind::default();
+            (m.on, m.blank, m.who) = (true, true, who);
+            assert!(m.areas(WINDOW, false).is_empty());
+            assert!(chooses(&m, WINDOW, Skin { dark: 0.0 }).is_empty());
+        }
+    }
+
+    #[test]
+    fn the_question_is_written_letter_by_letter() {
+        let (all, [wide, high]) = letters(QUESTION);
+        assert!(all.len() >= QUESTION.len() - 3 && wide > 5.0);
+        for [x, y] in all.iter().flatten() {
+            assert!(
+                (-0.1..=wide + 0.1).contains(x) && (-0.1..=high + 0.1).contains(y),
+                "{x} {y}"
+            );
+        }
+        let half = part(&all, [0.0, 0.5]);
+        assert!(half.len() < all.len() && !half.is_empty());
+        let right = |d: &Drawing| d.iter().flatten().map(|p| p[0]).fold(0.0, f64::max);
+        assert!(right(&half) < wide * 0.7);
     }
 
     #[test]

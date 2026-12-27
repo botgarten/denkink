@@ -136,6 +136,8 @@ pub enum Naming {
     Model,
     /// Nor here: it says what shall be drawn for the shelf, see `along`.
     Block,
+    /// What the person plans, in a drawing that is still empty.
+    Plan,
 }
 
 #[derive(Clone)]
@@ -679,7 +681,12 @@ impl Controls {
             Some(Naming::Layer(id)) => doc.layers.iter().any(|l| l.id == id),
             Some(Naming::Mark(i)) => i < doc.marks.len(),
             Some(
-                Naming::Drawing(_) | Naming::Role(_) | Naming::Me | Naming::Model | Naming::Block,
+                Naming::Drawing(_)
+                | Naming::Role(_)
+                | Naming::Me
+                | Naming::Model
+                | Naming::Block
+                | Naming::Plan,
             )
             | None => true,
         };
