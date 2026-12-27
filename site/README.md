@@ -8,6 +8,7 @@ is loaded from anywhere else.
 | File | What it does |
 |---|---|
 | `public/index.html`, `style.css` | The page |
+| `public/imprint.html` | Who runs the site |
 | `public/paper.js` | The paper one can draw on. A stroke becomes neat by the same rules as in `app/core/src/shapes.rs` |
 | `public/loops.js` | The silent scenes play while they are seen |
 | `public/along.js` | Below "Denk it!", whoever agrees with the question gets answers |
@@ -15,7 +16,6 @@ is loaded from anywhere else.
 | `font.py` | Makes the web font out of the app's letters in `app/core/src/font.rs` |
 | `media.sh` | Makes the film and the scenes, small enough for the web, out of the film in full quality |
 
-**Links that go out are placeholders.** Each is `href="#todo-NAME"`, and `grep -no '#todo-[a-z]*' site/public/index.html` finds them.
-Imprint and privacy need pages of their own.
+**Before it goes online,** the repository has to be public, or the links to it lead nowhere.
 
 Who has asked the system for less motion sees no flights, and the scenes stand still until they are started.

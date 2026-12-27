@@ -187,6 +187,14 @@ dd { max-width: 31em; margin-top: .45rem; }
 .shell p { font-size: 1.0625rem; }
 pre { overflow-x: auto; margin: .6rem 0 1.8rem; padding: 1rem 1.2rem; border-radius: 10px; background: #1e2230; font: 1rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 
+/* The imprint */
+.plain { padding: clamp(7rem, 14vw, 10rem) var(--side) clamp(3rem, 6vw, 5rem); }
+.plain > * { max-width: 38em; }
+.plain h1 { font-size: clamp(2.6rem, 6vw, 5rem); }
+.plain h2 { margin-top: 2.8rem; font-size: 1.6rem; line-height: 1.25; }
+.plain p { margin-top: .9rem; }
+[aria-current] { text-decoration: none; }
+
 footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 1.5rem 3rem; padding: 3rem var(--side); font-size: 1.0625rem; }
 footer > p:first-child { max-width: 27em; }
 footer ul { display: flex; flex-wrap: wrap; gap: .5rem 1.6rem; }

@@ -23,10 +23,6 @@
 <script src="loops.js" defer></script>
 <script src="along.js" defer></script>
 </head>
-<!--
-  Links that go out are placeholders for now. Each one is href="#todo-NAME":
-  #todo-download  #todo-source  #todo-along  #todo-agents  #todo-together  #todo-benchmarks  #todo-android  #todo-license  #todo-imprint  #todo-privacy
--->
 <body>
 <a class="skip" href="#film">Skip the drawing</a>
 
@@ -42,7 +38,7 @@
     <a href="#film">Film</a>
     <a href="#agents">Agents</a>
     <a href="#try">Try it</a>
-    <a href="#todo-source">Source</a>
+    <a href="https://github.com/botgarten/denkink">Source</a>
   </nav>
 </header>
 
@@ -125,7 +121,7 @@
       <div><dt>You choose who sees it</dt><dd>The one you choose gets a picture of what your window shows, and passes it on
         to its model. It searches the web only if you ask. Choose “Nobody”, and no picture is sent.</dd></div>
     </dl>
-    <p class="more"><a href="#todo-along">How thinking along works</a></p>
+    <p class="more"><a href="https://github.com/botgarten/denkink/blob/main/docs/agents.md#thinking-along-before-there-is-a-table">How thinking along works</a></p>
   </section>
 
   <section class="agents" id="agents">
@@ -148,7 +144,7 @@
       <div><dt>Bring your own</dt><dd>Denkink starts Claude Code or opencode, if one of them is installed on your Mac. Any other
         program that speaks MCP can knock. Denkink has no model of its own and no key.</dd></div>
     </dl>
-    <p class="more"><a href="#todo-agents">Rules, tools and safety</a></p>
+    <p class="more"><a href="https://github.com/botgarten/denkink/blob/main/docs/agents.md">Rules, tools and safety</a></p>
   </section>
 
   <section class="together" id="together">
@@ -161,7 +157,7 @@
       <div><dt>It comes back</dt><dd>A drawing that was shared once is shared again as soon as both have it open. If the line
         breaks, draw on.</dd></div>
     </dl>
-    <p class="more"><a href="#todo-together">Everything about drawing together</a></p>
+    <p class="more"><a href="https://github.com/botgarten/denkink/blob/main/docs/together.md">Everything about drawing together</a></p>
   </section>
 
   <section class="strokes">
@@ -170,7 +166,7 @@
     </video>
     <div class="text">
       <h2>It stays fluid</h2>
-      <p>Also with a hundred thousand strokes on one canvas. The renderer is our own, and it won against <a href="#todo-benchmarks">Skia and Vello</a>.</p>
+      <p>Also with a hundred thousand strokes on one canvas. The renderer is our own, and it won against <a href="https://github.com/botgarten/denkink/blob/main/docs/benchmarks/README.md">Skia and Vello</a>.</p>
     </div>
   </section>
 
@@ -180,14 +176,14 @@
       <p>For Macs with an Apple chip, and for phones with Android 10 or later. Denkink is a personal project and an early version,
         and it has been tried on one phone so far.</p>
       <p>macOS asks once whether you really want to open it. The page of the download says how.</p>
-      <p class="do"><a class="button" href="#todo-download">Download</a> <a href="#todo-source">Get the source</a></p>
+      <p class="do"><a class="button" href="https://github.com/botgarten/denkink/releases/latest">Download</a> <a href="https://github.com/botgarten/denkink">Get the source</a></p>
     </div>
     <div class="shell">
       <p>Or build it from source, on a Mac with Rust. To have a look, on paper that is only kept in a temporary folder:</p>
       <pre tabindex="0"><code>cd app &amp;&amp; cargo run --release -- --try</code></pre>
       <p>To keep it, as an app in your own Applications folder:</p>
       <pre tabindex="0"><code>sh app/bundle.sh --install</code></pre>
-      <p>A phone needs <a href="#todo-android">a few more things</a>.</p>
+      <p>A phone needs <a href="https://github.com/botgarten/denkink/blob/main/docs/android.md">a few more things</a>.</p>
     </div>
   </section>
 </main>
@@ -195,10 +191,9 @@
 <footer>
   <p>The name is German <i lang="de">denken</i>, to think, and <i>ink</i>. These letters are the ones you write with in the app.</p>
   <ul>
-    <li><a href="#todo-source">Source</a></li>
-    <li><a href="#todo-license">License: AGPL-3.0</a></li>
-    <li><a href="#todo-imprint">Imprint</a></li>
-    <li><a href="#todo-privacy">Privacy</a></li>
+    <li><a href="https://github.com/botgarten/denkink">Source</a></li>
+    <li><a href="https://github.com/botgarten/denkink/blob/main/LICENSE">License: AGPL-3.0</a></li>
+    <li><a href="imprint.html">Imprint</a></li>
   </ul>
   <p>© 2026 deemkeen (botgarten)</p>
 </footer>

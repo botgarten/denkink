@@ -164,7 +164,8 @@ def quadratic(curve):
 
 def glyph(lines, width, c):
     """Outlines and how wide the letter is with the room beside it."""
-    x = [p[0] for l in lines for p in ends(l)]
+    # Also between the ends of a curve: a bracket is widest in its middle.
+    x = [on(q, k / 8)[0][0] for l in lines for q in l for k in range(9)]
     left, right = min(x), max(x)
     if c.isdigit():
         left, right = 2, 42
