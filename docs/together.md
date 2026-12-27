@@ -143,7 +143,7 @@ several have written is up to whoever held the pen at the end. Questions to agen
 
 The systems take away echo and some of the noise. What is left goes through one more filter before it is sent, on the
 Mac and on the phone: [clean.rs](../app/core/src/talk/clean.rs) with RNNoise, a small network that knows voices, in Rust
-(`nnnoiseless`, BSD-3-Clause: whoever gets the app has to get its license as well). It computes on the device.
+(`nnnoiseless`, BSD-3-Clause). It computes on the device.
 
 A filter also changes the voice, so it does as little as it can:
 

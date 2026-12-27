@@ -1,4 +1,4 @@
-package local.denkink
+package app.denkink
 
 import android.content.Context
 import android.media.AudioAttributes

@@ -21,6 +21,7 @@ struct Java {
     clean: jmethodID,
     look: jmethodID,
     paste: jmethodID,
+    notices: jmethodID,
 }
 
 // SAFETY: the machine is one for the whole process, and global references and methods belong to no thread.
@@ -36,7 +37,7 @@ static JAVA: OnceLock<Java> = OnceLock::new();
 /// # Safety
 /// Only the virtual machine calls it, with an environment, an activity and a context of its own.
 #[unsafe(no_mangle)]
-unsafe extern "system" fn Java_local_denkink_DenkinkActivity_useContext(
+unsafe extern "system" fn Java_app_denkink_DenkinkActivity_useContext(
     env: *mut JNIEnv,
     activity: jobject,
     context: jobject,
@@ -70,6 +71,7 @@ unsafe extern "system" fn Java_local_denkink_DenkinkActivity_useContext(
             clean: find(c"clean", c"(I)Z"),
             look: find(c"look", c"(I)Z"),
             paste: find(c"paste", c"(J)Ljava/lang/String;"),
+            notices: find(c"notices", c"(I)Z"),
         };
         if JAVA.set(java).is_ok() {
             let context = (f.NewGlobalRef)(env, context);
@@ -165,6 +167,11 @@ fn call(which: impl Fn(&Java) -> jmethodID, n: jint) -> bool {
     done == Some(true)
 }
 
+/// Shows who made what is in the app. False: that is not possible now.
+pub fn notices() -> bool {
+    call(|j| j.notices, 0)
+}
+
 type Answer = Box<dyn FnOnce(bool) + Send>;
 
 /// Who waits for an answer of the system, and about what.
@@ -198,7 +205,7 @@ fn answered(device: Device, yes: bool) {
 /// # Safety
 /// Only the virtual machine calls it.
 #[unsafe(no_mangle)]
-unsafe extern "system" fn Java_local_denkink_DenkinkActivity_answered(
+unsafe extern "system" fn Java_app_denkink_DenkinkActivity_answered(
     _: *mut JNIEnv,
     _: jobject,
     n: jint,
@@ -256,7 +263,7 @@ pub fn camera() -> face::Open {
 /// # Safety
 /// Only the virtual machine calls it, with buffers that live during the call.
 #[unsafe(no_mangle)]
-unsafe extern "system" fn Java_local_denkink_Eye_saw(
+unsafe extern "system" fn Java_app_denkink_Eye_saw(
     env: *mut JNIEnv,
     _: jobject,
     light: jobject,
@@ -297,7 +304,7 @@ unsafe extern "system" fn Java_local_denkink_Eye_saw(
 /// # Safety
 /// Only the virtual machine calls it.
 #[unsafe(no_mangle)]
-unsafe extern "system" fn Java_local_denkink_DenkinkActivity_away(
+unsafe extern "system" fn Java_app_denkink_DenkinkActivity_away(
     _: *mut JNIEnv,
     _: jobject,
     now: jboolean,

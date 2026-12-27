@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What takes the place of the app under its old name. See Move.java. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="local.denkink">
+
+    <uses-sdk
+        android:minSdkVersion="29"
+        android:targetSdkVersion="35" />
+
+    <queries>
+        <package android:name="app.denkink" />
+    </queries>
+
+    <application
+        android:icon="@mipmap/icon"
+        android:label="Denkink (old)"
+        android:theme="@android:style/Theme.DeviceDefault.DayNight">
+        <activity
+            android:name="local.denkink.Move"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- It looks itself at who asks. -->
+        <provider
+            android:name="local.denkink.Give"
+            android:authorities="local.denkink.move"
+            android:exported="true" />
+    </application>
+</manifest>

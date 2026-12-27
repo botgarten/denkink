@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- build.sh puts the version in. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="local.denkink">
+    package="app.denkink">
 
     <uses-sdk
         android:minSdkVersion="29"
@@ -31,7 +31,7 @@
             android:required="false" />
         <!-- singleTask: an invitation opens in the drawing that is already there. -->
         <activity
-            android:name="local.denkink.DenkinkActivity"
+            android:name="app.denkink.DenkinkActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:windowSoftInputMode="adjustNothing"
@@ -68,14 +68,19 @@
                 <data android:mimeType="application/vnd.denkink.invitation" />
             </intent-filter>
         </activity>
+        <activity
+            android:name="app.denkink.Notices"
+            android:label="Licenses"
+            android:exported="false" />
+        <!-- move -->
         <provider
             android:name="dev.rune.RuneClipboardProvider"
-            android:authorities="local.denkink.rune.clipboard"
+            android:authorities="app.denkink.rune.clipboard"
             android:exported="false"
             android:grantUriPermissions="true" />
         <provider
             android:name="dev.rune.RuneShareProvider"
-            android:authorities="local.denkink.rune.share"
+            android:authorities="app.denkink.rune.share"
             android:exported="false"
             android:grantUriPermissions="true" />
     </application>

@@ -71,9 +71,9 @@ The line and all that is done with sound and pictures is the one of the Mac, see
 |---|---|
 | Loudspeaker, microphone | AAudio, in [android.rs](../app/core/src/talk/android.rs). The system fetches the sound itself |
 | Speech to bytes | The Opus of Android, from version 10 on. It takes about half a millisecond for a piece of 20 ms |
-| Echo and noise | Taken away by the system, which has to know that people talk: [Sounds.kt](../app/android/java/local/denkink/Sounds.kt) |
+| Echo and noise | Taken away by the system, which has to know that people talk: [Sounds.kt](../app/android/java/app/denkink/Sounds.kt) |
 | Where the sound comes out | A headset if there is one, else the loudspeaker. Nobody holds a phone to the ear on which they draw |
-| Camera | The one on the side of the screen, turned so that people are upright: [Eye.kt](../app/android/java/local/denkink/Eye.kt) |
+| Camera | The one on the side of the screen, turned so that people are upright: [Eye.kt](../app/android/java/app/denkink/Eye.kt) |
 | H.264 | The chip of the phone, in both directions: [android.rs](../app/core/src/face/android.rs). 2 ms to write a picture, 4 ms to read one |
 
 - As soon as somebody else is in, a microphone and a camera are below the upper right corner, both off. Below them are the
@@ -111,6 +111,16 @@ What the first conversations taught:
 
 About 115 MB, 33 to 34 °C, and next to nothing to do while nothing changes. When the app starts, the driver says two or three times
 that it "failed to link shaders". Our renderer alone does not cause that, and nothing is missing in the picture.
+
+## Its name, and what is in it
+
+Android knows the app as `app.denkink`. Until December 2026 it was `local.denkink`, and with another name it is another app that
+cannot get at the drawings of the first. `build.sh --with-move` builds two apps for a phone that still has that one: `Denkink.apk`
+can take them over, and `Denkink-old.apk` takes the place of the old app and hands them over, only to an app with the same key.
+It copies, and deletes nothing. Neither is for others.
+
+⋯, Licenses shows who made what is in the app. [licenses.py](../app/licenses.py) collects that from the packages at every build,
+and stops if one of them has no license. On the Mac it is in the window about the app.
 
 ## The key for signing
 

@@ -169,4 +169,5 @@ offer them its source under the same license, and leaves the notices about who m
 its icon are given. A fork is welcome, under a name and an icon of its own. It may say that it is based on Denkink.
 
 What comes from others keeps its own license: [`vendor/vello_encoding`](vendor/vello_encoding) (Apache-2.0 or MIT) and the
-[photos in the Christmas film](promo/food/README.md) (CC0).
+[photos in the Christmas film](promo/food/README.md) (CC0). The licenses of all libraries come with both apps:
+in the window about Denkink on the Mac, and below ⋯, Licenses on a phone.

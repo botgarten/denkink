@@ -13,10 +13,8 @@ if [ icon.swift -nt "$app/Contents/Resources/Drawing.icns" ]; then
     done
 fi
 # What the window about the app says below its name.
-cat > "$app/Contents/Resources/Credits.rtf" <<'RTF'
-{\rtf1\ansi{\fonttbl{\f0\fswiss Helvetica;}}{\colortbl;\red38\green118\blue255;}
-\qc\f0\fs24 Th{\b\cf1 ink} in {\b\cf1 ink}. Without edges.}
-RTF
+python3 licenses.py denkink aarch64-apple-darwin --rtf > "$app/Contents/Resources/Credits.new"
+mv "$app/Contents/Resources/Credits.new" "$app/Contents/Resources/Credits.rtf"
 # A new file, so that a running app keeps its own.
 cp target/release/denkink "$app/Contents/MacOS/new"
 mv "$app/Contents/MacOS/new" "$app/Contents/MacOS/Denkink"
@@ -31,7 +29,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleExecutable</key><string>Denkink</string>
   <key>CFBundleIconFile</key><string>Denkink</string>
-  <key>CFBundleIdentifier</key><string>local.denkink</string>
+  <key>CFBundleIdentifier</key><string>app.denkink</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>Denkink</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -42,7 +40,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSCameraUsageDescription</key><string>Others in a shared drawing see you while your camera is on.</string>
   <key>UTExportedTypeDeclarations</key>
   <array><dict>
-    <key>UTTypeIdentifier</key><string>local.denkink.drawing</string>
+    <key>UTTypeIdentifier</key><string>app.denkink.drawing</string>
     <key>UTTypeDescription</key><string>Denkink Drawing</string>
     <key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
     <key>UTTypeIconFile</key><string>Drawing</string>
@@ -50,7 +48,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <dict><key>public.filename-extension</key><array><string>strokes</string></array>
     <key>public.mime-type</key><array><string>application/vnd.denkink.drawing</string></array></dict>
   </dict><dict>
-    <key>UTTypeIdentifier</key><string>local.denkink.invitation</string>
+    <key>UTTypeIdentifier</key><string>app.denkink.invitation</string>
     <key>UTTypeDescription</key><string>Denkink Invitation</string>
     <key>UTTypeConformsTo</key><array><string>public.data</string></array>
     <key>UTTypeIconFile</key><string>Denkink</string>
@@ -60,7 +58,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   </dict></array>
   <key>CFBundleURLTypes</key>
   <array><dict>
-    <key>CFBundleURLName</key><string>local.denkink.invitation</string>
+    <key>CFBundleURLName</key><string>app.denkink.invitation</string>
     <key>CFBundleTypeRole</key><string>Viewer</string>
     <key>CFBundleURLSchemes</key><array><string>denkink</string></array>
   </dict></array>
@@ -70,13 +68,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <key>CFBundleTypeRole</key><string>Editor</string>
     <key>CFBundleTypeIconFile</key><string>Drawing</string>
     <key>LSHandlerRank</key><string>Owner</string>
-    <key>LSItemContentTypes</key><array><string>local.denkink.drawing</string></array>
+    <key>LSItemContentTypes</key><array><string>app.denkink.drawing</string></array>
   </dict><dict>
     <key>CFBundleTypeName</key><string>Denkink Invitation</string>
     <key>CFBundleTypeRole</key><string>Viewer</string>
     <key>CFBundleTypeIconFile</key><string>Denkink</string>
     <key>LSHandlerRank</key><string>Owner</string>
-    <key>LSItemContentTypes</key><array><string>local.denkink.invitation</string></array>
+    <key>LSItemContentTypes</key><array><string>app.denkink.invitation</string></array>
   </dict></array>
 </dict>
 </plist>

@@ -845,6 +845,13 @@ fn menu(look: Look, skin: Skin) -> El {
                 crate::drawings::send(s, &path, tx);
             }
         }))
+        .child(line())
+        .child(item("Licenses", true, |s, _| {
+            if !crate::notices() {
+                let l = &mut *s.link.borrow_mut();
+                crate::desk::say(l, "They come with the app for Android.".into());
+            }
+        }))
 }
 
 fn insert(_: &mut State, tx: &mut Tx) {

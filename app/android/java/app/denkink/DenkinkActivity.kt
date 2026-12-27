@@ -1,4 +1,4 @@
-package local.denkink
+package app.denkink
 
 import android.Manifest
 import android.content.ClipData
@@ -170,6 +170,14 @@ class DenkinkActivity : RuneActivity() {
         }
 
         private const val PICTURE = "\u0000picture"
+
+        /** Shows the licenses. The number means nothing. */
+        @JvmStatic
+        fun notices(@Suppress("UNUSED_PARAMETER") n: Int): Boolean {
+            val activity = here.get()?.takeIf { !it.isDestroyed } ?: return false
+            activity.runOnUiThread { activity.startActivity(Intent(activity, Notices::class.java)) }
+            return true
+        }
 
         /** See `Sounds`. */
         @JvmStatic

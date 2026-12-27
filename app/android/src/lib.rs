@@ -549,6 +549,15 @@ fn copied_elsewhere(since: u64) -> Pasted {
     Pasted::Nothing
 }
 
+#[cfg(target_os = "android")]
+use system::notices;
+
+/// They are a file in the app for Android.
+#[cfg(not(target_os = "android"))]
+fn notices() -> bool {
+    false
+}
+
 fn millis() -> u64 {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     now.map_or(0, |d| d.as_millis() as u64)

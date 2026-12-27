@@ -24,7 +24,8 @@
 
 ## Before others get the app
 
-- The licenses of what is in it have to come along, among them that of `nnnoiseless` (BSD-3-Clause).
+- The source has to be there for whoever gets the app. The repository is private so far.
+- Registering `app.denkink` with the key for signing, as Google wants it outside of its store as well.
 - For the Mac: signed with a developer account and checked by Apple, or everybody has to allow it by hand.
 - For Android: as a file or over the Play Store, which wants apps made for Android 16 since 31 August 2026. Outside of it Google
   wants to know who makes an app: since 30 September 2026 in four countries, elsewhere from 2027. See
