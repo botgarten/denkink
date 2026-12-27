@@ -33,7 +33,11 @@ an agent at the table: it only looks, has no tools at all, and changes nothing.
   it on the canvas, `×` takes it away, and so does drawing over it. After 40 seconds it goes by itself. It may also say nothing.
 - **The shelf at the left edge** has up to eight small drawings that fit the plan. A press puts one in the middle, a drag where one
   wants it. There it is like drawn by hand, in the color of the pen, and one undo takes it back. `+` asks for something else by its name.
-- **Later** it speaks again only if at least six things are new, after 45 seconds or more, and at most six times in one drawing.
+- **One sees that somebody is at it:** three pink dots go on in the place of `?` while they think, and a line scribbles at the top of the
+  shelf while they draw, with the name of what one has asked for. New things draw themselves. While the hand draws, nothing moves.
+- **Later** it speaks again only if at least six things are new, after 45 seconds or more. It goes by what one does: `✓` lets it go on, two
+  thoughts in a row that nobody wants, or `×`, make it fall silent, and so do six that nobody takes. `?` on the shelf asks for another
+  thought at once, and wakes it again.
 - **It is not there** in drawings that were opened, while a drawing is shared, or once there is a table. `×` on the shelf ends it for
   this drawing.
 - **It is only shown over the canvas.** Nothing of it is in the drawing, in its file or in what others see before one takes it.

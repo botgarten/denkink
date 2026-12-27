@@ -15,6 +15,7 @@ use denkink_core::crew::along::{Along, BLOCKS, Block, Drawing, FIELD, News, Task
 use denkink_core::file;
 use denkink_core::input::Input;
 use denkink_core::settings::By;
+use denkink_core::soft::ease;
 use rune::tok::type_;
 use rune::{
     Color, Cursor, El, TextEdit, Transition, Tx, VectorScene, VectorShape, VectorStroke,
@@ -22,8 +23,8 @@ use rune::{
 };
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// So long the hand has to rest before somebody says something: the first time, and later.
@@ -34,8 +35,15 @@ const APART: Duration = Duration::from_secs(45);
 const NEW: u64 = 6;
 /// So many lines say enough to think about, or anything written.
 const LINES: usize = 3;
-/// So often in one drawing.
+/// So often without that the person has taken anything.
 const MOST: u32 = 6;
+/// Whoever is not listened to so often says nothing any more, until they are asked.
+const UNHEARD: u32 = 2;
+/// What moves is shown so often. Nothing moves while the hand draws.
+const BEAT: Duration = Duration::from_millis(33);
+/// Something new draws itself in this time, and each block begins a little after the one before.
+const DRAWS: f64 = 0.7;
+const AFTER: f64 = 0.09;
 /// A thought that nobody takes goes after that.
 const STAYS: Duration = Duration::from_secs(40);
 /// The longer side of the picture that is looked at, px.
@@ -103,6 +111,8 @@ enum Does {
     Block(usize),
     /// Closes the shelf, and nobody thinks along in this drawing any more.
     End,
+    /// Asks for another thought.
+    More,
     /// Opens the field for a block that one wants.
     Wish,
     /// In the field itself.
@@ -154,11 +164,26 @@ pub struct Mind {
     hand: Option<(usize, [f32; 2])>,
     taken: Vec<Taken>,
     wish: Option<String>,
+    /// What is being drawn because the person wants it.
+    drawn: Option<String>,
+    /// Another thought is wanted, now, and whether somebody thinks about that already.
+    more: bool,
+    wanted: bool,
+    /// So many thoughts in a row were not wanted.
+    unheard: u32,
+    /// So many blocks are new, since then.
+    new: (usize, Instant),
+    /// Somebody thinks, or draws blocks, and since when one of them does.
+    busy: [bool; 2],
+    began: Instant,
+    /// The system wants as little as possible to move.
+    calm: bool,
     /// The canvas is drawn on right where the shelf is.
     aside: bool,
     /// Where the pointer is, points.
     at: [f32; 2],
-    waking: Arc<AtomicBool>,
+    /// When the window is woken next.
+    waking: Arc<Mutex<Option<Instant>>>,
 }
 
 impl Default for Mind {
@@ -183,6 +208,14 @@ impl Default for Mind {
             hand: None,
             taken: Vec::new(),
             wish: None,
+            drawn: None,
+            more: false,
+            wanted: false,
+            unheard: 0,
+            new: (0, Instant::now()),
+            busy: [false; 2],
+            began: Instant::now(),
+            calm: false,
             aside: false,
             at: [0.0; 2],
             waking: Arc::default(),
@@ -216,7 +249,8 @@ impl Mind {
 
     /// How long until somebody may be asked. None: not before something else has changed.
     fn waits(&self, now: Instant) -> Option<Duration> {
-        if self.shown.is_some() || self.asked >= MOST || self.little == Some(self.changes) {
+        let enough = self.asked >= MOST || self.unheard >= UNHEARD;
+        if self.shown.is_some() || enough || self.little == Some(self.changes) {
             return None;
         }
         let rested = now.saturating_duration_since(self.since);
@@ -229,8 +263,13 @@ impl Mind {
     }
 
     fn take_in(&mut self, new: Vec<Block>) {
+        if self.drawn.take().is_some() {
+            // It was asked for, so it is a new one also if there is one with this name.
+            self.blocks.retain(|k| new.iter().all(|b| b.name != k.name));
+        }
         let known = |b: &Block| self.blocks.iter().any(|k| k.name == b.name);
         let mut all: Vec<Block> = new.into_iter().filter(|b| !known(b)).collect();
+        self.new = (all.len(), Instant::now());
         all.append(&mut self.blocks);
         all.truncate(BLOCKS);
         self.blocks = all;
@@ -277,12 +316,43 @@ impl Mind {
                 all.push(([x + 4.0, y, w - 8.0, CELL], Does::Block(i)));
             }
             let foot = y + h - FOOT;
-            all.push(([x + 4.0, foot + 2.0, w - 8.0, FOOT - 6.0], Does::Wish));
+            let half = (w - 8.0) / 2.0;
+            all.push(([x + 4.0, foot + 2.0, half, FOOT - 6.0], Does::More));
+            all.push(([x + 4.0 + half, foot + 2.0, half, FOOT - 6.0], Does::Wish));
             if wishes {
                 all.push(([x + w + 8.0, foot - 6.0, 236.0, 44.0], Does::Field));
             }
         }
         all
+    }
+
+    /// How much of the block at this place is drawn.
+    fn share(&self, i: usize) -> f64 {
+        if self.calm || i >= self.new.0 {
+            return 1.0;
+        }
+        let since = self.new.1.elapsed().as_secs_f64();
+        ((since - i as f64 * AFTER) / DRAWS).clamp(0.0, 1.0)
+    }
+
+    /// Something looks different in a moment, although nobody does anything.
+    fn moves(&self) -> bool {
+        if self.calm {
+            return false;
+        }
+        let long = DRAWS + self.new.0 as f64 * AFTER;
+        self.busy.contains(&true)
+            || self.new.0 > 0 && self.new.1.elapsed().as_secs_f64() < long + 0.1
+            || self
+                .shown
+                .as_ref()
+                .is_some_and(|t| t.since.elapsed().as_secs_f64() < DRAWS + 0.1)
+    }
+
+    /// The person did not want the thought.
+    fn unwanted(&mut self, by: u32) {
+        self.shown = None;
+        self.unheard += by;
     }
 
     /// What there is to choose from on empty paper. Empty: there is nobody who could think along.
@@ -325,17 +395,25 @@ fn waker(s: &Shared) -> impl Fn() + Send + Sync + use<> {
     }
 }
 
-/// Looks again after that, also if nothing happens until then.
+/// Looks again after that, also if nothing happens until then. What has to come sooner does not wait for what comes later.
 fn wake_in(s: &Shared, left: Duration) {
-    let waking = s.mind.waking.clone();
-    if !waking.swap(true, Ordering::Relaxed) {
-        let wake = waker(s);
-        std::thread::spawn(move || {
-            std::thread::sleep(left + Duration::from_millis(20));
-            waking.store(false, Ordering::Relaxed);
-            wake();
-        });
+    let at = Instant::now() + left;
+    let mut next = s.mind.waking.lock().expect("a time");
+    if next.is_some_and(|n| n <= at + Duration::from_millis(5)) {
+        return;
     }
+    *next = Some(at);
+    let (wake, next) = (waker(s), s.mind.waking.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(left + Duration::from_millis(2));
+        let mut next = next.lock().expect("a time");
+        // Another one has taken its place.
+        if *next == Some(at) {
+            *next = None;
+            drop(next);
+            wake();
+        }
+    });
 }
 
 /// Once in each frame. `alone`: there is a drawing, and nothing else goes on with the window.
@@ -343,6 +421,7 @@ pub fn step(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, alone: bool) {
     if !s.by_hand {
         return;
     }
+    s.mind.calm = s.calm;
     if s.mind.all.is_none() {
         let all = Along::new(Arc::new(waker(s)));
         s.mind.found = all.found();
@@ -397,6 +476,7 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
         (s.mind.changes, s.mind.since) = (b.changes, now);
         let m = &mut s.mind;
         if m.asked < MOST
+            && m.unheard < UNHEARD
             && m.last.is_none_or(|l| l.elapsed() > APART / 2)
             && let Some(a) = &mut m.all
         {
@@ -409,10 +489,24 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
     for n in news {
         s.new_view = true;
         match n {
-            News::Thought(t) => show(s, t, b, r, window),
-            News::Blocks(all) => s.mind.take_in(all),
-            News::Silent(Task::Blocks) => s.mind.shelf = !s.mind.blocks.is_empty(),
-            News::Silent(Task::Thought) => {}
+            News::Thought(t) => {
+                s.mind.wanted = false;
+                show(s, t, b, r, window);
+            }
+            News::Blocks(all) => {
+                s.mind.take_in(all);
+            }
+            News::Silent(Task::Blocks) => {
+                // The shelf stays: something else can be asked for there.
+                if let Some(what) = s.mind.drawn.take() {
+                    say(s, format!("There is no drawing of “{what}”."));
+                }
+            }
+            News::Silent(Task::Thought) => {
+                if std::mem::take(&mut s.mind.wanted) {
+                    say(s, "Nothing else comes to mind.".into());
+                }
+            }
             News::Failed(_, why) => {
                 eprintln!("{} does not think along: {why}", by.name());
                 s.mind.begin(false);
@@ -424,7 +518,26 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
     follow(s, b, r, now);
     if let Some(wish) = s.mind.wish.take() {
         let words = format!("{} Only this one, and only one line: {wish}", begin_words());
+        s.mind.drawn = Some(wish);
         ask(s, b, r, by, Task::Blocks, words);
+    }
+    if std::mem::take(&mut s.mind.more) && !s.mind.wanted {
+        (s.mind.wanted, s.mind.unheard, s.mind.shown) = (true, 0, None);
+        let words = thought_words(&s.mind.said);
+        ask(s, b, r, by, Task::Thought, words);
+    }
+    let busy = [Task::Thought, Task::Blocks];
+    let busy = busy.map(|t| s.mind.all.as_ref().is_some_and(|a| a.is_busy(t)));
+    if busy != s.mind.busy {
+        if !s.mind.busy.contains(&true) {
+            s.mind.began = now;
+        }
+        s.mind.busy = busy;
+        s.new_view = true;
+    }
+    if s.mind.moves() && !b.pressed() {
+        s.new_view = true;
+        wake_in(s, BEAT);
     }
     let free = !b.pressed() && !b.look.typing && !b.moving();
     if let Some(left) = s.mind.waits(now).filter(|_| free) {
@@ -471,18 +584,23 @@ fn begin_words() -> String {
     )
 }
 
+fn thought_words(said: &[String]) -> String {
+    let mut words = begin_words();
+    if !said.is_empty() {
+        let _ = write!(
+            words,
+            " You have said this already, so say something else or nothing: {}",
+            said.join(" ")
+        );
+    }
+    words
+}
+
 fn begin_to_think(s: &mut Shared, b: &Board, r: &mut TileRenderer, by: By, now: Instant) {
     let m = &mut s.mind;
     (m.asked_at, m.last) = (b.changes, Some(now));
     m.asked += 1;
-    let mut words = begin_words();
-    if !m.said.is_empty() {
-        let _ = write!(
-            words,
-            " You have said this already, so say something else or nothing: {}",
-            m.said.join(" ")
-        );
-    }
+    let words = thought_words(&m.said);
     ask(s, b, r, by, Task::Thought, words);
     let mut words = begin_words();
     if !s.mind.blocks.is_empty() {
@@ -559,7 +677,7 @@ fn follow(s: &mut Shared, b: &Board, r: &TileRenderer, now: Instant) {
         s.new_view = true;
     }
     if left.is_zero() {
-        s.mind.shown = None;
+        s.mind.unwanted(1);
         s.new_view = true;
     } else {
         wake_in(s, left);
@@ -594,7 +712,7 @@ pub fn point(s: &mut Shared, e: Input) -> bool {
             let over = s.mind.shown.as_ref().and_then(|t| t.area);
             if does.is_none() && over.is_some_and(|r| holds(r, at)) {
                 // Drawn over, it is not wanted.
-                s.mind.shown = None;
+                s.mind.unwanted(1);
                 return true;
             }
         }
@@ -640,6 +758,8 @@ fn press(state: &mut State, does: Does, tx: &mut Tx) {
         }
         Does::Keep => {
             if let Some(t) = s.mind.shown.take() {
+                // It was of use, so there may be more of that.
+                (s.mind.asked, s.mind.unheard) = (0, 0);
                 let half = [SKETCH / 2.0 + 4.0, THOUGHT[1] / 2.0];
                 s.mind.taken.push(Taken {
                     at: t.area.map(|a| [a[0] + half[0], a[1] + half[1]]),
@@ -648,7 +768,8 @@ fn press(state: &mut State, does: Does, tx: &mut Tx) {
                 });
             }
         }
-        Does::Close => s.mind.shown = None,
+        Does::Close => s.mind.unwanted(UNHEARD),
+        Does::More => s.mind.more = true,
         Does::End => s.mind.begin(false),
         Does::Block(_) | Does::Wish | Does::Field => {}
     }
@@ -663,6 +784,69 @@ pub fn end(s: &mut Shared) {
 }
 
 // --- How it looks ---
+
+/// What lies between these two parts of the whole length, which go from 0 to 1.
+fn part(d: &Drawing, [from, to]: [f64; 2]) -> Drawing {
+    if from <= 0.0 && to >= 1.0 {
+        return d.clone();
+    }
+    let far = |w: &[[f64; 2]]| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+    let all: f64 = d.iter().flat_map(|l| l.windows(2)).map(far).sum();
+    let (from, to) = (from * all, to * all);
+    let mut at = 0.0;
+    let mut out = Vec::new();
+    for l in d {
+        let mut line: Vec<[f64; 2]> = Vec::new();
+        for w in l.windows(2) {
+            let long = far(w);
+            let (a, b) = ((from - at).max(0.0), (to - at).min(long));
+            at += long;
+            if a < b {
+                let on = |v: f64| [0, 1].map(|i| w[0][i] + (w[1][i] - w[0][i]) * v / long);
+                if line.is_empty() {
+                    line.push(on(a));
+                }
+                line.push(on(b));
+            }
+        }
+        if line.len() > 1 {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// A line that goes on scribbling, for as long as somebody draws. `t`: seconds.
+fn scribble(t: f64, size: [f32; 2], color: Color, calm: bool) -> El {
+    const TURN: f64 = 1.3;
+    let turns = 5.0;
+    let line = (0..=60).map(|i| {
+        let x = f64::from(i) / 60.0;
+        let y = (x * turns * std::f64::consts::TAU).sin() * (0.55 + 0.45 * (x * 7.0).sin());
+        [6.0 + x * 88.0, 50.0 + y * 13.0]
+    });
+    let t = (t / TURN).fract() * 2.0;
+    let shown = if calm {
+        [0.0, 1.0]
+    } else {
+        [ease(t - 1.0), ease(t)]
+    };
+    sketch(&part(&vec![line.collect()], shown), size, color, 1.8)
+}
+
+/// One after the other is lit while somebody thinks.
+fn dots(t: f64, color: Color, calm: bool) -> El {
+    let lit = |i: usize| {
+        let far = (t * 2.2 - i as f64 * 0.33).rem_euclid(1.0);
+        if calm { 1.0 } else { 1.0 - far * 0.75 }
+    };
+    row().gap(3.0).items_center().children((0..3).map(|i| {
+        el().size(5.0, 5.0)
+            .radius(2.5)
+            .fill(color)
+            .opacity(lit(i) as f32)
+    }))
+}
 
 fn sketch(d: &Drawing, size: [f32; 2], color: Color, width: f32) -> El {
     let side = size[0].min(size[1]);
@@ -718,7 +902,11 @@ pub fn view(s: &Shared, name: &TextEdit, window: [f32; 2], skin: Skin) -> Vec<El
         return Vec::new();
     }
     let wishes = s.controls.naming == Some(Naming::Block);
-    let mut all: Vec<El> = m.shown.iter().filter_map(|t| thought(t, skin)).collect();
+    let mut all: Vec<El> = m
+        .shown
+        .iter()
+        .filter_map(|t| thought(t, m.calm, skin))
+        .collect();
     if let Some(area) = m.shelf_area(window) {
         let there = if m.aside { 0.0 } else { 1.0 };
         let areas = m.areas(window, wishes);
@@ -817,7 +1005,7 @@ fn asks(m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
     all
 }
 
-fn thought(t: &Shown, skin: Skin) -> Option<El> {
+fn thought(t: &Shown, calm: bool, skin: Skin) -> Option<El> {
     let [x, y, w, h] = t.area?;
     let pink = pen(PINK, skin);
     let words = text(t.thought.question.clone())
@@ -831,7 +1019,10 @@ fn thought(t: &Shown, skin: Skin) -> Option<El> {
         .px(6.0)
         .inert();
     if !t.thought.drawing.is_empty() {
-        inside = inside.child(sketch(&t.thought.drawing, [SKETCH, SKETCH], pink, 2.0));
+        let there = t.since.elapsed().as_secs_f64() / DRAWS;
+        let there = if calm { 1.0 } else { ease(there) };
+        let shown = part(&t.thought.drawing, [0.0, there]);
+        inside = inside.child(sketch(&shown, [SKETCH, SKETCH], pink, 2.0));
     }
     let own = |at: f32| [w - 30.0, at, 24.0, 24.0];
     let mut all = el()
@@ -876,19 +1067,56 @@ fn shelf(m: &Mind, area: Rect, areas: &[(Rect, Does)], name: &TextEdit, skin: Sk
         .fill(skin.fill())
         .border(1.0, skin.edge())
         .shadow(4.0, 18.0, skin.shade())
-        .label("Drawings to copy")
-        .child(
-            text("Copy")
-                .font(type_::LABEL)
-                .color(skin.pale())
-                .absolute(11.0, 6.0)
-                .inert(),
-        );
+        .label("Drawings to copy");
+    let since = m.began.elapsed().as_secs_f64();
+    let [thinks, draws] = m.busy;
+    let label = |words: &str| {
+        text(words.to_string())
+            .font(type_::LABEL)
+            .color(skin.pale())
+    };
+    page = page.child(if draws && !m.blocks.is_empty() {
+        scribble(since, [46.0, 46.0], skin.accent(), m.calm)
+            .absolute(8.0, -9.0)
+            .label("Somebody draws")
+            .inert()
+    } else {
+        label("Copy").absolute(11.0, 6.0).inert()
+    });
     if m.blocks.is_empty() {
-        let dots = row().absolute(0.0, HEAD).size(w, CELL).center();
-        page = page.child(dots.child(text("…").font(type_::TITLE).color(skin.pale())));
+        let inside = if draws {
+            scribble(since, [CELL, CELL], skin.accent(), m.calm)
+        } else {
+            label("Nothing yet")
+        };
+        let place = row().absolute(0.0, HEAD).size(w, CELL).center();
+        page = page.child(place.child(inside).inert());
     }
     let mut all = Vec::new();
+    // What was wished for, where the field for it was.
+    if let Some(what) = &m.drawn {
+        let words = text(format!("Drawing “{what}”"))
+            .font(type_::BODY)
+            .color(skin.ink())
+            .max_lines(1);
+        all.push(
+            row()
+                .key("shelf-drawn")
+                .absolute(left + w + 8.0, top + h - FOOT - 6.0)
+                .size(236.0, 44.0)
+                .px(12.0)
+                .gap(10.0)
+                .items_center()
+                .radius(12.0)
+                .fill(skin.fill())
+                .border(1.0, skin.edge())
+                .shadow(4.0, 18.0, skin.shade())
+                .inert()
+                .child(scribble(since, [36.0, 36.0], skin.accent(), m.calm))
+                .child(el().grow(1.0).min_w(0.0).child(words))
+                .transition(Transition::opacity()),
+        );
+    }
     for ([x, y, w, h], does) in areas {
         let own = [x - left, y - top, *w, *h];
         match *does {
@@ -907,7 +1135,12 @@ fn shelf(m: &Mind, area: Rect, areas: &[(Rect, Does)], name: &TextEdit, skin: Sk
                         .hover(skin.quiet())
                         .cursor(Cursor::Default)
                         .opacity(if in_hand { 0.35 } else { 1.0 })
-                        .child(sketch(&b.drawing, [*w, h - 19.0], skin.ink(), 1.6))
+                        .child(sketch(
+                            &part(&b.drawing, [0.0, ease(m.share(i))]),
+                            [*w, h - 19.0],
+                            skin.ink(),
+                            1.6,
+                        ))
                         .child(
                             text(b.name.clone())
                                 .font(type_::LABEL)
@@ -920,8 +1153,24 @@ fn shelf(m: &Mind, area: Rect, areas: &[(Rect, Does)], name: &TextEdit, skin: Sk
                 let help = "Nobody thinks along here any more";
                 page = page.child(small("shelf-end", help, &icons::CLOSE, *does, own, skin));
             }
+            Does::More => {
+                let help = "Another thought";
+                let button = small("shelf-more", help, &icons::ASK, *does, own, skin);
+                page = page.child(if thinks {
+                    // In its place, so that one sees where it comes from.
+                    let [x, y, w, h] = own;
+                    let place = row().key("shelf-thinks").absolute(x, y).size(w, h).center();
+                    let pink = pen(PINK, skin);
+                    place
+                        .label("Somebody thinks")
+                        .inert()
+                        .child(dots(since, pink, m.calm))
+                } else {
+                    button
+                });
+            }
             Does::Wish => {
-                let help = "Something else";
+                let help = "Draw something else";
                 page = page.child(small("shelf-wish", help, &icons::PLUS, *does, own, skin));
             }
             Does::Field => {
@@ -1047,14 +1296,96 @@ mod tests {
     }
 
     #[test]
+    fn whoever_is_heard_goes_on_and_whoever_is_not_falls_silent() {
+        let now = Instant::now();
+        let new = || {
+            let mut m = Mind::default();
+            m.begin(true);
+            (m.asked, m.asked_at, m.last) = (1, 0, Some(now));
+            m.changes = NEW;
+            m
+        };
+        let later = now + APART;
+        assert!(new().waits(later).is_some());
+        // Not wanted once is nothing. Twice in a row, or closed, is.
+        let mut m = new();
+        m.unwanted(1);
+        assert!(m.waits(later).is_some());
+        m.unwanted(1);
+        assert_eq!(m.waits(later), None);
+        let mut m = new();
+        m.unwanted(UNHEARD);
+        assert_eq!(m.waits(later), None);
+        // What was taken lets it go on, however many there were.
+        m.asked = MOST;
+        (m.asked, m.unheard) = (0, 0);
+        assert!(m.waits(later).is_some());
+        // And it is not the first time again, which would come sooner.
+        assert!(m.waits(now).unwrap() >= APART - RESTS);
+    }
+
+    #[test]
+    fn a_part_of_a_drawing_has_a_part_of_its_length() {
+        let d: Drawing = vec![
+            vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]],
+            vec![[50.0, 50.0], [70.0, 50.0]],
+        ];
+        assert_eq!(part(&d, [0.0, 1.0]), d);
+        assert!(part(&d, [0.0, 0.0]).is_empty() && part(&d, [0.4, 0.4]).is_empty());
+        assert_eq!(part(&d, [0.0, 0.5]), d[..1].to_vec());
+        assert_eq!(
+            part(&d, [0.125, 0.75]),
+            [
+                vec![[5.0, 0.0], [10.0, 0.0], [10.0, 10.0]],
+                vec![[50.0, 50.0], [60.0, 50.0]]
+            ]
+        );
+        assert!(part(&Vec::new(), [0.0, 0.5]).is_empty());
+    }
+
+    #[test]
+    fn it_only_moves_while_something_happens() {
+        let mut m = Mind::default();
+        m.begin(true);
+        assert!(!m.moves());
+        m.busy = [true, false];
+        assert!(m.moves());
+        // Whoever wants it calm sees that somebody is at it, but nothing moves.
+        m.calm = true;
+        assert!(!m.moves());
+        (m.calm, m.busy) = (false, [false; 2]);
+        m.take_in(vec![block("a"), block("b")]);
+        assert!(m.moves() && m.share(0) < 0.5 && m.share(1) <= m.share(0));
+        assert_eq!(m.share(2), 1.0);
+        m.new.1 = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+        assert!(!m.moves() && m.share(0) == 1.0);
+    }
+
+    #[test]
+    fn what_comes_sooner_wakes_the_window_sooner() {
+        let s = Shared::default();
+        wake_in(&s, Duration::from_secs(30));
+        wake_in(&s, Duration::from_millis(20));
+        // Another one that comes later changes nothing.
+        wake_in(&s, Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(s.due.load(Ordering::Relaxed));
+        assert!(s.mind.waking.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn new_blocks_come_first_and_old_ones_leave() {
         let mut m = Mind::default();
         m.take_in(vec![block("a"), block("b")]);
         m.take_in(vec![block("b"), block("c")]);
         let names = |m: &Mind| m.blocks.iter().map(|b| b.name.clone()).collect::<String>();
         assert_eq!(names(&m), "cab");
+        // Asked for by its name, it is drawn anew and comes first.
+        m.drawn = Some("b".into());
+        m.take_in(vec![block("b")]);
+        assert_eq!((names(&m), m.new.0), ("bca".into(), 1));
         m.take_in("defghi".chars().map(|c| block(&c.to_string())).collect());
-        assert_eq!((names(&m), m.blocks.len()), ("defghica".into(), BLOCKS));
+        assert_eq!((names(&m), m.blocks.len()), ("defghibc".into(), BLOCKS));
     }
 
     #[test]
