@@ -1976,12 +1976,13 @@ fn an_arrow_goes_with_what_it_holds_on_to() {
         assert_eq!(t.all(), all);
         t.input(Input::Leave);
     }
-    // Only its frame: there is something left to point at.
+    // The eraser only touches its frame, and takes the whole card, because that is one thing.
     t.input(Input::Use(Tool::Eraser));
     let p = edge(&mut t, c);
     t.drag(&[[p[0] - 30.0, p[1]], [p[0] + 4.0, p[1]]]);
     assert!(t.b.find_shown(c, &t.r).is_none());
-    assert_eq!(count(&mut t), (2, word));
+    assert_eq!(count(&mut t), (1, 0));
+    t.check();
     t.input(Input::Undo);
     assert_eq!(t.all(), all);
     // A locked one stays.

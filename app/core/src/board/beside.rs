@@ -65,6 +65,33 @@ fn calls(text: &str) -> Option<bool> {
     }
 }
 
+/// Everything in the groups that one of these belongs to, but nothing that is locked. An arrow and the word beside it are not
+/// meant as one thing, and what an arrow points at is alone in its group.
+pub(super) fn whole_groups_of(hit: &[Drawn], r: &mut TileRenderer) -> Vec<Drawn> {
+    let groups = groups_of(hit.iter());
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    let mut all = r.document();
+    all.retain(|d| {
+        let e = d.stroke().extra();
+        groups.contains(&e.group) && !e.locked
+    });
+    let mut of: HashMap<Id, (usize, bool, bool)> = HashMap::new();
+    for d in &all {
+        let e = d.stroke().extra();
+        let one = of.entry(e.group).or_default();
+        one.0 += 1;
+        one.1 |= e.arrow.is_some();
+        one.2 |= e.arrow.is_none() && e.text.is_none();
+    }
+    all.retain(|d| {
+        let (count, arrow, line) = of[&d.stroke().extra().group];
+        count > 1 && (line || !arrow)
+    });
+    all
+}
+
 /// One line in two, in the middle of its longest part, where nobody sees it.
 fn halves(l: &[P]) -> Option<[Vec<P>; 2]> {
     let long = |i: &usize| (l[i + 1][0] - l[*i][0]).hypot(l[i + 1][1] - l[*i][1]);
@@ -600,6 +627,53 @@ mod tests {
             assert_eq!(shape(&b, &r, &keys), moved);
             let me = b.doc.me;
             assert!(b.undo(me, &mut r).unwrap() && b.undo(me, &mut r).unwrap());
+        }
+    }
+
+    #[test]
+    fn the_eraser_takes_a_small_drawing_as_a_whole() {
+        for parts in [false, true] {
+            let (mut b, mut r) = board();
+            b.handle(Instant::now(), Input::Parts(parts), &mut r)
+                .unwrap();
+            draw(
+                &mut b,
+                &mut r,
+                &[[600.0, 400.0], [650.0, 420.0], [700.0, 400.0]],
+            );
+            let lines = cross();
+            let piece = |x: f64| Small {
+                lines: &lines,
+                words: "Zelt",
+                corner: [x, 200.0],
+                side: SIDE,
+                wrap: 100.0,
+                right: false,
+                letters: LETTERS,
+            };
+            let all = [piece(100.0), piece(400.0)];
+            let keys = b.put_pieces(&all, 100.0, [9, 9, 9, 255], &mut r).unwrap();
+            let n = r.document().len();
+            let swipe = |b: &mut Board, r: &mut TileRenderer, from: P, to: P| {
+                for e in [
+                    Input::Use(Tool::Eraser),
+                    Input::Move(from),
+                    Input::Primary(true),
+                    Input::Move(to),
+                    Input::Primary(false),
+                ] {
+                    b.handle(Instant::now(), e, r).unwrap();
+                }
+            };
+            // Over one end of a line. Its other line and the words go as well, and nothing else does.
+            swipe(&mut b, &mut r, [96.0, 196.0], [108.0, 208.0]);
+            assert_eq!(r.document().len(), n - keys.len() / 2, "parts: {parts}");
+            let me = b.doc.me;
+            assert!(b.undo(me, &mut r).unwrap());
+            assert_eq!(r.document().len(), n);
+            // What is drawn by hand is in no group, so only a part of it goes if one wants that.
+            swipe(&mut b, &mut r, [650.0, 380.0], [650.0, 460.0]);
+            assert_eq!(r.document().len(), if parts { n + 1 } else { n - 1 });
         }
     }
 

@@ -1270,10 +1270,13 @@ impl Board {
                 filled.filter(|&k| (r.drawn(k)).is_some_and(|d| !d.stroke().extra().locked));
             e.filled = free.next();
         }
+        // A group is one thing, and goes as a whole.
+        let whole = beside::whole_groups_of(&hit, r);
+        let groups = groups_of(whole.iter());
+        let hit = hit.into_iter();
+        let hit = hit.filter(|d| !groups.contains(&d.stroke().extra().group));
         // Of a text, all letters go.
-        let (texts, hit): (Vec<_>, Vec<_>) = hit
-            .into_iter()
-            .partition(|d| d.stroke().extra().text.is_some());
+        let (texts, hit): (Vec<_>, Vec<_>) = hit.partition(|d| d.stroke().extra().text.is_some());
         let mut hit: Vec<Drawn> = hit.into_iter().filter(small).collect();
         let mut left = Vec::new();
         if parts {
@@ -1311,6 +1314,7 @@ impl Board {
             let all = r.document();
             hit.extend(all.into_iter().filter(|d| texts.iter().any(|t| same(d, t))));
         }
+        hit.extend(whole);
         if !hit.is_empty() {
             r.erase(&keys_of(&hit), &left)?;
             for d in hit {
@@ -1338,7 +1342,11 @@ impl Board {
             if let (None, Some(k)) = (e.image, e.filled) {
                 return self.fill_with(vec![k], |_| None, r);
             }
-            e.gone.extend(e.image.and_then(|k| r.drawn(k)));
+            if let Some(d) = e.image.and_then(|k| r.drawn(k)) {
+                let whole = beside::whole_groups_of(std::slice::from_ref(&d), r);
+                e.gone
+                    .extend(if whole.is_empty() { vec![d] } else { whole });
+            }
             r.replace(&keys_of(&e.gone), &[])?;
         }
         if !keep {
@@ -5780,14 +5788,23 @@ mod tests {
         act(&mut b, &mut r, Act::PasteText("Hallo".into(), true));
         let n = r.document().len();
         assert!(n > 6);
-        // One group with a line, which is not a part of the text.
-        play(&mut b, &mut r, &[Input::All, Input::Group(true)]);
         let e = |d: &&Drawn| d.stroke().extra().text.is_some();
         let p = r.document().iter().find(e).unwrap().stroke().points[0];
         play(&mut b, &mut r, &[Input::Use(Tool::Eraser)]);
         let p = b.pixel(p.map(f64::from));
         tap(&mut b, &mut r, p);
         assert_eq!(r.document().len(), 3);
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(r.document().len(), n);
+        // In one group with the lines it is a part of one thing, which goes as a whole.
+        play(&mut b, &mut r, &[Input::Use(Tool::Select), Input::All]);
+        play(
+            &mut b,
+            &mut r,
+            &[Input::Group(true), Input::Use(Tool::Eraser)],
+        );
+        tap(&mut b, &mut r, p);
+        assert!(r.document().is_empty());
         play(&mut b, &mut r, &[Input::Undo]);
         assert_eq!(r.document().len(), n);
     }

@@ -37,8 +37,9 @@ an agent at the table: it has no tools at all, and only changes something if the
   away, and so does drawing over it. After 40 seconds it goes by itself. It may also say nothing.
 - **`✓` says that this is a good point.** The question stays where it is, as a part of the drawing, and somebody draws two or three ways
   to deal with it where there is room close to it, each with a few words. They are in pink, so one sees whose they are. Each can be
-  moved and deleted on its own, one undo takes all of them away, and the tool in the hand stays the same.
-- **What they draw stays in shape:** each drawing is a group, which the hand (`D`) moves as a whole and does not bend. Whoever wants to
+  moved and deleted on its own, and one undo takes all of them away. Then the hand is in use, so that one can move them at once, unless one
+  has gone on drawing meanwhile.
+- **What they draw stays in shape:** each drawing is a group, which the hand (`D`) moves as a whole and does not bend, and which the eraser takes as a whole. Whoever wants to
   change a line of it takes the group apart first.
 - **A question that one writes is answered.** Once a text with a question mark is on the canvas, one to three short answers with small
   drawings come right below it, also if they had fallen silent. Each is answered once; changed, or deleted and written again, it is

@@ -17,7 +17,7 @@ use denkink_core::board::{
 use denkink_core::crew::along::{Along, BLOCKS, Block, Drawing, FIELD, News, Task, Thought};
 use denkink_core::file;
 use denkink_core::font::Layout;
-use denkink_core::input::{Input, View};
+use denkink_core::input::{Input, Tool, View};
 use denkink_core::settings::By;
 use denkink_core::soft::ease;
 use rune::tok::type_;
@@ -172,6 +172,8 @@ struct Solves {
     spot: Beside,
     /// How large it is, in points.
     size: [f32; 2],
+    /// After so many changes. Whoever goes on drawing meanwhile keeps their tool.
+    changes: u64,
     area: Option<Rect>,
     ways: Option<Ways>,
 }
@@ -1055,6 +1057,7 @@ fn agree(s: &mut Shared, t: Shown, b: &mut Board, r: &mut TileRenderer, by: By) 
     s.mind.solves = Some(Solves {
         spot: t.spot,
         size: [THOUGHT[0] / SMALLER - 24.0, WAY + 6.0],
+        changes: b.changes,
         area: None,
         ways: None,
     });
@@ -1119,6 +1122,7 @@ fn listen(s: &mut Shared, b: &Board, r: &mut TileRenderer, by: By, now: Instant)
     s.mind.solves = Some(Solves {
         spot: b.beside([x, y], r),
         size: [right - x, foot - y].map(|v| (v / b.scale) as f32),
+        changes: b.changes,
         area: None,
         ways: None,
     });
@@ -1155,7 +1159,7 @@ fn carry_out(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 
     let Some((mut orders, said)) = s.mind.orders.take_if(|_| free) else {
         return;
     };
-    s.mind.solves = None;
+    let goes_on = s.mind.solves.take().is_none_or(|t| t.changes != b.changes);
     let Some(told) = s.mind.order.take() else {
         return;
     };
@@ -1191,6 +1195,10 @@ fn carry_out(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 
             Err(e) => eprintln!("it could not be done: {e:#}"),
         }
     });
+    let new = |o: &Order| matches!(o, Order::Draw(..) | Order::Write(..));
+    if done && !goes_on && orders.iter().any(new) {
+        take_in_hand(b, r);
+    }
     match said {
         Some(words) => say(s, words),
         None if !done => say(s, "That could not be done here.".into()),
@@ -1278,9 +1286,11 @@ fn solve(s: &mut Shared, b: &mut Board, r: &mut TileRenderer) {
     if !free || !(s.mind.calm || ways.is_drawn()) {
         return;
     }
-    let Some(ways) = s.mind.solves.take().and_then(|s| s.ways) else {
+    let Some(solves) = s.mind.solves.take() else {
         return;
     };
+    let goes_on = b.changes != solves.changes;
+    let Some(ways) = solves.ways else { return };
     let small = |(i, w): (usize, &Block)| {
         let (at, side) = ways.place(i);
         (at.map(|v| f64::from(v) * scale), side, w.clone())
@@ -1299,6 +1309,16 @@ fn solve(s: &mut Shared, b: &mut Board, r: &mut TileRenderer) {
         })
         .collect();
     put(s, &all, b, r);
+    if !goes_on {
+        take_in_hand(b, r);
+    }
+}
+
+/// What has come from somebody can be moved at once.
+fn take_in_hand(b: &mut Board, r: &mut TileRenderer) {
+    if let Err(e) = b.handle(Instant::now(), Input::Use(Tool::Hand), r) {
+        eprintln!("the hand could not be taken: {e:#}");
+    }
 }
 
 /// Finds a place for what somebody has said.
@@ -2278,6 +2298,7 @@ mod tests {
         m.solves = Some(Solves {
             spot: spot(),
             size: [100.0, 40.0],
+            changes: 0,
             area: None,
             ways: None,
         });

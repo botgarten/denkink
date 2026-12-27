@@ -21,7 +21,7 @@ What one can do in the Mac app. `?` in the app shows all keys. What is different
 | Arrows | A. They hold on to what they point at and end just before its line, not at the box around it. How near depends on how wide the arrow is, not on the zoom |
 | Marker | M. Lies below ink and above images |
 | Any color, pipette | In the panel of the brush, I |
-| Erasing parts | In the panel of the eraser, with three sizes. A text goes as a whole. An image goes if nothing drawn on it was hit |
+| Erasing parts | In the panel of the eraser, with three sizes. A text goes as a whole, and so does a group, but not the arrow beside a word. An image goes if nothing drawn on it was hit |
 | Pressure | In the panel of the pen. Without a sensor, as when a finger draws on the trackpad, quick lines get thinner |
 | Groups, locking, front and back | For what is chosen |
 | Choosing | The line is smoothed like one of the pen and shown as walking dashes, then a tinted frame with round handles. ⇧ adds, ⌥ takes away, arrow keys move by 1 pt, with ⇧ by 10 |
