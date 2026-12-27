@@ -67,8 +67,11 @@ Press `J` for a table, call somebody with `+`, and talk to them where you think,
 
 ## Try it
 
-It is a personal project. It runs on macOS and on one Android phone so far, and there is nothing to download yet: it is built from
-source. That needs a Mac and Rust. The first build fetches [Rune](https://github.com/anomalyco/rune), which the window is built on.
+It is a personal project. For Macs with an Apple chip and for phones with Android 10 or later there is something
+[to download](https://github.com/deemkeen/denkink/releases); it has been tried on one phone so far. macOS asks once whether you
+really want to open it, and the page of the release says how.
+
+To build it from source needs a Mac and Rust. The first build fetches [Rune](https://github.com/anomalyco/rune), which the window is built on.
 
 **Have a look,** without installing anything, on paper that is only kept in a temporary folder:
 

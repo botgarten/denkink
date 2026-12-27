@@ -126,6 +126,14 @@ const PAD_SHARE: f64 = 0.7;
 /// Shape of a trackpad, until the first touch tells it.
 const PAD_SHAPE: [f64; 2] = [1.6, 1.0];
 
+/// What is at the top of this file.
+fn help() -> String {
+    let lines = include_str!("main.rs").lines();
+    let lines = lines.map_while(|l| l.strip_prefix("//!"));
+    let lines: Vec<&str> = lines.map(|l| l.strip_prefix(' ').unwrap_or(l)).collect();
+    lines.join("\n")
+}
+
 #[derive(Default)]
 struct Args {
     file: Option<PathBuf>,
@@ -188,6 +196,10 @@ impl Args {
                 "--taper" => a.taper = true,
                 "--check" => a.check = true,
                 "--try" => a.trying = true,
+                "--help" | "-h" => {
+                    println!("{}", help());
+                    std::process::exit(0);
+                }
                 "--share" => a.share = true,
                 "--join" => a.join = Some(value()?),
                 "--name" => a.name = Some(value()?),
