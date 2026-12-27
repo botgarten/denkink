@@ -24,7 +24,7 @@ Agents exist on the Mac only. On a phone one sees the table of somebody else and
 ## Thinking along, before there is a table
 
 In a new drawing somebody can think along from the first lines on, see [the concept](doodle-to-plan.md). It is another thing than
-an agent at the table: it only looks, has no tools at all, and changes nothing.
+an agent at the table: it has no tools at all, and only changes something if the person says so.
 
 - **Empty paper asks who may think along:** Claude Code or opencode, whichever is installed. If both are, one chooses, and before that
   nobody gets anything. "Nobody" is there too. With none of them installed there is only the name of the app, as ever. The choice is kept in the file `thinks-along`.
@@ -43,6 +43,11 @@ an agent at the table: it only looks, has no tools at all, and changes nothing.
 - **A question that one writes is answered.** Once a text with a question mark is on the canvas, one to three short answers with small
   drawings come right below it, also if they had fallen silent. Each is answered once; changed, or deleted and written again, it is
   a new one. Their own questions in pink are not answered, and neither is what is written by hand with the pen.
+- **What one writes with an exclamation mark is done:** "Sort everything!", "Make the house red and draw a tree beside it!" They get a
+  numbered list of the things in the window, and say what stands beside what, what goes where, gets another color, is removed, drawn or
+  written. The app works out the places itself: rows with even gaps, beginning at the same edge, and over nothing else. Lines that touch
+  are one thing, so a house stays a house, and arrows come along. The sentence goes away once it is done. One undo takes everything
+  back, and the sentence is there again without being done once more. A shout such as "Party!" and the plan itself are left alone.
 - **The shelf at the left edge** has up to eight small drawings that fit the plan. A press puts one in the middle, a drag where one
   wants it. There it is like drawn by hand, in the color of the pen, and one undo takes it back. `+` asks for something else by its name.
 - **One sees that somebody is at it:** three pink dots go on in the place of `?` while they think, and a line scribbles at the top of the

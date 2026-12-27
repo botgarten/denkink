@@ -35,21 +35,34 @@ pub struct Small<'a> {
     pub letters: f64,
 }
 
-/// A text on the canvas that asks something.
+/// A text on the canvas that asks something, or tells somebody to do something.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Written {
+    /// It stays the same one when it is changed or moved, and when it comes back with undo.
+    pub group: Id,
     pub words: String,
+    /// It tells somebody to do something, and does not ask.
+    pub tells: bool,
     /// The box around it, in pixels.
     pub area: [f64; 4],
 }
 
-/// Whether there is a question in it. The mark ends a word, or it could be one in an address.
-fn asks(text: &str) -> bool {
+/// Whether there is a mark like that in it. It ends a word, or it could be one in an address.
+fn has(text: &str, marks: &str) -> bool {
     let after = |(i, c): (usize, char)| text[i + c.len_utf8()..].chars().next();
-    let marks = text.char_indices().filter(|(_, c)| "?？؟".contains(*c));
+    let marks = text.char_indices().filter(|(_, c)| marks.contains(*c));
     marks
         .map(after)
         .any(|n| n.is_none_or(|n| !n.is_alphanumeric() && !"=&/%".contains(n)))
+}
+
+/// Whether somebody is meant by that: Some(true) if it tells them to do something, Some(false) if it is a question.
+fn calls(text: &str) -> Option<bool> {
+    match (has(text, "?？؟"), has(text, "!！")) {
+        (true, _) => Some(false),
+        (_, true) => Some(true),
+        _ => None,
+    }
 }
 
 /// One line in two, in the middle of its longest part, where nobody sees it.
@@ -63,30 +76,34 @@ fn halves(l: &[P]) -> Option<[Vec<P>; 2]> {
 }
 
 impl Board {
-    /// The text that is being written has a question in it already.
-    pub fn is_asking(&self) -> bool {
-        self.typing.as_ref().is_some_and(|t| asks(&t.text))
+    /// The text that is being written calls somebody already: true if it tells them to do something, false if it asks.
+    pub fn is_calling(&self) -> Option<bool> {
+        self.typing.as_ref().and_then(|t| calls(&t.text))
     }
 
-    /// All questions that are written on the canvas.
-    pub fn written_questions(&self, r: &mut TileRenderer) -> Vec<Written> {
+    /// All questions and all that somebody is told to do, as it is written on the canvas.
+    pub fn written_calls(&self, r: &mut TileRenderer) -> Vec<Written> {
         let mut all: Vec<(Id, std::sync::Arc<str>, Vec<u64>)> = Vec::new();
         for (key, s) in r.look(&[-1e12, -1e12, 1e12, 1e12]) {
             let e = s.extra();
             let Some(t) = &e.text else { continue };
             match all.iter_mut().find(|a| a.0 == e.group && a.1 == t.content) {
                 Some(a) => a.2.push(key),
-                None if asks(&t.content) => all.push((e.group, t.content.clone(), vec![key])),
+                None if calls(&t.content).is_some() => {
+                    all.push((e.group, t.content.clone(), vec![key]))
+                }
                 None => {}
             }
         }
         let px =
             |p: P| [0, 1].map(|i| (p[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0);
-        let one = |(_, words, keys): (_, std::sync::Arc<str>, Vec<u64>)| {
+        let one = |(group, words, keys): (Id, std::sync::Arc<str>, Vec<u64>)| {
             let [a, b, c, d] = r.bounds(&keys)?;
             let ([a, b], [c, d]) = (px([a, b]), px([c, d]));
             let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
             Some(Written {
+                group,
+                tells: calls(&words) == Some(true),
                 words,
                 area: [a, b, c, d],
             })
@@ -277,6 +294,27 @@ impl Board {
         r: &mut TileRenderer,
     ) -> anyhow::Result<Vec<u64>> {
         self.show_active(r);
+        let after = self.strokes_of(pieces, field, color, r);
+        if after.is_empty() {
+            return Ok(Vec::new());
+        }
+        let keys = keys_of(&after);
+        let mut step = Step::default();
+        self.put(&mut step, Vec::new(), after, r)?;
+        self.note(step, r);
+        // Nobody has pressed anything, and still there is something to undo now.
+        self.refresh();
+        Ok(keys)
+    }
+
+    /// The strokes of all that, on top of everything in the layer in use. They are not there yet.
+    pub(super) fn strokes_of(
+        &mut self,
+        pieces: &[Small],
+        field: f64,
+        color: [u8; 4],
+        r: &mut TileRenderer,
+    ) -> Vec<Drawn> {
         let place = r.place().clone();
         let pt = self.scale / self.cam.zoom;
         let pen = self.settings.pens[Nib::Pen.pen()];
@@ -326,22 +364,10 @@ impl Board {
             let text = self.letters((self.doc.me, group), &place, (at, em, wrap), p.words, color);
             after.extend(text.iter().map(|d| with(d, |e| e.layer = layer)));
         }
-        if after.is_empty() {
-            return Ok(Vec::new());
-        }
         // On top of everything in its layer, as if it had just been drawn.
         let keys = r.keys_at_end(after.len(), self.doc.rank(layer), true);
-        let after: Vec<Drawn> = after
-            .into_iter()
-            .zip(keys)
-            .map(|(d, k)| d.with_key(k))
-            .collect();
-        let mut step = Step::default();
-        self.put(&mut step, Vec::new(), after.clone(), r)?;
-        self.note(step, r);
-        // Nobody has pressed anything, and still there is something to undo now.
-        self.refresh();
-        Ok(keys_of(&after))
+        let after = after.into_iter().zip(keys);
+        after.map(|(d, k)| d.with_key(k)).collect()
     }
 }
 
@@ -636,13 +662,18 @@ mod tests {
     #[test]
     fn questions_are_found() {
         for t in ["Wie viele?", "Wann? Wo", "(warum?)", "何人？", "“Was?”"] {
-            assert!(asks(t), "{t}");
+            assert_eq!(calls(t), Some(false), "{t}");
         }
         for t in ["Garten", "", "https://a.b/c?d=1", "a?b"] {
-            assert!(!asks(t), "{t}");
+            assert_eq!(calls(t), None, "{t}");
         }
+        for t in ["Sortier alles schön!", "Los! Ordne das", "整理！"] {
+            assert_eq!(calls(t), Some(true), "{t}");
+        }
+        // What asks and tells is a question.
+        assert_eq!(calls("Was?!"), Some(false));
         let (mut b, mut r) = board();
-        assert!(b.written_questions(&mut r).is_empty());
+        assert!(b.written_calls(&mut r).is_empty());
         let mut write = |words: &str, y: f64| {
             let small = Small {
                 lines: &[],
@@ -658,9 +689,10 @@ mod tests {
         };
         write("Gartenfest", 100.0);
         write("Wie viele Würste für 20 Leute?", 300.0);
-        let all = b.written_questions(&mut r);
+        let all = b.written_calls(&mut r);
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].words, "Wie viele Würste für 20 Leute?");
+        assert!(!all[0].tells && all[0].group.is_some());
         // Several rows, about where it was put.
         let [left, top, right, foot] = all[0].area;
         assert!(
