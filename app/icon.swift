@@ -1,9 +1,9 @@
-// Draws the app's icon, the logo from src/brand.rs: a line, and the ring of the pen at its end. With
+// Draws the app's icon, the logo from core/src/logo.rs: a line, and the ring of the pen at its end. With
 // "page" the same on a sheet of paper, for the files.
 // swift icon.swift FOLDER.iconset [page]
 import AppKit
 
-// A test in src/brand.rs compares these with the logo in the app. y goes down.
+// A test in core/src/logo.rs compares these with the logo in the app. y goes down.
 let line =
     "M225.25 722.94 C285.40 564.74 321.66 409.82 385.93 409.82 C457.62 409.82 517.77 651.26 591.93 651.26 C664.44 651.26 712.23 499.64 752.61 374.39"
 let lineWidth = 73.3

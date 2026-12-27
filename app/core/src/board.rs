@@ -627,7 +627,7 @@ fn words_beside(arrow: &Drawn, all: &[Drawn]) -> Vec<Drawn> {
 /// What an arrow holds on to if it is these strokes.
 fn body(keys: &[u64], r: &TileRenderer) -> Option<Body> {
     let all: Vec<Drawn> = keys.iter().filter_map(|&k| r.drawn(k)).collect();
-    Body::of(&all, r.place())
+    Body::of(all.iter().map(|d| (d.stroke(), d.place.to(r.place()))))
 }
 
 fn groups_of<'a>(all: impl Iterator<Item = &'a Drawn>) -> HashSet<Id> {
@@ -2060,9 +2060,13 @@ impl Board {
         let map = a.arrow.place.to(here);
         let ends = [0, 1].map(|i| {
             let (b, moves) = &a.ends[i];
-            let b = b
-                .as_ref()
-                .map(|b| if *moves { b.moved(m) } else { b.clone() });
+            let b = b.as_ref().map(|b| {
+                if *moves {
+                    b.moved(|p| m.at(p))
+                } else {
+                    b.clone()
+                }
+            });
             (map.at(s.points[i].map(f64::from)), b)
         });
         let width = f64::from(s.width) * map.scale;

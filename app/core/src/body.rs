@@ -1,7 +1,6 @@
 //! What an arrow holds on to: not the box around a figure, but its lines, so that it ends just before them.
 
-use backend_capsule::{Drawn, Motion};
-use bench_core::deep::Place;
+use bench_core::deep::Map;
 use bench_core::{Stroke, area, curve};
 
 type P = [f64; 2];
@@ -62,9 +61,8 @@ fn corners(b: [f64; 4]) -> Vec<P> {
     ]
 }
 
-/// The points of a stroke as they are seen from `here`, and half its width there.
-fn seen(d: &Drawn, here: &Place) -> (Vec<P>, f64) {
-    let (s, map) = (d.stroke(), d.place.to(here));
+/// The points of a stroke as `map` shows them, and half its width there.
+fn seen(s: &Stroke, map: &Map) -> (Vec<P>, f64) {
     let half = f64::from(s.width) / 2.0;
     let points = if s.image().is_some() {
         s.points.iter().map(|p| p.map(f64::from)).collect()
@@ -104,20 +102,20 @@ impl Body {
     }
 
     /// All of a group. What goes around something counts with its line, everything else with the rope around it.
-    pub fn of(all: &[Drawn], here: &Place) -> Option<Self> {
+    pub fn of<'a>(all: impl Iterator<Item = (&'a Stroke, Map)>) -> Option<Self> {
         let (mut runs, mut loose, mut words) = (Vec::new(), Vec::new(), Vec::<(P, f64)>::new());
-        for d in all {
-            let e = d.stroke().extra();
+        for (s, map) in all {
+            let e = s.extra();
             if e.arrow.is_some() {
                 continue;
             }
-            let (points, half) = seen(d, here);
+            let (points, half) = seen(s, &map);
             if points.iter().flatten().any(|v| !v.is_finite()) {
                 continue;
             }
             if e.text.is_some() {
                 words.extend(points.into_iter().map(|p| (p, half)));
-            } else if area::is_closed(d.stroke()) {
+            } else if area::is_closed(s) {
                 let mut points = points;
                 points.extend(points.first().copied());
                 runs.push((points, half));
@@ -149,13 +147,14 @@ impl Body {
         self.middle
     }
 
-    pub fn moved(&self, m: &Motion) -> Self {
+    /// `at`: where each place comes to.
+    pub fn moved(&self, at: impl Fn(P) -> P) -> Self {
         let scale = {
-            let (a, b) = (m.at([0.0; 2]), m.at([1.0, 0.0]));
+            let (a, b) = (at([0.0; 2]), at([1.0, 0.0]));
             (b[0] - a[0]).hypot(b[1] - a[1])
         };
         let run = |(l, r): &(Vec<P>, f64)| {
-            let l: Vec<P> = l.iter().map(|p| m.at(*p)).collect();
+            let l: Vec<P> = l.iter().map(|p| at(*p)).collect();
             (l, r * scale)
         };
         Self::with(self.runs.iter().map(run).collect()).unwrap_or_else(|| self.clone())

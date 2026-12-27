@@ -6,6 +6,9 @@
 //!     promo title             the picture above the README, target/title.png
 //!     promo sheet FROM TO N     one picture with many small ones, target/sheet.png
 
+#[path = "../../app/core/src/body.rs"]
+#[allow(dead_code)]
+mod body;
 mod carol;
 mod draw;
 mod film;
