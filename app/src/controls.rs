@@ -7,7 +7,7 @@ use crate::doc::Doc;
 use crate::input::{Input, Tool};
 use crate::keys;
 use crate::panels::{self, ITEMS, Skin};
-use crate::{crew, people, search, seats, settings};
+use crate::{crew, people, search, seats, settings, wheel};
 use bench_core::Id;
 use rune::{El, TextEdit};
 use std::time::{Duration, Instant};
@@ -31,8 +31,11 @@ const ROWS: usize = 9;
 pub const HEAD: f32 = 36.0;
 /// The keys below a list.
 pub const FOOT: f32 = 24.0;
-/// Where any color can be chosen.
-pub const FIELD: [f32; 2] = [226.0, 132.0];
+/// How large the wheel for any color is, if there is room, and what is between it and the row below.
+const WHEEL: f32 = 224.0;
+pub const BELOW: f32 = 8.0;
+/// Six colors or widths, and the wheel.
+const COLORS: usize = 7;
 /// The tools, undoing, and the menu.
 const CELLS: usize = 9;
 /// In a window that is narrower, the button for images is only in the menu.
@@ -154,6 +157,8 @@ pub struct Controls {
     pub mark: Option<usize>,
     /// Hits of the search.
     pub found: usize,
+    /// Where any color can be chosen.
+    pub wheel: wheel::Wheel,
     /// One in another drawing is looked at.
     pub peek: bool,
     /// The title bar is there: always but in full screen.
@@ -207,6 +212,7 @@ impl Default for Controls {
             leaving: None,
             mark: None,
             found: 0,
+            wheel: wheel::Wheel::default(),
             peek: false,
             strip: false,
             hidden: false,
@@ -267,6 +273,12 @@ fn above(window: [f32; 2], size: [f32; 2]) -> Rect {
     let bottom = bar(window)[1] - APART;
     let h = size[1].min(bottom - APART);
     [x, bottom - h, size[0], h]
+}
+
+/// How large the wheel is in this window.
+pub fn wheel(window: [f32; 2]) -> f32 {
+    let room = bar(window)[1] - 2.0 * APART - BELOW - length(1);
+    WHEEL.min(room).max(0.0).floor()
 }
 
 /// What a panel shows, for its size.
@@ -340,9 +352,9 @@ impl Panel {
             [LIST, HEAD + rows * ROW + FOOT + 2.0 * PADDING]
         };
         let size = match self {
-            Self::Brush | Self::Chosen => [length(6), length(3)],
+            Self::Brush | Self::Chosen => [length(COLORS), length(3)],
             Self::Letters(choice, sizes) => [
-                length(6),
+                length(COLORS),
                 length(1 + usize::from(choice) + usize::from(sizes)),
             ],
             Self::Question => [length(3), length(1)],
@@ -350,10 +362,7 @@ impl Panel {
             Self::Fill(false) => [length(3), length(1)],
             Self::Fill(true) => [length(6), length(2)],
             Self::Locked => [length(1), length(1)],
-            Self::Colors => {
-                let [w, h] = FIELD;
-                [w + 2.0 * PADDING, h + 2.0 * PADDING]
-            }
+            Self::Colors => [length(COLORS), wheel(window) + BELOW + length(1)],
             Self::Menu => {
                 let rules = ITEMS.iter().filter(|i| i.is_none()).count() as f32;
                 let items = ITEMS.len() as f32 - rules;
@@ -407,7 +416,7 @@ impl Controls {
             Some(Open::Menu) => Some(Panel::Menu),
             Some(Open::Paper) => Some(Panel::Paper),
             Some(Open::Gallery) => Some(Panel::Gallery),
-            Some(Open::Colors) => Some(Panel::Colors),
+            Some(Open::Colors) if wheel::is_for(&look) => Some(Panel::Colors),
             Some(Open::Fill) if look.chosen && look.fill.is_some() => {
                 look.fill.map(|f| Panel::Fill(f.is_some()))
             }
@@ -421,8 +430,8 @@ impl Controls {
                 Tool::Text | Tool::Card => Some(Panel::Letters(true, look.tool == Tool::Text)),
                 Tool::Select | Tool::Pipette | Tool::Hand => None,
             },
-            // What was chosen is gone.
-            Some(Open::Fill) | None => None,
+            // What was chosen is gone, or the tool has no color.
+            Some(Open::Fill | Open::Colors) | None => None,
         }
     }
 
@@ -601,7 +610,8 @@ impl Controls {
     }
 
     fn outside_since(&mut self, now: Instant) -> bool {
-        if self.over || !self.is_short() {
+        // Whoever turns the wheel may leave it with the pointer.
+        if self.over || self.wheel.is_held() || !self.is_short() {
             self.outside = None;
             return false;
         }
@@ -897,6 +907,75 @@ mod tests {
         assert!(!c.hidden);
     }
 
+    /// The pointer may leave the wheel while it turns, for as long as it wants. After that, the wheel closes as others.
+    #[test]
+    fn the_wheel_stays_while_it_is_turned() {
+        use rune::{Env, Runtime};
+        let shared = crate::Link::default();
+        shared.borrow_mut().pad.window = WINDOW.map(f64::from);
+        shared.borrow_mut().controls.open = Some(Open::Colors);
+        let state = State(shared.clone(), Fields::default());
+        let size = (WINDOW[0], WINDOW[1]);
+        let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+        rt.frame(0.0);
+        rt.update(|_, _| {});
+        rt.frame(1.0);
+        let (x, y) = rt.find("wheel").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_move(x + 400.0, y - 200.0);
+        rt.frame(2.0);
+        let look = Look::default();
+        let away = Input::Move([60.0, 60.0]);
+        let now = Instant::now();
+        let later = |s: f64| now + Duration::from_secs_f64(s);
+        {
+            let c = &mut shared.borrow_mut().controls;
+            assert!(c.wheel.is_held());
+            go(c, look, away);
+            assert!(c.watch(later(0.0)).is_none() && !c.tidy(later(9.0)));
+        }
+        rt.pointer_up(x + 400.0, y - 200.0);
+        rt.frame(3.0);
+        let s = &mut *shared.borrow_mut();
+        // Only the last color of a picture goes to the canvas: up there, the hue at its strongest.
+        let inks = s.queue.iter().filter(|e| matches!(e.1, Input::Ink(_)));
+        assert_eq!(inks.count(), 1);
+        let c = &mut s.controls;
+        assert!(!c.wheel.is_held());
+        go(c, look, away);
+        assert!(c.watch(later(10.0)).is_some() && c.tidy(later(12.0)));
+        assert!(c.open.is_none());
+    }
+
+    /// Only what has a color has the wheel.
+    #[test]
+    fn the_wheel_is_there_for_everything_that_draws() {
+        let c = Controls {
+            open: Some(Open::Colors),
+            ..Default::default()
+        };
+        for tool in [Tool::Brush, Tool::Arrow, Tool::Text, Tool::Card] {
+            let look = Look {
+                tool,
+                ..Look::default()
+            };
+            assert_eq!(c.panel(look, false), Some(Panel::Colors));
+        }
+        for tool in [Tool::Eraser, Tool::Select, Tool::Hand, Tool::Ask] {
+            let look = Look {
+                tool,
+                ..Look::default()
+            };
+            assert_eq!(c.panel(look, false), None);
+        }
+        // Also in a window that is hardly high enough.
+        for h in [260.0, 400.0, 900.0] {
+            let [_, y, _, high] = Panel::Colors.area([700.0, h], &Doc::default());
+            assert!(y >= 0.0 && high <= h, "{h}");
+        }
+    }
+
     /// The whole window, as it is pressed with the pointer.
     #[test]
     fn the_buttons_do_what_they_say() {
@@ -947,7 +1026,7 @@ mod tests {
         assert_eq!(press(&mut rt, "pipette"), [Input::Use(Tool::Pipette)]);
         assert_eq!(press(&mut rt, "brush"), []);
         assert_eq!(press(&mut rt, "colors"), []);
-        let ink = press(&mut rt, "field");
+        let ink = press(&mut rt, "wheel");
         assert!(matches!(ink[..], [Input::Ink(_), ..]), "{ink:?}");
         shared.borrow_mut().look.tool = Tool::Eraser;
         assert_eq!(press(&mut rt, "eraser"), []);

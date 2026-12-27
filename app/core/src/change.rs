@@ -120,6 +120,25 @@ pub fn mixed(now: &Drawn, to: &Drawn, parts: u8) -> Drawn {
     new
 }
 
+/// What is done in many small steps that belong together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Quick {
+    /// Moved with the arrow keys.
+    Nudge,
+    /// Another color, while somebody turns the wheel.
+    Ink,
+}
+
+impl Quick {
+    /// After so many seconds it is something new. Looking at a color takes longer than pressing a key.
+    fn pause(self) -> f64 {
+        match self {
+            Self::Nudge => 1.0,
+            Self::Ink => 2.0,
+        }
+    }
+}
+
 /// One change of the drawing, which is taken back as a whole.
 #[derive(Default)]
 pub struct Step {
@@ -128,8 +147,8 @@ pub struct Step {
     pub angles: [f64; 2],
     /// The layers and places before and after, if they changed.
     pub docs: Option<Box<[Doc; 2]>>,
-    /// When an arrow key did it, in seconds. Several soon after each other are one step.
-    pub nudged: Option<f64>,
+    /// What did it if several soon after each other are one step, and when, in seconds.
+    pub quick: Option<(Quick, f64)>,
     pub table: Option<Moved>,
 }
 
@@ -299,22 +318,23 @@ impl History {
         true
     }
 
-    /// Makes one step of the last one and the one before, if both came from arrow keys and nobody has
+    /// Makes one step of the last one and the one before, if both were done the same quick way and nobody has
     /// changed the strokes in between.
-    pub fn join_nudges(&mut self, who: u16, now: f64) {
+    pub fn join_quick(&mut self, who: u16, what: Quick, now: f64) {
         let [done, _] = self.lists(who);
         let Some(mut last) = done.pop() else { return };
-        last.nudged = Some(now);
+        last.quick = Some((what, now));
         let fits = |s: &&mut Step| {
             let same = |(a, b): (&Piece, &Piece)| a.id() == b.id() && a.stamps[1] == b.stamps[0];
-            s.nudged.is_some_and(|t| now - t < 1.0)
+            s.quick
+                .is_some_and(|(q, t)| q == what && now - t < what.pause())
                 && s.pieces.len() == last.pieces.len()
                 && s.pieces.iter().zip(&last.pieces).all(same)
         };
         let Some(s) = done.last_mut().filter(fits) else {
             return done.push(last);
         };
-        s.nudged = last.nudged;
+        s.quick = last.quick;
         for (a, b) in s.pieces.iter_mut().zip(last.pieces) {
             let [_, after] = b.was;
             (a.was[1], a.stamps[1]) = (after, b.stamps[1]);

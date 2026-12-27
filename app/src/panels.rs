@@ -3,7 +3,7 @@
 use crate::board::{Act, Look};
 use crate::brand::{self, color};
 use crate::controls::{
-    Controls, FIELD, FIND, FOOT, GAP, HEAD, HIT, ITEM, LIST, Naming, Open, PADDING, Panel, ROW,
+    BELOW, Controls, FIND, FOOT, GAP, HEAD, HIT, ITEM, LIST, Naming, Open, PADDING, Panel, ROW,
     RULE, STRIP,
 };
 use crate::controls::{Rect, Seen};
@@ -11,14 +11,15 @@ use crate::cursor::ERASERS_PT;
 use crate::icons;
 use crate::input::{Input, Inside, Tool, View};
 use crate::settings::{MARKER, Nib};
+use crate::wheel;
 use crate::{State, act, push};
 use backend_capsule::Pattern;
 use rune::tok::type_;
 use rune::{
-    Color, Cursor, El, Icon, Pixels, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, icon, row,
+    Color, Cursor, Drag, El, Icon, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, icon, row,
     text, text_input,
 };
-use std::sync::OnceLock;
+use std::time::Instant;
 
 /// The widths as they are shown in the bar, where the thickest does not fit.
 const LARGEST: f64 = 22.0;
@@ -183,7 +184,7 @@ pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
         Panel::Letters(choice, sizes) => col()
             .gap(GAP)
             .children(choice.then(|| kinds(s.look, skin)))
-            .child(colors(s.look, skin))
+            .child(colors(s.look, false, skin))
             .children(sizes.then(|| widths(s.look, skin))),
         Panel::Question => kinds(s.look, skin),
         Panel::Eraser => eraser(s.look, skin),
@@ -196,7 +197,11 @@ pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
             &icons::LOCK,
             Input::Lock(false),
         ),
-        Panel::Colors => field(s.look),
+        Panel::Colors => col()
+            .items_center()
+            .gap(BELOW)
+            .child(turning(s, c, skin))
+            .child(colors(s.look, true, skin)),
         Panel::Menu => menu(s, skin),
         Panel::Paper => paper(s.look, skin),
         Panel::Layers => layers(s, c.naming.as_ref(), skin),
@@ -209,7 +214,8 @@ pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
     }
 }
 
-fn colors(look: Look, skin: Skin) -> El {
+/// The six of the pen, and the wheel for any other. `open`: that is above them.
+fn colors(look: Look, open: bool, skin: Skin) -> El {
     let marker = look.paints() == MARKER;
     let palette = look.palette();
     let swatch = |(i, &c): (usize, &[u8; 4])| {
@@ -229,7 +235,9 @@ fn colors(look: Look, skin: Skin) -> El {
         )
         .on_press(move |s: &mut State| push(s, Input::Color(i as u8)))
     };
-    cells().children(palette.iter().enumerate().map(swatch))
+    cells()
+        .children(palette.iter().enumerate().map(swatch))
+        .child(any_color(look, open, skin))
 }
 
 /// A text or a card, or a question if there is a table with somebody to ask.
@@ -271,17 +279,34 @@ fn widths(look: Look, skin: Skin) -> El {
         )
         .on_press(move |s: &mut State| push(s, Input::Size(i as u8)))
     };
-    cells().children(all.iter().enumerate().map(width))
+    // As wide as the colors above them.
+    cells()
+        .w_full()
+        .justify_between()
+        .children(all.iter().enumerate().map(width))
 }
 
-fn any_color(skin: Skin) -> El {
-    skin.button(
-        "colors",
-        ["Any color", ""],
-        false,
-        icon(&icons::COLORS, 20.0),
-    )
-    .on_press(|s: &mut State| s.0.borrow_mut().controls.open = Some(Open::Colors))
+fn any_color(look: Look, open: bool, skin: Skin) -> El {
+    let on = open || wheel::own(&look).is_some();
+    let help = [if open { "Back" } else { "Any color" }, ""];
+    skin.button("colors", help, on, wheel::sign(&look, 22.0))
+        .on_press(move |s: &mut State| {
+            let back = (!look.chosen && !look.typing).then_some(Open::Tool);
+            s.0.borrow_mut().controls.open = if open { back } else { Some(Open::Colors) };
+        })
+}
+
+fn turning(s: &Seen, c: &Controls, skin: Skin) -> El {
+    let look = s.look;
+    let size = crate::controls::wheel(s.window);
+    wheel::view(&c.wheel, &look, size, skin).on_drag(move |s: &mut State, d: &mut Drag, _| {
+        let l = &mut *s.0.borrow_mut();
+        if let Some(ink) = l.controls.wheel.drag(&look, d) {
+            // Only the last one of a picture is seen.
+            l.queue.pop_if(|e| matches!(e.1, Input::Ink(_)));
+            l.queue.push((Instant::now(), ink));
+        }
+    })
 }
 
 fn brush(look: Look, skin: Skin) -> El {
@@ -321,14 +346,11 @@ fn brush(look: Look, skin: Skin) -> El {
             s.0.borrow_mut().controls.close();
             push(s, Input::Use(Tool::Pipette));
         });
-    let head = head
-        .child(el().grow(1.0))
-        .child(pick)
-        .child(any_color(skin));
+    let head = head.child(el().grow(1.0)).child(pick);
     col()
         .gap(GAP)
         .child(head)
-        .child(colors(look, skin))
+        .child(colors(look, false, skin))
         .child(widths(look, skin))
 }
 
@@ -455,7 +477,6 @@ fn chosen(look: Look, skin: Skin) -> El {
             &icons::THICKER,
             Input::Width(true),
         ))
-        .child(any_color(skin))
         .child(el().grow(1.0))
         .children(inside)
         .child(does(
@@ -508,52 +529,9 @@ fn chosen(look: Look, skin: Skin) -> El {
         ));
     col()
         .gap(GAP)
-        .child(colors(look, skin))
+        .child(colors(look, false, skin))
         .child(first)
         .child(second)
-}
-
-/// The color at a place of the field: every hue from left to right, light above, dark below, and
-/// grays at the right edge.
-fn color_at(x: f64, y: f64) -> [u8; 4] {
-    let y = y.clamp(0.0, 1.0);
-    if x > 0.93 {
-        let v = ((1.0 - y) * 255.0).round() as u8;
-        return [v, v, v, 255];
-    }
-    let hue = (x.max(0.0) / 0.93) * 6.0;
-    let light = 0.93 - y * 0.8;
-    let strong = (1.0 - (2.0 * light - 1.0).abs()) * 0.88;
-    let rgb = [0.0, 4.0, 2.0].map(|k| {
-        let part = ((hue + k) % 6.0 - 3.0).abs() - 1.0;
-        let v = light + strong * (part.clamp(0.0, 1.0) - 0.5);
-        (v * 255.0).round() as u8
-    });
-    [rgb[0], rgb[1], rgb[2], 255]
-}
-
-fn field(look: Look) -> El {
-    static FIELD_PX: OnceLock<Pixels> = OnceLock::new();
-    let px = FIELD_PX.get_or_init(|| {
-        let [w, h] = FIELD.map(|v| v as u32 * 2);
-        let all = (0..h).flat_map(|y| {
-            (0..w).flat_map(move |x| {
-                color_at(f64::from(x) / f64::from(w), f64::from(y) / f64::from(h))
-            })
-        });
-        Pixels::from_rgba(w, h, all.collect())
-    });
-    el().key("field")
-        .role("button")
-        .label("Any color")
-        .size(FIELD[0], FIELD[1])
-        .radius(9.0)
-        .pixels(px)
-        .cursor(Cursor::Crosshair)
-        .on_drag(move |s: &mut State, d: &mut rune::Drag, _| {
-            let c = color_at(f64::from(d.x / d.w), f64::from(d.y / d.h));
-            push(s, Input::Ink(u32::from_be_bytes(look.meant(c))));
-        })
 }
 
 type Action = fn(&mut State, &mut Tx);

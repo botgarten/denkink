@@ -1,7 +1,7 @@
 //! What the pointer does to the canvas. Knows nothing about windows or the GPU's frame.
 
 use crate::body::Body;
-use crate::change::{History, ORDER, PLACE_BITS, Piece, Step};
+use crate::change::{History, ORDER, PLACE_BITS, Piece, Quick, Step};
 use crate::cursor::{
     COLORS, ERASER, ERASERS_PT, GLOWS, LETTERS_PT, MARKERS, MARKERS_PT, WIDTHS_PT,
 };
@@ -3195,7 +3195,8 @@ impl Board {
                     shift: by.map(|v| v * self.pt()),
                 };
                 self.edit(r, Some(0.0), |r, old| r.moved(&keys_of(old), &m))?;
-                self.history.join_nudges(self.doc.me, self.seconds(at));
+                let now = self.seconds(at);
+                self.history.join_quick(self.doc.me, Quick::Nudge, now);
             }
             Input::Nudge(_) => {}
             Input::Delete => self.edit(r, None, |_, _| Vec::new())?,
@@ -3264,6 +3265,8 @@ impl Board {
                 let of = |alpha| [red, green, blue, alpha];
                 if chosen {
                     self.recolor(r, of)?;
+                    let now = self.seconds(at);
+                    self.history.join_quick(self.doc.me, Quick::Ink, now);
                 } else {
                     let pen = self.look.pen();
                     let alpha = if pen == MARKER { MARKERS[0][3] } else { 255 };
@@ -4071,6 +4074,29 @@ mod tests {
         assert_eq!(play(&mut b, &mut r, &[Input::Redo]), 3);
         assert_eq!(play(&mut b, &mut r, &[Input::Undo; 5]), 0);
         assert_eq!(play(&mut b, &mut r, &[Input::Redo; 5]), 3);
+    }
+
+    /// Whoever turns the wheel sees every color on what is chosen, and undoes all of them at once.
+    #[test]
+    fn a_color_that_is_turned_is_one_step() {
+        let (mut b, mut r) = board();
+        r.init(200, 100).unwrap();
+        b.size = [200.0, 100.0];
+        stroke(&mut b, &mut r, &[[20.0, 50.0], [180.0, 50.0]]);
+        play(&mut b, &mut r, &[Input::All, Input::Nudge([0.0, 1.0])]);
+        let look = |r: &mut TileRenderer| {
+            let all = r.document();
+            (all[0].stroke().color, all[0].stroke().points[0])
+        };
+        let before = look(&mut r);
+        let inks = [0xff00_00ff, 0x00ff_00ff, 0x0000_ffff].map(Input::Ink);
+        play(&mut b, &mut r, &inks);
+        assert_eq!(look(&mut r).0, [0, 0, 255, 255]);
+        // The step with the arrow key stays one of its own.
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(look(&mut r), before);
+        play(&mut b, &mut r, &[Input::Redo]);
+        assert_eq!(look(&mut r).0, [0, 0, 255, 255]);
     }
 
     /// Whatever pen is in use, the colors that are shown for what is chosen are the ones that it gets.

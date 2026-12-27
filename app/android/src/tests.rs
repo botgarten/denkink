@@ -1352,6 +1352,50 @@ fn a_shared_drawing_goes_on_by_itself() {
     }
 }
 
+/// The wheel is beside the colors of everything that draws. What is touched in it is the color, on what is chosen too.
+#[test]
+fn any_color_comes_from_the_wheel() {
+    let folder = folder("wheel");
+    let stands = [32.0, 0.0, 20.0, 0.0];
+    for (size, safe) in [((320.0, 640.0), stands), (PHONE, stands), (LIES, LIES_SAFE)] {
+        let mut p = Phone::held(&folder, size, safe);
+        for tool in ["brush", "arrow", "text"] {
+            if p.look().tool != Tool::Brush || tool != "brush" {
+                p.press(tool);
+            }
+            p.press(tool);
+            p.press("colors");
+            let (x, y) = p.rt.find("wheel").expect("the wheel");
+            let [x, y] = [x, y].map(f64::from);
+            let r = p.rt.find_by_role("slider", "Any color").unwrap().rect;
+            assert!(
+                r[0] >= 0.0 && r[1] >= 0.0 && r[2] >= 200.0,
+                "{size:?} {tool} {r:?}"
+            );
+            assert!(
+                r[0] + r[2] <= size.0 && r[1] + r[3] <= size.1,
+                "{size:?} {tool}"
+            );
+            // Red is above. Ink is nearly black and becomes lively, then the upper right corner is the full color.
+            let half = f64::from(r[2]) / 2.0;
+            p.tap([x, y - half * 0.87]);
+            let [red, green, blue, _] = p.look().color;
+            assert!(red > 200 && green < 80 && blue < 80, "{:?}", p.look().color);
+            p.touch(1, TouchPhase::Started, [x, y]);
+            p.touch(1, TouchPhase::Moved, [x + half, y - half]);
+            p.touch(1, TouchPhase::Ended, [x + half, y - half]);
+            p.frames(2);
+            assert_eq!(p.look().color, [255, 0, 0, 255], "{size:?} {tool}");
+            // And back to the tool.
+            p.press("colors");
+            assert!(p.rt.find("wheel").is_none() && p.rt.find("color-0").is_some());
+            p.press("color-0");
+            p.press(tool);
+        }
+    }
+    std::fs::remove_dir_all(folder).ok();
+}
+
 /// A line of the pen is chosen after the marker was used. It gets the colors of the pen, and the one that is pressed.
 #[test]
 fn what_is_chosen_keeps_its_own_colors() {

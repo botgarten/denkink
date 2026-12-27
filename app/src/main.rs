@@ -63,7 +63,7 @@ mod warm;
 use denkink_core::{
     agents, board, brand, contacts, crew, crowd, cursor, desk, doc, face, icons, input, kept,
     library, link, logo, mcp, opens, photo, picture, script, search, session, settings, skin,
-    smooth, store, talk,
+    smooth, store, talk, wheel,
 };
 #[cfg(test)]
 use denkink_core::{font, trial};

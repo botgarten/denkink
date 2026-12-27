@@ -60,6 +60,8 @@ pub const PHONE: (f32, f32) = (385.0, 836.0);
 enum Open {
     /// What the tool in use can be set to.
     Tool,
+    /// The wheel for any color.
+    Colors,
     /// A photo or a picture.
     Picture,
     Menu,
@@ -103,6 +105,8 @@ struct Shared {
     /// Points.
     caret: Option<[f64; 2]>,
     open: Option<Open>,
+    /// Where any color can be chosen.
+    wheel: denkink_core::wheel::Wheel,
     naming: Option<Naming>,
     commands: Vec<Command>,
     /// The same from other threads, which read files.
@@ -504,6 +508,17 @@ fn field(edit: &TextEdit, skin: Skin) -> El {
 fn push(s: &State, e: Input) {
     let mut l = s.link.borrow_mut();
     l.queue.push((Instant::now(), e));
+    l.wake();
+}
+
+/// Somebody turns the wheel.
+fn on_wheel(s: &mut State, look: &Look, d: &Drag) {
+    let l = &mut *s.link.borrow_mut();
+    if let Some(ink) = l.wheel.drag(look, d) {
+        // Only the last one of a picture is seen.
+        l.queue.pop_if(|e| matches!(e.1, Input::Ink(_)));
+        l.queue.push((Instant::now(), ink));
+    }
     l.wake();
 }
 

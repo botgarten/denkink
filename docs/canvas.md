@@ -20,7 +20,8 @@ What one can do in the Mac app. `?` in the app shows all keys. What is different
 | Shapes | Resting at the end of a stroke makes a line, rectangle, triangle, circle or ellipse |
 | Arrows | A. They hold on to what they point at and end just before its line, not at the box around it. How near depends on how wide the arrow is, not on the zoom |
 | Marker | M. Lies below ink and above images |
-| Any color, pipette | In the panel of the brush, I |
+| Any color | The last button beside the six colors, for the pens, arrows, texts, cards and whatever is chosen: a ring with all hues, and in it a field from gray to strong and from dark to bright. Pressed again, it leads back. In the middle of the button is the color in use, if it is none of the six. What is chosen shows every color while the wheel turns, and that is one step to undo. If the ring is touched while the color is nearly black or gray, it becomes a lively one: otherwise nothing would seem to happen. `wheel.rs` is the same on the Mac and on the phone |
+| Pipette | In the panel of the brush, I |
 | Erasing parts | In the panel of the eraser, with three sizes. A text goes as a whole, and so does a group, but not the arrow beside a word. An image goes if nothing drawn on it was hit |
 | Pressure | In the panel of the pen. Without a sensor, as when a finger draws on the trackpad, quick lines get thinner |
 | Groups, locking, front and back | For what is chosen |

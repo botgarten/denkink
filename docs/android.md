@@ -56,6 +56,8 @@ app/android/    touch, the controls for it, a small Kotlin part
 - Drawings save themselves, also when the app goes to the background: Android may end an app there at any time without a word.
 - Drawings and photos come in from the app's own dialog, from "open with" and from "share" of other apps. Drawings, PNG and PDF go
   out over the share sheet. There is no sync between devices: a drawing goes over as a file, or by sharing it live.
+- The wheel for any color is beside the six colors, as on the Mac, and as wide as a thumb needs it. While one types there is no room
+  for it: a text gets such a color before, or when it is chosen.
 - The last button of the tools brings a picture: from the photos of the phone, or a new one that the camera app of the phone takes. That one
   is made upright and at most 2048 px long, and nothing goes along that the camera has noted, such as where it was taken. It
   does not get into the photos of the phone. On a phone that lies and has little room, both are only below ⋯.

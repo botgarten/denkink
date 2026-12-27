@@ -13,9 +13,10 @@ use denkink_core::icons;
 use denkink_core::input::{Input, Inside, Tool, View};
 use denkink_core::settings::{MARKER, Nib};
 use denkink_core::skin::{PADDING, Skin};
+use denkink_core::wheel;
 use rune::tok::type_;
 use rune::{
-    Color, El, Icon, PhotoPickerOptions, ScrollSpec, TextEdit, Tx, col, el, icon, row, text,
+    Color, Drag, El, Icon, PhotoPickerOptions, ScrollSpec, TextEdit, Tx, col, el, icon, row, text,
 };
 
 /// A button, as Android asks for it, and the space around what floats over the canvas.
@@ -30,6 +31,8 @@ const TURNS_LEAST: f32 = 74.0;
 const TOOLS: f32 = 7.0;
 const LEAST: f32 = 42.0;
 const COLORS: usize = 6;
+/// How large the wheel for any color is, if there is room.
+const WHEEL: f32 = 252.0;
 /// The widest line or dot that is shown on a button.
 const LARGEST: f64 = 26.0;
 
@@ -190,16 +193,29 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
         let turns = l.open.is_none().then(|| crate::find::turns(l, wide, skin));
         all.extend(turns.flatten().map(|e| e.absolute(x, y)));
     }
+    // Six colors and the wheel, also on a narrow phone.
+    let cell = CELL.min((to - from + 2.0 * (EDGE - APART) - 2.0 * PADDING) / (COLORS + 1) as f32);
     let panel = match l.open {
-        Some(Open::Tool) => panel(look, skin),
-        Some(Open::Picture) => Some((1, pictures(skin))),
+        Some(Open::Tool) => panel(look, cell, skin),
+        Some(Open::Colors) if wheel::is_for(&look) && !look.typing => {
+            let size = WHEEL.min(above - top - surface_height(1) - APART).floor();
+            let turning = wheel::view(&l.wheel, &look, size, skin)
+                .on_drag(move |s: &mut State, d: &mut Drag, _| crate::on_wheel(s, &look, d));
+            let inside = col()
+                .items_center()
+                .gap(APART)
+                .child(turning)
+                .child(colors(look, true, cell, skin));
+            Some((surface_height(1) + APART + size, inside))
+        }
+        Some(Open::Picture) => Some((surface_height(1), pictures(skin))),
         Some(_) => None,
         None => {
             let shows = look.tool == Tool::Select && look.chosen && !look.folded;
-            (shows && !look.typing).then(|| chosen(look, skin))
+            (shows && !look.typing).then(|| chosen(look, cell, skin))
         }
     };
-    let panel = panel.map(|(rows, inside)| (rows, float(skin, "panel", inside)));
+    let panel = panel.map(|(high, inside)| (high, float(skin, "panel", inside)));
     if asks {
         let wide = (to - from - 2.0 * PADDING).min(720.0);
         let field = asking::view(l, (&s.question, &s.to), wide, room.lies, skin);
@@ -213,8 +229,7 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
             .children(panel.map(|p| p.1))
             .child(field);
         all.push(both);
-    } else if let Some((rows, e)) = panel {
-        let high = surface_height(rows);
+    } else if let Some((high, e)) = panel {
         all.push(match room.beside {
             Some(cell) => {
                 // Beside its tool.
@@ -537,34 +552,38 @@ fn corner(l: &Shared, skin: Skin) -> [El; 3] {
     [faint(undo, look.can_undo), faint(redo, look.can_redo), more]
 }
 
-/// What belongs to the tool in use, and how many rows that is.
-fn panel(look: Look, skin: Skin) -> Option<(usize, El)> {
+/// What belongs to the tool in use, and how high that is.
+fn panel(look: Look, cell: f32, skin: Skin) -> Option<(f32, El)> {
     let below = |first: El| col().items_center().child(first);
-    Some(match look.tool {
+    let (rows, inside) = match look.tool {
         Tool::Brush => (
             3,
             below(nibs(look, skin))
-                .child(colors(look, skin))
+                .child(colors(look, false, cell, skin))
                 .child(widths(look, skin)),
         ),
         Tool::Arrow => (
             3,
             below(lines(look, skin))
-                .child(colors(look, skin))
+                .child(colors(look, false, cell, skin))
                 .child(widths(look, skin)),
         ),
         Tool::Text => (
             3,
             below(kinds(look, skin))
-                .child(colors(look, skin))
+                .child(colors(look, false, cell, skin))
                 .child(widths(look, skin)),
         ),
         // All cards have the same letters, and all questions look the same.
-        Tool::Card => (2, below(kinds(look, skin)).child(colors(look, skin))),
+        Tool::Card => (
+            2,
+            below(kinds(look, skin)).child(colors(look, false, cell, skin)),
+        ),
         Tool::Ask => (1, kinds(look, skin)),
         Tool::Eraser => (1, eraser(look, skin)),
         Tool::Select | Tool::Hand | Tool::Pipette => return None,
-    })
+    };
+    Some((surface_height(rows), inside))
 }
 
 /// Where a picture comes from.
@@ -657,8 +676,20 @@ fn kinds(look: Look, skin: Skin) -> El {
         .children(ask)
 }
 
-fn colors(look: Look, skin: Skin) -> El {
-    row().children(swatches(look, skin))
+/// The six of the pen, and the wheel for any other. `open`: that is above them.
+fn colors(look: Look, open: bool, cell: f32, skin: Skin) -> El {
+    let on = open || wheel::own(&look).is_some();
+    let name = if open { "Back" } else { "Any color" };
+    let any = button(skin, "colors", name, on, wheel::sign(&look, 28.0)).on_press(
+        move |s: &mut State| {
+            let mut l = s.link.borrow_mut();
+            let back = (!look.chosen).then_some(Open::Tool);
+            l.open = if open { back } else { Some(Open::Colors) };
+            l.wake();
+        },
+    );
+    let all = swatches(look, skin).into_iter().chain([any]);
+    row().children(all.map(|e| e.w(cell)))
 }
 
 fn swatches(look: Look, skin: Skin) -> Vec<El> {
@@ -738,10 +769,10 @@ fn eraser(look: Look, skin: Skin) -> El {
         .children(ERASERS_PT.iter().enumerate().map(size))
 }
 
-fn chosen(look: Look, skin: Skin) -> (usize, El) {
+fn chosen(look: Look, cell: f32, skin: Skin) -> (f32, El) {
     if look.locked {
         return (
-            1,
+            surface_height(1),
             does(skin, "unlock", "Unlock", &icons::LOCK, Input::Lock(false)),
         );
     }
@@ -857,11 +888,11 @@ fn chosen(look: Look, skin: Skin) -> (usize, El) {
             ))
     });
     (
-        3 + usize::from(inside.is_some()),
+        surface_height(3 + usize::from(inside.is_some())),
         col()
             .items_center()
             .child(first)
-            .child(colors(look, skin))
+            .child(colors(look, false, cell, skin))
             .children(inside)
             .child(last),
     )

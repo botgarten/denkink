@@ -59,3 +59,4 @@ pub mod thinking;
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
 pub mod trial;
 pub mod vector;
+pub mod wheel;
