@@ -9,6 +9,7 @@
 use super::{alone, find, opencode, short, traces};
 use crate::board::{Form, NEW, Order};
 use crate::settings::By;
+use crate::thinking::{BLOCKS, Block, Drawing, FIELD, Thought};
 use anyhow::Context as _;
 use rune_base64::STANDARD;
 use rune_json::{Value, json};
@@ -22,10 +23,6 @@ use std::time::{Duration, Instant};
 
 type P = [f64; 2];
 
-/// Small drawings are made in a field with sides of this length.
-pub const FIELD: f64 = 100.0;
-/// So many small drawings at once.
-pub const BLOCKS: usize = 8;
 /// So many ways to deal with something.
 pub const ANSWERS: usize = 3;
 /// Whoever takes longer has nothing to say.
@@ -159,25 +156,6 @@ pub enum Task {
     Answer,
     /// What the person tells somebody: something that shall be done, or a question.
     Order,
-}
-
-/// Lines in a field of `FIELD` by `FIELD`.
-pub type Drawing = Vec<Vec<P>>;
-
-/// What the person has probably not thought of.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Thought {
-    pub question: String,
-    /// Where it belongs, as parts of the picture's sides.
-    pub at: P,
-    pub drawing: Drawing,
-}
-
-/// Something to copy.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Block {
-    pub name: String,
-    pub drawing: Drawing,
 }
 
 #[derive(Clone, Debug, PartialEq)]

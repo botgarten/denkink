@@ -134,7 +134,10 @@ What "Denk it!" does ([agents.md](agents.md)) works the same way:
   in a drawing of their own.
 - **Everybody hears of it** when it starts or when they come in: "Claude Code of Mia thinks along for all. It gets pictures of this drawing."
 - What it draws comes from the computer that it runs on, so only that person takes it back with undo. Everybody can move and erase it.
-- Phones and older versions do not show it, and see only what is on the canvas. If the one who shares has an older version, it is off.
+- **Phones take part, without the shelf.** They see what is said, at the lower edge where the thumb is, with a pink point at what it is
+  about. `✓` lets it be solved for everybody, `×` closes it on that phone. They hear who gets pictures of the drawing, too. Nothing of
+  the programs runs there, so a phone cannot start it or take it over.
+- Older versions do not show it, and see only what is on the canvas. If the one who shares has an older version, it is off.
 
 ## Talking
 
@@ -263,7 +266,8 @@ How copies become the same is in [changes.md](changes.md#how-copies-become-the-s
 | What somebody holds in their hand | [hands.rs](../app/core/src/board/hands.rs) |
 | The table and what is said to agents, for everybody | [common.rs](../app/core/src/board/table/common.rs) |
 | Handing it over | [handover.rs](../app/core/src/session/handover.rs), [handover.rs](../app/core/src/board/table/handover.rs) |
-| Who thinks along for all, wishes and answers | [thinking.rs](../app/core/src/session/thinking.rs), [shared.rs](../app/core/src/crew/shared.rs), [along.rs](../app/src/along.rs) |
+| Who thinks along for all, wishes and answers | [thinking.rs](../app/core/src/session/thinking.rs), [thinking.rs](../app/core/src/thinking.rs), [along.rs](../app/src/along.rs) |
+| What a phone shows of it | [thought.rs](../app/android/src/thought.rs) |
 | iroh, invitations, limits | [link.rs](../app/core/src/link.rs) |
 | Microphone, loudspeaker, mixing | [talk.rs](../app/core/src/talk.rs) |
 | Faces: lost pictures, thin lines, on and off | [face.rs](../app/core/src/face.rs) |

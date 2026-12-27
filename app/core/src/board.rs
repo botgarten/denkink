@@ -37,6 +37,7 @@ mod orders;
 mod others;
 mod share;
 mod table;
+mod touched;
 mod writing;
 pub use asking::{FOOT, HEAD, Question, SIDE};
 pub use beside::{
@@ -174,6 +175,7 @@ pub struct Board {
     along: Vec<Along>,
     typing: Option<Typing>,
     held: Option<Held>,
+    touched: touched::Touched,
     glow: Option<Glow>,
     /// Where the search began, and whether the view has moved since then.
     looked_from: Option<(Place, Camera, bool)>,
@@ -702,6 +704,7 @@ impl Board {
             along: Vec::new(),
             typing: None,
             held: None,
+            touched: Default::default(),
             glow: None,
             looked_from: None,
             entries: None,
@@ -1498,6 +1501,7 @@ impl Board {
             self.before = self.look.tool;
         }
         self.look.tool = tool;
+        self.touched.forget();
         if tool != Tool::Ask {
             self.ask_at = None;
         }
@@ -2373,6 +2377,7 @@ impl Board {
         self.making.is_done();
         s.set_extra(|e| e.arrow = Some(link));
         self.arrows.insert(s.id);
+        self.touched.drew(vec![s.id], false);
         let key = r.finish_live(s)?;
         step.add(Vec::new(), r.drawn(key).into_iter().collect());
         self.note(step, r);
@@ -2878,6 +2883,13 @@ impl Board {
             Input::Scroll(d) => self.pan_by(d.map(|d| d * self.scale)),
             Input::Wheel(n) => self.zoom_by(NOTCH.powf(n)),
             Input::Pinch(d) => self.zoom_by((1.0 + d).max(0.1)),
+            Input::Delete
+                if matches!(self.look.tool, Tool::Brush | Tool::Arrow | Tool::Hand)
+                    && self.typing.is_none()
+                    && !self.holds_table() =>
+            {
+                self.delete_touched(at, r)?;
+            }
             // Not in the middle of a stroke or a move.
             _ if self.pressed() => {}
             _ => self.choose(at, e, r)?,
@@ -3306,6 +3318,8 @@ impl Board {
         };
         let new: Vec<Drawn> = r.drawn(key).into_iter().collect();
         self.know(&new);
+        self.touched
+            .drew(new.iter().map(Drawn::id).collect(), self.goes_on);
         if !(std::mem::take(&mut self.goes_on) && self.history.go_on(self.doc.me, new.clone())) {
             let mut step = Step::default();
             step.add(Vec::new(), new);
@@ -3609,15 +3623,19 @@ impl Board {
         self.let_go(true, r)?;
         r.overlay(None);
         let from = self.world(self.pointer);
+        self.touched.forget();
         let Some((old, hold, at, pt)) = self.found(r) else {
             self.panning = true;
             return Ok(());
         };
+        self.touched.held(vec![old.id()]);
         let s = old.stroke();
         let (mut end, mut bend) = (0, None);
         let grab = match (&hold, s.extra().arrow) {
             (Hold::Whole, _) => {
                 let keys = select::with_group(old.key, r);
+                let all = keys.iter().filter_map(|k| r.drawn(*k));
+                self.touched.held(all.map(|d| d.id()).collect());
                 self.select.set(keys, r);
                 self.select.hold(from);
                 self.find_along(r);

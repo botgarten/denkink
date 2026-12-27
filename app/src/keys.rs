@@ -87,7 +87,7 @@ pub const GROUPS: [(&str, &[Key]); 6] = [
             ("Group, ungroup", &["⌘G", "⇧⌘G"]),
             ("To the back, to the front", &["⌘[", "⌘]"]),
             ("Lock", &["⇧⌘L"]),
-            ("Delete", &["⌫"]),
+            ("Delete, also what was just drawn", &["⌫"]),
         ],
     ),
     (

@@ -20,6 +20,7 @@ phone` opens the same window on the Mac.
 | Open a table, "Take over", the settings for agents | not there |
 | The table somebody opened on a Mac, its cards, who sits there | seen like any guest sees it |
 | Asking these agents, with `@name` or a question | possible, as for any guest today |
+| "Denk it!" | not there. What it says at somebody else is seen, and one can agree with it, see [together.md](together.md#one-thinks-along-for-all) |
 
 ## How it is built
 

@@ -1330,6 +1330,134 @@ fn a_shared_drawing_goes_on_by_itself() {
     }
 }
 
+/// Somebody lets a program think along. On a phone one sees what it says and can agree, and has no shelf for the rest.
+#[test]
+fn a_thought_of_somebody_else_is_seen_and_answered() {
+    use denkink_core::settings::By;
+    use denkink_core::thinking::{Answer, Block, State as Told, Thought, Wish};
+    let folders = ["Mia", "Ben"].map(|n| folder(&format!("thinks-{n}")));
+    let mut all = [0, 1].map(|i| {
+        std::fs::create_dir_all(&folders[i]).unwrap();
+        people_seen::keep_name(&folders[i], ["Mia", "Ben"][i]).unwrap();
+        Phone::new(&folders[i])
+    });
+    let wait = |all: &mut [Phone; 2], what: &str, done: &dyn Fn(&mut [Phone; 2]) -> bool| {
+        let since = Instant::now();
+        while !done(all) {
+            assert!(since.elapsed().as_secs() < 25, "{what}");
+            all.iter_mut().for_each(Phone::frame);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let link_of = |p: &Phone| {
+        let l = p.link();
+        let l = l.borrow();
+        l.people.session.as_ref().and_then(|s| s.invitation.clone())
+    };
+    all[0].draw(&[[80.0, 400.0], [300.0, 400.0]]);
+    all[0].press("people");
+    all[0].press("people-Share this drawing");
+    wait(&mut all, "an invitation", &|all| link_of(&all[0]).is_some());
+    all[0].frames(3);
+    let link = link_of(&all[0]).unwrap();
+    all[1].rt.update(|s, tx| on_open_url(s, &link, tx));
+    wait(&mut all, "in", &|all| {
+        let l = all[1].link();
+        let l = l.borrow();
+        l.people.session.as_ref().is_some_and(|s| !s.host) && l.session.as_ref().unwrap().is_ready()
+    });
+    all.iter().for_each(|p| p.link().borrow_mut().close());
+    // Mia does what a Mac would do.
+    let tell = |p: &Phone, question: &str, at: [f64; 2]| {
+        let spot = p.canvas().borrow().beside(at);
+        let line = vec![vec![[0.0, 0.0], [90.0, 90.0]]];
+        let state = Told {
+            by: By::Claude,
+            blocks: vec![Block {
+                name: "Zelt".into(),
+                drawing: line.clone(),
+            }],
+            thought: Some((
+                Thought {
+                    question: question.into(),
+                    at: [0.0; 2],
+                    drawing: line,
+                },
+                spot,
+            )),
+            busy: [false; 3],
+            drawn: None,
+            spot: None,
+        };
+        let link = p.link();
+        let mut l = link.borrow_mut();
+        l.session
+            .as_mut()
+            .unwrap()
+            .think_for_all(Some(state.encode()));
+    };
+    // Far outside of the window of Ben, and still he sees it.
+    tell(&all[0], "Und bei Regen?", [9000.0, 9000.0]);
+    let sees = |p: &Phone, key: &str| p.rt.find(key).is_some();
+    wait(&mut all, "a thought", &|all| sees(&all[1], "thought"));
+    let said = all[1].link().borrow().people.said.clone().unwrap().1;
+    assert!(
+        said.starts_with("Claude Code of Mia thinks along for all"),
+        "{said}"
+    );
+    assert!(!sees(&all[0], "thought") && !sees(&all[1], "shelf"));
+    // He agrees, and nothing is drawn below his finger.
+    let before = all[1].strokes().len();
+    all[1].press("thought-keep");
+    all[1].frames(3);
+    assert!(!sees(&all[1], "thought") && all[1].strokes().len() == before);
+    let heard = std::cell::RefCell::new(Vec::new());
+    wait(&mut all, "a wish", &|all| {
+        let link = all[0].link();
+        let wishes = link.borrow_mut().session.as_mut().unwrap().wishes();
+        heard.borrow_mut().extend(wishes);
+        !heard.borrow().is_empty()
+    });
+    let wish = heard.borrow()[0].clone();
+    assert_eq!(wish.name, "Ben");
+    assert!(matches!(Wish::decode(&wish.what), Ok(Wish::Keep(q)) if q == "Und bei Regen?"));
+    // An answer is heard, and another thought can be closed. That one stays for the others.
+    let answer = Answer::Say("Fertig".into()).encode();
+    let mia = all[0].link();
+    mia.borrow()
+        .session
+        .as_ref()
+        .unwrap()
+        .answer_wish(wish.number, &answer);
+    wait(&mut all, "a word", &|all| {
+        let l = all[1].link();
+        let l = l.borrow();
+        l.people.said.as_ref().is_some_and(|s| s.1 == "Fertig")
+    });
+    tell(&all[0], "Wer räumt auf?", [100.0, 300.0]);
+    wait(&mut all, "another one", &|all| sees(&all[1], "thought"));
+    all[1].press("thought-close");
+    all[1].frames(5);
+    assert!(!sees(&all[1], "thought"));
+    assert!(
+        mia.borrow_mut()
+            .session
+            .as_mut()
+            .unwrap()
+            .wishes()
+            .is_empty()
+    );
+    // It ends there.
+    mia.borrow_mut()
+        .session
+        .as_mut()
+        .unwrap()
+        .think_for_all(None);
+    wait(&mut all, "the end", &|all| {
+        all[1].link().borrow().thinks.is_none()
+    });
+}
+
 /// Whoever scans the invitation on the screen is in, also the second one. Guests hear of each other, become contacts and
 /// can call each other. Without a call they knock, because only the host has said who they are.
 #[test]

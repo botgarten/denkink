@@ -12,21 +12,21 @@ use crate::{Shared, State, brand, icons, say, show_again};
 use backend_capsule::TileRenderer;
 use bench_core::camera::Camera;
 use denkink_core::board::{
-    Beside, Board, Order, SHADOW, SHADOW_COLOR, SMALL_LETTERS, SMALL_SIDE, Scene, Small, Tag,
-    Thing, Window,
+    Beside, Board, Order, SMALL_LETTERS, SMALL_SIDE, Scene, Small, Tag, Thing, Window,
 };
-use denkink_core::crew::along::{Along, BLOCKS, Block, Drawing, FIELD, News, Task, Thought};
-use denkink_core::crew::shared::{Answer, State as Common, Wish};
+use denkink_core::crew::along::{Along, News, Task};
 use denkink_core::file;
 use denkink_core::font::Layout;
 use denkink_core::input::{Input, Tool, View};
 use denkink_core::session::Session;
 use denkink_core::settings::By;
 use denkink_core::soft::ease;
+use denkink_core::thinking::{
+    Answer, BLOCKS, Block, Drawing, FIELD, State as Common, Thought, Wish, dots, ink, part, sketch,
+};
 use rune::tok::type_;
 use rune::{
-    Color, Cursor, El, ScrollSpec, TextEdit, Transition, Tx, VectorScene, VectorShape,
-    VectorStroke, canvas_vector, col, el, icon, row, text, text_input,
+    Color, Cursor, El, ScrollSpec, TextEdit, Transition, Tx, col, el, icon, row, text, text_input,
 };
 use std::collections::VecDeque;
 use std::fmt::Write as _;
@@ -2185,37 +2185,6 @@ pub fn end(s: &mut Shared) {
 
 // --- How it looks ---
 
-/// What lies between these two parts of the whole length, which go from 0 to 1.
-fn part(d: &Drawing, [from, to]: [f64; 2]) -> Drawing {
-    if from <= 0.0 && to >= 1.0 {
-        return d.clone();
-    }
-    let far = |w: &[[f64; 2]]| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
-    let all: f64 = d.iter().flat_map(|l| l.windows(2)).map(far).sum();
-    let (from, to) = (from * all, to * all);
-    let mut at = 0.0;
-    let mut out = Vec::new();
-    for l in d {
-        let mut line: Vec<[f64; 2]> = Vec::new();
-        for w in l.windows(2) {
-            let long = far(w);
-            let (a, b) = ((from - at).max(0.0), (to - at).min(long));
-            at += long;
-            if a < b {
-                let on = |v: f64| [0, 1].map(|i| w[0][i] + (w[1][i] - w[0][i]) * v / long);
-                if line.is_empty() {
-                    line.push(on(a));
-                }
-                line.push(on(b));
-            }
-        }
-        if line.len() > 1 {
-            out.push(line);
-        }
-    }
-    out
-}
-
 /// A line that goes on scribbling, for as long as somebody draws. `t`: seconds.
 fn scribble(t: f64, size: [f32; 2], color: Color, calm: bool) -> El {
     const TURN: f64 = 1.3;
@@ -2232,54 +2201,6 @@ fn scribble(t: f64, size: [f32; 2], color: Color, calm: bool) -> El {
         [ease(t - 1.0), ease(t)]
     };
     sketch(&part(&vec![line.collect()], shown), size, color, 1.8)
-}
-
-/// One after the other is lit while somebody thinks.
-fn dots(t: f64, color: Color, calm: bool) -> El {
-    let lit = |i: usize| {
-        let far = (t * 2.2 - i as f64 * 0.33).rem_euclid(1.0);
-        if calm { 1.0 } else { 1.0 - far * 0.75 }
-    };
-    row().gap(3.0).items_center().children((0..3).map(|i| {
-        el().size(5.0, 5.0)
-            .radius(2.5)
-            .fill(color)
-            .opacity(lit(i) as f32)
-    }))
-}
-
-fn sketch(d: &Drawing, size: [f32; 2], color: Color, width: f32) -> El {
-    let side = size[0].min(size[1]);
-    let by = f64::from(side) / FIELD;
-    let [r, g, b, a] = SHADOW_COLOR;
-    let off = SHADOW as f32 * side;
-    let shadow = ink(
-        d,
-        by,
-        [side, side],
-        Color::srgba_u8(r, g, b, a),
-        width * 1.15,
-    );
-    let lines = ink(d, by, [side, side], color, width);
-    let both = el()
-        .size(side, side)
-        .child(shadow.absolute(off, off))
-        .child(lines.absolute(0.0, 0.0));
-    el().size(size[0], size[1]).center().child(both)
-}
-
-/// Lines, so many times larger, on a sheet of this size.
-fn ink(d: &Drawing, by: f64, size: [f32; 2], color: Color, width: f32) -> El {
-    let mut path = String::new();
-    for l in d {
-        for (i, p) in l.iter().enumerate() {
-            let what = if i == 0 { 'M' } else { 'L' };
-            let _ = write!(path, "{what}{:.1} {:.1} ", p[0] * by, p[1] * by);
-        }
-    }
-    let line = VectorShape::svg(&path).stroke(VectorStroke::new(color, width));
-    let scene = VectorScene::new(size[0], size[1]).shape(line);
-    canvas_vector(&scene, 0.0).size(size[0], size[1])
 }
 
 fn small(

@@ -20,6 +20,7 @@ mod system;
 mod talking;
 #[cfg(test)]
 mod tests;
+mod thought;
 
 use bench_core::Id;
 use canvas::{Canvas, Shown};
@@ -111,6 +112,8 @@ struct Shared {
     /// A picture of the drawing that the painter makes, to be sent once it is there.
     sends: Option<PathBuf>,
     session: Option<Session>,
+    /// Who lets a program think along there.
+    thinks: Option<thought::Visit>,
     people: people_seen::Seen,
     orders: Vec<Order>,
     /// What the system says to the wish to use the microphone or the camera.

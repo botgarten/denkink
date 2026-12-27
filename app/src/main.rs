@@ -10,7 +10,8 @@
 //!
 //! What is chosen can be dragged, scaled at the corners and turned at the knob. Command-C, X and V
 //! also work between drawings and with other apps, Command-G makes a group, Command-] and [ put it in
-//! front or behind, Shift-Command-L locks it. Backspace deletes it.
+//! front or behind, Shift-Command-L locks it. Backspace deletes it, and also what the pen, the marker, the arrow or the
+//! hand has just drawn or held.
 //!
 //! F shows everything, 0 the actual size, K the places to come back to, L the layers, N dark paper, G
 //! all drawings, H hides the controls, ? shows all keys. U or Command-Z takes back, with Shift it comes back.

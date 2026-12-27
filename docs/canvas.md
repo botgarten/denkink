@@ -29,6 +29,7 @@ What one can do in the Mac app. `?` in the app shows all keys. What is different
 | Layers | L |
 | Search | ⌘F, over texts, places and layers, in all drawings. Forgives wrong, missing and swapped letters, accents and capitals. ↑↓ fly from find to find, ↩ stays there, Esc goes back. 5,000 texts take 1 to 11 ms |
 | Search in other drawings | A find there is shown as a picture beside the list, and ↩ opens that drawing at it. The name of a drawing narrows it down: "garden invoice". Places and layers count if somebody named them. Another thread reads the files when ⌘F is pressed, and later only those that changed: ten drawings with 20,000 strokes take 57 ms the first time and 0.2 ms after that, a picture mostly 25 to 40 ms |
+| Deleting without choosing | ⌫ takes away what pen, marker or arrow have just drawn, and pressed again, what they drew before that. With the hand it is what one holds or has held last, a group as a whole. Also in the middle of a stroke or a move. Nothing goes that is out of sight, and undo brings it back |
 | Lists with keys alone | In both lists: ↑↓ choose, ⌥↑↓ sort, ↩ name, ⌫ delete, + add. Space hides a layer, ⇧↩ puts what is chosen into it, 1 to 9 fly to a place. ⇧K and ⇧L add without opening the list first. Names are kept as they are typed |
 | Dark paper, dots, lines, squares | N, and P for the pattern. Pictures always have white paper |
 | PDF and SVG | Export |

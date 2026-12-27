@@ -1,11 +1,38 @@
-//! What is told in a session about somebody who thinks along: what everybody sees, what they wish for, and the answers.
-//! All of it can come from anybody, so whatever does not fit is refused.
+//! Somebody who thinks along while others draw, for those who only see it: what it says and draws, what is told of it in a
+//! session, and how that looks. Phones have no program for it and know just this. What it does is in `crew::along`.
+//!
+//! What is told can come from anybody, so whatever does not fit is refused.
 
-use super::along::{BLOCKS, Block, Drawing, Thought};
-use crate::board::{Beside, Window};
+use crate::board::{Beside, SHADOW, SHADOW_COLOR, Window};
 use crate::merge::{Reader, list, put};
 use crate::settings::By;
 use anyhow::{bail, ensure};
+use rune::{Color, El, VectorScene, VectorShape, VectorStroke, canvas_vector, el, row};
+use std::fmt::Write as _;
+
+/// Small drawings are made in a field with sides of this length.
+pub const FIELD: f64 = 100.0;
+/// So many small drawings at once.
+pub const BLOCKS: usize = 8;
+
+/// Lines in a field of `FIELD` by `FIELD`.
+pub type Drawing = Vec<Vec<[f64; 2]>>;
+
+/// What the person has probably not thought of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Thought {
+    pub question: String,
+    /// Where it belongs, as parts of the picture's sides.
+    pub at: [f64; 2],
+    pub drawing: Drawing,
+}
+
+/// Something to copy.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub name: String,
+    pub drawing: Drawing,
+}
 
 /// What everybody sees.
 #[derive(Clone, Debug)]
@@ -247,6 +274,87 @@ impl Answer {
             _ => bail!("an unknown answer"),
         })
     }
+}
+
+// --- How it looks ---
+
+/// What lies between these two parts of the whole length, which go from 0 to 1.
+pub fn part(d: &Drawing, [from, to]: [f64; 2]) -> Drawing {
+    if from <= 0.0 && to >= 1.0 {
+        return d.clone();
+    }
+    let far = |w: &[[f64; 2]]| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+    let all: f64 = d.iter().flat_map(|l| l.windows(2)).map(far).sum();
+    let (from, to) = (from * all, to * all);
+    let mut at = 0.0;
+    let mut out = Vec::new();
+    for l in d {
+        let mut line: Vec<[f64; 2]> = Vec::new();
+        for w in l.windows(2) {
+            let long = far(w);
+            let (a, b) = ((from - at).max(0.0), (to - at).min(long));
+            at += long;
+            if a < b {
+                let on = |v: f64| [0, 1].map(|i| w[0][i] + (w[1][i] - w[0][i]) * v / long);
+                if line.is_empty() {
+                    line.push(on(a));
+                }
+                line.push(on(b));
+            }
+        }
+        if line.len() > 1 {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// One after the other is lit while somebody thinks.
+pub fn dots(t: f64, color: Color, calm: bool) -> El {
+    let lit = |i: usize| {
+        let far = (t * 2.2 - i as f64 * 0.33).rem_euclid(1.0);
+        if calm { 1.0 } else { 1.0 - far * 0.75 }
+    };
+    row().gap(3.0).items_center().children((0..3).map(|i| {
+        el().size(5.0, 5.0)
+            .radius(2.5)
+            .fill(color)
+            .opacity(lit(i) as f32)
+    }))
+}
+
+pub fn sketch(d: &Drawing, size: [f32; 2], color: Color, width: f32) -> El {
+    let side = size[0].min(size[1]);
+    let by = f64::from(side) / FIELD;
+    let [r, g, b, a] = SHADOW_COLOR;
+    let off = SHADOW as f32 * side;
+    let shadow = ink(
+        d,
+        by,
+        [side, side],
+        Color::srgba_u8(r, g, b, a),
+        width * 1.15,
+    );
+    let lines = ink(d, by, [side, side], color, width);
+    let both = el()
+        .size(side, side)
+        .child(shadow.absolute(off, off))
+        .child(lines.absolute(0.0, 0.0));
+    el().size(size[0], size[1]).center().child(both)
+}
+
+/// Lines, so many times larger, on a sheet of this size.
+pub fn ink(d: &Drawing, by: f64, size: [f32; 2], color: Color, width: f32) -> El {
+    let mut path = String::new();
+    for l in d {
+        for (i, p) in l.iter().enumerate() {
+            let what = if i == 0 { 'M' } else { 'L' };
+            let _ = write!(path, "{what}{:.1} {:.1} ", p[0] * by, p[1] * by);
+        }
+    }
+    let line = VectorShape::svg(&path).stroke(VectorStroke::new(color, width));
+    let scene = VectorScene::new(size[0], size[1]).shape(line);
+    canvas_vector(&scene, 0.0).size(size[0], size[1])
 }
 
 #[cfg(test)]

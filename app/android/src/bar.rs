@@ -2,6 +2,7 @@
 //! Nothing is smaller than a fingertip.
 
 use crate::desk::Command;
+use crate::thought;
 use crate::{Naming, Open, Shared, State, act, ask, asking, people, push, talking};
 use backend_capsule::Pattern;
 use denkink_core::around::is_said;
@@ -116,6 +117,17 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
         let bounds = [[edge, first], [window[0].min(to + EDGE - PADDING), above]];
         let signs = l.others.signs.iter();
         all.extend(signs.map(|s| people::sign(s, bounds, skin)));
+    }
+    // What is chosen has its buttons there.
+    let free = l.open.is_none() && l.naming.is_none() && !look.chosen;
+    if !writes && !asks && free {
+        let first = if stands {
+            top + surface_height(1) + APART
+        } else {
+            top
+        };
+        let low = |y: f32| [to, y - APART];
+        all.extend(thought::view(l, [[from, first], low(above)], skin));
     }
     if look.typing {
         all.extend(typing(l, edit, room, window, skin));

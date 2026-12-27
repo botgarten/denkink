@@ -54,6 +54,7 @@ pub mod smooth;
 pub mod soft;
 pub mod store;
 pub mod talk;
+pub mod thinking;
 #[cfg(any(test, feature = "trial"))]
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
 pub mod trial;

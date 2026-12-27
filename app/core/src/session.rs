@@ -49,7 +49,7 @@ const CAME: u8 = 3;
 /// At the end of the first messages: this version can write in a text together with others.
 const WRITES: u8 = 1;
 /// And this: it shows somebody who thinks along, also if that is at another computer.
-const THINKS: u8 = if cfg!(feature = "agents") { 2 } else { 0 };
+const THINKS: u8 = 2;
 
 /// How it stands, for the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -785,7 +785,7 @@ impl Session {
                 // Older versions say nothing of it.
                 let proof = r2.list().unwrap_or_default();
                 let flags = r2.array().map_or(0, |[b]| b);
-                let (writes, thinks) = (flags & WRITES != 0, flags & 2 != 0);
+                let (writes, thinks) = (flags & WRITES != 0, flags & THINKS != 0);
                 let contact = contacts::proven(proof, &key, &self.link.id);
                 let blocked = contact.is_some_and(|c| self.blocked.contains(&c.0));
                 let waiting = self.peers.iter().filter(|p| !p.inside).count();
@@ -1045,7 +1045,7 @@ impl Session {
             w.contact = contacts::proven(proof, &i.host(), &self.link.id);
             w.share = m.list().ok().and_then(|s| s.try_into().ok());
             let flags = m.array().map_or(0, |[b]| b);
-            (w.writes, w.thinks) = (flags & WRITES != 0, flags & 2 != 0);
+            (w.writes, w.thinks) = (flags & WRITES != 0, flags & THINKS != 0);
         }
         if let Some((key, device)) = w.contact {
             self.met.push(Event::Met(key, w.name.clone(), device));

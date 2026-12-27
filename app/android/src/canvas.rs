@@ -1,5 +1,6 @@
 //! What is drawn below the controls: the board, its renderer, and the file that both are kept in.
 
+use crate::thought;
 use crate::{Link, SLOT, Shared, State};
 use backend_capsule::{Kit, TileRenderer};
 use bench_core::camera::Camera;
@@ -73,8 +74,8 @@ pub struct Canvas {
     busy: bool,
     aside: Aside,
     /// Threads will wake the window: to see if something has to be saved or is not needed any more, to tell where one
-    /// points, and because a pointer rests.
-    ticking: [Arc<AtomicBool>; 3],
+    /// points, because a pointer rests, and because somebody thinks.
+    ticking: [Arc<AtomicBool>; 4],
 }
 
 /// A finger that rests still moves by so many points.
@@ -254,6 +255,7 @@ impl Canvas {
         }
         if self.coming.is_none() {
             self.meet(l, r);
+            thought::step(l, &self.board, r);
         }
         self.board.let_others(r);
         self.keep(l, r);
@@ -299,6 +301,8 @@ impl Canvas {
             .map(|s| Duration::from_secs_f64(s + 0.02));
         self.look_again(1, points, l);
         self.look_again(2, rests, l);
+        let moves = l.thinks.as_ref().is_some_and(|v| v.moves(l.calm));
+        self.look_again(3, moves.then_some(thought::BEAT), l);
         self.aside.cam = Some(self.board.cam);
         self.rest = Some(self.board.rest());
         Ok(())
@@ -429,6 +433,11 @@ impl Canvas {
     #[cfg(test)]
     pub fn as_file(&mut self) -> denkink_core::store::Picture {
         self.board.picture(self.r.as_mut().expect("a renderer"))
+    }
+
+    #[cfg(test)]
+    pub fn beside(&self, at: [f64; 2]) -> denkink_core::board::Beside {
+        self.board.beside(at, self.r.as_ref().expect("a renderer"))
     }
 
     #[cfg(test)]
