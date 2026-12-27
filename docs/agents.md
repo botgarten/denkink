@@ -40,6 +40,9 @@ an agent at the table: it only looks, has no tools at all, and changes nothing.
   moved and deleted on its own, one undo takes all of them away, and the tool in the hand stays the same.
 - **What they draw stays in shape:** each drawing is a group, which the hand (`D`) moves as a whole and does not bend. Whoever wants to
   change a line of it takes the group apart first.
+- **A question that one writes is answered.** Once a text with a question mark is on the canvas, one to three short answers with small
+  drawings come right below it, also if they had fallen silent. Each is answered once; changed, or deleted and written again, it is
+  a new one. Their own questions in pink are not answered, and neither is what is written by hand with the pen.
 - **The shelf at the left edge** has up to eight small drawings that fit the plan. A press puts one in the middle, a drag where one
   wants it. There it is like drawn by hand, in the color of the pen, and one undo takes it back. `+` asks for something else by its name.
 - **One sees that somebody is at it:** three pink dots go on in the place of `?` while they think, and a line scribbles at the top of the

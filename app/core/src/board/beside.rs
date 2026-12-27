@@ -35,6 +35,23 @@ pub struct Small<'a> {
     pub letters: f64,
 }
 
+/// A text on the canvas that asks something.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written {
+    pub words: String,
+    /// The box around it, in pixels.
+    pub area: [f64; 4],
+}
+
+/// Whether there is a question in it. The mark ends a word, or it could be one in an address.
+fn asks(text: &str) -> bool {
+    let after = |(i, c): (usize, char)| text[i + c.len_utf8()..].chars().next();
+    let marks = text.char_indices().filter(|(_, c)| "?？؟".contains(*c));
+    marks
+        .map(after)
+        .any(|n| n.is_none_or(|n| !n.is_alphanumeric() && !"=&/%".contains(n)))
+}
+
 /// One line in two, in the middle of its longest part, where nobody sees it.
 fn halves(l: &[P]) -> Option<[Vec<P>; 2]> {
     let long = |i: &usize| (l[i + 1][0] - l[*i][0]).hypot(l[i + 1][1] - l[*i][1]);
@@ -46,6 +63,37 @@ fn halves(l: &[P]) -> Option<[Vec<P>; 2]> {
 }
 
 impl Board {
+    /// The text that is being written has a question in it already.
+    pub fn is_asking(&self) -> bool {
+        self.typing.as_ref().is_some_and(|t| asks(&t.text))
+    }
+
+    /// All questions that are written on the canvas.
+    pub fn written_questions(&self, r: &mut TileRenderer) -> Vec<Written> {
+        let mut all: Vec<(Id, std::sync::Arc<str>, Vec<u64>)> = Vec::new();
+        for (key, s) in r.look(&[-1e12, -1e12, 1e12, 1e12]) {
+            let e = s.extra();
+            let Some(t) = &e.text else { continue };
+            match all.iter_mut().find(|a| a.0 == e.group && a.1 == t.content) {
+                Some(a) => a.2.push(key),
+                None if asks(&t.content) => all.push((e.group, t.content.clone(), vec![key])),
+                None => {}
+            }
+        }
+        let px =
+            |p: P| [0, 1].map(|i| (p[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0);
+        let one = |(_, words, keys): (_, std::sync::Arc<str>, Vec<u64>)| {
+            let [a, b, c, d] = r.bounds(&keys)?;
+            let ([a, b], [c, d]) = (px([a, b]), px([c, d]));
+            let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+            Some(Written {
+                words,
+                area: [a, b, c, d],
+            })
+        };
+        all.into_iter().filter_map(one).collect()
+    }
+
     /// Whether this belongs to a group of several lines, as a small drawing does. The hand moves that as a whole, or it would
     /// be out of shape by mistake. A box with words in it is only one line, and so is what an arrow points at.
     pub(super) fn is_figure(&self, d: &Drawn, r: &mut TileRenderer) -> bool {
@@ -583,6 +631,43 @@ mod tests {
         let me = b.doc.me;
         assert!(b.undo(me, &mut r).unwrap());
         assert!(!b.is_figure(&d, &mut r));
+    }
+
+    #[test]
+    fn questions_are_found() {
+        for t in ["Wie viele?", "Wann? Wo", "(warum?)", "何人？", "“Was?”"] {
+            assert!(asks(t), "{t}");
+        }
+        for t in ["Garten", "", "https://a.b/c?d=1", "a?b"] {
+            assert!(!asks(t), "{t}");
+        }
+        let (mut b, mut r) = board();
+        assert!(b.written_questions(&mut r).is_empty());
+        let mut write = |words: &str, y: f64| {
+            let small = Small {
+                lines: &[],
+                words,
+                corner: [100.0, y],
+                side: 0.0,
+                wrap: 90.0,
+                right: false,
+                letters: LETTERS,
+            };
+            b.put_pieces(&[small], 100.0, [9, 9, 9, 255], &mut r)
+                .unwrap();
+        };
+        write("Gartenfest", 100.0);
+        write("Wie viele Würste für 20 Leute?", 300.0);
+        let all = b.written_questions(&mut r);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].words, "Wie viele Würste für 20 Leute?");
+        // Several rows, about where it was put.
+        let [left, top, right, foot] = all[0].area;
+        assert!(
+            (95.0..110.0).contains(&left) && (290.0..320.0).contains(&top),
+            "{left} {top}"
+        );
+        assert!(right > left + 60.0 && foot > top + 30.0, "{right} {foot}");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::seats::pen;
 use crate::skin::Skin;
 use crate::{Shared, State, brand, icons, say, show_again};
 use backend_capsule::TileRenderer;
-use denkink_core::board::{Beside, Board, SMALL_LETTERS, SMALL_SIDE, Scene, Small, Tag};
+use denkink_core::board::{Beside, Board, SMALL_LETTERS, SMALL_SIDE, Scene, Small, Tag, Written};
 use denkink_core::crew::along::{Along, BLOCKS, Block, Drawing, FIELD, News, Task, Thought};
 use denkink_core::file;
 use denkink_core::font::Layout;
@@ -162,10 +162,12 @@ struct Shown {
     over: bool,
 }
 
-/// The person agrees with a thought, and somebody draws what could be done about it.
+/// The person agrees with a thought, or has asked something, and somebody draws what could be done about it.
 struct Solves {
-    /// Where the thought is on the canvas, and on the screen.
+    /// Where the thought or the question is on the canvas, and on the screen with the points beside it.
     spot: Beside,
+    /// How large it is, in points.
+    size: [f32; 2],
     area: Option<Rect>,
     ways: Option<Ways>,
 }
@@ -255,6 +257,11 @@ pub struct Mind {
     /// A thought that the person agrees with, and what comes after that.
     agreed: Option<Shown>,
     solves: Option<Solves>,
+    /// The questions on the canvas that are answered or not meant for anybody, those that wait, and after how many changes
+    /// that was looked up.
+    known: Vec<String>,
+    open: Vec<Written>,
+    looked: Option<u64>,
     wish: Option<String>,
     /// What is being drawn because the person wants it.
     drawn: Option<String>,
@@ -305,6 +312,9 @@ impl Default for Mind {
             at_once: false,
             agreed: None,
             solves: None,
+            known: Vec::new(),
+            open: Vec::new(),
+            looked: None,
             wish: None,
             drawn: None,
             more: false,
@@ -696,7 +706,10 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
         match n {
             News::Thought(t) => {
                 s.mind.wanted = false;
-                show(s, t, b, r, window);
+                // Not while there is something else to look at.
+                if s.mind.solves.is_none() {
+                    show(s, t, b, r, window);
+                }
             }
             News::Blocks(all) => {
                 s.mind.take_in(all);
@@ -708,7 +721,7 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
                 }
             }
             News::Answer(all) => propose(s, all, b, r, window),
-            News::Silent(Task::Answer) => {
+            News::Silent(Task::Answer | Task::Reply) => {
                 s.mind.solves = None;
                 say(s, "Nothing comes to mind that helps.".into());
             }
@@ -730,6 +743,7 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
         agree(s, t, b, r, by);
     }
     solve(s, b, r);
+    listen(s, b, r, by, now);
     if let Some(wish) = s.mind.wish.take() {
         let words = format!("{} Only this one, and only one line: {wish}", begin_words());
         s.mind.drawn = Some(wish);
@@ -740,8 +754,9 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
         let words = thought_words(&s.mind.said);
         ask(s, b, r, by, Task::Thought, words);
     }
-    let busy = [Task::Thought, Task::Blocks, Task::Answer];
-    let busy = busy.map(|t| s.mind.all.as_ref().is_some_and(|a| a.is_busy(t)));
+    let is_busy = |t| s.mind.all.as_ref().is_some_and(|a| a.is_busy(t));
+    let answers = is_busy(Task::Answer) || is_busy(Task::Reply);
+    let busy = [is_busy(Task::Thought), is_busy(Task::Blocks), answers];
     if busy != s.mind.busy {
         if !s.mind.busy.contains(&true) {
             s.mind.began = now;
@@ -754,7 +769,10 @@ fn go_on(s: &mut Shared, b: &mut Board, r: &mut TileRenderer, window: [f32; 2]) 
         wake_in(s, BEAT);
     }
     if std::mem::take(&mut s.mind.at_once) {
-        begin_to_think(s, b, r, by, now);
+        // If the plan is a question, that is being answered already.
+        if s.mind.solves.is_none() {
+            begin_to_think(s, b, r, by, now);
+        }
         // The first lines come after that, and they are thought about like the first ones.
         (s.mind.asked, s.mind.last) = (0, None);
         return;
@@ -824,9 +842,13 @@ fn begin_to_think(s: &mut Shared, b: &Board, r: &mut TileRenderer, by: By, now: 
     m.asked += 1;
     let words = thought_words(&m.said);
     // Whoever is still being listened to does not say something else at the same time.
-    if m.shown.is_none() {
+    if m.shown.is_none() && m.solves.is_none() {
         ask(s, b, r, by, Task::Thought, words);
     }
+    ask_for_blocks(s, b, r, by);
+}
+
+fn ask_for_blocks(s: &mut Shared, b: &Board, r: &mut TileRenderer, by: By) {
     let mut words = begin_words();
     if !s.mind.blocks.is_empty() {
         let names: Vec<&str> = s.mind.blocks.iter().map(|b| &*b.name).collect();
@@ -875,6 +897,11 @@ fn kept_free([w, h]: [f32; 2], scale: f64) -> Vec<[f64; 4]> {
 /// Puts something of somebody else on the canvas. It does not count as something that the person has done.
 fn put(s: &mut Shared, all: &[Small], b: &mut Board, r: &mut TileRenderer) {
     let [red, green, blue] = brand::PENS[PINK];
+    // Nobody answers themself.
+    let own = all
+        .iter()
+        .map(|p| p.words.split_whitespace().collect::<Vec<_>>().join(" "));
+    s.mind.known.extend(own);
     let before = b.changes;
     if let Err(e) = b.put_pieces(all, FIELD, [red, green, blue, 255], r) {
         eprintln!("it could not be put there: {e:#}");
@@ -901,7 +928,8 @@ fn agree(s: &mut Shared, t: Shown, b: &mut Board, r: &mut TileRenderer, by: By) 
     put(s, &[small], b, r);
     s.mind.solves = Some(Solves {
         spot: t.spot,
-        area: t.area,
+        size: [THOUGHT[0] / SMALLER - 24.0, SKETCH / SMALLER + 12.0],
+        area: None,
         ways: None,
     });
     let words = format!(
@@ -912,11 +940,62 @@ fn agree(s: &mut Shared, t: Shown, b: &mut Board, r: &mut TileRenderer, by: By) 
     ask(s, b, r, by, Task::Answer, words);
 }
 
+/// Answers what the person asks on the canvas, also if nobody was listened to before: this time they are asked.
+fn listen(s: &mut Shared, b: &Board, r: &mut TileRenderer, by: By, now: Instant) {
+    if b.is_asking()
+        && let Some(a) = &mut s.mind.all
+    {
+        // While one writes there is time to start.
+        a.prepare(by, Task::Reply);
+    }
+    let free = !b.pressed() && !b.look.typing && !b.moving();
+    if !free || s.mind.agreed.is_some() {
+        return;
+    }
+    if s.mind.looked != Some(b.changes) {
+        s.mind.looked = Some(b.changes);
+        let all = b.written_questions(r);
+        let m = &mut s.mind;
+        m.open = new_questions(&m.known, &all);
+        // Whoever deletes one and writes it again wants another answer.
+        m.known.retain(|k| all.iter().any(|q| q.words == *k));
+    }
+    if s.mind.solves.is_some() || s.mind.open.is_empty() {
+        return;
+    }
+    let q = s.mind.open.remove(0);
+    s.mind.known.push(q.words.clone());
+    let [x, y, right, foot] = q.area;
+    let m = &mut s.mind;
+    m.solves = Some(Solves {
+        spot: b.beside([x, y], r),
+        size: [right - x, foot - y].map(|v| (v / b.scale) as f32),
+        area: None,
+        ways: None,
+    });
+    // Nothing else is said meanwhile, and not at once after that.
+    (m.shown, m.asked, m.unheard) = (None, 0, 0);
+    (m.asked_at, m.last) = (b.changes, Some(now));
+    let short: String = q.words.chars().take(300).collect();
+    let words = format!("{} The person asks: “{short}”", begin_words());
+    ask(s, b, r, by, Task::Reply, words);
+    if s.mind.blocks.is_empty() && !s.mind.all.as_ref().is_some_and(|a| a.is_busy(Task::Blocks)) {
+        ask_for_blocks(s, b, r, by);
+    }
+}
+
+/// Those that nobody has looked at yet. Not many at once: with a long text that was pasted, each of them would cost something.
+fn new_questions(known: &[String], all: &[Written]) -> Vec<Written> {
+    let new = all.iter().filter(|q| !known.contains(&q.words));
+    new.take(3).cloned().collect()
+}
+
 /// Finds a place for what could be done, close to the thought that it is about.
 fn propose(s: &mut Shared, all: Vec<Block>, b: &Board, r: &mut TileRenderer, window: [f32; 2]) {
     let Some(solves) = &s.mind.solves else { return };
     let scale = b.scale;
-    let (from, _) = b.look_beside(&solves.spot, r);
+    let (from, large) = b.look_beside(&solves.spot, r);
+    let about = solves.size.map(|v| f64::from(v) * large * scale);
     let taken = kept_free(window, scale);
     let count = all.len() as f32;
     let row = [ROW[0] * count, ROW[1]];
@@ -924,12 +1003,12 @@ fn propose(s: &mut Shared, all: Vec<Block>, b: &Board, r: &mut TileRenderer, win
     let mut best: Option<(f64, [f64; 2], bool)> = None;
     for (size, is_list) in [(row, false), (list, true)] {
         let size = size.map(|v| f64::from(v) * scale);
-        let below = from[1] + f64::from(THOUGHT[1] / SMALLER + 6.0) * scale;
+        let below = from[1] + about[1] + 6.0 * scale;
         let Some(at) = b.room_beside([from[0], below], size, &taken, r) else {
             continue;
         };
         let middle = |i: usize| at[i] + size[i] / 2.0 - from[i];
-        let far = (middle(0) - f64::from(THOUGHT[0] / SMALLER) / 2.0 * scale).hypot(middle(1));
+        let far = (middle(0) - about[0] / 2.0).hypot(middle(1) - about[1] / 2.0);
         if best.is_none_or(|b| far < b.0) {
             best = Some((far, at, is_list));
         }
@@ -967,8 +1046,10 @@ fn solve(s: &mut Shared, b: &mut Board, r: &mut TileRenderer) {
         return;
     };
     let [x, y] = point(b, &solves.spot, r);
-    // The points are where the words end, which are smaller now.
-    let area = Some([x, y, THOUGHT[0] / SMALLER + 20.0, THOUGHT[1]]);
+    // It grows and shrinks with the canvas, and the points beside it do not.
+    let large = b.look_beside(&solves.spot, r).1 as f32;
+    let [w, h] = solves.size.map(|v| v * large);
+    let area = Some([x, y, w + 44.0, h]);
     if solves.area != area {
         solves.area = area;
         s.new_view = true;
@@ -1932,6 +2013,7 @@ mod tests {
         // Nobody begins with something else meanwhile.
         m.solves = Some(Solves {
             spot: spot(),
+            size: [100.0, 40.0],
             area: None,
             ways: None,
         });
@@ -1951,6 +2033,20 @@ mod tests {
         assert!(w.is_drawn());
         m.solves.as_mut().unwrap().ways = Some(w);
         assert!(m.moves());
+    }
+
+    #[test]
+    fn a_question_is_answered_once() {
+        let q = |words: &str| Written {
+            words: words.into(),
+            area: [0.0; 4],
+        };
+        let known = ["Kommt der Grill mit?".to_string()];
+        let all = [q("Kommt der Grill mit?"), q("Wie viele Würste?")];
+        assert_eq!(new_questions(&known, &all), [q("Wie viele Würste?")]);
+        assert!(new_questions(&known, &all[..1]).is_empty());
+        let many: Vec<Written> = (0..9).map(|i| q(&format!("{i}?"))).collect();
+        assert_eq!(new_questions(&[], &many).len(), 3);
     }
 
     #[test]
