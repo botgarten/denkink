@@ -67,7 +67,7 @@ Press `J` for a table, call somebody with `+`, and talk to them where you think,
 
 ## Try it
 
-It is a private project. It runs on macOS and on one Android phone so far, and there is nothing to download yet: it is built from
+It is a personal project. It runs on macOS and on one Android phone so far, and there is nothing to download yet: it is built from
 source. That needs a Mac and Rust. The first build fetches [Rune](https://github.com/anomalyco/rune), which the window is built on.
 
 **Have a look,** without installing anything, on paper that is only kept in a temporary folder:
@@ -158,3 +158,15 @@ cargo test --profile quick -p denkink -p denkink-android       # both windows
 (`--replay traces/sketching.csv`) or drawing with made-up others (`--others 3`).
 
 </details>
+
+## License
+
+Copyright © 2026 deemkeen. Denkink is free software under the [GNU Affero General Public License, version 3](LICENSE). Use it, change
+it and pass it on, also for money. Whoever passes it on, changed or not, or lets others use a changed one over a network, has to
+offer them its source under the same license, and leaves the notices about who made it in place.
+
+**The name and the logo are not part of that.** As section 7 of the license allows, no rights to the name Denkink, its logo and
+its icon are given. A fork is welcome, under a name and an icon of its own. It may say that it is based on Denkink.
+
+What comes from others keeps its own license: [`vendor/vello_encoding`](vendor/vello_encoding) (Apache-2.0 or MIT) and the
+[photos in the Christmas film](promo/food/README.md) (CC0).

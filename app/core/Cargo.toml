@@ -4,6 +4,7 @@ name = "denkink-core"
 version.workspace = true
 edition = "2024"
 publish = false
+license = "AGPL-3.0-only"
 
 [features]
 agents = ["dep:rune-base64"]

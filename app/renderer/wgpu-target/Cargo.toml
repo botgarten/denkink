@@ -4,6 +4,7 @@ name = "wgpu-target"
 version = "0.1.0"
 edition = "2024"
 publish = false
+license = "AGPL-3.0-only"
 
 [lib]
 path = "../../../crates/wgpu-target/src/lib.rs"
