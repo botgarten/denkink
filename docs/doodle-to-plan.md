@@ -1,6 +1,7 @@
 # From a doodle to a plan
 
-A concept from December 27, 2026. **Nothing of it is built.** What is decided is marked so, all else is a proposal.
+A concept from December 27, 2026. What is decided is marked so, all else is a proposal. **Built so far:** the question on empty paper, the first
+surprise and the blocks, see [agents.md](agents.md). Not the signs, the plan, roles for it, or the folder.
 
 ## The idea
 

@@ -4,6 +4,7 @@
 //! Such an agent has the table and the search in the internet, and nothing else: no commands, no files, no settings of
 //! other projects. It is not asked for anything in between, it is called when there is something for it.
 
+pub mod along;
 mod opencode;
 mod traces;
 

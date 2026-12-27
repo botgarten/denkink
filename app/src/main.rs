@@ -46,6 +46,7 @@
 //!   --rate R          how many changes each of them makes in a second, 0.5 by default
 //!   --check           compares the last picture with the same strokes drawn directly
 
+mod along;
 mod controls;
 #[cfg(test)]
 mod demo;
@@ -339,6 +340,8 @@ struct Shared {
     hello: Option<Instant>,
     /// A drawing is on its way.
     opens: Option<opens::Opens>,
+    /// Somebody who thinks along.
+    mind: along::Mind,
 }
 
 struct PadMode {
@@ -530,6 +533,7 @@ fn save_at_the_end(state: &mut State, _: &mut Tx) {
     if let Some(c) = &mut s.crew {
         c.stop_all();
     }
+    along::end(&mut s);
     // The others hear that it ends, or that it goes on another time.
     let stays = s.store.as_ref().and_then(|k| k.kept.as_ref());
     if stays.is_some_and(|k| !k.with.is_empty()) {
@@ -675,6 +679,8 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         let t = since.elapsed().as_secs_f64();
         page = page.child(logo::hello(cx.window_size().into(), skin, t));
     }
+    let window = cx.window_size().into();
+    page = page.children(along::view(&shared, &state.1.name, window, skin));
     let over = matches!(shared.controls.open, Some(Open::Gallery | Open::Keys));
     if !over {
         page = page.children(seats::on_paper(
@@ -836,7 +842,7 @@ fn tell_name(state: &State) {
         Naming::Layer(id) => act(state, Act::NameLayer(id, name)),
         Naming::Mark(i) => act(state, Act::NameMark(i, name)),
         Naming::Me => state.0.borrow_mut().people.name = session::clean_name(&name),
-        Naming::Drawing(_) | Naming::Role(_) | Naming::Model => {}
+        Naming::Drawing(_) | Naming::Role(_) | Naming::Model | Naming::Block => {}
     };
     if let Some(n) = named.as_mut().filter(|n| Some(&n.what) == now.as_ref()) {
         if n.text != text {
@@ -1978,7 +1984,7 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
             // On to the next one.
             let role = matches!(
                 state.0.borrow().controls.naming,
-                Some(Naming::Role(_) | Naming::Model)
+                Some(Naming::Role(_) | Naming::Model | Naming::Block)
             );
             if k.pressed && naming && !role && matches!(way(key), Some([0, _])) {
                 end_naming(state);
@@ -2103,7 +2109,9 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         Input::Move(p) => Input::Move(p.map(|v| v / scale)),
         other => other,
     };
+    let taken = along::point(s, points);
     let (goes, changed) = s.controls.route(points, window, look, &s.doc);
+    let changed = changed || taken;
     let open = s.controls.open;
     if let Some(wait) = s.controls.watch(Instant::now())
         && let Some(wake) = s.waker.clone()
@@ -3320,6 +3328,8 @@ impl Canvas {
         }
         self.board.let_others(&mut r);
         self.answer(&mut shared, &mut r);
+        let alone = !opens && self.crowd.is_none() && matches!(self.script, Script::None);
+        along::step(&mut shared, &mut self.board, &mut r, alone);
         self.last_frame = Instant::now();
         shared.pressed = self.board.pressed();
         self.keep(&mut shared, &mut r, f);

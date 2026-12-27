@@ -134,6 +134,8 @@ pub enum Naming {
     Me,
     /// None at all: the field looks for a model.
     Model,
+    /// Nor here: it says what shall be drawn for the shelf, see `along`.
+    Block,
 }
 
 #[derive(Clone)]
@@ -172,6 +174,8 @@ pub struct Controls {
     pub forget: Option<String>,
     /// Names to choose from while a text is typed.
     pub names: Vec<Rect>,
+    /// What takes a press of what is shown by somebody who thinks along.
+    pub along: Vec<Rect>,
     /// Out of the way of the stroke that is being drawn there.
     aside: bool,
     press: Press,
@@ -212,6 +216,7 @@ impl Default for Controls {
             wrong: None,
             forget: None,
             names: Vec::new(),
+            along: Vec::new(),
             aside: false,
             press: Press::None,
             over: false,
@@ -443,7 +448,8 @@ impl Controls {
         let peek = self.peek_area(window);
         let hint = keys::hint_area(window).filter(|_| !self.hint_aside);
         let all = [hint, Some(bar(window)), panel, peek];
-        let seats = self.seats.iter().chain(&self.names).copied();
+        let seats = self.seats.iter().chain(&self.names).chain(&self.along);
+        let seats = seats.copied();
         all.into_iter().flatten().chain(seats).collect()
     }
 
@@ -672,7 +678,10 @@ impl Controls {
         let there = match self.naming {
             Some(Naming::Layer(id)) => doc.layers.iter().any(|l| l.id == id),
             Some(Naming::Mark(i)) => i < doc.marks.len(),
-            Some(Naming::Drawing(_) | Naming::Role(_) | Naming::Me | Naming::Model) | None => true,
+            Some(
+                Naming::Drawing(_) | Naming::Role(_) | Naming::Me | Naming::Model | Naming::Block,
+            )
+            | None => true,
         };
         if !there {
             self.naming = None;

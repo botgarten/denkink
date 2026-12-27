@@ -21,6 +21,26 @@ Agents exist on the Mac only. On a phone one sees the table of somebody else and
 8. **What is on the canvas is data.** A card can hold text from a web page or from another agent. It is
    no instruction, and every tool that returns text says so.
 
+## Thinking along, before there is a table
+
+In a new drawing somebody can think along from the first lines on, see [the concept](doodle-to-plan.md). It is another thing than
+an agent at the table: it only looks, has no tools at all, and changes nothing.
+
+- **Empty paper asks "What are you planning?"** and says who thinks along: Claude Code or opencode, whichever is installed. If both are,
+  one chooses, and before that nobody gets anything. "Nobody" is always there too. The choice is kept in the file `thinks-along`.
+- **Once the hand has rested for about two seconds,** a picture of what the window shows goes to that program, which was started
+  while one drew. It answers with one question and a small drawing, shown in pink where there is room beside the drawing. `✓` puts
+  it on the canvas, `×` takes it away, and so does drawing over it. After 40 seconds it goes by itself. It may also say nothing.
+- **The shelf at the left edge** has up to eight small drawings that fit the plan. A press puts one in the middle, a drag where one
+  wants it. There it is like drawn by hand, in the color of the pen, and one undo takes it back. `+` asks for something else by its name.
+- **Later** it speaks again only if at least six things are new, after 45 seconds or more, and at most six times in one drawing.
+- **It is not there** in drawings that were opened, while a drawing is shared, or once there is a table. `×` on the shelf ends it for
+  this drawing.
+- **It is only shown over the canvas.** Nothing of it is in the drawing, in its file or in what others see before one takes it.
+
+`core/src/crew/along.rs` talks with the programs, `core/src/board/beside.rs` finds room and puts things down, and `src/along.rs`
+is what one sees.
+
 ## The table
 
 - **A table is a part of the canvas** that `J` opens where one looks. What is chosen then is its topic. Agents see and change

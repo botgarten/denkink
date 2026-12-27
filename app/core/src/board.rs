@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod asking;
+mod beside;
 mod cards;
 pub mod cowriting;
 pub mod growing;
@@ -36,6 +37,7 @@ mod share;
 mod table;
 mod writing;
 pub use asking::{FOOT, HEAD, Question, SIDE};
+pub use beside::Beside;
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
 pub use table::{
     Answer, Call, Colleague, Doing, Grip, Handed, Is, Keep, Mark as Marked, New, Shift, Sketch,
