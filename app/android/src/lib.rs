@@ -11,6 +11,7 @@ mod desk;
 mod drawings;
 mod find;
 mod fingers;
+mod opens;
 mod people;
 #[cfg(test)]
 mod shaders;
@@ -39,8 +40,8 @@ use denkink_core::skin::Skin;
 use denkink_core::store::{Store, TITLE};
 use desk::{Arrived, CAME, Command};
 use rune::{
-    App, AppSpec, Color, ColorScheme, Cx, Drag, El, Phase, Share, TextEdit, TouchEvent, TouchPhase,
-    Tx, Waker, el,
+    App, AppSpec, Color, ColorScheme, Cx, Drag, El, Haptic, ImpactStrength, Phase, Share, TextEdit,
+    TouchEvent, TouchPhase, Tx, Waker, el,
 };
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -86,6 +87,8 @@ struct Shared {
     waker: Option<Waker>,
     /// The canvas has something new for the window.
     due: Arc<AtomicBool>,
+    /// The system says that nothing should move that does not have to.
+    calm: bool,
     store: Option<Store>,
     /// Of the board, as the controls show it.
     look: Look,
@@ -129,6 +132,14 @@ struct Shared {
     searches: bool,
     /// Something went wrong, in words for the person.
     note: Option<String>,
+    /// When something was copied here, in ms since 1970.
+    copied: Option<u64>,
+    /// How often a line became a neat shape, and what the hand has felt of that.
+    snaps: [u32; 2],
+    /// A drawing is on its way.
+    opens: Option<denkink_core::opens::Opens>,
+    /// The place that was visited last.
+    place: Option<Id>,
     scale: f64,
     /// Above, right, below and left of what the system does not cover, and how high the keyboard is. Points.
     safe: [f32; 4],
@@ -150,6 +161,17 @@ impl Shared {
             // The view stays where the search has led.
             self.acts.push(Act::EndSearch(true));
         }
+        self.wake();
+    }
+
+    /// The place that was visited last, if it is still there.
+    fn at_place(&self) -> Option<usize> {
+        self.doc.marks.iter().position(|m| Some(m.id) == self.place)
+    }
+
+    fn go_to_place(&mut self, i: usize) {
+        self.place = self.doc.marks.get(i).map(|m| m.id);
+        self.acts.push(Act::GoToMark(i));
         self.wake();
     }
 
@@ -310,6 +332,13 @@ fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     if s.link.borrow_mut().people.forget_said() {
         s.link.borrow().wake();
     }
+    {
+        let l = &mut *s.link.borrow_mut();
+        if l.snaps[0] != l.snaps[1] {
+            l.snaps[1] = l.snaps[0];
+            tx.haptic(Haptic::Impact(ImpactStrength::Light));
+        }
+    }
     let dusk = s.link.borrow().look.dusk > 0.5;
     if s.dusk.replace(dusk) != Some(dusk) {
         tx.set_color_scheme(if dusk {
@@ -381,6 +410,9 @@ fn save(s: &mut State) {
 
 fn act(s: &State, a: Act) {
     let mut l = s.link.borrow_mut();
+    if let Act::GoToMark(i) = a {
+        l.place = l.doc.marks.get(i).map(|m| m.id);
+    }
     l.acts.push(a);
     l.wake();
 }
@@ -472,10 +504,94 @@ fn finger(s: &State, (id, phase): (u64, TouchPhase), at: [f64; 2], time: f64) {
             l.look.tool,
             Tool::Text | Tool::Card | Tool::Ask | Tool::Pipette
         );
-    let now = Instant::now();
+    let now = now();
     let all = l.fingers.touch((id, phase), at, time, l.scale, taps);
     l.queue.extend(all.into_iter().map(|i| (now, i)));
+    if let Some(next) = l.fingers.turned() {
+        turn(l, next);
+    }
     l.wake();
+}
+
+#[cfg(not(test))]
+fn now() -> Instant {
+    Instant::now()
+}
+
+/// By the clock of the frames, which goes faster in a test.
+#[cfg(test)]
+fn now() -> Instant {
+    tests::NOW.get().unwrap_or_else(Instant::now)
+}
+
+/// What another app has copied.
+enum Pasted {
+    Nothing,
+    /// They come on their own, as if they were shared.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    Files,
+    Text(String),
+    /// There is no picture on the clipboard, only where it is.
+    OnlyAddress,
+}
+
+#[cfg(target_os = "android")]
+use system::paste as copied_elsewhere;
+
+/// The window on the Mac has no such clipboard. A test says what is there.
+#[cfg(not(target_os = "android"))]
+fn copied_elsewhere(since: u64) -> Pasted {
+    #[cfg(test)]
+    if let Some((_, p)) = tests::COPIED.take().filter(|c| c.0 > since) {
+        return p;
+    }
+    let _ = since;
+    Pasted::Nothing
+}
+
+fn millis() -> u64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Whatever was copied last: here, or in another app.
+fn paste(s: &mut State) {
+    let copied = s.link.borrow().copied;
+    match copied_elsewhere(copied.unwrap_or(0)) {
+        Pasted::Files => {}
+        Pasted::Text(t) => {
+            let invited = people::invited_to(&mut s.link.borrow_mut(), &t);
+            if !invited {
+                act(s, Act::PasteText(t, false));
+            }
+        }
+        Pasted::OnlyAddress => {
+            let note = "The other app has only copied the address of that picture. Share it with Denkink instead.";
+            s.link.borrow_mut().note = Some(note.into());
+        }
+        Pasted::Nothing if copied.is_some() => push(s, Input::Paste(false)),
+        Pasted::Nothing => {
+            let l = &mut *s.link.borrow_mut();
+            desk::say(l, "Nothing was copied yet.".into());
+        }
+    }
+    s.link.borrow().wake();
+}
+
+/// To the next place or the one before, and says which one it is.
+fn turn(l: &mut Shared, next: bool) {
+    match l.doc.mark_beside(l.at_place(), next) {
+        Some(to) => {
+            let marks = &l.doc.marks;
+            let words = format!("{} · {} of {}", marks[to].name, to + 1, marks.len());
+            l.go_to_place(to);
+            desk::say(l, words);
+        }
+        None => desk::say(
+            l,
+            "There are no places yet. Remember one below ⋯, Places.".into(),
+        ),
+    }
 }
 
 /// Tells the canvas what is in the field for typing.
@@ -494,6 +610,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     {
         let mut l = s.link.borrow_mut();
         (l.safe, l.keyboard) = (cx.safe_area(), cx.keyboard_inset());
+        l.calm = cx.system_reduced_motion();
         l.free = bar::free(&l, cx.window_size().into(), &s.text);
     }
     let l = s.link.borrow();
@@ -548,7 +665,15 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     if asking::shows(&l) {
         page = page.children(l.others.ask_at.map(|at| asking::place(at, skin)));
     }
-    page.children(bar::view(s, &l, cx.window_size().into(), skin))
+    page = page.children(bar::view(s, &l, cx.window_size().into(), skin));
+    if let Some(o) = &l.opens {
+        let t = o.since.elapsed().as_secs_f64();
+        let (window, paper) = (cx.window_size().into(), Color::srgba_u8(r, g, b, 255));
+        page = page.child(denkink_core::logo::opens(
+            &o.name, window, paper, skin, t, o.first,
+        ));
+    }
+    page
 }
 
 /// The text is done. One that says something to an agent is sent with that.

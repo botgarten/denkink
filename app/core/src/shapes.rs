@@ -1,5 +1,6 @@
 //! Neat shapes from what was drawn by hand, and arrows.
 
+use crate::body::Body;
 use bench_core::{Stroke, curve};
 use std::f64::consts::TAU;
 
@@ -311,28 +312,35 @@ impl Bend {
     }
 
     /// Where an arrow begins and ends that is bent like this. It leaves each box in the direction it goes to.
-    pub fn ends(&self, from: End, to: End, room: f64) -> [P; 2] {
+    pub fn ends(&self, from: &End, to: &End, room: f64) -> [P; 2] {
         if self.is_none() {
             return ends(from, to, room);
         }
         let [a, b] = [from, to].map(middle);
         let q = self.between([a, b]);
-        let leave = |e: End, m: P, handle: P, other: P| {
-            let Some(x) = e.1 else { return m };
+        let leave = |e: &End, m: P, handle: P, other: P| {
+            let Some(x) = &e.1 else { return m };
             let way = if far(handle, m) > 0.0 {
                 sub(handle, m)
             } else {
                 sub(other, m)
             };
-            let away = (x[2] - x[0]) + (x[3] - x[1]) + room;
+            let away = x.size() + room;
             let by = 4.0 * away / way[0].hypot(way[1]).max(f64::MIN_POSITIVE);
-            edge(x, [m[0] + way[0] * by, m[1] + way[1] * by], room)
+            x.edge([m[0] + way[0] * by, m[1] + way[1] * by], room)
         };
         [leave(from, a, q[1], b), leave(to, b, q[2], a)]
     }
 
     /// Bent on, so that the place `part` of the way along it comes to `goal`. Nearly straight is straight.
-    pub fn pulled(&self, from: End, to: End, room: f64, (part, goal): (f64, P), snap: f64) -> Self {
+    pub fn pulled(
+        &self,
+        from: &End,
+        to: &End,
+        room: f64,
+        (part, goal): (f64, P),
+        snap: f64,
+    ) -> Self {
         let mut bend = *self;
         let t = part.clamp(0.15, 0.85);
         let u = 1.0 - t;
@@ -415,33 +423,25 @@ pub fn nearest(s: &Stroke, p: P) -> f64 {
     near.expect("some")
 }
 
-/// An end of an arrow: a place, or the box around what it holds on to.
-pub type End = (P, Option<[f64; 4]>);
+/// An end of an arrow: a place, or what it holds on to.
+pub type End = (P, Option<Body>);
 
-fn middle(e: End) -> P {
-    e.1.map_or(e.0, |b| [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0])
+/// Between the tip of an arrow and what it points at. It belongs to the width of its line, so it is the same whatever
+/// the zoom was when somebody drew or moved it.
+pub fn room(width: f64) -> f64 {
+    width * 1.2
 }
 
-/// Where the line from the middle of a box towards `p` leaves it, `room` outside of it.
-pub fn edge(b: [f64; 4], p: P, room: f64) -> P {
-    let m = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
-    let half = [(b[2] - b[0]) / 2.0 + room, (b[3] - b[1]) / 2.0 + room];
-    let way = sub(p, m);
-    let t = (0..2).map(|i| half[i] / way[i].abs().max(f64::MIN_POSITIVE));
-    let t = t.fold(f64::MAX, f64::min);
-    if t >= 1.0 {
-        // Inside of it.
-        return p;
-    }
-    [m[0] + way[0] * t, m[1] + way[1] * t]
+fn middle(e: &End) -> P {
+    e.1.as_ref().map_or(e.0, Body::middle)
 }
 
 /// Both ends of an arrow between what they hold on to, or places.
-pub fn ends(from: End, to: End, room: f64) -> [P; 2] {
+pub fn ends(from: &End, to: &End, room: f64) -> [P; 2] {
     let (a, b) = (middle(from), middle(to));
     [
-        from.1.map_or(a, |x| edge(x, b, room)),
-        to.1.map_or(b, |x| edge(x, a, room)),
+        from.1.as_ref().map_or(a, |x| x.edge(b, room)),
+        to.1.as_ref().map_or(b, |x| x.edge(a, room)),
     ]
 }
 
@@ -534,11 +534,15 @@ mod tests {
     #[test]
     fn arrows_end_at_boxes() {
         let b = [100.0, 100.0, 200.0, 140.0];
-        let [a, z] = ends(([0.0, 120.0], None), ([0.0; 2], Some(b)), 5.0);
+        let [a, z] = ends(
+            &([0.0, 120.0], None),
+            &([0.0; 2], Some(Body::of_box(b))),
+            5.0,
+        );
         assert_eq!((a, z), ([0.0, 120.0], [95.0, 120.0]));
         let [a, z] = ends(
-            ([0.0; 2], Some(b)),
-            ([0.0; 2], Some([100.0, 300.0, 200.0, 340.0])),
+            &([0.0; 2], Some(Body::of_box(b))),
+            &([0.0; 2], Some(Body::of_box([100.0, 300.0, 200.0, 340.0]))),
             0.0,
         );
         assert_eq!((a, z), ([150.0, 140.0], [150.0, 300.0]));
@@ -548,7 +552,8 @@ mod tests {
     #[test]
     fn a_bent_arrow_goes_where_it_is_pulled() {
         let boxes = [[0.0, 0.0, 100.0, 60.0], [400.0, 0.0, 500.0, 60.0]];
-        let [from, to] = boxes.map(|b| ([0.0; 2], Some(b)));
+        let [from, to] = boxes.map(|b| ([0.0; 2], Some(Body::of_box(b))));
+        let (from, to) = (&from, &to);
         let place = |b: &Bend, t: f64| on_curve(&b.between(b.ends(from, to, 6.0)), t);
         for (t, goal) in [
             (0.5, [250.0, -80.0]),

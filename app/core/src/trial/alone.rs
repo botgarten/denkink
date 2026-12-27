@@ -2372,3 +2372,230 @@ fn there_is_never_a_hole_in_the_picture() {
         }
     }
 }
+
+/// Two places that nobody can fly between, with something at each of them.
+fn two_far_places(t: &mut Trial) {
+    let draw = |t: &mut Trial, color: u8, y: f64| {
+        t.input(Input::Color(color));
+        t.drag(&[[500.0, y], [900.0, y + 300.0], [1700.0, y - 100.0]]);
+        t.act(Act::AddMark);
+        (0..40).for_each(|_| _ = t.frame());
+    };
+    t.input(Input::Size(3));
+    draw(t, 1, 500.0);
+    t.input(Input::Move([1500.0, 1200.0]));
+    (0..220).for_each(|_| t.input(Input::Wheel(1.0)));
+    draw(t, 4, 900.0);
+    assert!(t.r.depth() > 0);
+}
+
+/// How far apart two pictures are, on average, of 255.
+fn apart(a: &[u8], b: &[u8]) -> f64 {
+    let sum: u64 = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+        .sum();
+    sum as f64 / a.len() as f64
+}
+
+#[test]
+fn far_places_rush_by() {
+    for dark in [false, true] {
+        let mut t = Trial::new();
+        t.act(Act::Dark(dark));
+        two_far_places(&mut t);
+        for to in [0, 1] {
+            let before = t.r.read_pixels().unwrap();
+            let mark = t.b.doc.marks[to].clone();
+            t.b.act(Act::GoToMark(to), &mut t.r).unwrap();
+            assert!(t.b.warps() && t.b.moving());
+            // The view is there at once, so it gets sharp on the way.
+            assert_eq!((t.r.place(), t.b.cam), (&mark.at, mark.cam));
+            let mut seen = Vec::new();
+            while t.b.warps() {
+                t.frame();
+                seen.push(t.r.read_pixels().unwrap());
+                assert!(seen.len() < 100);
+            }
+            (0..60).for_each(|_| _ = t.frame());
+            let after = t.r.read_pixels().unwrap();
+            assert!(apart(&before, &after) > 0.3, "both places look the same");
+            // It begins and ends without a jump, and is something else in the middle.
+            assert_eq!(apart(&seen[0], &before), 0.0);
+            assert!(apart(&seen[1], &before) < 0.05);
+            let last = &seen[seen.len() - 2];
+            assert!(apart(last, &after) < 0.05, "{}", apart(last, &after));
+            let middle = &seen[seen.len() / 2];
+            assert!(apart(middle, &before) > 0.3 && apart(middle, &after) > 0.3);
+            // Between two frames nothing changes suddenly.
+            let most = seen.windows(2).map(|w| apart(&w[0], &w[1]));
+            let most = most.fold(0.0, f64::max);
+            let all = apart(&before, &after);
+            assert!(most < all.max(1.0), "{most} of {all}");
+        }
+    }
+}
+
+/// Into the depth, the new view grows out of the middle of the old one. On the way out, the old one gets lost in the middle.
+#[test]
+fn in_and_out_are_two_different_ways() {
+    let mut t = Trial::new();
+    // All of the lower view is on blue, and nothing is above it.
+    t.input(Input::Size(3));
+    t.act(Act::AddMark);
+    t.input(Input::Color(1));
+    t.drag(&[[1000.0, 800.0], [1500.0, 800.0]]);
+    t.input(Input::Move([1250.0, 800.0]));
+    (0..220).for_each(|_| t.input(Input::Wheel(1.0)));
+    t.act(Act::AddMark);
+    (0..60).for_each(|_| _ = t.frame());
+    let at = |px: &[u8], p: [usize; 2]| -> [u8; 3] {
+        let i = (p[1] * SIZE[0] as usize + p[0]) * 4;
+        [px[i], px[i + 1], px[i + 2]]
+    };
+    let size = SIZE.map(|v| v as usize);
+    let (middle, corner) = ([size[0] / 2, size[1] / 2], [size[0] / 40, size[1] / 40]);
+    let ink = at(&t.r.read_pixels().unwrap(), middle);
+    assert!(ink != [255; 3] && ink == at(&t.r.read_pixels().unwrap(), corner));
+    let like = |a: [u8; 3], b: [u8; 3]| (0..3).all(|i| a[i].abs_diff(b[i]) < 60);
+    for to in [0, 1] {
+        t.b.act(Act::GoToMark(to), &mut t.r).unwrap();
+        let mut both = 0;
+        while t.b.warps() {
+            t.frame();
+            let px = t.r.read_pixels().unwrap();
+            let (m, c) = (at(&px, middle), at(&px, corner));
+            // The deeper one is never around the other one.
+            assert!(!(like(c, ink) && like(m, [255; 3])), "to {to}: {m:?} {c:?}");
+            both += u32::from(like(m, ink) && like(c, [255; 3]));
+        }
+        assert!(both > 8, "to {to}: only {both} frames");
+        (0..60).for_each(|_| _ = t.frame());
+    }
+}
+
+/// Nobody has to wait for it, and it does not lead anywhere else.
+#[test]
+fn whoever_does_something_ends_a_warp() {
+    let mut t = Trial::new();
+    two_far_places(&mut t);
+    let marks = t.b.doc.marks.clone();
+    let begin = |t: &mut Trial, to: usize| {
+        t.b.act(Act::GoToMark(to), &mut t.r).unwrap();
+        (0..20).for_each(|_| _ = t.frame());
+        assert!(t.b.warps() && t.r.warps());
+    };
+    for e in [
+        Input::Wheel(0.1),
+        Input::Scroll([3.0, 0.0]),
+        Input::Primary(true),
+        Input::Size(1),
+    ] {
+        begin(&mut t, 0);
+        let line = matches!(e, Input::Primary(_));
+        t.input(e);
+        assert!(!t.b.warps() && !t.r.warps());
+        assert_eq!(t.r.place(), &marks[0].at);
+        if line {
+            t.input(Input::Primary(false));
+            t.input(Input::Undo);
+        }
+        begin(&mut t, 1);
+        t.b.land(&mut t.r);
+        assert_eq!((t.r.place(), t.b.cam), (&marks[1].at, marks[1].cam));
+    }
+    // Moving the pointer is not doing something.
+    begin(&mut t, 0);
+    t.input(Input::Move([300.0, 300.0]));
+    assert!(t.b.warps());
+    // Somewhere else on the way, also twice without a frame in between.
+    for to in [1, 0, 1] {
+        t.b.act(Act::GoToMark(to), &mut t.r).unwrap();
+    }
+    (0..100).for_each(|_| _ = t.frame());
+    assert!(!t.b.moving() && !t.r.warps());
+    assert_eq!((t.r.place(), t.b.cam), (&marks[1].at, marks[1].cam));
+}
+
+/// Back and forth with the arrow keys, faster than any of the ways takes, between places near and far.
+#[test]
+fn quick_jumps_never_get_stuck() {
+    let mut t = Trial::new();
+    two_far_places(&mut t);
+    // One more beside each of them, to which one flies.
+    for to in [1, 0] {
+        t.b.act(Act::GoToMark(to), &mut t.r).unwrap();
+        (0..100).for_each(|_| _ = t.frame());
+        t.input(Input::Scroll([600.0, 200.0]));
+        t.act(Act::AddMark);
+    }
+    let marks = t.b.doc.marks.clone();
+    assert_eq!(marks.len(), 4);
+    let mut dice = Dice(7);
+    let (mut warps, mut flies) = (0, 0);
+    for round in 0..number("TRIAL_JUMPS", 60) {
+        // Held down, or pressed again somewhere on the way.
+        for _ in 0..1 + dice.next(6) {
+            let to = dice.next(4) as usize;
+            t.b.act(Act::GoToMark(to), &mut t.r).unwrap();
+            *(if t.b.warps() { &mut warps } else { &mut flies }) += 1;
+            for _ in 0..dice.next(40) {
+                t.frame();
+            }
+        }
+        let to = dice.next(4) as usize;
+        t.b.act(Act::GoToMark(to), &mut t.r).unwrap();
+        (0..100).for_each(|_| _ = t.frame());
+        assert!(!t.b.moving() && !t.r.warps(), "round {round}");
+        assert_eq!((t.r.place(), t.b.cam), (&marks[to].at, marks[to].cam));
+        if round % 10 == 0 {
+            t.check();
+        }
+    }
+    assert!(warps > 30 && flies > 30, "{warps} {flies}");
+}
+
+/// Near places are flown to, also if the system is set to reduce motion, unless that was turned off here.
+#[test]
+fn whoever_wants_it_calm_sees_nothing_move() {
+    let mut t = Trial::new();
+    t.input(Input::Size(3));
+    t.drag(&[[500.0, 500.0], [900.0, 800.0], [1700.0, 400.0]]);
+    t.act(Act::AddMark);
+    (0..40).for_each(|_| _ = t.frame());
+    let before = t.r.read_pixels().unwrap();
+    t.input(Input::Scroll([700.0, 300.0]));
+    t.act(Act::AddMark);
+    (0..40).for_each(|_| _ = t.frame());
+    let after = t.r.read_pixels().unwrap();
+    t.b.act(Act::GoToMark(0), &mut t.r).unwrap();
+    assert!(!t.b.warps() && t.b.moving());
+    (0..80).for_each(|_| _ = t.frame());
+    t.b.act(Act::GoToMark(1), &mut t.r).unwrap();
+    (0..80).for_each(|_| _ = t.frame());
+    assert_eq!(t.b.look.flies, None);
+    t.b.keep_calm(true);
+    assert_eq!(t.b.look.flies, Some(true));
+    t.b.act(Act::GoToMark(0), &mut t.r).unwrap();
+    assert!(!t.b.warps() && t.b.moving());
+    (0..80).for_each(|_| _ = t.frame());
+    t.act(Act::Fly(false));
+    t.b.act(Act::GoToMark(1), &mut t.r).unwrap();
+    assert!(t.b.warps());
+    let (mut frames, mut gone) = (0, 0.0);
+    while t.b.warps() {
+        t.frame();
+        frames += 1;
+        // Each pixel is between what it was and what it becomes.
+        let px = t.r.read_pixels().unwrap();
+        for ((p, a), b) in px.iter().zip(&before).zip(&after) {
+            assert!(p.saturating_add(1) >= *a.min(b) && *p <= a.max(b).saturating_add(1));
+        }
+        let now = apart(&px, &before);
+        assert!(now + 0.01 >= gone && now - gone < 0.4 * apart(&after, &before));
+        gone = now;
+    }
+    assert!((20..40).contains(&frames), "{frames}");
+    assert_eq!(apart(&t.r.read_pixels().unwrap(), &after), 0.0);
+}

@@ -916,6 +916,21 @@ impl Board {
 
     /// What the window shows of others in this frame.
     pub fn scene(&mut self, r: &TileRenderer) -> Scene {
+        let mut scene = self.scene_there(r);
+        if self.warps() {
+            // Whatever belongs to a place on the canvas would already be where that is not seen yet.
+            (scene.tab, scene.ask_at) = (None, None);
+            scene.tags.clear();
+            scene.signs.clear();
+            scene.words.clear();
+            scene.questions.clear();
+            scene.shines.clear();
+            scene.carets.clear();
+        }
+        scene
+    }
+
+    fn scene_there(&mut self, r: &TileRenderer) -> Scene {
         let glides = self.follow_top();
         let table = self.table_on_screen(r);
         let tab = self.table_tab(r);

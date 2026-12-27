@@ -533,6 +533,38 @@ pub fn decode_names(b: &[u8]) -> anyhow::Result<Document> {
     decode_with(b, See::Names)
 }
 
+/// Several at the same time: reading them is most of what there is to do for a drawing with photos.
+fn photos(files: &[&[u8]]) -> Vec<std::sync::Arc<bench_core::ImageData>> {
+    let read = |file: &[u8]| {
+        photo::read(file.to_vec()).unwrap_or_else(|_| photo::unreadable(file.to_vec()))
+    };
+    // More would need too much memory at once, on a phone.
+    let threads = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4);
+    if files.len() < 2 {
+        return files.iter().map(|f| read(f)).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let one = || {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Some((i, read(files.get(i)?)))
+        };
+        std::iter::from_fn(one).collect::<Vec<_>>()
+    };
+    let mut all = std::thread::scope(|scope| {
+        let others: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
+        let mut all = work();
+        for o in others {
+            all.extend(o.join().expect("a thread that reads photos"));
+        }
+        all
+    });
+    all.sort_by_key(|a| a.0);
+    all.into_iter().map(|a| a.1).collect()
+}
+
 fn decode_with(b: &[u8], see: See) -> anyhow::Result<Document> {
     ensure!(b.starts_with(MAGIC), "this is not a drawing");
     let mut r = Reader(&b[MAGIC.len()..]);
@@ -547,18 +579,17 @@ fn decode_with(b: &[u8], see: See) -> anyhow::Result<Document> {
     let mut inside = Vec::new();
     let mut images = Vec::new();
     if version > 2 {
+        let mut files = Vec::new();
         for _ in 0..r.u32()? {
             let n = u64::from_le_bytes(r.array()?);
             let file = r.bytes(usize::try_from(n)?)?;
-            images.push(match see {
-                See::Grey => photo::unreadable(Vec::new()),
-                See::Names => crate::merge::unknown(file.try_into()?),
-                See::Whole => {
-                    let file = file.to_vec();
-                    photo::read(file.clone()).unwrap_or_else(|_| photo::unreadable(file))
-                }
-            });
+            match see {
+                See::Grey => images.push(photo::unreadable(Vec::new())),
+                See::Names => images.push(crate::merge::unknown(file.try_into()?)),
+                See::Whole => files.push(file),
+            }
         }
+        images.extend(photos(&files));
     }
     if version > 1 {
         let length = u64::from_le_bytes(r.array()?);
@@ -1250,5 +1281,22 @@ pub mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn photos_that_are_read_at_the_same_time_stay_in_order() {
+        let file = |v: u8| {
+            // The first ones take longest.
+            let side = 400 - 30 * u32::from(v);
+            photo::encode(&vec![v; (side * side * 4) as usize], side, side).unwrap()
+        };
+        let mut files: Vec<Vec<u8>> = (0..12).map(file).collect();
+        files[5] = b"no photo".to_vec();
+        let all = photos(&files.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        assert_eq!(all.len(), 12);
+        for (i, image) in all.iter().enumerate() {
+            assert_eq!(image.file, files[i], "{i}");
+            assert_eq!(image.width, if i == 5 { 1 } else { 400 - 30 * i as u32 });
+        }
     }
 }

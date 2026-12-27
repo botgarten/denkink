@@ -162,6 +162,19 @@ impl Doc {
         }
     }
 
+    /// The place after or before this one, round and round. Without one, the first or the last.
+    pub fn mark_beside(&self, from: Option<usize>, next: bool) -> Option<usize> {
+        let n = self.marks.len();
+        let to = match (from.filter(|&m| m < n), next) {
+            _ if n == 0 => return None,
+            (Some(m), true) => (m + 1) % n,
+            (Some(m), false) => (m + n - 1) % n,
+            (None, true) => 0,
+            (None, false) => n - 1,
+        };
+        Some(to)
+    }
+
     /// Up or down by one. The first one is the uppermost.
     pub fn move_mark(&mut self, i: usize, up: bool) {
         let to = if up { i.wrapping_sub(1) } else { i + 1 };

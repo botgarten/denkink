@@ -5,7 +5,7 @@ use crate::board::{Act, Scene, Seat, Sign, Way, span, step};
 use crate::controls::{Calls, Controls, Naming, Open, PADDING, Rect, Seen};
 use crate::crew::{Helper, Model, Models, Order, Role, Seen as Crew, State as Is};
 use crate::face::View;
-use crate::panels::Skin;
+use crate::panels::{Skin, switch};
 use crate::settings::By;
 use crate::{State, act, icons};
 pub use denkink_core::around::*;
@@ -790,28 +790,7 @@ pub fn crew(s: &Seen, c: &Controls, skin: Skin) -> El {
             )
             .child(icon(&icons::NEXT, 14.0).color(skin.pale()))
     });
-    let turn = |key: &'static str, shown: &'static str, on: bool, does: fn(bool) -> Act| {
-        let knob = el().size(14.0, 14.0).radius(7.0).fill(Color::WHITE);
-        let slot = el()
-            .size(30.0, 18.0)
-            .radius(9.0)
-            .fill(if on { skin.accent() } else { skin.edge() })
-            .child(knob.absolute(if on { 14.0 } else { 2.0 }, 2.0));
-        row()
-            .key(key)
-            .role("switch")
-            .label(shown)
-            .w_full()
-            .h(LINE)
-            .px(10.0)
-            .items_center()
-            .radius(8.0)
-            .cursor(Cursor::Default)
-            .hover(skin.quiet())
-            .on_press(move |s: &mut State| act(s, does(!on)))
-            .child(text(shown).font(type_::BODY).color(skin.ink()).grow(1.0))
-            .child(slot)
-    };
+    let turn = |key, shown, on, does| switch(key, shown, on, does, LINE, skin);
     // One of two that stand side by side.
     let way = |key: &'static str, [shown, help]: [&'static str; 2], on: bool, does: Act| {
         let e = el()

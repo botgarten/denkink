@@ -59,7 +59,11 @@ impl Fill {
         let [r, g, b] = self.color.unwrap_or([r, g, b]);
         let part = if self.hatch { 0.62 } else { 0.22 };
         // What can be seen through already becomes no paler than half of this.
-        let a = (f32::from(a) / 255.0).max(0.5) * part;
+        let a = if a == 0 {
+            part
+        } else {
+            (f32::from(a) / 255.0).max(0.5) * part
+        };
         [r, g, b, (a * 255.0).round() as u8]
     }
 }

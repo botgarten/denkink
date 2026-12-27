@@ -21,6 +21,9 @@ use rune::{
 pub const CELL: f32 = 48.0;
 const EDGE: f32 = 12.0;
 const APART: f32 = 8.0;
+/// How wide the arrows for places are, and at least.
+const TURNS: f32 = 92.0;
+const TURNS_LEAST: f32 = 74.0;
 /// So many are in the bar. If they are one below the other, they can be a little lower, but not less than this.
 const TOOLS: f32 = 6.0;
 const LEAST: f32 = 42.0;
@@ -148,6 +151,18 @@ pub fn view(s: &State, l: &Shared, window: [f32; 2], skin: Skin) -> Vec<El> {
             [to, top]
         };
         all.extend(talking::view(l, corner, room.lies, skin));
+        // Upright it is between the two bars above, where nothing else is.
+        let begins = room.left + surface_height(2) + APART;
+        let gap = room.right - surface_height(3) - APART - begins;
+        let ([x, y], wide) = if !stands {
+            ([from, top], TURNS)
+        } else if room.lies || gap >= TURNS_LEAST {
+            ([begins + (gap - gap.min(TURNS)) / 2.0, top], gap.min(TURNS))
+        } else {
+            ([from, top + surface_height(1) + APART], TURNS)
+        };
+        let turns = l.open.is_none().then(|| crate::find::turns(l, wide, skin));
+        all.extend(turns.flatten().map(|e| e.absolute(x, y)));
     }
     let panel = match l.open {
         Some(Open::Tool) => panel(look, skin),
@@ -801,9 +816,8 @@ fn menu(look: Look, skin: Skin) -> El {
             s.link.borrow_mut().show(Open::Places)
         }))
         .child(item("Choose everything", true, |s, _| push(s, Input::All)))
-        .child(item("Paste", look.can_paste, |s, _| {
-            push(s, Input::Paste(false))
-        }))
+        // Whether another app has copied something is only known once somebody looks.
+        .child(item("Paste", true, |s, _| crate::paste(s)))
         .child(item("Insert photo…", true, insert))
         .child(item("Layers", true, |s, _| {
             s.link.borrow_mut().show(Open::Layers)

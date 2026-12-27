@@ -1,5 +1,6 @@
 //! What is inside of strokes, on the GPU: triangles, made once for each stroke that has something there.
 
+use crate::kit::Kit;
 use crate::lod::Item;
 use bench_core::{
     Part, Stroke,
@@ -62,69 +63,72 @@ fn corners(a: &Area, origin: [f32; 2], color: [u8; 4]) -> Vec<Corner> {
 }
 
 impl Areas {
-    pub fn new(target: &Target, camera: &wgpu::Buffer) -> Self {
+    pub fn new(target: &Target, camera: &wgpu::Buffer, kit: &Kit) -> Self {
         let d = &target.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("areas"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(include_str!("theme.wgsl"), include_str!("areas.wgsl")).into(),
-            ),
-        });
-        let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("areas"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: None,
+        let (layout, pipeline) = kit.once("areas", target.texture.format(), || {
+            let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("areas"),
+                source: wgpu::ShaderSource::Wgsl(
+                    concat!(include_str!("theme.wgsl"), include_str!("areas.wgsl")).into(),
+                ),
+            });
+            let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("areas"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }],
+            });
+            let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("areas"),
+                bind_group_layouts: &[Some(&layout)],
+                immediate_size: 0,
+            });
+            let attributes = [0, 1, 2, 3, 4].map(|i| wgpu::VertexAttribute {
+                format: if i == 4 {
+                    wgpu::VertexFormat::Unorm8x4
+                } else {
+                    wgpu::VertexFormat::Float32x2
                 },
-                count: None,
-            }],
-        });
-        let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("areas"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let attributes = [0, 1, 2, 3, 4].map(|i| wgpu::VertexAttribute {
-            format: if i == 4 {
-                wgpu::VertexFormat::Unorm8x4
-            } else {
-                wgpu::VertexFormat::Float32x2
-            },
-            offset: u64::from(i) * 8,
-            shader_location: i,
-        });
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("areas"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_area"),
-                compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Corner>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &attributes,
-                })],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_area"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target.texture.format(),
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::COLOR,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
+                offset: u64::from(i) * 8,
+                shader_location: i,
+            });
+            let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("areas"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_area"),
+                    compilation_options: Default::default(),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: size_of::<Corner>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &attributes,
+                    })],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_area"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target.texture.format(),
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::COLOR,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+            (layout, pipeline)
         });
         Self {
             camera: crate::bind_camera(d, &layout, &[camera]),

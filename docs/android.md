@@ -39,7 +39,17 @@ app/android/    touch, the controls for it, a small Kotlin part
 
 - One finger draws. A finger hides what it draws, so small things are drawn by zooming in, which is what this canvas is good at.
 - Two fingers move and zoom, always. If the second finger comes just after the first, what the first began is taken back.
-- Tap with two fingers: undo. With three: redo. Hold: what is under it is chosen.
+- Tap with two fingers: undo. With three: redo.
+- A line whose end the finger holds for half a second becomes a neat line, rectangle, triangle or circle, and the phone gives a
+  short tick. The finger may tremble by 5 pt meanwhile. Lines are as smooth as on the Mac.
+- ⋯, Paste takes whatever was copied last, here or in another app: pictures, text, an invitation. Android tells the person that
+  Denkink looks at the clipboard, so it only does so then. Some browsers copy only the address of a picture; then Denkink says so.
+- Between the two bars above are two arrows as soon as there are two places: one to the next, one to the place before, round and
+  round. Between them is which one it is, "3/8", and its name is shown for a moment. The list is below ⋯, Places. A swipe with
+  three fingers does the same, but some phones take that for themselves: the POCO makes a picture of the screen.
+- While a drawing opens, the line of the logo draws itself and goes back. The drawing is read by a thread of its own, with a
+  renderer that shares the finished shaders of the first one: to make them again takes 0.5 to 1 s on the POCO. A drawing of
+  13 MB with 14 photos and long lines that glow is there after about 0.65 s, and took 2.7 s before.
 - The bar with the tools is at the lower edge, within reach of the thumb, and panels are sheets from below. Nothing is smaller
   than 48 dp. On a phone that lies, the tools are at the left edge and everything else at the right one.
 - Drawings save themselves, also when the app goes to the background: Android may end an app there at any time without a word.

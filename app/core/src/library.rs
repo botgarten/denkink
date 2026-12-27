@@ -213,7 +213,7 @@ impl Reader {
             return Ok(None);
         };
         let shot = shot.on_dark(l.dark);
-        let px = shot.draw(&strokes, &l.gpu.device, &l.gpu.queue)?;
+        let px = shot.draw_with(&strokes, &l.gpu.device, &l.gpu.queue, &l.gpu.kit)?;
         Ok(Some((shot.size, px)))
     }
 }
@@ -472,6 +472,7 @@ mod tests {
                 gpu: Gpu {
                     device: t.device.clone(),
                     queue: t.queue.clone(),
+                    kit: Default::default(),
                 },
             });
             let News::Picture(from, to, px) = l.news.recv().unwrap() else {
@@ -561,6 +562,7 @@ mod tests {
                     gpu: Gpu {
                         device: t.device.clone(),
                         queue: t.queue.clone(),
+                        kit: Default::default(),
                     },
                 });
                 let _ = l.news.recv().unwrap();

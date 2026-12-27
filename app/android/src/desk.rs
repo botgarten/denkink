@@ -14,7 +14,7 @@ use denkink_core::people::{self, Order, farewell};
 use denkink_core::picture::{Gpu, Job, Painter, Take, To};
 use denkink_core::session::{Drawing, Event, Session};
 use denkink_core::store::{EXTENSION, Store, title_of};
-use denkink_core::{desk, file, photo};
+use denkink_core::{desk, file, opens, photo};
 use rune::FileHandle;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -118,7 +118,7 @@ fn go_on(l: &Shared, b: &mut Board, r: &mut TileRenderer) {
 }
 
 /// A few words for a moment.
-fn say(l: &mut Shared, words: String) {
+pub fn say(l: &mut Shared, words: String) {
     let stays = people::stays(&words);
     l.people.said = Some((Instant::now(), words));
     let wake = l.waking();
@@ -158,7 +158,9 @@ impl Canvas {
                 }
             }
         }
-        for c in std::mem::take(&mut l.commands) {
+        // Whatever comes after a drawing waits until that is there.
+        while self.coming.is_none() && !l.commands.is_empty() {
+            let c = l.commands.remove(0);
             if let Err(e) = self.command(c, l, r, gpu) {
                 l.note = Some(format!("That did not work: {e:#}"));
             }
@@ -207,17 +209,16 @@ impl Canvas {
         match c {
             Command::New => desk::start_new(&mut self.board, store, r),
             Command::Open(path) if path == here => {}
+            Command::Open(path) if gpu.is_some() => self.begin_to_open(path, None, false, l)?,
             Command::Open(path) => desk::change_to(&mut self.board, path, store, r)?,
+            Command::Visit(path, name, spot) if path != here && gpu.is_some() => {
+                self.begin_to_open(path, Some((name, spot)), false, l)?;
+            }
             Command::Visit(path, name, spot) => {
                 if path != here {
                     desk::change_to(&mut self.board, path, store, r)?;
                 }
-                let before = self.board.changes;
-                self.board.visit(&name, &spot, r)?;
-                // A layer that was hidden is shown now.
-                if self.board.changes != before {
-                    store.note_change();
-                }
+                opens::visit(&mut self.board, &(name, spot), store, r)?;
             }
             Command::List => {}
             Command::Rename(path, name) => store.rename(&path, &name)?,
@@ -276,17 +277,20 @@ impl Canvas {
     }
 
     /// Which drawings there are, and pictures of those that have changed.
-    fn list(&mut self, l: &mut Shared, gpu: Option<&Gpu>) {
+    pub fn list(&mut self, l: &mut Shared, gpu: Option<&Gpu>) {
         let (Some(Open::Drawings), Some(store)) = (l.open, &l.store) else {
             return;
         };
         let dark = self.board.settings.dark;
         l.gallery.shared = kept::paths(store.folder());
-        let missing = l.gallery.set(store.all(), store.path.clone(), dark);
-        let Some(gpu) = gpu else { return };
-        for path in missing {
-            painter(l).start(Job::Look(path, dark, gpu.clone()));
-        }
+        let (all, now) = (store.all(), store.path.clone());
+        let Some(gpu) = gpu else {
+            l.gallery.set(all, now, dark);
+            return;
+        };
+        let folder = store.folder().to_path_buf();
+        let jobs = l.gallery.list(all, now, dark, &folder, gpu);
+        jobs.into_iter().for_each(|j| painter(l).start(j));
     }
 
     fn show_pictures(&mut self, l: &mut Shared) {
@@ -294,9 +298,7 @@ impl Canvas {
         let done = p.receive();
         let small = std::mem::take(&mut p.small);
         let new = !small.is_empty() || done.is_err();
-        for (path, dark, px) in small {
-            l.gallery.put(&path, dark, px);
-        }
+        small.into_iter().for_each(|p| l.gallery.put(p));
         if let Err(e) = done {
             (l.sends, l.note) = (None, Some(format!("No picture: {e:#}")));
         }

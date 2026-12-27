@@ -2,6 +2,7 @@ package local.denkink
 
 import android.Manifest
 import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -142,6 +143,33 @@ class DenkinkActivity : RuneActivity() {
             }
             return true
         }
+
+        /**
+         * What another app has copied after `since`, in ms since 1970. Null: nothing. Pictures and files are only
+         * taken over, as if they were shared, and the answer is empty. Otherwise it is the text. A picture of which
+         * there is only the address is `PICTURE`.
+         */
+        @JvmStatic
+        fun paste(since: Long): String? {
+            val activity = here.get()?.takeIf { !it.isDestroyed } ?: return null
+            val board = activity.getSystemService(ClipboardManager::class.java) ?: return null
+            val about = board.primaryClipDescription ?: return null
+            if (about.timestamp <= since) return null
+            val clip = board.primaryClip ?: return null
+            val items = (0 until clip.itemCount).map(clip::getItemAt)
+            val files = items.mapNotNull { it.uri }.filter { it.scheme == "content" }
+            if (files.isNotEmpty()) {
+                activity.take(files)
+                return ""
+            }
+            val text = items.mapNotNull { it.text?.toString() }.joinToString("\n")
+            val picture = items.any { it.htmlText?.contains("<img", ignoreCase = true) == true }
+            // Some browsers put a sign that stands for the picture in place of a text.
+            if (picture && text.all { it.isWhitespace() || it == '\uFFFC' }) return PICTURE
+            return text.ifBlank { null }
+        }
+
+        private const val PICTURE = "\u0000picture"
 
         /** See `Sounds`. */
         @JvmStatic

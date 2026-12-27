@@ -8,7 +8,7 @@ use crate::session::{Drawing, Session};
 use crate::settings::Settings;
 use crate::store::Store;
 use anyhow::Context as _;
-use backend_capsule::TileRenderer;
+use backend_capsule::{Kit, TileRenderer};
 use bench_core::{Id, WORLD_H, WORLD_W, camera::Camera};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -25,12 +25,13 @@ pub fn renderer(
     format: wgpu::TextureFormat,
     size: (u32, u32),
     memory: u64,
+    kit: &Kit,
 ) -> anyhow::Result<TileRenderer> {
     rune::gpu::register_wgsl_compiler();
     let ms = Duration::from_millis;
     let mut r = TileRenderer::new(512, [ms(4), ms(7)], memory);
     let texture = texture(device, format, size);
-    r.init_on(wgpu_target::Target {
+    let target = wgpu_target::Target {
         device: device.clone(),
         queue: queue.clone(),
         view: texture.create_view(&Default::default()),
@@ -38,7 +39,8 @@ pub fn renderer(
         adapter: String::new(),
         width: size.0,
         height: size.1,
-    })?;
+    };
+    r.init_with(target, kit)?;
     Ok(r)
 }
 
@@ -66,13 +68,44 @@ pub fn open(
     store: &mut Store,
     r: &mut TileRenderer,
 ) -> anyhow::Result<()> {
+    let read = read(path, r)?;
+    seat(b, read, store, r);
+    Ok(())
+}
+
+/// A drawing whose strokes are in a renderer already.
+pub struct Read {
+    pub path: PathBuf,
+    bytes: Vec<u8>,
+    cam: Camera,
+    doc: Doc,
+}
+
+/// The part of opening that takes long, for which nothing else has to be there.
+pub fn read(path: PathBuf, r: &mut TileRenderer) -> anyhow::Result<Read> {
     let bytes = std::fs::read(&path)?;
     let d = file::decode(&bytes)?;
-    let doc = d.doc;
-    let kept = kept::find(store.folder(), &path);
+    let (cam, doc) = (d.cam, d.doc);
     r.open_layers(d.strokes, &d.at, |s| doc.rank(s.extra().layer))?;
+    Ok(Read {
+        path,
+        bytes,
+        cam,
+        doc,
+    })
+}
+
+/// The other part. `r`: the renderer that has its strokes.
+pub fn seat(b: &mut Board, read: Read, store: &mut Store, r: &mut TileRenderer) {
+    let Read {
+        path,
+        bytes,
+        cam,
+        doc,
+    } = read;
+    let kept = kept::find(store.folder(), &path);
     b.as_number = kept.as_ref().map(|k| k.number);
-    b.reset(d.cam, doc, r);
+    b.reset(cam, doc, r);
     store.use_file(path);
     if let Some(k) = kept {
         let known = k.known(&bytes);
@@ -82,7 +115,6 @@ pub fn open(
             Err(e) => eprintln!("it is not shared any more: {e:#}"),
         }
     }
-    Ok(())
 }
 
 /// The same for the drawing that is open, after something else was on the way.

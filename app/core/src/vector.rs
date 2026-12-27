@@ -119,7 +119,9 @@ fn parts(s: &Stroke) -> Vec<Part> {
             out.push(Part::Line(s));
         }
     }
-    out.push(Part::Line(s.clone()));
+    if s.color[3] > 0 {
+        out.push(Part::Line(s.clone()));
+    }
     out
 }
 

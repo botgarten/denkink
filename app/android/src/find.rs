@@ -1,15 +1,15 @@
 //! Finding things again: the search, which also knows the other drawings, and the places one has remembered.
 
-use crate::bar::{CELL, button, sign};
+use crate::bar::{CELL, button, float, sign};
 use crate::desk::Command;
 use crate::{Naming, Open, Shared, State, act, ask};
 use denkink_core::board::Act;
 use denkink_core::icons;
 use denkink_core::library::{Library, News, Spot};
 use denkink_core::search::{Hit, Kind};
-use denkink_core::skin::Skin;
+use denkink_core::skin::{PADDING, Skin};
 use rune::tok::type_;
-use rune::{El, ScrollSpec, Span, TextEdit, Tx, col, icon, row, text};
+use rune::{Color, El, ScrollSpec, Span, TextEdit, Tx, col, el, icon, row, text};
 
 /// With what was looked for last, marked, so that typing replaces it.
 pub fn open(s: &mut State, tx: &mut Tx) {
@@ -157,6 +157,49 @@ pub fn panel(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
 }
 
 /// Views one has remembered, in the order they were made.
+/// To go from place to place with the thumb, as small as it can be: the left half goes to the one before, the right half
+/// to the next. Between them is which one it is.
+pub fn turns(l: &Shared, wide: f32, skin: Skin) -> Option<El> {
+    let count = l.doc.marks.len();
+    if count < 2 {
+        return None;
+    }
+    let inside = wide - 2.0 * PADDING;
+    let way = |key: &'static str, name, i, next: bool| {
+        let sign = icon(i, 20.0).color(skin.ink());
+        let half = skin.button(key, [name, ""], false, el());
+        let half = half.size(inside / 2.0, CELL).radius(13.0);
+        let sign = sign.absolute(if next { inside / 2.0 - 20.0 } else { 0.0 }, 14.0);
+        half.child(sign)
+            .on_press(move |s: &mut State| crate::turn(&mut s.link.borrow_mut(), next))
+    };
+    let which = match l.at_place() {
+        Some(i) => text(format!("{}/{count}", i + 1))
+            .font(type_::LABEL)
+            .color(skin.ink())
+            .max_lines(1),
+        // Nobody was at one yet, so it says what the arrows are for.
+        None => icon(&icons::PLACE, 18.0).color(skin.pale()),
+    };
+    let which = row()
+        .absolute(0.0, 0.0)
+        .size(inside, CELL)
+        .justify_center()
+        .items_center()
+        .inert()
+        .child(which);
+    let all = row()
+        .child(way(
+            "place-before",
+            "The place before",
+            &icons::BEFORE,
+            false,
+        ))
+        .child(way("place-next", "The next place", &icons::NEXT, true))
+        .child(which);
+    Some(float(skin, "turns", all))
+}
+
 pub fn places(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
     let add = button(
         skin,
@@ -224,6 +267,27 @@ pub fn places(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
             .color(skin.pale());
         row().w_full().h(CELL).px(12.0).items_center().child(hint)
     });
+    // Only there if the system is set to reduce motion.
+    let fly = l.look.flies.map(|on| {
+        let knob = el().size(20.0, 20.0).radius(10.0).fill(Color::WHITE);
+        let slot = el()
+            .size(44.0, 26.0)
+            .radius(13.0)
+            .fill(if on { skin.accent() } else { skin.edge() })
+            .child(knob.absolute(if on { 21.0 } else { 3.0 }, 3.0));
+        let name = "Fly between places";
+        row()
+            .key("fly")
+            .role("switch")
+            .label(name)
+            .w_full()
+            .h(CELL)
+            .px(12.0)
+            .items_center()
+            .on_press(move |s: &mut State| act(s, Act::Fly(!on)))
+            .child(text(name).font(type_::BODY).color(skin.ink()).grow(1.0))
+            .child(slot)
+    });
     col()
         .w(width)
         .scroll(ScrollSpec {
@@ -232,4 +296,5 @@ pub fn places(l: &Shared, edit: &TextEdit, width: f32, skin: Skin) -> El {
         .child(title)
         .children(l.doc.marks.iter().enumerate().map(one))
         .children(hint)
+        .children(fly)
 }

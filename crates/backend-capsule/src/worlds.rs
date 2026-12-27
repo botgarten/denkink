@@ -16,6 +16,8 @@ use bench_core::{
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 /// The first place that a stroke gets on its own. Those before it are for what is put behind.
 const MIDDLE: u64 = 1 << 32;
@@ -148,6 +150,8 @@ type Prepared = HashMap<u32, (Arc<Item>, (Vec<Stroke>, bool))>;
 
 /// Threads that prepare a world while frames are drawn.
 const AHEAD_THREADS: usize = 4;
+/// Starting threads takes a part of this, so whatever is done by then needs no others.
+const ALONE: Duration = Duration::from_millis(1);
 
 struct Ahead {
     place: Place,
@@ -162,21 +166,29 @@ fn in_threads<T: Sync, R: Default + Send>(
 ) -> Vec<R> {
     let mut made: Vec<R> = Vec::new();
     made.resize_with(all.len(), Default::default);
-    // Starting a thread costs as much as some dozen strokes.
-    let share = all.len().div_ceil(threads).max(200);
-    let work = |all: &[T], made: &mut [R]| {
-        for (one, made) in all.iter().zip(made) {
-            *made = f(one);
-        }
+    let next = AtomicUsize::new(0);
+    // One stroke can take as long as thousands of others, so each thread takes the next one when it is done.
+    let one = || {
+        let i = next.fetch_add(1, Ordering::Relaxed);
+        Some((i, f(all.get(i)?)))
     };
-    if all.len() <= share {
-        work(all, &mut made);
-        return made;
+    let start = Instant::now();
+    while start.elapsed() < ALONE {
+        let Some((i, r)) = one() else { return made };
+        made[i] = r;
     }
-    let work = &work;
     std::thread::scope(|scope| {
-        for (all, made) in all.chunks(share).zip(made.chunks_mut(share)) {
-            scope.spawn(move || work(all, made));
+        let left = all.len().saturating_sub(next.load(Ordering::Relaxed));
+        let others = threads.saturating_sub(1).min(left);
+        let work = || std::iter::from_fn(one).collect::<Vec<_>>();
+        let others: Vec<_> = (0..others).map(|_| scope.spawn(work)).collect();
+        for (i, r) in work() {
+            made[i] = r;
+        }
+        for done in others {
+            for (i, r) in done.join().expect("a thread that derives strokes") {
+                made[i] = r;
+            }
         }
     });
     made

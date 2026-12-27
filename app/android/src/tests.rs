@@ -3,6 +3,7 @@
 use super::*;
 use backend_capsule::Drawn;
 use denkink_core::settings::Nib;
+use denkink_core::store::title_of;
 use rune::{Env, Runtime};
 use std::path::Path;
 use std::time::Duration;
@@ -59,6 +60,7 @@ impl Phone {
     pub fn frame(&mut self) {
         self.time += 1.0 / 120.0;
         let now = self.begun + Duration::from_secs_f64(self.time);
+        NOW.set(Some(now));
         let (canvas, link) = (self.canvas(), self.link());
         let size = [self.size.0, self.size.1].map(|v| f64::from(v) * *TEST_SCALE);
         canvas
@@ -264,7 +266,8 @@ fn nothing_flashes_when_it_is_moved() {
             p.draw(&[[40.0, y], [200.0, y + 60.0], [340.0, y]]);
         }
         p.press("select");
-        p.tap([200.0, 260.0]);
+        // Beside the corner, which is a little round.
+        p.tap([120.0, 230.0]);
         assert!(p.look().chosen);
         p.frames(60);
         let bright = |p: &Phone| {
@@ -273,13 +276,13 @@ fn nothing_flashes_when_it_is_moved() {
             all as f64 / px.len() as f64
         };
         let before = bright(&p);
-        p.touch(1, TouchPhase::Started, [200.0, 260.0]);
+        p.touch(1, TouchPhase::Started, [120.0, 230.0]);
         let mut all = vec![bright(&p)];
         for i in 0..60 {
-            p.touch(1, TouchPhase::Moved, [200.0 + f64::from(i), 260.0]);
+            p.touch(1, TouchPhase::Moved, [120.0 + f64::from(i), 230.0]);
             all.push(bright(&p));
         }
-        p.touch(1, TouchPhase::Ended, [260.0, 260.0]);
+        p.touch(1, TouchPhase::Ended, [180.0, 230.0]);
         for _ in 0..30 {
             p.frame();
             all.push(bright(&p));
@@ -1834,6 +1837,69 @@ fn everything_is_found_again() {
     std::fs::remove_dir_all(folder).ok();
 }
 
+/// Three fingers to the left lead to the next place and to the right to the one before, round and round.
+#[test]
+fn three_fingers_go_from_place_to_place() {
+    let folder = folder("swipe");
+    let mut p = Phone::new(&folder);
+    let swipe = |p: &mut Phone, by: f64| {
+        let at = |i: u64, k: f64| [90.0 + 70.0 * i as f64 + by * k, 400.0];
+        (0..3).for_each(|i| p.touch(i, TouchPhase::Started, at(i, 0.0)));
+        for k in 1..=6 {
+            (0..3).for_each(|i| p.touch(i, TouchPhase::Moved, at(i, f64::from(k) / 6.0)));
+        }
+        (0..3).for_each(|i| p.touch(i, TouchPhase::Ended, at(i, 1.0)));
+        p.frames(200);
+    };
+    let said = |p: &Phone| {
+        let l = p.link();
+        let l = l.borrow();
+        l.people.said.as_ref().map(|s| s.1.clone()).unwrap()
+    };
+    let place = |p: &Phone| p.link().borrow().at_place();
+    let cam = |p: &Phone| p.canvas().borrow().board.cam;
+    // There is nothing yet to go to.
+    let before = cam(&p);
+    swipe(&mut p, -100.0);
+    assert!(said(&p).contains("no places yet") && cam(&p) == before);
+    let mut views = Vec::new();
+    for zoom in [0.0, 0.7, 1.4] {
+        push(&p.rt.state, Input::Pinch(zoom));
+        p.frames(3);
+        act(&p.rt.state, denkink_core::board::Act::AddMark);
+        p.frames(3);
+        views.push(cam(&p));
+    }
+    for (by, to) in [
+        (-100.0, 0),
+        (-100.0, 1),
+        (-100.0, 2),
+        (-100.0, 0),
+        (100.0, 2),
+        (100.0, 1),
+    ] {
+        swipe(&mut p, by);
+        let (now, then) = (cam(&p), views[to]);
+        assert!((now.zoom / then.zoom - 1.0).abs() < 1e-3, "{to}: {now:?}");
+        assert_eq!(place(&p), Some(to));
+        assert!(p.strokes().is_empty());
+    }
+    // Some phones take three fingers for a picture of the screen, so there are buttons too.
+    for (key, to) in [
+        ("place-next", 2),
+        ("place-next", 0),
+        ("place-before", 2),
+        ("place-before", 1),
+    ] {
+        p.press(key);
+        p.frames(200);
+        assert!((cam(&p).zoom / views[to].zoom - 1.0).abs() < 1e-3);
+        assert_eq!(place(&p), Some(to));
+    }
+    assert!(said(&p).ends_with(" · 2 of 3"));
+    std::fs::remove_dir_all(folder).ok();
+}
+
 #[test]
 fn places_are_remembered() {
     let folder = folder("places");
@@ -1862,5 +1928,205 @@ fn places_are_remembered() {
     );
     p.press("place-remove-0");
     assert!(p.link().borrow().doc.marks.is_empty());
+    std::fs::remove_dir_all(folder).ok();
+    // Only whoever has told the system to reduce motion is asked whether the view should fly.
+    p.press("more");
+    p.press("Places");
+    assert!(p.rt.find("fly").is_none());
+    p.rt.set_system_reduced_motion(true);
+    p.frames(3);
+    p.press("fly");
+    p.frames(2);
+    assert_eq!(p.look().flies, Some(false));
+}
+
+/// A drawing opens on another thread. Until it is there, its page covers everything, and nobody draws on the one that
+/// goes.
+#[test]
+fn a_page_with_the_logo_waits_for_a_drawing() {
+    let folder = folder("opens");
+    let mut p = Phone::new(&folder);
+    p.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    let first = p.link().borrow().store.as_ref().unwrap().path.clone();
+    let open = |p: &Phone| p.link().borrow().store.as_ref().unwrap().path.clone();
+    ask(&p.rt.state, Command::New);
+    p.frames(3);
+    p.draw(&[[60.0, 300.0], [320.0, 300.0]]);
+    p.draw(&[[60.0, 500.0], [320.0, 500.0]]);
+    let second = open(&p);
+    assert!(first != second && p.strokes().len() == 2);
+    let canvas = p.canvas();
+    canvas.borrow_mut().has_window();
+    canvas.borrow_mut().watches = true;
+    let wait = |p: &mut Phone| {
+        let begun = Instant::now();
+        while p.link().borrow().opens.is_some() {
+            assert!(begun.elapsed() < Duration::from_secs(20));
+            p.frame();
+        }
+        p.frames(3);
+    };
+    ask(&p.rt.state, Command::Open(first.clone()));
+    // What comes after it waits for it.
+    ask(&p.rt.state, Command::Rename(first.clone(), "Early".into()));
+    p.frame();
+    assert_eq!(
+        p.link().borrow().opens.as_ref().unwrap().name,
+        title_of(&first)
+    );
+    assert_eq!(open(&p), second);
+    push(&p.rt.state, Input::Undo);
+    wait(&mut p);
+    assert_eq!(title_of(&open(&p)), "Early");
+    assert_eq!(p.strokes().len(), 1);
+    // The one that was left has lost nothing, and the new one can be drawn on.
+    p.draw(&[[60.0, 400.0], [320.0, 400.0]]);
+    assert_eq!(p.strokes().len(), 2);
+    ask(&p.rt.state, Command::Open(second.clone()));
+    p.frame();
+    wait(&mut p);
+    assert_eq!((open(&p), p.strokes().len()), (second.clone(), 2));
+    // One that cannot be read leaves everything as it is, and says so.
+    let bad = folder.join("Bad.strokes");
+    std::fs::write(&bad, "no drawing").unwrap();
+    ask(&p.rt.state, Command::Open(bad));
+    p.frame();
+    wait(&mut p);
+    assert!(
+        p.link()
+            .borrow()
+            .note
+            .as_ref()
+            .unwrap()
+            .contains("not a drawing")
+    );
+    assert_eq!((open(&p), p.strokes().len()), (second, 2));
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// The arrows cover no other button, however the phone is held and whatever the place is called.
+#[test]
+fn the_arrows_for_places_have_their_own_place() {
+    for lies in [false, true] {
+        let folder = folder(if lies { "arrows-lies" } else { "arrows" });
+        let mut p = match lies {
+            true => Phone::held(&folder, LIES, LIES_SAFE),
+            false => Phone::new(&folder),
+        };
+        assert!(p.rt.find("place-next").is_none());
+        for _ in 0..2 {
+            act(&p.rt.state, Act::AddMark);
+            p.frames(3);
+        }
+        p.link().borrow_mut().doc.marks[0].name = "A place with quite a long name".into();
+        p.press("place-next");
+        p.frames(3);
+        let at = |key: &str| p.rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+        let arrows = ["place-before", "place-next"].map(at);
+        // The microphone and the camera begin there once somebody else is here.
+        let end = if lies { LIES.0 } else { PHONE.0 } - 12.0 - bar::surface_height(2);
+        assert!(arrows[1].0 + bar::CELL / 2.0 < end, "{arrows:?}");
+        assert!(arrows[1].0 - arrows[0].0 >= 30.0, "{arrows:?}");
+        if !lies {
+            // No row of its own.
+            let y = p.rt.find("more").unwrap().1;
+            assert!(arrows.iter().all(|a| (a.1 - y).abs() < 1.0));
+        }
+        for key in [
+            "drawings", "people", "undo", "redo", "more", "pen-tool", "eraser",
+        ] {
+            let Some((x, y)) = p.rt.find(key) else {
+                continue;
+            };
+            for a in arrows {
+                let apart = (a.0 - x).abs().max((a.1 - y).abs());
+                assert!(apart >= 42.0, "{key} is {apart} from an arrow");
+            }
+        }
+        std::fs::remove_dir_all(folder).ok();
+    }
+}
+
+thread_local! {
+    /// The time of the last frame.
+    pub static NOW: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    /// What another app has copied, and when.
+    pub static COPIED: std::cell::RefCell<Option<(u64, Pasted)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A line that ends in a finger that rests becomes what it was meant to be, also if the finger trembles.
+#[test]
+fn a_finger_that_rests_makes_a_neat_shape() {
+    let folder = folder("neat");
+    let mut p = Phone::new(&folder);
+    let ring = |i: u32| {
+        let (sin, cos) = (f64::from(i) / 60.0 * std::f64::consts::TAU).sin_cos();
+        [190.0 + cos * 90.0, 400.0 + sin * 86.0 + f64::from(i % 3)]
+    };
+    let draw = |p: &mut Phone, rests: usize| {
+        p.touch(1, TouchPhase::Started, ring(0));
+        for i in 1..=60 {
+            p.touch(1, TouchPhase::Moved, ring(i));
+            p.frame();
+        }
+        for i in 0..rests {
+            // As a finger does it: not still, but it goes nowhere.
+            if i % 7 == 0 {
+                let [x, y] = ring(60);
+                let off = [0.0, 1.5, -1.8, 2.0][i / 7 % 4];
+                p.touch(1, TouchPhase::Moved, [x + off, y - off]);
+            }
+            p.frame();
+        }
+        p.touch(1, TouchPhase::Ended, ring(60));
+        p.frames(80);
+    };
+    draw(&mut p, 5);
+    let points = |p: &Phone, i: usize| p.strokes()[i].stroke().points.len();
+    assert_ne!(points(&p, 0), 9);
+    assert_eq!(p.link().borrow().snaps, [0, 0]);
+    draw(&mut p, 100);
+    // Eight arcs, and the hand has felt it.
+    assert_eq!((p.strokes().len(), points(&p, 1)), (2, 9));
+    assert_eq!(p.link().borrow().snaps, [1, 1]);
+    std::fs::remove_dir_all(folder).ok();
+}
+
+/// Whatever was copied last is what comes, from here or from another app.
+#[test]
+fn what_was_copied_elsewhere_can_be_pasted() {
+    let folder = folder("paste");
+    let mut p = Phone::new(&folder);
+    let paste = |p: &mut Phone, what: Option<(u64, Pasted)>| {
+        COPIED.set(what);
+        p.press("more");
+        p.press("Paste");
+        p.frames(3);
+    };
+    paste(&mut p, None);
+    assert!(
+        p.link()
+            .borrow()
+            .people
+            .said
+            .as_ref()
+            .unwrap()
+            .1
+            .contains("Nothing")
+    );
+    paste(&mut p, Some((5, Pasted::Text("Milk".into()))));
+    let words = p.strokes().len();
+    assert!(words > 0);
+    // Copied here after that: what the other app has is older.
+    push(&p.rt.state, Input::All);
+    push(&p.rt.state, Input::Copy);
+    p.frames(3);
+    paste(&mut p, Some((5, Pasted::Text("Eggs and more".into()))));
+    assert_eq!(p.strokes().len(), 2 * words);
+    // And the other way round.
+    let later = millis() + 60_000;
+    paste(&mut p, Some((later, Pasted::OnlyAddress)));
+    assert!(p.link().borrow().note.as_ref().unwrap().contains("address"));
+    assert_eq!(p.strokes().len(), 2 * words);
     std::fs::remove_dir_all(folder).ok();
 }

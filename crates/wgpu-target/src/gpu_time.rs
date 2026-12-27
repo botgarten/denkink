@@ -23,6 +23,10 @@ pub struct Watch {
     submitted: f64,
 }
 
+// SAFETY: only the pointers to command buffers keep it on one thread. They are counted atomically, Metal lets any thread
+// use a command buffer as long as only one does at a time, and nothing here is shared.
+unsafe impl Send for Watch {}
+
 impl Watch {
     /// Submits a frame between two empty command buffers, whose times mark its start and end. wgpu
     /// does not allow a look at the command buffers it fills itself.

@@ -1,4 +1,5 @@
 //! What fingers on the canvas mean. One draws, two move and zoom, a tap with two takes back, one with three brings back.
+//! Three that go to the side turn to the next place, as one turns a page.
 //!
 //! The board knows one pointer. So there is one rule for everything here: at most one finger is that pointer, and
 //! whatever it has begun is either ended or taken back before anything else begins.
@@ -15,6 +16,8 @@ const DRAWN: f64 = 24.0;
 /// A tap takes no more seconds than this, and moves no farther than this in points.
 const TAP: f64 = 0.32;
 const STILL: f64 = 12.0;
+/// Three fingers have to go this far to the side, and twice as far as up or down.
+const TURNS: f64 = 44.0;
 /// Fingers that hardly change their distance only move the canvas. This many points begin a zoom.
 const ZOOMS: f64 = 14.0;
 
@@ -44,6 +47,8 @@ enum Doing {
         /// How far the first two were apart.
         apart: f64,
     },
+    /// Three that came together. Whether they turn to another place is seen by where they go.
+    Swipes,
     /// Until all are up: what was meant is done, and whatever is left on the glass means nothing.
     Waits,
 }
@@ -58,9 +63,16 @@ pub struct Fingers {
     /// The most that were down at once, and the farthest that any of them went.
     most: usize,
     far: f64,
+    /// They have turned to the next place, or to the one before.
+    turned: Option<bool>,
 }
 
 impl Fingers {
+    /// True for the next place, false for the one before. Only once for each swipe.
+    pub fn turned(&mut self) -> Option<bool> {
+        self.turned.take()
+    }
+
     /// What a finger does now, as the board understands it. `scale`: pixels per point. `taps`: the tool does something
     /// at a place, and nothing on the way, so a finger that moves can have the canvas.
     pub fn touch(
@@ -95,7 +107,12 @@ impl Fingers {
                         out.push(Input::Cancel);
                         self.move_with_two();
                     }
-                    Doing::Taps(_) | Doing::Pushes(_) | Doing::Moves { .. } => self.move_with_two(),
+                    Doing::Moves { zooms: false, .. } if soon && self.down.len() == 3 => {
+                        self.doing = Doing::Swipes;
+                    }
+                    Doing::Taps(_) | Doing::Pushes(_) | Doing::Moves { .. } | Doing::Swipes => {
+                        self.move_with_two()
+                    }
                     Doing::Draws(_) | Doing::Waits => {}
                 }
             }
@@ -125,6 +142,21 @@ impl Fingers {
                             out.push(Input::Pinch(e / d - 1.0));
                         } else if (e - apart).abs() > ZOOMS {
                             self.doing = Doing::Moves { zooms: true, apart };
+                        }
+                    }
+                    Doing::Swipes => {
+                        let n = self.down.len() as f64;
+                        let gone = |i: usize| -> f64 {
+                            self.down.iter().map(|f| f.at[i] - f.from[i]).sum::<f64>() / n
+                        };
+                        let (x, y) = (gone(0), gone(1));
+                        if x.abs() > TURNS && x.abs() > 2.0 * y.abs() {
+                            // The canvas goes along with the fingers, so what comes is on the other side.
+                            self.turned = Some(x < 0.0);
+                            self.doing = Doing::Waits;
+                        } else if y.abs() > TURNS || self.far > 3.0 * TURNS {
+                            // They want to move the canvas.
+                            self.move_with_two();
                         }
                     }
                     _ => {}
@@ -164,6 +196,8 @@ impl Fingers {
                     // One finger that is left over does not begin a line.
                     Doing::Moves { .. } if self.down.len() < 2 => self.doing = Doing::Waits,
                     Doing::Moves { .. } => self.move_with_two(),
+                    // Too few are left for that, and a tap is over.
+                    Doing::Swipes => self.doing = Doing::Waits,
                     _ => {}
                 }
                 if self.down.is_empty() {
@@ -278,6 +312,55 @@ mod tests {
         assert_eq!(tap(2, 0.2, Cancelled), []);
     }
 
+    /// To the side with three, and nothing is drawn, moved or brought back on the way.
+    #[test]
+    fn three_fingers_turn_to_another_place() {
+        let swipe = |by: P, late: f64| {
+            let mut f = Fingers::default();
+            let mut out = Vec::new();
+            let mut turns = Vec::new();
+            let at =
+                |i: u64, part: f64| [80.0 * i as f64 + 90.0 + by[0] * part, 300.0 + by[1] * part];
+            let mut step = |id, phase, at, time| {
+                out.extend(f.touch((id, phase), at, time, 2.0, false));
+                turns.extend(f.turned());
+            };
+            for i in 0..3 {
+                step(
+                    i,
+                    Started,
+                    at(i, 0.0),
+                    0.02 + if i == 2 { late } else { 0.0 },
+                );
+            }
+            for k in 1..=10 {
+                for i in 0..3 {
+                    step(
+                        i,
+                        Moved,
+                        at(i, f64::from(k) / 10.0),
+                        late + 0.1 + f64::from(k) * 0.01,
+                    );
+                }
+            }
+            (0..3).for_each(|i| step(i, Ended, at(i, 1.0), late + 0.25));
+            assert!(f.doing == Doing::Nothing && f.down.is_empty());
+            out.retain(|i| !matches!(i, Input::Move(_)));
+            (turns, out)
+        };
+        let nothing = vec![Input::Primary(true), Input::Cancel];
+        assert_eq!(swipe([-120.0, 10.0], 0.0), (vec![true], nothing.clone()));
+        assert_eq!(swipe([120.0, -30.0], 0.0), (vec![false], nothing.clone()));
+        // Too short.
+        assert_eq!(swipe([30.0, 0.0], 0.0), (vec![], nothing));
+        // Up, or a third finger that comes later: the canvas is moved as ever.
+        for (by, late) in [([10.0, -200.0], 0.0), ([-200.0, 0.0], 0.6)] {
+            let (turns, out) = swipe(by, late);
+            assert!(turns.is_empty());
+            assert!(out.iter().any(|i| matches!(i, Input::Scroll(_))), "{by:?}");
+        }
+    }
+
     /// Somebody draws, and the hand comes down beside it.
     #[test]
     fn a_hand_that_rests_does_not_end_a_line() {
@@ -353,6 +436,7 @@ mod tests {
                 let at = [dice(400) as f64, dice(800) as f64];
                 let pressed = check(f.touch((dice(4), phase), at, time, 3.0, taps));
                 assert_eq!(pressed, matches!(f.doing, Doing::Draws(_)));
+                assert!(f.turned().is_none() || !pressed);
                 if dice(50) == 0 {
                     assert!(!check(f.leave()));
                 }

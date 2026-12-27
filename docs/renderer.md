@@ -65,6 +65,27 @@ of the window: white for 0.2 s, and white corners while zooming out.
 
 64 views, from the eight places to 16,000 times closer, look as before.
 
+## The way to a far place
+
+A flight shows the real way. Between views that are more than two depths apart there is none that numbers could hold, and
+nobody can follow one in which what is seen doubles more than twelve times within 0.38 s. So there it warps, for 0.62 s:
+
+- The renderer keeps a picture of what is seen (`TileRenderer::warp`), and the view is at its end at once. So that gets
+  sharp while it is still hidden.
+- `warp.wgsl` shows what a real way would: the deeper view lies small in the middle of the other one. On the way in, it grows
+  out of a round opening there, faster and faster, while what was seen rushes past on all sides. On the way out, what was
+  seen becomes a point in the middle, and the other view closes around it, quickly at first, and then it floats.
+- The streaks are what has been drawn. Fine lines rush by, outwards or into the middle, so empty paper moves as well.
+- While it goes fast, both are computed at half the size, on a phone at a third. What that costs is missing for tiles.
+- It begins with exactly what was seen and ends with exactly what comes. Whoever does anything but move the pointer ends it.
+- If the system is set to reduce motion, the list of places has a switch, "Fly between places". It is on at first. Turned off,
+  the views only give way to each other, for 0.24 s, also where one would fly.
+
+| Time for a frame | Median | In the middle |
+|---|---:|---:|
+| M1 Max, 3456 x 2160 | 3 to 4 ms | 3 to 6 ms |
+| POCO F8 Pro, 1156 x 2510 | 5 ms | 4 to 7 ms, single ones up to 11 ms |
+
 ## Light from far above
 
 Jumping between places of a drawing with 134 glowing strokes had become slow: frames of up to 80 ms on the way, and

@@ -3,9 +3,10 @@
 //! The name is written in the app's own letters: "Denk" in ink and "ink" in blue.
 
 use crate::font::Layout;
-use crate::panels::Skin;
+use crate::skin::Skin;
 use bench_core::{Id, Stroke, curve};
-use rune::{Color, El, VectorScene, VectorShape, VectorStroke, canvas_vector, el};
+use rune::tok::type_;
+use rune::{Color, El, VectorScene, VectorShape, VectorStroke, canvas_vector, col, el, text};
 use std::fmt::Write as _;
 
 type P = [f64; 2];
@@ -258,6 +259,67 @@ pub fn hello(window: [f32; 2], skin: Skin, t: f64) -> El {
         .transition(rune::Transition::opacity())
 }
 
+// --- While something is read ---
+
+/// Whatever is there sooner needs no words.
+pub const PATIENCE: f64 = 0.12;
+
+/// Covers everything while a drawing is on its way: the line of the logo draws itself, and goes back, until it is there.
+/// `t`: seconds since it began. `ready`: there is nothing below it that one would rather see for a moment.
+pub fn opens(name: &str, window: [f32; 2], paper: Color, skin: Skin, t: f64, ready: bool) -> El {
+    const TILE: f64 = 104.0;
+    let t = if ready { t + PATIENCE } else { t };
+    let scene = VectorScene::new(TILE as f32, TILE as f32);
+    let scene = logo(scene, [TILE / 2.0; 2], TILE, skin.ink(), way(t - PATIENCE));
+    let logo = el()
+        .size(TILE as f32, TILE as f32)
+        .child(tile(TILE, skin).absolute(0.0, 0.0))
+        .child(
+            canvas_vector(&scene, 0.0)
+                .absolute(0.0, 0.0)
+                .size(TILE as f32, TILE as f32),
+        );
+    let words = text(name.to_string())
+        .font(type_::BODY)
+        .color(skin.pale())
+        .max_lines(1);
+    let shown = if ready {
+        1.0
+    } else {
+        crate::soft::ease((t - PATIENCE) / 0.15)
+    };
+    col()
+        .key("opens")
+        .label(format!("Opening {name}"))
+        .absolute(0.0, 0.0)
+        .size(window[0], window[1])
+        // Nobody draws on something that goes.
+        .hit()
+        .justify_center()
+        .items_center()
+        .gap(18.0)
+        .fill(paper)
+        .opacity(shown as f32)
+        .child(logo)
+        .child(words)
+        .transition(rune::Transition::opacity())
+}
+
+/// So much of the line is there: it goes forth and back, and rests a little at its end.
+fn way(t: f64) -> f64 {
+    const FORTH: f64 = 0.75;
+    const RESTS: f64 = 0.2;
+    const BACK: f64 = 0.55;
+    const LEAST: f64 = 0.04;
+    let t = t.max(0.0) % (FORTH + RESTS + BACK);
+    let share = if t < FORTH + RESTS {
+        crate::soft::ease(t / FORTH)
+    } else {
+        1.0 - crate::soft::ease((t - FORTH - RESTS) / BACK)
+    };
+    LEAST + (1.0 - LEAST) * share
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,7 +329,7 @@ mod tests {
     #[test]
     fn the_icon_has_the_line_of_the_logo() {
         let line = path(&wave(), [512.0; 2], 824.0);
-        let icon = include_str!("../icon.swift");
+        let icon = include_str!("../../icon.swift");
         assert!(icon.contains(&line), "icon.swift needs this line:\n{line}");
         for (name, v) in [
             ("lineWidth", LINE),
@@ -283,7 +345,7 @@ mod tests {
             assert!(icon.contains(&c), "icon.swift needs {c}");
         }
         // For Android it is a drawing of its own, which has the ring as a path.
-        let icon = include_str!("../android/res/drawable/ink.xml");
+        let icon = include_str!("../../android/res/drawable/ink.xml");
         let [x, y] = WAVE[9].map(|v| v * 824.0 + 512.0);
         let (r, d) = (RING[0] * 824.0, RING[0] * 2.0 * 824.0);
         let ring = format!("M{:.2} {y:.2} a{r:.1} {r:.1} 0 1 0 {d:.1} 0", x - r);
@@ -308,6 +370,16 @@ mod tests {
             assert!(x > last);
             last = x;
         }
+    }
+
+    #[test]
+    fn whoever_waits_sees_the_line_go_forth_and_back() {
+        let all: Vec<f64> = (0..600).map(|i| way(f64::from(i) / 200.0)).collect();
+        // Never away, never with a jump, and all of it more than once.
+        assert!(all.iter().all(|s| (0.03..=1.0).contains(s)));
+        assert!(all.windows(2).all(|w| (w[1] - w[0]).abs() < 0.03));
+        let full = |w: &&[f64]| w[0] < 0.999 && w[1] >= 0.999;
+        assert_eq!(all.windows(2).filter(full).count(), 2);
     }
 
     #[test]

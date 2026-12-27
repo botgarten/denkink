@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 
 /// Which files make one shader, as the renderer puts them together.
-const SHADERS: [&[&str]; 7] = [
+const SHADERS: [&[&str]; 8] = [
     &["wipe"],
     &["fade"],
     &["images"],
@@ -14,6 +14,7 @@ const SHADERS: [&[&str]; 7] = [
     &["capsule", "taper", "theme", "lod", "lod_taper"],
     &["theme", "tiles"],
     &["theme", "areas"],
+    &["theme", "warp"],
 ];
 
 #[test]

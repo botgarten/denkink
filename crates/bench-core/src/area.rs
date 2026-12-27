@@ -73,8 +73,72 @@ fn ring(s: &Stroke) -> Option<Vec<P>> {
                 continue;
             }
         }
+        trim(&mut out, near);
         return (out.len() > 2).then_some(out);
     }
+}
+
+/// Drawn by hand, a line around something often goes on after it has come back, or begins with a hook. What is before and
+/// after the place where it meets itself goes around nothing.
+fn trim(ring: &mut Vec<P>, near: f64) {
+    let n = ring.len();
+    let far = |a: P, b: P| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let open = far(ring[0], ring[n - 1]);
+    if n < 8 || open <= 2.0 * near {
+        return;
+    }
+    // How long it is up to each point.
+    let mut way = vec![0.0; n];
+    for i in 1..n {
+        way[i] = way[i - 1] + far(ring[i - 1], ring[i]);
+    }
+    let long = way[n - 1];
+    let head = way.partition_point(|w| *w < long * 0.25).max(1);
+    let tail = way.partition_point(|w| *w < long * 0.75).min(n - 2);
+    let side = |a: P, b: P, p: P| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+    let mut best: Option<(f64, usize, usize, P)> = None;
+    for i in 0..head {
+        for k in tail..n - 1 {
+            let (a, b, c, d) = (ring[i], ring[i + 1], ring[k], ring[k + 1]);
+            let (s, t) = (side(c, d, a), side(c, d, b));
+            if (s > 0.0) == (t > 0.0) || (side(a, b, c) > 0.0) == (side(a, b, d) > 0.0) {
+                continue;
+            }
+            let part = s / (s - t);
+            let p = [0, 1].map(|j| a[j] + (b[j] - a[j]) * part);
+            let lost = way[i] + far(a, p) + long - way[k] - far(c, p);
+            if best.is_none_or(|b| lost < b.0) {
+                best = Some((lost, i, k, p));
+            }
+        }
+    }
+    if let Some((_, i, k, p)) = best {
+        ring.truncate(k + 1);
+        ring.drain(..=i);
+        ring.push(p);
+        return;
+    }
+    // It does not cross itself, but comes nearer than its ends are.
+    let mut best = (open * 0.6, 0, n - 1);
+    for i in 0..=head {
+        for k in tail..n {
+            let d = far(ring[i], ring[k]) + 0.2 * (way[i] + long - way[k]);
+            if d < best.0 {
+                best = (d, i, k);
+            }
+        }
+    }
+    ring.truncate(best.2 + 1);
+    ring.drain(..best.1);
+}
+
+/// All that a stroke goes around: its way without the end, and how large that is.
+pub fn outline(s: &Stroke) -> Option<(Vec<P>, f64)> {
+    let r = ring(s)?;
+    let next = r.iter().cycle().skip(1);
+    let all = r.iter().zip(next).map(|(a, b)| a[0] * b[1] - b[0] * a[1]);
+    let size = all.sum::<f64>().abs() / 2.0;
+    Some((r, size))
 }
 
 /// Whether a stroke goes around something: it ends about where it begins.

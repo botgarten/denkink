@@ -52,23 +52,22 @@ mod demo;
 mod gallery;
 mod keys;
 mod log;
-mod logo;
 mod pad;
 mod panels;
 mod people;
 mod seats;
 mod warm;
 
-#[cfg(test)]
-use denkink_core::trial;
 use denkink_core::{
-    agents, board, brand, contacts, crew, crowd, cursor, desk, doc, face, font, icons, input, kept,
-    library, link, mcp, photo, picture, script, search, session, settings, skin, smooth, soft,
-    store, talk,
+    agents, board, brand, contacts, crew, crowd, cursor, desk, doc, face, icons, input, kept,
+    library, link, logo, mcp, opens, photo, picture, script, search, session, settings, skin,
+    smooth, store, talk,
 };
+#[cfg(test)]
+use denkink_core::{font, trial};
 
 use anyhow::Context as _;
-use backend_capsule::{Drawn, Shot, TileRenderer};
+use backend_capsule::{Drawn, Kit, Shot, TileRenderer};
 use bench_core::camera::{Cameras, Scenario};
 use bench_core::{Id, Stroke, workload};
 use board::{Act, Board, Look, Rest, Scene};
@@ -81,6 +80,7 @@ use input::{Also, Input, Inside, Recorder, Tool, Trace, View};
 use kept::{Back, Kept};
 use library::{Glance, Library, News, Spot};
 use log::{GpuClock, Log, Row};
+use opens::Coming;
 use people::Device;
 use picture::{Gpu, Job, Painter, Take, To, clipboard};
 use rune::compose::{Compositor, Frame};
@@ -295,6 +295,8 @@ struct Shared {
     /// Somebody uses the app, so it also takes what other apps have copied. Not in measurements.
     by_hand: bool,
     controls: Controls,
+    /// The system says that nothing should move that does not have to.
+    calm: bool,
     /// Something is being drawn, moved or erased.
     pressed: bool,
     /// What is seen of others at the board.
@@ -323,6 +325,8 @@ struct Shared {
     answers: Arc<Mutex<Vec<(Device, bool)>>>,
     /// The app says hello on paper with nothing on it: since when, until somebody begins.
     hello: Option<Instant>,
+    /// A drawing is on its way.
+    opens: Option<opens::Opens>,
 }
 
 struct PadMode {
@@ -440,9 +444,7 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
         let result = p.receive();
         let small = std::mem::take(&mut p.small);
         new_pictures = !small.is_empty();
-        for (path, dark, px) in small {
-            s.gallery.put(&path, dark, px);
-        }
+        small.into_iter().for_each(|p| s.gallery.put(p));
         if let Err(e) = result {
             s.title = format!("No picture: {e:#}");
         }
@@ -609,7 +611,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
     tell_text(state);
     tell_name(state);
     tell_search(state);
-    state.0.borrow_mut().controls.strip = !cx.is_full_screen();
+    {
+        let mut s = state.0.borrow_mut();
+        s.controls.strip = !cx.is_full_screen();
+        s.calm = cx.system_reduced_motion();
+    }
     let shared = state.0.borrow();
     let pad = &shared.pad;
     let look = shared.look;
@@ -689,6 +695,11 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
         ));
     } else if let (Some(words), Some(caret)) = (shared.hint, shared.caret) {
         page = page.child(seats::hint(words, caret, cx.window_size().into(), skin));
+    }
+    if let Some(o) = &shared.opens {
+        let t = o.since.elapsed().as_secs_f64();
+        let window = cx.window_size().into();
+        page = page.child(logo::opens(&o.name, window, paper, skin, t, o.first));
     }
     if !pad.on {
         return page;
@@ -1654,19 +1665,11 @@ fn add_to(state: &mut State, list: Open, tx: &mut Tx) {
 
 /// Flies to the next or the previous place, round and round.
 fn fly_on(state: &mut State, next: bool, tx: &mut Tx) -> bool {
-    let (n, mark) = {
+    let to = {
         let s = state.0.borrow();
-        (s.doc.marks.len(), s.controls.mark)
+        s.doc.mark_beside(s.controls.mark, next)
     };
-    if n == 0 {
-        return false;
-    }
-    let to = match (mark.filter(|&m| m < n), next) {
-        (Some(m), true) => (m + 1) % n,
-        (Some(m), false) => (m + n - 1) % n,
-        (None, true) => 0,
-        (None, false) => n - 1,
-    };
+    let Some(to) = to else { return false };
     act(state, Act::GoToMark(to));
     tx.scroll_into_view(format!("mark-{to}"));
     true
@@ -2202,6 +2205,10 @@ struct Canvas {
     watching: Arc<Mutex<Option<Instant>>>,
     last_frame: Instant,
     crowd: Option<Crowd>,
+    /// What renderers for this graphics card have made already.
+    kit: Kit,
+    /// A drawing that is on its way here.
+    coming: Option<Coming>,
 }
 
 #[derive(Clone, Default)]
@@ -2279,11 +2286,15 @@ impl Canvas {
             watching: Arc::default(),
             last_frame: Instant::now(),
             crowd: None,
+            kit: Kit::default(),
+            coming: None,
         })
     }
 
     fn renderer(&mut self, f: &Frame<'_, State>) -> anyhow::Result<TileRenderer> {
-        let mut r = desk::renderer(f.device, f.queue, f.format, f.size, tile_memory(f.size))?;
+        self.kit = Kit::default();
+        let memory = tile_memory(f.size);
+        let mut r = desk::renderer(f.device, f.queue, f.format, f.size, memory, &self.kit)?;
         let mut strokes = workload::generate(self.args.strokes, 42, false);
         if self.args.taper {
             workload::taper(&mut strokes);
@@ -2292,9 +2303,38 @@ impl Canvas {
         Ok(r)
     }
 
+    /// Shows the drawing once it is there. True: one is still on its way.
+    fn still_opens(&mut self, s: &mut Shared, r: &mut TileRenderer, size: (u32, u32)) -> bool {
+        let Some(c) = &self.coming else { return false };
+        // Until then the logo moves, and after that the drawing is there.
+        s.new_view = true;
+        let Some(done) = c.look() else { return true };
+        let c = self.coming.take().expect("seen above");
+        s.opens = None;
+        let b = &mut self.board;
+        let took = done.and_then(|new| {
+            let store = s.store.as_mut().context("no folder")?;
+            opens::take(b, new, b.size, tile_memory(size), store, r)?;
+            s.controls.mark = None;
+            c.then.map_or(Ok(()), |to| opens::visit(b, &to, store, r))
+        });
+        let here = s.store.as_ref().map(|s| title_of(&s.path));
+        s.title = match took {
+            Ok(()) => here.unwrap_or_default(),
+            // A drawing that cannot be read stays as it is, and what was here before is still here.
+            Err(e) => {
+                eprintln!("could not open {}: {e:#}", c.path.display());
+                format!("Could not open {}: {e:#}", title_of(&c.path))
+            }
+        };
+        self.told = self.board.changes;
+        false
+    }
+
     /// On empty paper the app shows its name until something is done. True while that is moving.
     fn greet(&mut self, s: &mut Shared) -> bool {
-        let blank = self.board.untouched() && matches!(self.script, Script::None);
+        let blank =
+            self.board.untouched() && matches!(self.script, Script::None) && self.coming.is_none();
         if blank != s.hello.is_some() {
             s.hello = blank.then(Instant::now);
             s.new_view = true;
@@ -2315,6 +2355,7 @@ impl Canvas {
         let gpu = Gpu {
             device: f.device.clone(),
             queue: f.queue.clone(),
+            kit: self.kit.clone(),
         };
         shared.gpu.get_or_insert_with(|| gpu.clone());
         let mut start = |job: Job| {
@@ -2350,8 +2391,20 @@ impl Canvas {
                 eprintln!("no picture of the copy: {e:#}");
             }
         }
+        let (due, waker) = (shared.due.clone(), shared.waker.clone());
+        let size = self.board.size;
+        let begin = |path| {
+            let (due, waker) = (due.clone(), waker.clone());
+            let wake = move || {
+                due.store(true, Ordering::Relaxed);
+                waker.iter().for_each(|w| w());
+            };
+            Coming::begin(gpu.clone(), f.format, size, tile_memory(f.size), path, wake)
+        };
         let mut looks = Vec::new();
-        for c in std::mem::take(&mut shared.commands) {
+        // Whatever comes after a drawing waits until that is there.
+        while self.coming.is_none() && !shared.commands.is_empty() {
+            let c = shared.commands.remove(0);
             let ended = self.board.land_change(r);
             if let Err(e) = ended.and_then(|()| self.board.end_typing(r)) {
                 eprintln!("the text: {e:#}");
@@ -2400,26 +2453,21 @@ impl Canvas {
                 // Undoing and the view stay as they are.
                 Command::Open(path) if path == store.path => Ok(()),
                 Command::Open(path) => {
-                    desk::change_to(&mut self.board, path, store, r)?;
-                    shared.controls.mark = None;
+                    self.coming = Some(begin(path));
                     Ok(())
                 }
                 Command::Joined(d) => {
                     shared.controls.mark = None;
                     desk::open_shared(&mut self.board, *d, &mut shared.session, store, r)
                 }
-                Command::Visit(path, name, spot) => {
-                    if path != store.path {
-                        desk::change_to(&mut self.board, path, store, r)?;
-                        shared.controls.mark = None;
-                    }
-                    let before = self.board.changes;
-                    self.board.visit(&name, &spot, r)?;
-                    // A layer that was hidden is shown now.
-                    if self.board.changes != before {
-                        store.note_change();
-                    }
+                Command::Visit(path, name, spot) if path != store.path => {
+                    let mut c = begin(path);
+                    c.then = Some((name, spot));
+                    self.coming = Some(c);
                     Ok(())
+                }
+                Command::Visit(_, name, spot) => {
+                    opens::visit(&mut self.board, &(name, spot), store, r)
                 }
                 Command::SaveAs(mut path) => {
                     path.set_extension(store::EXTENSION);
@@ -2449,15 +2497,18 @@ impl Canvas {
             if shared.controls.open == Some(Open::Gallery) {
                 let dark = self.board.settings.dark;
                 shared.gallery.shared = kept::paths(store.folder());
-                for path in shared.gallery.set(store.all(), store.path.clone(), dark) {
-                    looks.push(Job::Look(path, dark, gpu.clone()));
-                }
+                let (all, now) = (store.all(), store.path.clone());
+                looks.extend(shared.gallery.list(all, now, dark, store.folder(), &gpu));
             }
             self.told = self.board.changes;
             shared.title = match result {
                 Ok(()) => title_of(&store.path),
                 Err(e) => format!("That did not work: {e:#}"),
             };
+            if let Some(c) = &self.coming {
+                shared.opens = Some(c.shown());
+                shared.new_view = true;
+            }
             shared.due.store(true, Ordering::Relaxed);
         }
         looks.into_iter().for_each(&mut start);
@@ -3162,7 +3213,24 @@ impl Canvas {
             if old.is_none() {
                 self.board.blank = Some(self.board.cam);
             }
-            if let Some(path) = old {
+            if let Some(path) = old.clone().filter(|_| matches!(self.script, Script::None)) {
+                let gpu = Gpu {
+                    device: f.device.clone(),
+                    queue: f.queue.clone(),
+                    kit: self.kit.clone(),
+                };
+                let (due, waker) = (state.due.clone(), state.waker.clone());
+                let wake = move || {
+                    due.store(true, Ordering::Relaxed);
+                    waker.iter().for_each(|w| w());
+                };
+                let memory = tile_memory(f.size);
+                let mut c = Coming::begin(gpu, f.format, self.board.size, memory, path, wake);
+                c.first = true;
+                state.title = title_of(&c.path);
+                state.opens = Some(c.shown());
+                self.coming = Some(c);
+            } else if let Some(path) = old {
                 match desk::open(&mut self.board, path.clone(), store, &mut r) {
                     Ok(()) => state.title = title_of(&path),
                     // A drawing that cannot be read stays as it is, and a new one begins.
@@ -3187,7 +3255,13 @@ impl Canvas {
             self.gone += KEPT_FRAMES;
         }
         let frame = self.gone + shared.log.rows.len();
+        let opens = self.still_opens(&mut shared, &mut r, f.size);
         let mut events = std::mem::take(&mut shared.queue);
+        if opens {
+            // They were not meant for the drawing that comes.
+            events.clear();
+            shared.acts.clear();
+        }
         if let Some(rec) = &mut self.recorder {
             events.iter().for_each(|(at, e)| rec.note(*at, *e));
         }
@@ -3200,17 +3274,21 @@ impl Canvas {
         if events.is_empty() {
             self.board.settle(row.start, &mut r)?;
         }
+        self.board.keep_calm(shared.calm);
         self.board.clock(row.start);
         for (at, e) in events {
             self.board.handle(at, e, &mut r)?;
         }
         let mut acts = std::mem::take(&mut shared.acts);
-        acts.append(&mut shared.arrived.lock().expect("acts"));
+        if !opens {
+            // What was brought from elsewhere waits for it.
+            acts.append(&mut shared.arrived.lock().expect("acts"));
+        }
         for a in acts {
             self.board.act(a, &mut r)?;
         }
         // Once there is a picture that they can work in.
-        if self.args.others > 0 && self.sharp {
+        if self.args.others > 0 && self.sharp && !opens {
             let (n, rate) = (self.args.others, self.args.rate.unwrap_or(0.5));
             if self.crowd.is_none() {
                 let mut crowd = Crowd::new(n, rate, &mut self.board, &r, 7);
@@ -3225,7 +3303,9 @@ impl Canvas {
             c.step(since, &mut self.board, &r);
         }
         self.board.tick(row.start, &mut r);
-        self.meet(&mut shared, &mut r);
+        if !opens {
+            self.meet(&mut shared, &mut r);
+        }
         self.board.let_others(&mut r);
         self.answer(&mut shared, &mut r);
         self.last_frame = Instant::now();
@@ -3310,6 +3390,7 @@ impl Canvas {
         self.busy = !info.sharp
             || self.board.moving()
             || writes
+            || self.coming.is_some()
             || self.crowd.is_some()
             || self.recorder.is_some()
             || match self.script {

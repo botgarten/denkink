@@ -1,5 +1,7 @@
 //! All drawings with a small picture of each, as every window that shows them has to know them.
 
+use crate::picture::{Gpu, Job, Look, Seen};
+use crate::previews::Previews;
 use crate::store::Item;
 use rune::Pixels;
 use std::collections::{HashMap, HashSet};
@@ -38,12 +40,47 @@ impl Gallery {
         on(self.dark).or_else(old)?.1.as_ref()
     }
 
-    pub fn put(&mut self, path: &Path, dark: bool, picture: Option<([u32; 2], Vec<u8>)>) {
-        let Some(item) = self.items.iter().find(|i| i.path == path) else {
+    /// The same, as what somebody has to do for them. `folder`: that of the drawings.
+    pub fn list(
+        &mut self,
+        items: Vec<Item>,
+        current: PathBuf,
+        dark: bool,
+        folder: &Path,
+        gpu: &Gpu,
+    ) -> Vec<Job> {
+        let kept = Previews::new(folder);
+        let there = items.iter().map(|i| i.path.clone()).collect();
+        let look = |path| {
+            Job::Look(Look {
+                path,
+                dark,
+                gpu: gpu.clone(),
+                kept: kept.clone(),
+            })
+        };
+        let mut jobs: Vec<Job> = self
+            .set(items, current, dark)
+            .into_iter()
+            .map(look)
+            .collect();
+        jobs.push(Job::Tidy(kept, there));
+        jobs
+    }
+
+    pub fn put(&mut self, seen: Seen) {
+        let Some(item) = self.items.iter().find(|i| i.path == seen.path) else {
             return;
         };
-        let px = picture.map(|([w, h], rgba)| Pixels::from_rgba(w, h, rgba));
-        self.pictures[usize::from(dark)].insert(path.into(), (item.changed, px));
+        let px = seen.small;
+        let px = px.map(|([w, h], rgba)| Pixels::from_rgba(w, h, rgba));
+        let all = &mut self.pictures[usize::from(seen.dark)];
+        if !seen.old {
+            all.insert(seen.path, (item.changed, px));
+        } else {
+            // What was seen since the app was started is newer.
+            all.entry(seen.path).or_insert((SystemTime::UNIX_EPOCH, px));
+        }
     }
 }
 
@@ -81,13 +118,23 @@ mod tests {
         let shown = |g: &Gallery| g.picture(&path).is_some();
         assert_eq!(g.set(items(), path.clone(), false), [path.clone()]);
         assert_eq!(g.set(items(), path.clone(), true), [path.clone()]);
-        g.put(&path, false, Some(([1, 1], vec![255; 4])));
+        let seen = |dark, px, old| Seen {
+            path: path.clone(),
+            dark,
+            small: Some(([1, 1], px)),
+            old,
+        };
+        // One from before the last change is shown until there is a new one, and does not count as that.
+        g.put(seen(false, vec![9, 9, 9, 255], true));
+        assert!(g.set(items(), path.clone(), false) == [path.clone()] && shown(&g));
+        g.set(items(), path.clone(), true);
+        g.put(seen(false, vec![255; 4], false));
         assert!(!shown(&g));
         // Only if it was seen before.
         g.changing = true;
         assert!(shown(&g));
         g.changing = false;
-        g.put(&path, true, Some(([1, 1], vec![17, 19, 28, 255])));
+        g.put(seen(true, vec![17, 19, 28, 255], false));
         assert!(shown(&g));
         for dark in [false, true] {
             assert!(g.set(items(), path.clone(), dark).is_empty() && shown(&g));

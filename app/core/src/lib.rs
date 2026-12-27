@@ -8,6 +8,7 @@
 pub mod agents;
 pub mod around;
 pub mod board;
+pub mod body;
 pub mod brand;
 pub mod change;
 pub mod contacts;
@@ -27,17 +28,21 @@ pub mod input;
 pub mod kept;
 pub mod library;
 pub mod link;
+pub mod logo;
 #[cfg(feature = "agents")]
 pub mod mcp;
 #[cfg(target_os = "android")]
 mod media;
 pub mod merge;
+pub mod opens;
 pub mod people;
 pub mod photo;
 pub mod picture;
 pub mod presence;
+pub mod previews;
 pub mod pull;
 pub mod qr;
+pub mod region;
 pub mod script;
 pub mod search;
 pub mod select;

@@ -1,5 +1,6 @@
 //! Images on the GPU: a texture for each, however many strokes show it, and four corners per stroke.
 
+use crate::kit::Kit;
 use crate::lod::Item;
 use bench_core::ImageData;
 use std::collections::HashMap;
@@ -88,100 +89,103 @@ fn sizes(d: &ImageData) -> Vec<([u32; 2], Vec<u8>)> {
 }
 
 impl Images {
-    pub fn new(target: &Target, camera: &wgpu::Buffer) -> Self {
+    pub fn new(target: &Target, camera: &wgpu::Buffer, kit: &Kit) -> Self {
         let d = &target.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("images"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("images.wgsl").into()),
-        });
-        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility,
-            ty,
-            count: None,
-        };
-        let layouts = [
-            vec![entry(
-                0,
-                wgpu::ShaderStages::VERTEX_FRAGMENT,
-                wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: true,
-                    min_binding_size: None,
-                },
-            )],
-            vec![
-                entry(
+        let (layouts, [pipeline, ink]) = kit.once("images", target.texture.format(), || {
+            let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("images"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("images.wgsl").into()),
+            });
+            let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility,
+                ty,
+                count: None,
+            };
+            let layouts = [
+                vec![entry(
                     0,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
+                    wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: None,
                     },
-                ),
-                entry(
-                    1,
-                    wgpu::ShaderStages::FRAGMENT,
-                    wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                ),
-            ],
-        ]
-        .map(|entries| {
-            d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                )],
+                vec![
+                    entry(
+                        0,
+                        wgpu::ShaderStages::FRAGMENT,
+                        wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                    ),
+                    entry(
+                        1,
+                        wgpu::ShaderStages::FRAGMENT,
+                        wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    ),
+                ],
+            ]
+            .map(|entries| {
+                d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("images"),
+                    entries: &entries,
+                })
+            });
+            let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("images"),
-                entries: &entries,
-            })
-        });
-        let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("images"),
-            bind_group_layouts: &layouts.each_ref().map(Some),
-            immediate_size: 0,
-        });
-        let attributes = [0, 1, 2].map(|i| wgpu::VertexAttribute {
-            format: wgpu::VertexFormat::Float32x2,
-            offset: u64::from(i) * 8,
-            shader_location: i,
-        });
-        let (mask, _) = crate::coverage_blends();
-        let over = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
-        let [pipeline, ink] = [
-            (over, wgpu::ColorWrites::COLOR),
-            (mask, wgpu::ColorWrites::ALPHA),
-        ]
-        .map(|(blend, write_mask)| {
-            d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("images"),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_image"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: 24,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &attributes,
-                    })],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleStrip,
-                    ..Default::default()
-                },
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_image"),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: target.texture.format(),
-                        blend: Some(blend),
-                        write_mask,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+                bind_group_layouts: &layouts.each_ref().map(Some),
+                immediate_size: 0,
+            });
+            let attributes = [0, 1, 2].map(|i| wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: u64::from(i) * 8,
+                shader_location: i,
+            });
+            let (mask, _) = crate::coverage_blends();
+            let over = wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+            let pipelines = [
+                (over, wgpu::ColorWrites::COLOR),
+                (mask, wgpu::ColorWrites::ALPHA),
+            ]
+            .map(|(blend, write_mask)| {
+                d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("images"),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_image"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(wgpu::VertexBufferLayout {
+                            array_stride: 24,
+                            step_mode: wgpu::VertexStepMode::Vertex,
+                            attributes: &attributes,
+                        })],
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleStrip,
+                        ..Default::default()
+                    },
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some("fs_image"),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: target.texture.format(),
+                            blend: Some(blend),
+                            write_mask,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            });
+            (layouts, pipelines)
         });
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
@@ -287,6 +291,10 @@ impl Images {
                 },
                 extent(*size),
             );
+        }
+        if sizes[0].1.len() > 1 << 20 {
+            // Otherwise the next frame has to pass on the photos of a whole drawing at once.
+            target.queue.submit([]);
         }
         let view = texture.create_view(&Default::default());
         target.device.create_bind_group(&wgpu::BindGroupDescriptor {
