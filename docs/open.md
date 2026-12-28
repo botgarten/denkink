@@ -24,7 +24,6 @@
 
 ## Before others get the app
 
-- The source has to be there for whoever gets the app. The repository is private so far.
 - Registering `app.denkink` with the key for signing, as Google wants it outside of its store as well.
 - For the Mac: signed with a developer account and checked by Apple, or everybody has to allow it by hand, as with the first release.
 - For Android: as a file or over the Play Store, which wants apps made for Android 16 since 31 August 2026. Outside of it Google

@@ -1,16 +1,19 @@
 //! From the moment one is alone until the name comes back, everything is one single shot: one canvas with
-//! four lights, six cards, and one camera. Where anything is depends on nothing but the time.
+//! four lights, a plan, and one camera. Where anything is depends on nothing but the time.
 
 use crate::draw::*;
 use crate::film::*;
 use crate::gpu::{H, One, W};
 use crate::score::*;
+use crate::sketch::{self, Spot, sketch};
 use std::f64::consts::TAU;
 use std::sync::OnceLock;
 
 /// The colors of those who are here. Blue is only for the person.
 pub const YOU: Color = BLUE;
-pub const TEAM: [(&str, Color); 3] = [("scout", PINK), ("skeptic", ORANGE), ("designer", GREEN)];
+const WHITE: Color = [1.0; 4];
+/// Whoever thinks along, and two friends.
+pub const TEAM: [(&str, Color); 3] = [("Claude Code", PINK), ("Mia", GREEN), ("Ben", ORANGE)];
 
 /// Goes from place to place, and rests a little at each.
 fn track(t: f64, all: &[(f64, P)]) -> P {
@@ -25,6 +28,39 @@ fn track(t: f64, all: &[(f64, P)]) -> P {
     mix(a.1, b.1, soft(span(t, a.0, b.0 - a.0)))
 }
 
+/// Along a line, from here to there.
+fn on_line(p: &[P], u: f64) -> P {
+    let q = part(p, 0.0, u.max(1e-6));
+    q.last().copied().unwrap_or(p[0])
+}
+
+fn sway(t: f64, id: f64) -> P {
+    [
+        13.0 * (t * 1.7 + id * 2.1).sin(),
+        11.0 * (t * 2.3 + id * 1.3).cos(),
+    ]
+}
+
+fn by(p: P, q: P) -> P {
+    [p[0] + q[0], p[1] + q[1]]
+}
+
+/// Something is drawn: from, how long, and the way of the pen.
+type Work<'a> = (f64, f64, &'a dyn Fn(f64) -> P);
+
+/// Rests at places, and draws in between.
+fn hand(t: f64, rests: &[(f64, P)], works: &[Work]) -> P {
+    let mut keys = rests.to_vec();
+    for (from, long, way) in works {
+        if (*from..from + long).contains(&t) {
+            return way(span(t, *from, *long));
+        }
+        keys.extend([(*from, way(0.0)), (from + long, way(1.0))]);
+    }
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    track(t, &keys)
+}
+
 // --- The camera ---
 
 const FAR: f64 = 0.05;
@@ -34,25 +70,29 @@ const AWAY: f64 = 2.4;
 const MIDDLE: P = [0.0, 20.0];
 
 fn eye(t: f64) -> (P, f64) {
-    let keys: [(f64, P, f64); 19] = [
+    let keys: [(f64, P, f64); 23] = [
         (ALONE, [0.0, 0.0], 1.0),
         (ALONE + 1.8, [0.0, 70.0], 0.68),
-        (CALL, [0.0, 90.0], 0.62),
-        (CALL + 1.5, [0.0, 90.0], 0.64),
-        (SENT, [0.0, 70.0], 0.68),
-        (WORK - 0.15, [0.0, 20.0], 0.86),
-        (WORK + 0.25, [-560.0, 240.0], 0.84),
-        (WORK + 1.0, [-420.0, -60.0], 0.80),
-        (WORK + 1.7, [110.0, 60.0], 0.78),
-        (WORK + 2.4, [850.0, 130.0], 0.92),
-        (TURN + 0.2, [880.0, 130.0], 1.0),
-        (ROUTE + 0.5, [-160.0, 20.0], 0.66),
-        (REACHED[4], [-20.0, 110.0], 0.57),
-        (MESS, [0.0, 110.0], 0.56),
-        (TIDY[0] - 0.3, [0.0, 125.0], 0.55),
-        (TIDY[0] + 0.3, [0.0, 60.0], 0.62),
-        (THROWN[1] + 0.4, MIDDLE, 0.56),
-        (TIDY[1] + 0.3, MIDDLE, 0.62),
+        (CALL - 0.2, [0.0, 90.0], 0.62),
+        (PRESS, [0.0, 0.0], 0.74),
+        (PRESS + 0.5, [0.0, 0.0], 0.70),
+        (TYPED, [0.0, 10.0], 0.76),
+        (SENT, [0.0, 10.0], 0.80),
+        (WORK - 0.15, [0.0, -30.0], 0.92),
+        (WORK + 0.4, [-330.0, -270.0], 0.92),
+        (DOODLES[1] + 0.3, [-60.0, -230.0], 0.90),
+        (DOODLES[2] + 0.4, [240.0, -200.0], 0.86),
+        (ASK - 0.2, [40.0, -20.0], 0.78),
+        (AGREE, [60.0, 70.0], 0.76),
+        (WAYS[0], [0.0, 215.0], 0.65),
+        (WAYS[2] + 0.5, [0.0, 235.0], 0.63),
+        (ORDERED, [0.0, 250.0], 0.62),
+        (SORT - 0.25, [0.0, 230.0], 0.62),
+        (SORT + 0.5, [0.0, 40.0], 0.64),
+        (SHARE - 0.2, [0.0, 20.0], 0.625),
+        (SHARE + 0.8, [0.0, -40.0], 0.565),
+        (TALK, [0.0, -40.0], 0.565),
+        (ALL - 0.6, [0.0, -20.0], 0.575),
         (ALL, MIDDLE, NEAR),
     ];
     let i = keys.partition_point(|k| k.0 <= t).clamp(1, keys.len() - 1);
@@ -86,515 +126,429 @@ fn cam(t: f64) -> Cam {
     }
 }
 
-// --- The cards ---
+// --- The plan ---
 
-pub const CARD: P = [560.0, 460.0];
-/// From one to the next when all is in order.
-const CELL: P = [640.0, 540.0];
-/// As they come: pastry, tram, sea, music, castle, and the date.
-const LOOSE: [(P, f64); 6] = [
-    ([-590.0, 400.0], 0.05),
-    ([-890.0, -120.0], -0.05),
-    ([-270.0, -210.0], 0.035),
-    ([60.0, 390.0], -0.04),
-    ([350.0, -190.0], 0.03),
-    ([980.0, 10.0], -0.03),
-];
-const DATE: usize = 5;
-/// The order in which one goes there.
-const TOUR: [usize; 5] = [1, 2, 4, 3, 0];
-const NAMES: [&str; 6] = [
-    "Pastéis",
-    "Tram 28",
-    "Cascais",
-    "Fado night",
-    "The castle",
-    "October",
-];
-
-/// Its cell among all cards: column and row.
-fn cell(i: usize) -> [i64; 2] {
-    // The date first, then as one goes there.
-    let k = TOUR.iter().position(|k| *k == i).map_or(0, |k| k + 1) as i64;
-    [k % 3 - 1, k / 3 - 1]
-}
-
-fn cell_at(c: [i64; 2]) -> P {
-    [c[0] as f64 * CELL[0], (c[1] as f64 + 0.5) * CELL[1]]
-}
-
-/// Where something lies on the canvas.
-#[derive(Clone, Copy)]
-pub struct Spot {
-    pub at: P,
-    pub angle: f64,
-    pub size: f64,
-    /// Less than 1 while it is turned around.
-    pub wide: f64,
-}
-
-impl Spot {
-    fn on(&self, p: P) -> P {
-        let q = turn([p[0] * self.size * self.wide, p[1] * self.size], self.angle);
-        [q[0] + self.at[0], q[1] + self.at[1]]
-    }
-
-    fn toward(self, at: P, angle: f64, x: f64) -> Self {
-        Self {
-            at: mix(self.at, at, x),
-            angle: lerp(self.angle, angle, x),
-            ..self
+/// What the person has drawn, what was added, and the rain: as they lie there first.
+const LOOSE: [Spot; 7] = {
+    const fn s(x: f64, y: f64, angle: f64, size: f64) -> Spot {
+        Spot {
+            at: [x, y],
+            angle,
+            size,
         }
     }
+    [
+        s(-620.0, -190.0, -0.05, 1.0),
+        s(0.0, -200.0, 0.04, 1.0),
+        s(620.0, -200.0, -0.03, 1.0),
+        s(-560.0, 465.0, 0.0, 0.92),
+        s(0.0, 475.0, 0.0, 0.92),
+        s(560.0, 465.0, 0.0, 0.92),
+        s(-640.0, 190.0, 0.0, 0.80),
+    ]
+};
+/// From one day to the next.
+const DAY: f64 = 425.0;
+const DAYS: [&str; 6] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/// The arrow below everything.
+const LINE: f64 = 235.0;
+
+fn day(i: usize) -> f64 {
+    (i as f64 - 2.5) * DAY
 }
 
-/// Thrown there, the first and the second time.
-fn thrown(i: usize, k: usize) -> (P, f64) {
-    const ALL: [[(P, f64); 6]; 2] = [
-        [
-            ([-1040.0, 330.0], 2.6),
-            ([330.0, 370.0], -0.9),
-            ([-820.0, -330.0], -2.2),
-            ([1130.0, -300.0], 0.8),
-            ([-330.0, 130.0], 1.9),
-            ([470.0, -260.0], -0.5),
-        ],
-        [
-            ([780.0, -340.0], -2.4),
-            ([-1130.0, -240.0], 1.2),
-            ([960.0, 430.0], 0.6),
-            ([-520.0, 420.0], -1.4),
-            ([230.0, 120.0], 2.7),
-            ([-420.0, -280.0], -0.7),
-        ],
-    ];
-    ALL[k][i]
+fn sorted(i: usize) -> Spot {
+    let (x, y, size) = match i {
+        // On the day when it rains one goes to the fish.
+        6 => (day(3) + 8.0, -110.0, 0.55),
+        3 => (day(3), 95.0, 0.88),
+        _ => (day(i), 50.0, 0.98),
+    };
+    Spot {
+        at: [x, y],
+        angle: 0.0,
+        size,
+    }
+}
+
+/// When each goes to its day.
+fn leaves(i: usize) -> f64 {
+    SORT - 0.10 + 0.045 * if i == 6 { 3.5 } else { i as f64 }
 }
 
 fn spot(i: usize, t: f64) -> Spot {
-    let age = t - CARDS[i];
-    let (at, angle) = LOOSE[i];
-    let hop = 1.0 - out(span(age, 0.0, 0.3));
-    let mut s = Spot {
-        at: [at[0] - 260.0 * hop, at[1] - 200.0 * hop],
-        angle: angle - 0.8 * hop,
-        size: if age < 0.0 {
-            0.0
-        } else {
-            1.0 + 0.35 * hop + 0.06 * (1.0 - spring(age, 18.0, 7.0))
-        },
-        wide: 1.0,
-    };
-    let tidy = cell_at(cell(i));
-    for k in 0..2 {
-        let side = if k == 0 { 1.0 } else { -1.0 };
-        let wait = [0.5, 0.26][k] * (s.at[0] * side + 1300.0).max(0.0) / 2600.0;
-        let e = out(span(t, THROWN[k] + wait, [0.95, 0.6][k]));
-        let (at, angle) = thrown(i, k);
-        s = s.toward(at, angle, e);
-        let e = spring(t - TIDY[k], 24.0, 13.0);
-        s = s.toward(tidy, 0.0, e);
-        s.size *= 1.0 + 0.10 * (1.0 - span(t, TIDY[k], 0.25)) * f64::from(t >= TIDY[k]);
-    }
-    if i == DATE {
-        s.wide = (span(t, TURN - 0.12, 0.34) * TAU / 2.0)
-            .cos()
-            .abs()
-            .max(0.02);
+    let e = spring(t - leaves(i), 15.0, 8.5);
+    let mut s = LOOSE[i].toward(sorted(i), e);
+    // Not straight, and nothing is drawn over the others.
+    let x = span(t, leaves(i), 0.42);
+    let hop = if i == 6 { 0.0 } else { 100.0 };
+    s.at[1] -= hop * (x * TAU / 2.0).sin() * if i % 2 == 0 { 1.0 } else { -0.5 };
+    let day = if i == 6 { 3 } else { i };
+    if t > SORT + 0.5 && t < ALL {
+        s.at[1] -= 12.0 * thump(t) * f64::from((day + ((t - SORT) / BEAT) as usize) % 2 == 0);
     }
     s
 }
 
-/// Draws on a card.
-struct On<'a, 'b> {
-    s: &'a mut Stage<'b>,
-    spot: Spot,
-}
-
-impl On<'_, '_> {
-    fn sheet(&mut self, m: P, size: P, round: f64, c: Color) {
-        let corners = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(|q| {
-            let p = [m[0] + q[0] * size[0], m[1] + q[1] * size[1]];
-            (self.s.cam.px(self.spot.on(p)), 1.0)
-        });
-        self.s.sheet(corners, size, round, c, None);
-    }
-
-    fn line(&mut self, p: &[P], width: f64, c: Color) {
-        let p: Path = p.iter().map(|p| self.spot.on(*p)).collect();
-        self.s.line(&p, width * self.spot.size, c);
-    }
-
-    fn dot(&mut self, p: P, r: f64, c: Color) {
-        self.s
-            .dot(self.spot.on(p), r * self.spot.size * self.spot.wide, c);
-    }
-
-    fn text(&mut self, words: &str, m: P, size: f64, weight: f64, c: Color) {
-        let w = text(words, 0.02);
-        let left = m[0] - w.wide * size / 2.0;
-        for (_, p) in &w.lines {
-            let p: Path = p
-                .iter()
-                .map(|p| [left + p[0] * size, m[1] + p[1] * size])
-                .collect();
-            self.line(&p, weight * size, c);
-        }
-    }
-}
-
-const WHITE: Color = [1.0; 4];
-
-/// The upper part of a card is 520 wide and 286 high, its middle is at -72.
-fn scenery(o: &mut On, i: usize, t: f64, flipped: bool) {
-    let sky = |o: &mut On, c: Color| o.sheet([0.0, -72.0], [520.0, 286.0], 22.0, c);
+/// How much of it is drawn: the person's three, the three ways, the rain.
+fn drawn(i: usize, t: f64) -> f64 {
     match i {
-        0 => {
-            sky(o, rgb(0xffe2b8));
-            for (x, y, r) in [
-                (-150.0, -60.0, 78.0),
-                (20.0, -92.0, 88.0),
-                (178.0, -48.0, 70.0),
-            ] {
-                o.dot([x, y + 9.0], r + 5.0, rgb(0xe9b978));
-                o.dot([x, y], r, rgb(0xc9792c));
-                o.dot([x, y], r * 0.80, rgb(0xffd45a));
-                for k in 0..6u64 {
-                    let a = TAU * dice(k + x as i64 as u64 % 97);
-                    let far = r * 0.55 * dice(k + 40);
-                    let at = [x + far * a.cos(), y + far * a.sin()];
-                    o.dot(at, r * (0.07 + 0.08 * dice(k + 9)), rgb(0x8a4a1a));
-                }
-            }
-        }
-        1 => {
-            sky(o, rgb(0xbfe9ff));
-            o.dot([188.0, -160.0], 30.0, YELLOW);
-            for (x, h, c) in [
-                (-200.0, 120.0, 0xff9f8a),
-                (-110.0, 165.0, 0xfff3df),
-                (-10.0, 135.0, 0x9ad4c2),
-                (90.0, 175.0, 0xffc2d4),
-                (190.0, 110.0, 0xfff3df),
-            ] {
-                o.sheet([x, 30.0 - h / 2.0], [96.0, h], 6.0, rgb(c));
-                for k in 0..2 {
-                    let y = 60.0 - h + 40.0 * f64::from(k);
-                    for side in [-22.0, 22.0] {
-                        o.sheet([x + side, y], [18.0, 24.0], 4.0, rgb(0x6f8fb0));
-                    }
-                }
-            }
-            o.sheet([0.0, 48.0], [520.0, 46.0], 14.0, rgb(0x8d93a8));
-            o.line(&[[-250.0, -118.0], [250.0, -118.0]], 4.0, INK);
-            tram(o, [20.0 * (t * 2.0).sin(), 34.0], 0.62);
-        }
-        2 => {
-            sky(o, rgb(0xaee4ff));
-            o.dot([-160.0, -145.0], 38.0, YELLOW);
-            o.sheet([0.0, 6.0], [520.0, 130.0], 20.0, rgb(0x2ea8d8));
-            // A boat.
-            let x = 90.0 + 16.0 * (t * 1.3).sin();
-            o.line(&[[x - 52.0, -46.0], [x + 52.0, -46.0]], 24.0, INK);
-            for k in 0..9 {
-                let y = -160.0 + 11.0 * f64::from(k);
-                o.line(&[[x, y], [x + 8.0 * f64::from(k), y]], 13.0, WHITE);
-            }
-            o.line(&[[x - 6.0, -172.0], [x - 6.0, -50.0]], 7.0, INK);
-            for (k, y) in [-18.0, 12.0, 44.0].into_iter().enumerate() {
-                let p: Path = (0..=40)
-                    .map(|i| {
-                        let x = -225.0 + 450.0 * f64::from(i) / 40.0;
-                        [x, y + 7.0 * (x * 0.045 + t * 2.5 + k as f64 * 2.0).sin()]
-                    })
-                    .collect();
-                o.line(&p, 6.0, [1.0, 1.0, 1.0, 0.75]);
-            }
-        }
-        3 => {
-            sky(o, rgb(0x2a2350));
-            for k in 0..14u64 {
-                let p = [250.0 * dice2(k + 3), -72.0 + 130.0 * dice2(k + 70)];
-                o.dot(p, 2.0 + 3.0 * dice(k), [1.0, 1.0, 1.0, 0.55]);
-            }
-            // A guitar.
-            let c = rgb(0xf0a04b);
-            o.line(&[[-20.0, -52.0], [150.0, -168.0]], 20.0, rgb(0x9c5a24));
-            o.line(&[[138.0, -160.0], [166.0, -179.0]], 34.0, rgb(0x7a421a));
-            o.dot([-84.0, -8.0], 66.0, c);
-            o.dot([-18.0, -53.0], 48.0, c);
-            o.dot([-46.0, -34.0], 23.0, rgb(0x3a2030));
-            for k in [-6.0, 0.0, 6.0] {
-                o.line(&[[-92.0, k], [146.0, -164.0 + k]], 2.0, WHITE);
-            }
-            for (k, x) in [40.0, 130.0, 205.0].into_iter().enumerate() {
-                let y = -20.0 - 26.0 * k as f64 + 10.0 * (t * 4.0 + k as f64).sin();
-                let c = [PINK, YELLOW, CYAN][k];
-                o.dot([x, y], 13.0, c);
-                o.line(
-                    &[[x + 11.0, y], [x + 11.0, y - 50.0], [x + 30.0, y - 40.0]],
-                    6.0,
-                    c,
-                );
-            }
-        }
-        4 => {
-            sky(o, rgb(0xffc7a8));
-            o.dot([-170.0, -150.0], 34.0, rgb(0xff7a59));
-            let hill: Path = (0..=20)
-                .map(|k| {
-                    let x = f64::from(k) / 20.0;
-                    [-225.0 + 450.0 * x, 52.0 - 64.0 * (x * TAU / 2.0).sin()]
-                })
-                .collect();
-            o.line(&hill, 40.0, rgb(0x4f9d69));
-            o.sheet([0.0, 40.0], [470.0, 56.0], 20.0, rgb(0x4f9d69));
-            let stone = rgb(0xb98a6a);
-            o.sheet([10.0, -44.0], [250.0, 80.0], 4.0, stone);
-            for (x, h) in [(-110.0, 150.0), (10.0, 190.0), (130.0, 140.0)] {
-                o.sheet([x, -4.0 - h / 2.0], [62.0, h], 4.0, stone);
-                for k in [-24.0, 0.0, 24.0] {
-                    o.sheet([x + k, -8.0 - h], [15.0, 20.0], 2.0, stone);
-                }
-                o.sheet([x, -h + 34.0], [14.0, 28.0], 7.0, rgb(0x5a3b35));
-            }
-            o.sheet([10.0, -28.0], [40.0, 56.0], 18.0, rgb(0x5a3b35));
-        }
-        _ => {
-            // The sheet of a calendar: first the wrong month.
-            let (c, words) = if flipped {
-                (rgb(0xd9f5e6), "24°")
-            } else {
-                (rgb(0xffd9cf), "35°")
-            };
-            sky(o, c);
-            let sun = if flipped { YELLOW } else { rgb(0xff5a36) };
-            let hot = if flipped { 0.0 } else { 6.0 * (t * 17.0).sin() };
-            o.dot([-130.0, -72.0], 58.0 + hot * 0.6, sun);
-            for k in 0..10 {
-                let (sin, cos) = (TAU * f64::from(k) / 10.0 + t * 0.4).sin_cos();
-                let p = |r: f64| [-130.0 + cos * r, -72.0 + sin * r];
-                o.line(&[p(76.0), p(98.0 + hot)], 10.0, sun);
-            }
-            o.text(words, [110.0, -20.0], 150.0, 0.13, INK);
-        }
+        0..=2 => soft(span(t, DOODLES[i], DOODLE)),
+        3..=5 => soft(span(t, WAYS[i - 3], WAY)),
+        _ => soft(span(t, ASK, 0.42)),
     }
 }
 
-/// `m`: the middle of its wheels.
-fn tram(o: &mut On, m: P, k: f64) {
-    let at = |x: f64, y: f64| [m[0] + x * k, m[1] + y * k];
-    o.line(&[at(-20.0, -190.0), at(30.0, -245.0)], 7.0 * k, INK);
-    o.sheet(at(0.0, -100.0), [330.0 * k, 170.0 * k], 24.0 * k, YELLOW);
-    o.sheet(at(0.0, -186.0), [280.0 * k, 22.0 * k], 10.0 * k, INK);
-    o.sheet(at(0.0, -46.0), [330.0 * k, 26.0 * k], 4.0 * k, WHITE);
-    for x in [-115.0, -38.0, 38.0, 115.0] {
-        o.sheet(at(x, -118.0), [58.0 * k, 66.0 * k], 10.0 * k, INK);
-    }
-    for x in [-90.0, 90.0] {
-        o.dot(at(x, 0.0), 30.0 * k, INK);
-        o.dot(at(x, 0.0), 12.0 * k, PAPER);
-    }
-}
+const QUESTION: &str = "And if it rains?";
+const QUESTION_AT: P = [60.0, 235.0];
+const YES: P = [720.0, 150.0];
+const NO: P = [720.0, 262.0];
+const WAYS_NAMES: [&str; 3] = ["Aquarium", "Pastéis", "Fado"];
+const ORDER_AT: P = [0.0, 850.0];
 
-fn card(s: &mut Stage, i: usize, t: f64) {
-    card_at(s, i, t, spot(i, t));
-}
-
-pub fn card_at(s: &mut Stage, i: usize, t: f64, spot: Spot) {
-    if spot.size <= 0.01 {
+fn plan(s: &mut Stage, t: f64) {
+    // In the end it is as small as everything else, and becomes strokes.
+    let there = 1.0 - span(t, SMALL, 0.3);
+    if there <= 0.0 {
         return;
     }
-    let mut o = On { s, spot };
+    let pink = alpha(PINK, there);
+    // What it is about.
+    let up = spring(t - SORT, 12.0, 7.0);
+    let at = [0.0, lerp(-470.0, -330.0, up)];
+    let words = text("A week in Lisbon", 0.03);
+    s.write(
+        &words,
+        at,
+        150.0,
+        0.12,
+        |_| alpha(INK, there),
+        |n| {
+            let e = over(span(t, WORK + 0.12 + 0.018 * n as f64, 0.24));
+            Put {
+                size: [e.max(0.0); 2],
+                ..Put::default()
+            }
+        },
+    );
+    // Everything has its day.
+    let u = out(span(t, SORT + 0.02, 0.5));
+    if u > 0.0 {
+        let (a, b) = (-1330.0, 1330.0);
+        let end = lerp(a, b, u);
+        for k in 0..6 {
+            let e = over(span(t, SORT + 0.05 + 0.06 * k as f64, 0.25));
+            s.line(
+                &[[day(k), LINE - 20.0 * e], [day(k), LINE + 20.0 * e]],
+                14.0 * e,
+                pink,
+            );
+            s.write(
+                &text(DAYS[k], 0.02),
+                [day(k), LINE + 125.0],
+                92.0 * e.max(0.0),
+                0.115,
+                |_| alpha(INK, there),
+                |_| Put::default(),
+            );
+        }
+        s.line(&[[a, LINE], [end, LINE]], 14.0, pink);
+        s.line(
+            &[
+                [end - 40.0, LINE - 34.0],
+                [end, LINE],
+                [end - 40.0, LINE + 34.0],
+            ],
+            14.0,
+            pink,
+        );
+    }
+    for i in 0..7 {
+        let u = drawn(i, t);
+        if u <= 0.0 {
+            continue;
+        }
+        let c = alpha(if i < 3 { YOU } else { PINK }, there);
+        sketch(i).draw(s, spot(i, t), 14.0, c, u, i >= 3);
+    }
+    if t >= SORT + 0.3 {
+        return;
+    }
+    // The question goes when it is answered by the plan.
+    let gone = 1.0 - span(t, SORT - 0.05, 0.25);
+    let c = alpha(PINK, gone);
+    s.hand(
+        &text(QUESTION, 0.02),
+        QUESTION_AT,
+        142.0,
+        0.105,
+        c,
+        span(t, ASK + 0.3, 0.6),
+    );
+    for (k, name) in WAYS_NAMES.into_iter().enumerate() {
+        let u = span(t, WAYS[k] + 0.25, 0.35);
+        s.hand(
+            &text(name, 0.02),
+            [LOOSE[3 + k].at[0], 682.0],
+            84.0,
+            0.11,
+            c,
+            u,
+        );
+    }
+    // Yes or no.
+    let left = 1.0 - span(t, AGREE + 0.25, 0.2);
+    for (at, yes) in [(YES, true), (NO, false)] {
+        let e = over(span(t, ASK + 0.8 + 0.08 * f64::from(!yes), 0.25)) * left;
+        if e <= 0.0 {
+            continue;
+        }
+        let pressed = yes && t >= AGREE;
+        let e = e * if yes {
+            1.0 + 0.35 * (-(t - AGREE).abs() * 14.0).exp()
+        } else {
+            1.0
+        };
+        s.dot(by(at, [0.0, 6.0]), 53.0 * e, alpha(INK, 0.10));
+        s.dot(at, 50.0 * e, if pressed { PINK } else { WHITE });
+        let c = if pressed { WHITE } else { INK };
+        let l = |p: &[P]| -> Path { p.iter().map(|p| by(at, p.map(|v| v * e))).collect() };
+        if yes {
+            s.line(&l(&[[-20.0, 2.0], [-5.0, 17.0], [22.0, -16.0]]), 9.0 * e, c);
+        } else {
+            s.line(&l(&[[-15.0, -15.0], [15.0, 15.0]]), 9.0 * e, c);
+            s.line(&l(&[[15.0, -15.0], [-15.0, 15.0]]), 9.0 * e, c);
+        }
+    }
+    order(s, t);
+}
+
+/// What the person writes on a card, and that is what is done.
+fn order(s: &mut Stage, t: f64) {
+    let away = into(span(t, DONE + 0.05, 0.3));
+    let e = over(span(t, ORDERED - 0.4, 0.28)) * (1.0 - away);
+    if e <= 0.01 {
+        return;
+    }
+    let w = text(ORDER, 0.02);
+    let at = mix(ORDER_AT, mate(0, t), away);
+    let size = [1010.0 * e, 176.0 * e];
     for j in (1..=5).rev() {
         let more = 9.0 * f64::from(j);
-        let size = CARD.map(|v| v + more);
-        o.sheet([0.0, 14.0], size, 30.0 + more / 2.0, alpha(INK, 0.022));
+        let c = alpha(INK, 0.02);
+        s.panel(
+            by(at, [0.0, 10.0]),
+            size.map(|v| v + more),
+            60.0 * e + more / 2.0,
+            c,
+        );
     }
-    let edge = if i == DATE && t > TURN + 0.05 {
-        GREEN
-    } else {
-        PINK
-    };
-    o.sheet([0.0; 2], CARD.map(|v| v + 12.0), 40.0, edge);
-    o.sheet([0.0; 2], CARD, 34.0, WHITE);
-    let flipped = t > TURN + 0.05;
-    scenery(&mut o, i, t, flipped);
-    let name = if i == DATE && !flipped {
-        "August"
-    } else {
-        NAMES[i]
-    };
-    o.text(name, [0.0, 150.0], 78.0, 0.125, INK);
-    // Where it is from.
-    let gray = blend(WHITE, INK, 0.28);
-    o.line(&[[-86.0, 194.0], [86.0, 194.0]], 8.0, gray);
-    // Its number on the way.
-    if let Some(k) = TOUR.iter().position(|k| *k == i) {
-        let e = over(span(t, REACHED[k], 0.24));
-        if e > 0.0 {
-            let m = [-CARD[0] / 2.0 + 14.0, -CARD[1] / 2.0 + 14.0];
-            o.dot(m, 54.0 * e, WHITE);
-            o.dot(m, 46.0 * e, GREEN);
-            let n = (k + 1).to_string();
-            o.text(&n, [m[0], m[1] + 24.0 * e], 66.0 * e, 0.15, WHITE);
+    s.panel(at, size.map(|v| v + 12.0 * e), 66.0 * e, YOU);
+    s.panel(at, size, 60.0 * e, WHITE);
+    let n = (((t - ORDERED) / KEY).floor() + 1.0).clamp(0.0, w.letters.len() as f64) as usize;
+    typed(s, &w, n, by(at, [0.0, 34.0 * e]), 108.0 * e, |_| INK, t);
+}
+
+/// The first `n` letters, and where the next one comes.
+fn typed(s: &mut Stage, w: &Text, n: usize, at: P, size: f64, c: impl Fn(usize) -> Color, t: f64) {
+    let hidden = [0.0; 4];
+    s.write(
+        w,
+        at,
+        size,
+        0.105,
+        |k| if k >= n { hidden } else { c(k) },
+        |_| Put::default(),
+    );
+    if n < w.letters.len() || (t * 3.0).fract() < 0.6 {
+        let left = at[0] - w.wide * size / 2.0;
+        let x = match n {
+            0 => left,
+            n => left + (w.letters[n - 1][0] + w.letters[n - 1][1] / 2.0) * size + 0.11 * size,
+        };
+        s.line(
+            &[[x, at[1] - 0.85 * size], [x, at[1] + 0.15 * size]],
+            0.062 * size,
+            YOU,
+        );
+    }
+}
+
+// --- The friends ---
+
+/// The seats of the person and the friends.
+const SEATS: [P; 3] = [[0.0, -690.0], [-1240.0, -640.0], [1240.0, -640.0]];
+const ROUND: f64 = 158.0;
+
+/// How loud somebody speaks.
+fn loud(who: usize, t: f64) -> f64 {
+    SPOKEN
+        .into_iter()
+        .filter(|(w, from, long)| *w == who && (*from..from + long).contains(&t))
+        .map(|(_, from, long)| {
+            let ends = (span(t, from, 0.05)) * (1.0 - span(t, from + long - 0.08, 0.08));
+            ends * (0.35 + 0.65 * ((t - from) * 6.4 * TAU / 2.0).sin().abs())
+        })
+        .sum()
+}
+
+/// From one device straight to the other.
+fn wires(s: &mut Stage, t: f64, there: f64) {
+    for (k, c) in [(1usize, GREEN), (2, ORANGE)] {
+        let u = out(span(t, JOIN[k] - 0.42, 0.42));
+        if u <= 0.0 {
+            continue;
+        }
+        let (a, b) = (SEATS[0], SEATS[k]);
+        let m = by(mix(a, b, 0.5), [0.0, -70.0]);
+        let p = through(&[a, m, b], false);
+        s.line(
+            &part(&p, 0.0, u),
+            11.0,
+            alpha(blend(PAPER, INK, 0.22), there),
+        );
+        if u < 1.0 {
+            s.dot(on_line(&p, u), 24.0, YOU);
+        }
+        // What goes to and fro: strokes, letters, voices.
+        let n = 5;
+        for i in 0..n {
+            let x = (t * 0.55 + f64::from(i) / f64::from(n)).fract();
+            let on = span(t, JOIN[k] + 0.2, 0.4) * there * (x * TAU / 2.0).sin().powf(0.4);
+            s.dot(on_line(&p, 1.0 - x), 15.0 * on, c);
+            s.dot(on_line(&p, (x + 0.1).fract()), 15.0 * on, YOU);
         }
     }
 }
 
-/// The way through all of them, wherever they are.
-fn tour(t: f64) -> Path {
-    let all = TOUR.map(|i| spot(i, t).at);
-    let mut p = through(&all, false);
-    // It comes from outside.
-    p.insert(0, [all[0][0] - 60.0, all[0][1] + 40.0]);
-    p
+fn seats(s: &mut Stage, t: f64) {
+    if t < SHARE - 0.1 || t > ALL + 0.4 {
+        return;
+    }
+    let there = 1.0 - span(t, ALL - 0.05, 0.28);
+    wires(s, t, there);
+    for who in 0..3 {
+        let e = over(span(t, JOIN[who], 0.32)) * there;
+        let level = loud(who, t);
+        let c = [YOU, GREEN, ORANGE][who];
+        let ring = ROUND * e * (1.14 + 0.20 * level);
+        if level > 0.02 {
+            s.dot(SEATS[who], ring + 16.0, alpha(c, 0.18));
+            s.line(&circle(SEATS[who], ring), 12.0, alpha(c, 0.75));
+        }
+        // Whoever has just come is seen.
+        let x = out(span(t, JOIN[who], 0.7));
+        if x > 0.0 && x < 1.0 {
+            s.line(
+                &circle(SEATS[who], 460.0 * x),
+                26.0 * (1.0 - x),
+                alpha(c, 1.0 - x),
+            );
+        }
+        sketch::face(s, who, SEATS[who], ROUND * e, c, level, t);
+    }
 }
 
-/// Which share of the way is drawn.
-fn toured(t: f64) -> f64 {
-    let p = tour(ROUTE);
-    let whole = length(&p);
-    let all = TOUR.map(|i| {
-        let at = spot(i, ROUTE).at;
-        let n = (0..p.len())
-            .min_by(|a, b| far(p[*a], at).total_cmp(&far(p[*b], at)))
-            .unwrap_or(0);
-        length(&p[..=n]) / whole
-    });
-    let k = REACHED.partition_point(|r| *r <= t);
-    match k {
-        0 => 0.0,
-        5 => 1.0,
-        _ => lerp(all[k - 1], all[k], both(span(t, REACHED[k - 1], BEAT))),
+/// What the three of them draw at the same time.
+const DRAWS: [(f64, f64); 3] = [(TALK + 0.55, 0.85), (TALK + 0.05, 0.6), (TALK + 0.25, 0.8)];
+const HEARTS: Spot = Spot {
+    at: [743.0, -205.0],
+    angle: 0.12,
+    size: 0.85,
+};
+const WAVES: Spot = Spot {
+    at: [-212.5, -195.0],
+    angle: -0.04,
+    size: 0.9,
+};
+
+fn liked() -> &'static Path {
+    static ALL: OnceLock<Path> = OnceLock::new();
+    ALL.get_or_init(|| {
+        ring([day(5), 50.0], [215.0, 205.0], -1.9, TAU * 1.06)
+            .into_iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let x = i as f64 / 64.0;
+                [p[0] + 20.0 * x, p[1] - 22.0 * x]
+            })
+            .collect()
+    })
+}
+
+fn together(s: &mut Stage, t: f64) {
+    let there = 1.0 - span(t, SMALL, 0.3);
+    if t < TALK || there <= 0.0 {
+        return;
     }
+    let u = |k: usize| soft(span(t, DRAWS[k].0, DRAWS[k].1));
+    s.line(&part(liked(), 0.0, u(0)), 15.0, alpha(YOU, there));
+    sketch(sketch::HEART).draw(s, HEARTS, 16.0, alpha(GREEN, there), u(1), false);
+    sketch(sketch::WAVE).draw(s, WAVES, 16.0, alpha(ORANGE, there), u(2), false);
 }
 
 // --- The lights ---
 
-/// Straight across everything, and back again in zigzag.
-fn sweep(k: usize) -> [P; 2] {
-    [
-        [[-1500.0, -420.0], [1450.0, 430.0]],
-        [[1450.0, -300.0], [-1450.0, 400.0]],
-    ][k]
-}
+/// Where all of them are when the camera goes away.
+const LAST: [P; 4] = [
+    [1090.0, 430.0],
+    [820.0, -420.0],
+    [-1480.0, 330.0],
+    [1390.0, 90.0],
+];
 
-fn scribble(k: usize) -> &'static Path {
-    static ALL: OnceLock<[Path; 2]> = OnceLock::new();
-    &ALL.get_or_init(|| {
-        [0usize, 1].map(|k| {
-            let side = if k == 0 { 1.0 } else { -1.0 };
-            let mut p = vec![sweep(k)[1]];
-            let n = 11;
-            for i in 0..n {
-                let x = side * (1150.0 - 2300.0 * f64::from(i) / f64::from(n - 1));
-                let y = if i % 2 == 0 { -480.0 } else { 520.0 };
-                let id = (i as u64) * 7 + k as u64;
-                p.push([x + 130.0 * dice2(id), y + 150.0 * dice2(id + 50)]);
-            }
-            through(&p, false)
-        })
-    })[k]
-}
-
-/// Along a line, from here to there.
-fn on_line(p: &[P], u: f64) -> P {
-    let q = part(p, 0.0, u.max(1e-6));
-    q.last().copied().unwrap_or(p[0])
-}
-
-/// When the scribbles are drawn: from, and how long.
-const SCRAWL: [(f64, f64); 2] = [(THROWN[0] + 0.62, 0.85), (THROWN[1] + 0.32, 0.5)];
-
-/// The card that one likes gets a ring.
-const LIKED: (f64, f64) = (REACHED[4] + 0.3, 0.7);
-
-fn liked() -> Path {
-    let (at, _) = LOOSE[0];
-    ring(at, [400.0, 330.0], -1.9, TAU * 1.06)
-        .into_iter()
-        .enumerate()
-        .map(|(i, p)| {
-            let x = i as f64 / 64.0;
-            [p[0] + 26.0 * x, p[1] - 30.0 * x]
-        })
-        .collect()
-}
-
-fn sway(t: f64, id: f64) -> P {
-    [
-        13.0 * (t * 1.7 + id * 2.1).sin(),
-        11.0 * (t * 2.3 + id * 1.3).cos(),
-    ]
-}
+/// "Denk it!" is here before it is pressed.
+const BUTTON: P = [0.0, -40.0];
+const ANSWER: P = [0.0, 190.0];
 
 pub fn you(t: f64) -> P {
-    let rest = |a: P, s: P| [a[0] + s[0], a[1] + s[1]];
-    let ring_from = liked()[0];
-    match t {
-        ..MESS => {
-            if (LIKED.0..LIKED.0 + LIKED.1).contains(&t) {
-                return on_line(&liked(), soft(span(t, LIKED.0, LIKED.1)));
-            }
-            let end = *liked().last().unwrap_or(&ring_from);
-            let p = track(
-                t,
-                &[
-                    (CALL + 1.2, [0.0, 0.0]),
-                    (TYPED, [-60.0, -200.0]),
-                    (WORK, [-60.0, -200.0]),
-                    (WORK + 0.7, [-1240.0, 560.0]),
-                    (LIKED.0 - 0.6, [-1240.0, 600.0]),
-                    (LIKED.0, ring_from),
-                    (LIKED.0 + LIKED.1, end),
-                    (MESS, sweep(0)[0]),
-                ],
-            );
-            let calm = span(t, ALONE, 1.0) * (1.0 - span(t, LIKED.0 - 0.7, 0.3));
-            rest(p, sway(t, 0.0).map(|v| v * calm))
-        }
-        ..ALL => {
-            for k in 0..2 {
-                let [a, b] = sweep(k);
-                let (from, long) = SCRAWL[k];
-                let run = from - THROWN[k];
-                if (THROWN[k]..from).contains(&t) {
-                    return mix(a, b, soft(span(t, THROWN[k], run)));
-                }
-                if (from..from + long).contains(&t) {
-                    return on_line(scribble(k), span(t, from, long));
-                }
-            }
-            let end = |k: usize| scribble(k)[scribble(k).len() - 1];
-            // Once more? Somebody is in the way.
-            track(
-                t,
-                &[
-                    (MESS, sweep(0)[0]),
-                    (SCRAWL[0].0 + SCRAWL[0].1, end(0)),
-                    (THROWN[1], sweep(1)[0]),
-                    (SCRAWL[1].0 + SCRAWL[1].1, end(1)),
-                    (TIDY[1] + 0.35, [1330.0, 640.0]),
-                    (TIDY[1] + 0.85, [470.0, 40.0]),
-                    (TIDY[1] + 1.15, [450.0, 30.0]),
-                    (TIDY[1] + 1.6, [900.0, 420.0]),
-                    (ALL, [700.0, 330.0]),
-                ],
-            )
-        }
-        _ => busy(t, 0),
+    if t >= ALL {
+        return busy(t, 0);
     }
+    let doodle = |i: usize| move |u: f64| LOOSE[i].on(sketch(i).tip(soft(u)));
+    let (a, b, c) = (doodle(0), doodle(1), doodle(2));
+    let ring = |u: f64| on_line(liked(), soft(u));
+    let p = hand(
+        t,
+        &[
+            (CALL - 0.3, [0.0, 0.0]),
+            (CALL + 0.2, [420.0, 360.0]),
+            (PRESS - 0.4, [420.0, 340.0]),
+            (PRESS - 0.05, [300.0, 30.0]),
+            (PRESS + 0.12, [300.0, 30.0]),
+            (PRESS + 0.8, [760.0, 420.0]),
+            (SENT, [800.0, 400.0]),
+            (WORK - 0.4, [420.0, 330.0]),
+            (WORK, LOOSE[0].on(sketch(0).tip(0.0))),
+            (ASK - 0.3, [900.0, 40.0]),
+            (AGREE - 0.55, [960.0, 60.0]),
+            (AGREE - 0.08, by(YES, [6.0, 8.0])),
+            (AGREE + 0.12, by(YES, [6.0, 8.0])),
+            (WAYS[1], [1010.0, 330.0]),
+            (ORDERED - 0.35, [700.0, 940.0]),
+            (DONE, [690.0, 930.0]),
+            (SORT, [900.0, 760.0]),
+            (SORT + 0.8, [1060.0, 520.0]),
+            (SHARE - 0.1, [1080.0, 500.0]),
+            (SHARE + 0.8, [-1010.0, -390.0]),
+            (DEVICES + 0.8, [-1030.0, -370.0]),
+            (DRAWS[0].0 - 0.7, [-900.0, -330.0]),
+            (ALL, LAST[0]),
+        ],
+        &[
+            (DOODLES[0], DOODLE, &a),
+            (DOODLES[1], DOODLE, &b),
+            (DOODLES[2], DOODLE, &c),
+            (DRAWS[0].0, DRAWS[0].1, &ring),
+        ],
+    );
+    let calm = span(t, ALONE, 1.0) * (1.0 - span(t, CALL - 0.5, 0.4));
+    by(p, sway(t, 0.0).map(|v| v * calm))
 }
 
 /// While the camera goes away they are everywhere.
 fn busy(t: f64, id: usize) -> P {
-    let from = [
-        [700.0, 330.0],
-        [-1390.0, -260.0],
-        [1060.0, -470.0],
-        [180.0, 60.0],
-    ][id];
+    let from = LAST[id];
     let k = ((t - ALL) / BEAT).max(0.0);
     let place = |n: f64| -> P {
         if n < 0.5 {
@@ -615,89 +569,85 @@ fn busy(t: f64, id: usize) -> P {
     ]
 }
 
-fn by(p: P, q: P) -> P {
-    [p[0] + q[0], p[1] + q[1]]
-}
-
-const NOTE: P = [930.0, 545.0];
-
 pub fn mate(k: usize, t: f64) -> P {
     if t >= ALL {
         return busy(t, k + 1);
     }
-    let corner = [225.0, 190.0];
-    let home = [[-470.0, -330.0], [330.0, -450.0], [500.0, 470.0]][k];
     let p = match k {
         0 => {
-            let mut keys = vec![(ALONE, home), (WORK - 0.2, home)];
-            keys.extend((0..6).map(|i| (CARDS[i] + 0.05, by(LOOSE[i].0, corner))));
-            keys.extend([
-                (WORK + 2.5, [500.0, -700.0]),
-                (TURN - 0.35, [560.0, -560.0]),
-                (TURN - 0.05, by(LOOSE[DATE].0, [-230.0, 60.0])),
-                (TURN + 0.6, [560.0, -560.0]),
-                (ROUTE + 0.8, [-100.0, -610.0]),
-                (MESS, [-190.0, -620.0]),
-                (THROWN[0] + 0.3, [-1240.0, -640.0]),
-                (TIDY[0] + 0.4, [-1400.0, -300.0]),
-                (ALL, [-1390.0, -260.0]),
-            ]);
-            track(t, &keys)
-        }
-        1 => track(
-            t,
-            &[
-                (ALONE, home),
-                (WORK, home),
-                (WORK + 1.0, [900.0, -420.0]),
-                (DOUBT - 0.25, [1300.0, 640.0]),
-                (DOUBT, by(NOTE, [265.0, 100.0])),
-                (TURN + 0.2, by(NOTE, [285.0, 90.0])),
-                (TURN + 1.2, [1330.0, 420.0]),
-                (MESS, [1330.0, 300.0]),
-                (THROWN[0] + 0.5, [1330.0, -660.0]),
-                (TIDY[0] + 0.4, [1130.0, -480.0]),
-                (ALL, [1060.0, -470.0]),
-            ],
-        ),
-        _ => {
-            if (ROUTE..REACHED[4]).contains(&t) {
-                return by(on_line(&tour(t), toured(t)), [0.0, 0.0]);
-            }
-            track(
+            let planning = |u: f64| {
+                [
+                    lerp(-560.0, 560.0, u),
+                    BUTTON[1] + 34.0 + 12.0 * (u * 60.0).sin(),
+                ]
+            };
+            let rain = |u: f64| LOOSE[6].on(sketch(6).tip(soft(u)));
+            let asks = |u: f64| [lerp(-500.0, 600.0, u), 275.0 + 12.0 * (u * 55.0).sin()];
+            let way = |i: usize| move |u: f64| LOOSE[3 + i].on(sketch(3 + i).tip(soft(u)));
+            let (a, b, c) = (way(0), way(1), way(2));
+            let line = |u: f64| [lerp(-1330.0, 1330.0, out(u)), LINE];
+            hand(
                 t,
                 &[
-                    (ALONE, home),
-                    (WORK, home),
-                    (WORK + 0.8, [-1250.0, 300.0]),
-                    (ROUTE - 0.5, [-1250.0, 60.0]),
-                    (ROUTE, tour(ROUTE)[0]),
-                    (REACHED[4], LOOSE[0].0),
-                    (LIKED.0, [500.0, 700.0]),
-                    (THROWN[0], [1180.0, 560.0]),
-                    // It looks at all of this.
-                    (THROWN[0] + 0.5, [1230.0, 610.0]),
-                    (TIDY[0] - 0.2, [1220.0, 590.0]),
-                    (TIDY[0], [0.0, 0.0]),
-                    (THROWN[1], [0.0, 0.0]),
-                    (THROWN[1] + 0.2, [0.0, 660.0]),
-                    (TIDY[1] - 0.12, [0.0, 660.0]),
-                    (TIDY[1], [0.0, 0.0]),
-                    (TIDY[1] + 0.55, [120.0, 0.0]),
-                    (TIDY[1] + 0.75, [330.0, 10.0]),
-                    (TIDY[1] + 1.2, [345.0, 10.0]),
-                    (ALL, [180.0, 60.0]),
+                    (PRESS, BUTTON),
+                    (PRESS + 0.6, [-620.0, -200.0]),
+                    (PLANNING.0 + PLANNING.1 + 0.3, [300.0, -340.0]),
+                    (SENT + 0.3, [260.0, -330.0]),
+                    (WORK - 0.1, [300.0, -320.0]),
+                    (WORK + 0.8, [980.0, -420.0]),
+                    (DOODLES[2] + 0.3, [1010.0, -330.0]),
+                    (ASK - 0.45, [-240.0, 180.0]),
+                    (AGREE, [420.0, 345.0]),
+                    (WAYS[2] + WAY + 0.4, [960.0, 560.0]),
+                    (DONE + 0.05, [900.0, 590.0]),
+                    (SORT + 1.3, [820.0, -300.0]),
+                    (SHARE + 1.0, [800.0, -400.0]),
+                    (TALK, [790.0, -410.0]),
+                    (ALL, LAST[1]),
+                ],
+                &[
+                    (PLANNING.0, PLANNING.1, &planning),
+                    (ASK, 0.42, &rain),
+                    (ASK + 0.45, 0.5, &asks),
+                    (WAYS[0], 0.249, &a),
+                    (WAYS[1], 0.249, &b),
+                    (WAYS[2], WAY, &c),
+                    (SORT, 0.5, &line),
                 ],
             )
         }
+        1 => {
+            let heart = |u: f64| HEARTS.on(sketch(sketch::HEART).tip(soft(u)));
+            hand(
+                t,
+                &[
+                    (JOIN[1], [-1180.0, -420.0]),
+                    (JOIN[1] + 0.9, [-1500.0, 60.0]),
+                    (DEVICES + 1.0, [-1520.0, 320.0]),
+                    (ALL, LAST[2]),
+                ],
+                &[(DRAWS[1].0, DRAWS[1].1, &heart)],
+            )
+        }
+        _ => {
+            let wave = |u: f64| WAVES.on(sketch(sketch::WAVE).tip(soft(u)));
+            hand(
+                t,
+                &[
+                    (JOIN[2], [1180.0, -420.0]),
+                    (JOIN[2] + 0.9, [1400.0, 80.0]),
+                    (DEVICES + 1.2, [1390.0, -60.0]),
+                    (ALL, LAST[3]),
+                ],
+                &[(DRAWS[2].0, DRAWS[2].1, &wave)],
+            )
+        }
     };
-    let calm = if (WORK - 0.2..MESS).contains(&t) {
-        0.4
-    } else {
-        1.0
-    };
-    by(p, sway(t, k as f64 + 1.0).map(|v| v * calm))
+    by(p, sway(t, k as f64 + 1.0).map(|v| v * 0.4))
 }
+
+/// Since when somebody is there.
+const COME: [f64; 3] = [PRESS + 0.35, JOIN[1] + 0.1, JOIN[2] + 0.1];
 
 /// Always the same size, however near the camera is.
 pub fn lamp(s: &mut Stage, p: P, c: Color, name: &str, on: f64, night: f64) {
@@ -744,114 +694,120 @@ const ASKS: [(&str, P); 3] = [
 ];
 
 fn questions(s: &mut Stage, t: f64) {
-    let day = t >= WORK;
-    let answered = [CARDS[5], TURN + 0.1, REACHED[4]];
-    let gone = 1.0 - span(t, MESS - 0.1, 0.3);
+    let gone = 1.0 - span(t, PRESS - 0.05, 0.4);
+    if gone <= 0.0 {
+        return;
+    }
     for (i, (w, at)) in ASKS.into_iter().enumerate() {
         let u = span(t, ASKED[i], 0.55);
-        let yes = span(t, answered[i], 0.3);
-        let c = if day {
-            blend(blend(PAPER, INK, 0.34), TEAM[[0, 0, 2][i]].1, yes)
-        } else {
-            let dim = 0.9 - 0.5 * span(t, CALL - 0.2, 0.6);
-            blend(NIGHT, PAPER, dim)
-        };
-        let words = text(w, 0.02);
-        s.hand(&words, at, 150.0, 0.1, alpha(c, gone), u);
-        if yes > 0.0 {
-            let x = at[0] + words.wide * 75.0 + 70.0;
-            let tick = [
-                [x, at[1] - 50.0],
-                [x + 36.0, at[1] - 8.0],
-                [x + 110.0, at[1] - 112.0],
-            ];
-            s.line(&part(&tick, 0.0, out(yes)), 20.0, alpha(c, gone));
-        }
+        let dim = 0.9 - 0.5 * span(t, CALL - 0.2, 0.6);
+        let c = alpha(blend(NIGHT, PAPER, dim), gone);
+        s.hand(&text(w, 0.02), at, 150.0, 0.1, c, u);
     }
 }
 
-/// What the person says to all of them.
-fn message(s: &mut Stage, t: f64) {
-    if t < TYPED - 0.4 {
+/// The button, and what becomes of it.
+fn denk_it(s: &mut Stage, t: f64) {
+    let words = text("Denk it!", 0.03);
+    let age = t - PRESS;
+    if age < 0.0 {
+        let e = over(span(t, CALL - 0.05, 0.36));
+        let down = soft(span(t, PRESS - 0.09, 0.09));
+        let k = e * (1.0 + 0.025 * thump(t)) * (1.0 - 0.10 * down);
+        if k <= 0.01 {
+            return;
+        }
+        s.glow(BUTTON, 380.0 * k, alpha(BLUE, 0.30));
+        s.panel(BUTTON, [1180.0 * k, 330.0 * k], 165.0 * k, BLUE);
+        let at = by(BUTTON, [0.0, 72.0 * k]);
+        s.write(&words, at, 215.0 * k, 0.14, |_| WHITE, |_| Put::default());
+        return;
+    }
+    // Pressed: it bursts, and the words jump out of it.
+    let x = out(span(age, 0.0, 0.55));
+    if x < 1.0 {
+        for k in 0..70u64 {
+            let (sin, cos) = (TAU * dice(k + 300)).sin_cos();
+            let r = 260.0 + 1300.0 * x * (0.35 + 0.65 * dice(k + 600));
+            let p = |r: f64| [BUTTON[0] + cos * r, BUTTON[1] + sin * r * 0.8];
+            s.line(
+                &[p(r), p(r + 150.0 * (1.0 - x))],
+                18.0 * (1.0 - x),
+                BRIGHT[k as usize % 7],
+            );
+        }
+        let c = alpha(PINK, 0.8 * (1.0 - x));
+        s.line(&circle(BUTTON, 1700.0 * x), 90.0 * (1.0 - x) + 1.0, c);
+    }
+    let away = into(span(age, 0.62, 0.28));
+    if away >= 1.0 {
+        return;
+    }
+    s.glow(
+        BUTTON,
+        620.0,
+        alpha(PINK, 0.35 * (1.0 - away) * (-age * 1.5).exp()),
+    );
+    let put = |late: f64| {
+        move |n: usize| {
+            let a = age - 0.018 * n as f64 - late;
+            let e = 1.0 + 0.55 * (-a.max(0.0) * 9.0).exp() * f64::from(a > 0.0);
+            let side = if n % 2 == 0 { 1.0 } else { -1.0 };
+            let jump = (-a.max(0.0) * 6.0).exp() * (a.max(0.0) * 26.0).sin();
+            Put {
+                by: [0.0, -90.0 * jump - 420.0 * away],
+                angle: 0.22 * side * jump,
+                size: [e * (1.0 - away); 2],
+            }
+        }
+    };
+    let at = by(BUTTON, [0.0, 100.0]);
+    let far_echo = 46.0 * (-age * 3.2).exp();
+    for k in (1..=6).rev() {
+        let d = far_echo * f64::from(k) * 0.6;
+        let c = BRIGHT[(k as usize + 1) % 7];
+        s.write(
+            &words,
+            by(at, [d, d]),
+            330.0,
+            0.15,
+            |_| c,
+            put(0.012 * f64::from(k)),
+        );
+    }
+    s.write(&words, at, 330.0, 0.15, |_| WHITE, put(0.0));
+}
+
+/// What is asked, and what the person answers.
+fn talk(s: &mut Stage, t: f64) {
+    let away = into(span(t, WORK - 0.4, 0.38));
+    if t < PLANNING.0 || away >= 1.0 {
+        return;
+    }
+    let k = 1.0 - away;
+    let words = text("What are you planning?", 0.02);
+    let (from, long) = PLANNING;
+    s.hand(
+        &words,
+        BUTTON,
+        142.0 * k,
+        0.105,
+        alpha(PINK, k),
+        span(t, from, long),
+    );
+    if t < TYPED - 0.25 {
         return;
     }
     let w = text(SAID, 0.02);
     let n = ((t - TYPED) / KEY).floor() + 1.0;
     let n = n.clamp(0.0, w.letters.len() as f64) as usize;
     let sent = span(t, SENT, 0.25);
-    let away = into(span(t, WORK - 0.45, 0.4));
-    let size = 128.0 * (1.0 + 0.10 * (sent * TAU / 2.0).sin()) * (1.0 - away);
-    if size < 1.0 {
-        return;
+    let size = 142.0 * (1.0 + 0.10 * (sent * TAU / 2.0).sin()) * k;
+    if sent > 0.0 {
+        s.write(&w, ANSWER, size, 0.105, |_| PAPER, |_| Put::default());
+    } else {
+        typed(s, &w, n, ANSWER, size, |_| PAPER, t);
     }
-    let at = [lerp(0.0, -60.0, away), lerp(110.0, -200.0, away)];
-    let left = at[0] - w.wide * size / 2.0;
-    s.write(
-        &w,
-        at,
-        size,
-        0.105,
-        |k| {
-            if k >= n {
-                [0.0; 4]
-            } else if k < 4 {
-                rgb(0x6fa5ff)
-            } else {
-                PAPER
-            }
-        },
-        |k| {
-            let e = over(span(t, TYPED + k as f64 * KEY, 0.12));
-            Put {
-                size: [e.max(0.0); 2],
-                ..Put::default()
-            }
-        },
-    );
-    let blink = t < TYPED + 28.0 * KEY + 0.1 || (t * 3.0).fract() < 0.6;
-    if sent == 0.0 && blink {
-        let x = if n == 0 {
-            left
-        } else {
-            left + (w.letters[n - 1][0] + w.letters[n - 1][1] / 2.0) * size + 14.0
-        };
-        s.line(
-            &[[x, at[1] - 0.85 * size], [x, at[1] + 0.15 * size]],
-            8.0,
-            BLUE,
-        );
-    }
-}
-
-fn doubt(s: &mut Stage, t: f64) {
-    let e = over(span(t, DOUBT, 0.24)) * (1.0 - into(span(t, TURN + 0.05, 0.3)));
-    if e <= 0.01 {
-        return;
-    }
-    // The arrow hits the card.
-    let to = by(LOOSE[DATE].0, [-10.0, 262.0]);
-    let from = by(NOTE, [-10.0, -86.0]);
-    let u = out(span(t, DOUBT, 0.16));
-    let tip = mix(from, to, u);
-    s.line(&[from, tip], 15.0 * e, ORANGE);
-    s.line(
-        &[by(tip, [-36.0, 38.0]), tip, by(tip, [36.0, 38.0])],
-        15.0 * e,
-        ORANGE,
-    );
-    let shake = 0.05 * (1.0 - span(t, DOUBT, 0.5)) * (t * 60.0).sin();
-    let mut o = On {
-        s,
-        spot: Spot {
-            at: NOTE,
-            angle: 0.025 + shake,
-            size: e,
-            wide: 1.0,
-        },
-    };
-    o.sheet([0.0, 8.0], [610.0, 170.0], 40.0, alpha(INK, 0.08));
-    o.sheet([0.0; 2], [600.0, 160.0], 36.0, ORANGE);
-    o.text("August? 35°", [0.0, 32.0], 92.0, 0.13, WHITE);
 }
 
 /// Waits for something: three dots by turns.
@@ -874,20 +830,20 @@ pub fn world_scene(s: &mut Stage, t: f64) {
     let c = cam(t);
     s.cam = c;
     s.cam.zoom *= 1.0
-        + if (WORK..ALL).contains(&t) {
-            0.018 * hit
+        + if (WORK..SHARE).contains(&t) {
+            0.014 * hit
         } else {
             0.0
         };
     let much = match t {
         ..WORK => 0.0,
-        ..MESS => 6.0,
-        ..ALL => 5.0,
+        ..SHARE => 4.0,
+        ..ALL => 0.0,
         _ => 4.0,
     };
     s.cam.shake = shaken(t, much);
-    // Hit by everything being put in order.
-    for k in TIDY {
+    // Hit by the button, and by everything falling into its place.
+    for k in [PRESS, SORT] {
         let a = 16.0 * (-(t - k) * 11.0).exp() * f64::from(t >= k);
         s.cam.shake = by(s.cam.shake, [a * (t * 97.0).sin(), a * (t * 83.0).cos()]);
     }
@@ -912,51 +868,32 @@ pub fn world_scene(s: &mut Stage, t: f64) {
         let dim = 0.16 * span(day, 0.6, 0.4);
         grid(s, 90.0, blend(PAPER, INK, dim), |_| 3.2);
     }
-    if t < ALL {
-        questions(s, t);
-    }
     field(s, t);
     s.cam = world;
-    if c.zoom > SMALL {
-        let p = tour(t);
-        let line = if t < ROUTE {
-            Path::new()
-        } else {
-            part(&p, 0.0, toured(t))
-        };
-        s.line(&line, 34.0, blend(PAPER, GREEN, 0.25));
-        s.line(&line, 17.0, GREEN);
-        // The last one that was touched lies on top.
-        for i in [1, 2, 4, 3, 0, 5] {
-            card(s, i, t);
-        }
-        doubt(s, t);
-        if t < MESS + 0.4 {
-            let u = soft(span(t, LIKED.0, LIKED.1));
-            let gone = 1.0 - span(t, MESS, 0.3);
-            s.line(&part(&liked(), 0.0, u), 20.0, alpha(BLUE, gone));
-        }
-        for k in 0..2 {
-            let (from, long) = SCRAWL[k];
-            let u = span(t, from, long);
-            let gone = 1.0 - out(span(t, TIDY[k], 0.22));
-            if u > 0.0 && gone > 0.0 {
-                s.line(&part(scribble(k), 0.0, u), 26.0 * gone, BLUE);
-            }
-            // The order comes from the middle.
-            let x = out(span(t, TIDY[k], 0.55));
-            if x > 0.0 && x < 1.0 {
-                let ring = circle([0.0; 2], 1900.0 * x);
-                s.line(&ring, 70.0 * (1.0 - x), alpha(GREEN, 1.0 - x));
-            }
-        }
+    let x = out(span(t, SORT, 0.55));
+    if x > 0.0 && x < 1.0 {
+        let ring = circle([0.0, 100.0], 1900.0 * x);
+        s.line(&ring, 60.0 * (1.0 - x), alpha(PINK, 0.8 * (1.0 - x)));
     }
+    plan(s, t);
+    together(s, t);
+    seats(s, t);
     let lit = 1.0 - span(t, ALL + 2.3, 0.4);
     for (k, (name, c)) in TEAM.into_iter().enumerate() {
-        // Nobody's name is in the way when two of them meet.
-        let meets = k == 2 && (TIDY[1] + 0.3..ALL).contains(&t);
-        let side = if meets { -1.0 } else { 1.0 };
-        tagged(s, mate(k, t), c, name, lit, 0.0, side);
+        let p = mate(k, t);
+        let on = lit * over(span(t, COME[k], 0.25));
+        tagged(s, p, c, name, on, 0.0, 1.0);
+        if k == 0 {
+            let waits = [
+                (DOODLES[2] + 0.5, ASK),
+                (AGREE + 0.1, WAYS[0]),
+                (DONE + 0.1, SORT - 0.1),
+            ];
+            for (from, to) in waits {
+                let on = span(t, from, 0.12) * (1.0 - span(t, to - 0.1, 0.1));
+                thinking(s, p, c, t, on);
+            }
+        }
     }
     lamp(s, you(t), YOU, "you", lit, 0.0);
     say(s, t);
@@ -967,51 +904,41 @@ fn night(s: &mut Stage, t: f64) {
     let shown = span(t, ALONE + 0.1, 1.2);
     grid(s, 180.0, blend(NIGHT, PAPER, 0.17 * shown), |_| 3.4);
     questions(s, t);
-    let u = span(t, ALONE + 4.0 * BEAT, 1.1);
-    let gone = 1.0 - span(t, CALL - 0.15, 0.4);
+    let gone = 1.0 - span(t, CALL - 0.25, 0.25);
     s.hand(
         &text("You don't have to think alone.", 0.02),
         [0.0, 330.0],
         142.0,
         0.105,
         alpha(PAPER, gone),
-        u,
+        span(t, ALONE + 4.0 * BEAT, 1.1),
     );
-    message(s, t);
+    denk_it(s, t);
+    talk(s, t);
     // The heart is seen as well, as in the beginning.
     let at = you(t);
-    for k in kicks().into_iter().filter(|k| (ALONE..SENT).contains(k)) {
+    for k in kicks().into_iter().filter(|k| (ALONE..CALL).contains(k)) {
         let x = span(t, k, 1.0);
         if x > 0.0 && x < 1.0 {
             let c = alpha(blend(BLUE, PAPER, 0.3), 0.8 * (1.0 - x).powi(2));
             s.line(&circle(at, 40.0 + 420.0 * out(x)), 7.0 * (1.0 - x) + 0.8, c);
         }
     }
-    // What was said goes out to all of them.
+    // What was said goes out.
     for j in 0..3 {
         let x = span(t, SENT + 0.09 * f64::from(j), 1.0);
         if x > 0.0 && x < 1.0 {
             let c = alpha(BLUE, (1.0 - x) * (0.9 - 0.25 * f64::from(j)));
-            s.line(&circle(at, 1900.0 * out(x)), 26.0 * (1.0 - x) + 1.0, c);
+            s.line(&circle(ANSWER, 1900.0 * out(x)), 26.0 * (1.0 - x) + 1.0, c);
         }
     }
-    for (k, (name, c)) in TEAM.into_iter().enumerate() {
-        let age = t - COME[k];
-        if age < 0.0 {
-            continue;
-        }
-        let p = mate(k, t);
-        let heard = SENT + 0.16 + 0.05 * k as f64;
-        let flash = (-age * 4.0).exp() + (-(t - heard) * 5.0).exp() * f64::from(t >= heard);
-        s.glow(p, 420.0, alpha(c, 0.55 * flash.min(1.0)));
-        let x = out(span(age, 0.0, 0.8));
-        if x < 1.0 {
-            s.line(
-                &circle(p, 330.0 * x),
-                14.0 * (1.0 - x) + 0.5,
-                alpha(c, 1.0 - x),
-            );
-        }
+    let (name, c) = TEAM[0];
+    let age = t - COME[0];
+    if age > 0.0 {
+        let p = mate(0, t);
+        let heard = SENT + 0.16;
+        let flash = (-age * 3.0).exp() + (-(t - heard) * 4.0).exp() * f64::from(t >= heard);
+        s.glow(p, 420.0, alpha(c, 0.5 * flash.min(1.0)));
         lamp(s, p, c, name, spring(age, 15.0, 8.0), 1.0);
         let on = span(t, heard + 0.15, 0.2) * (1.0 - span(t, WORK - 0.3, 0.15));
         if on > 0.0 {
@@ -1019,7 +946,14 @@ fn night(s: &mut Stage, t: f64) {
         }
     }
     let name = if t > CALL - 0.1 { "you" } else { "" };
-    lamp(s, at, YOU, name, 1.0 + 0.35 * hit, 1.0);
+    lamp(
+        s,
+        at,
+        YOU,
+        name,
+        1.0 + 0.35 * hit * (1.0 - span(t, CALL, 0.3)),
+        1.0,
+    );
 }
 
 /// Large words over all of it. They have a border of paper, so they can be read everywhere.
@@ -1029,7 +963,12 @@ fn say(s: &mut Stage, t: f64) {
     s.cam.shake = shake;
     let low = [0.0, DOWN - 62.0];
     for (w, size, from, to) in [
-        ("Make a mess.", 165.0, MESS + 0.05, TIDY[0]),
+        ("It asks.", 165.0, ASK, AGREE),
+        ("It draws.", 165.0, WAYS[0], ORDERED - 0.35),
+        ("It sorts.", 165.0, SORT, SHARE - 0.02),
+        ("Think together.", 165.0, SHARE, DEVICES - 0.02),
+        ("Device to device. No account.", 120.0, DEVICES, TALK - 0.02),
+        ("Talk while you draw.", 150.0, TALK, ALL - 0.02),
         ("One canvas.", 175.0, ALL, ALL + 1.95),
         ("100,000 strokes.", 165.0, ALL + 2.0, ALL + 3.7),
         ("Still fluid.", 175.0, ALL + 3.75, OUTRO - 0.35),
@@ -1049,8 +988,19 @@ const COLUMNS: i64 = 64;
 const ROWS: i64 = 40;
 const PARTS: usize = 40;
 const MANY: usize = COLUMNS as usize * ROWS as usize * PARTS;
-/// Below this zoom the six cards are made of strokes like all others.
-const SMALL: f64 = 0.17;
+/// When the plan gets so small that it is made of strokes like everything else.
+const SMALL: f64 = ALL + 1.05;
+const CARD: P = [560.0, 460.0];
+const CELL: P = [640.0, 540.0];
+
+fn cell_at(c: [i64; 2]) -> P {
+    [c[0] as f64 * CELL[0], (c[1] as f64 + 0.5) * CELL[1]]
+}
+
+/// The plan lies here.
+fn is_covered(c: [i64; 2]) -> bool {
+    c[0].abs() <= 2 && (-1..=0).contains(&c[1])
+}
 
 /// A stroke of one of all the cards, and where it goes when they become the sign.
 struct Bit {
@@ -1059,14 +1009,13 @@ struct Bit {
     b: P,
     width: f64,
     color: Color,
-    six: bool,
+    covered: bool,
     goal: [f64; 3],
 }
 
 fn bits() -> &'static Vec<Bit> {
     static ALL: OnceLock<Vec<Bit>> = OnceLock::new();
     ALL.get_or_init(|| {
-        let six: Vec<[i64; 2]> = (0..6).map(cell).collect();
         let goals = sign(MANY);
         let mut out = Vec::with_capacity(MANY);
         for r in 0..ROWS {
@@ -1115,7 +1064,7 @@ fn bits() -> &'static Vec<Bit> {
                         b,
                         width,
                         color,
-                        six: six.contains(&c),
+                        covered: is_covered(c),
                         // Neighbors do not stay together.
                         goal: goals[(i * 7919) % MANY],
                     });
@@ -1143,19 +1092,16 @@ fn field(s: &mut Stage, t: f64) {
         let y = ((d / edge).max(1.0).ln() / (NEAR / FAR).ln()).clamp(0.0, 1.0);
         ALL + AWAY * (0.5 - ((1.0 - 2.0 * y).asin() / 3.0).sin())
     };
-    let small = c.zoom > SMALL;
     let make = |i: usize, b: &Bit| -> Option<One> {
-        if b.six && small {
-            return None;
-        }
         let id = i as u64;
         let d = b.cell[0].hypot(b.cell[1] * 1.5);
-        let from = seen_at(d) - 0.05 + 0.4 * dice((i / PARTS) as u64 + 77);
-        let e = if b.six {
-            1.0
+        let late = 0.4 * dice((i / PARTS) as u64 + 77);
+        let from = if b.covered {
+            SMALL + 0.6 * late
         } else {
-            over(span(t, from, 0.24))
+            (seen_at(d) - 0.05).max(ALL + 0.25) + late
         };
+        let e = over(span(t, from, 0.24));
         if e <= 0.0 {
             return None;
         }
@@ -1265,32 +1211,24 @@ fn sign(n: usize) -> Vec<[f64; 3]> {
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One shot: nobody and nothing is suddenly somewhere else.
-    #[test]
-    fn nothing_jumps() {
-        let mut last: Option<Vec<P>> = None;
-        let mut bad = Vec::new();
-        for f in (ALONE * 240.0) as i64..(OUTRO * 240.0) as i64 {
-            let t = f as f64 / 240.0;
-            let c = cam(t);
-            let mut now = vec![c.px([0.0; 2]), c.px([300.0, 0.0]), c.px(you(t))];
-            now.extend((0..3).map(|k| c.px(mate(k, t))));
-            if t < ALL + 1.0 {
-                now.extend((0..6).map(|i| c.px(spot(i, t).at)));
-            }
-            if let Some(l) = &last {
-                for (i, (a, b)) in l.iter().zip(&now).enumerate() {
-                    if far(*a, *b) > 75.0 {
-                        bad.push(format!("{t:.3} s: number {i} goes {:.0} px", far(*a, *b)));
-                    }
+/// One shot: nobody and nothing is suddenly somewhere else. What does, and when.
+pub fn jumps() -> Vec<String> {
+    let mut last: Option<Vec<P>> = None;
+    let mut bad = Vec::new();
+    for f in (ALONE * 240.0) as i64..(OUTRO * 240.0) as i64 {
+        let t = f as f64 / 240.0;
+        let c = cam(t);
+        let mut now = vec![c.px([0.0; 2]), c.px([300.0, 0.0]), c.px(you(t))];
+        now.extend((0..3).map(|k| c.px(mate(k, t))));
+        now.extend((0..7).map(|i| c.px(spot(i, t).at)));
+        if let Some(l) = &last {
+            for (i, (a, b)) in l.iter().zip(&now).enumerate() {
+                if far(*a, *b) > 75.0 {
+                    bad.push(format!("{t:.3} s: number {i} goes {:.0} px", far(*a, *b)));
                 }
             }
-            last = Some(now);
         }
-        assert!(bad.is_empty(), "{}", bad.join("\n"));
+        last = Some(now);
     }
+    bad
 }

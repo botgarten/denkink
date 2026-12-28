@@ -25,12 +25,18 @@ The name is German *denken*, to think, and *ink*.
     <td valign="top"><strong>Zoom without a limit.</strong> There is always room inside of a thought, and it stays sharp all the way down.</td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/images/agents.webp" alt="Agents put down cards for a trip, one of them objects to August at 35 degrees, and the date becomes October"></td>
-    <td width="50%"><img src="docs/images/strokes.webp" alt="Six cards become thousands, a hundred thousand strokes, which fly together into the sign of the app"></td>
+    <td width="50%"><img src="docs/images/think.webp" alt="Somebody has drawn a plane, a tram and the beach. Claude Code asks: and if it rains? It draws an aquarium, a cake and a guitar, and sorts everything by day"></td>
+    <td width="50%"><img src="docs/images/together.webp" alt="Two friends join with their faces, straight from device to device, and all three talk and draw on the plan at the same time"></td>
   </tr>
   <tr>
-    <td valign="top"><strong>Agents at the same table.</strong> They write cards, sketch and object, by the same rules as people.</td>
-    <td valign="top"><strong>100,000 strokes, still fluid.</strong> The renderer is our own. It won against <a href="docs/benchmarks/README.md">Skia and Vello</a>.</td>
+    <td valign="top"><strong>Denk it!</strong> It asks what you have not thought of, draws ways to deal with it, and does what you say.</td>
+    <td valign="top"><strong>Together, from device to device.</strong> With voices and faces, without an account.</td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img width="50%" src="docs/images/strokes.webp" alt="The plan is one of thousands of cards, a hundred thousand strokes, which fly together into the sign of the app"></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><strong>100,000 strokes, still fluid.</strong> The renderer is our own. It won against <a href="docs/benchmarks/README.md">Skia and Vello</a>.</td>
   </tr>
 </table>
 
@@ -46,6 +52,17 @@ minutes. To see the app itself, watch it [plan Christmas](promo/denkink-christma
 - **It comes back.** A drawing that was shared once is shared again as soon as both have it open. If the line breaks, draw on.
 
 [Everything about drawing together](docs/together.md)
+
+## Denk it!
+
+Press it on empty paper on the Mac, and say what you are planning. Or just start to draw.
+
+- **It asks** one thing at a time that you have probably not thought of. Agree, and a few ways to deal with it are drawn beside it.
+- **It does what you say:** "Sort everything", "Compare the two", "Find three grills under 200 €". One undo takes it back.
+- **You choose who sees it.** Claude Code or opencode on your Mac gets a picture of what the window shows, and passes it on to its model.
+  It searches the web only if you ask. Choose "Nobody", and no picture is sent.
+
+[How thinking along works](docs/agents.md#thinking-along-before-there-is-a-table)
 
 ## Think with agents
 

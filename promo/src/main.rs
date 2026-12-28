@@ -5,10 +5,12 @@
 //!     promo still 12.5 …        pictures at these seconds, target/still-*.png
 //!     promo title             the picture above the README, target/title.png
 //!     promo sheet FROM TO N     one picture with many small ones, target/sheet.png
+//!     promo jumps               whether anything in the single shot is suddenly somewhere else
 
 #[path = "../../app/core/src/body.rs"]
 #[allow(dead_code)]
 mod body;
+mod cards;
 mod carol;
 mod draw;
 mod film;
@@ -21,10 +23,11 @@ mod music;
 #[allow(dead_code)]
 mod photo;
 mod score;
-mod title;
 #[path = "../../app/core/src/shapes.rs"]
 #[allow(dead_code)]
 mod shapes;
+mod sketch;
+mod title;
 mod world;
 
 use anyhow::Context as _;
@@ -109,6 +112,12 @@ fn main() -> anyhow::Result<()> {
         println!("music in {:.1} s", start.elapsed().as_secs_f64());
     }
     if what == "music" {
+        return Ok(());
+    }
+    if what == "jumps" {
+        let bad = world::jumps();
+        anyhow::ensure!(bad.is_empty(), "{}", bad.join("\n"));
+        println!("nothing jumps");
         return Ok(());
     }
     let (px, places) = atlas()?;

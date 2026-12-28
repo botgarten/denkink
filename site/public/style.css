@@ -147,15 +147,14 @@ nav a:hover { text-decoration: underline; text-decoration-color: var(--blue); }
 #ways.waits path { stroke-dashoffset: 1; transition: none; }
 .along dl { grid-template-columns: repeat(3, 1fr); gap: 2.2rem clamp(2rem, 4vw, 4rem); }
 
-/* These scenes are on the same paper as the page, so they fade into it. */
-.agents video:not([controls]), .strokes video:not([controls]) {
+/* This scene is on the same paper as the page, so it fades into it. */
+.strokes video:not([controls]) {
   mask-image: linear-gradient(to right, #0000, #000 7%, #000 93%, #0000), linear-gradient(#0000, #000 9%, #000 91%, #0000);
   mask-composite: intersect;
 }
 .agents { padding: var(--gap) var(--side) 0; }
 .agents .text { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem clamp(2rem, 6vw, 6rem); align-items: start; }
 .agents h2 { grid-row: span 2; }
-.agents video { margin: 1.5rem auto 0; max-width: 80rem; }
 .calls { display: grid; gap: .8rem; }
 .calls b { padding: .1em .5em .16em; border-radius: 99px; }
 .pink { background: var(--pink); }
@@ -164,11 +163,12 @@ nav a:hover { text-decoration: underline; text-decoration-color: var(--blue); }
 dl { display: grid; grid-template-columns: 1fr 1fr; gap: 2.2rem clamp(2rem, 6vw, 6rem); }
 dt { font-size: 1.45rem; font-weight: 700; line-height: 1.25; }
 dd { max-width: 31em; margin-top: .45rem; }
-.agents dl { margin-top: 1.5rem; }
+.agents dl { margin-top: clamp(2.5rem, 5vw, 4rem); }
 .more { margin-top: 2.4rem; }
 
 .together { margin-top: var(--gap); padding: var(--gap) var(--side); background: var(--yellow); }
 .together h2 { max-width: 11em; margin-bottom: clamp(2.5rem, 5vw, 4.5rem); }
+.together video { max-width: 72rem; margin: 0 auto clamp(2.5rem, 5vw, 4.5rem); border-radius: 14px; }
 .together a { text-decoration-color: var(--ink); }
 .together a:hover { color: var(--ink); text-decoration-thickness: .2em; }
 
@@ -218,7 +218,7 @@ footer ul { display: flex; flex-wrap: wrap; gap: .5rem 1.6rem; }
   #ways { gap: .8rem; font-size: 1.125rem; }
   #ways svg { width: 100%; max-width: 5.4rem; }
   .pair article + article { margin-top: 3.5rem; }
-  .agents video, .strokes video { width: calc(100% + 2 * var(--side)); max-width: none; margin-inline: calc(-1 * var(--side)); }
+  .strokes video { width: calc(100% + 2 * var(--side)); max-width: none; margin-inline: calc(-1 * var(--side)); }
   .film { padding-inline: 0; }
   .film p { padding-inline: var(--side); }
   footer { flex-direction: column; }

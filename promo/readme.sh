@@ -1,5 +1,5 @@
 #!/bin/sh
-# The pictures in the README: the one at the top, and four short loops out of the film.
+# The pictures in the README: the one at the top, and five short loops out of the film.
 # Needs ffmpeg, and cwebp and img2webp from libwebp.
 set -eu
 cd "$(dirname "$0")"
@@ -18,7 +18,8 @@ loop() {
 }
 loop neat 10 4 60 &
 loop zoom 14 5.9 50 &
-loop agents 30.4 7.6 42 &
-loop strokes 44 6 30 &
+loop think 33 6.9 50 &
+loop together 40.3 5.6 50 &
+loop strokes 46 6 30 &
 wait
 ls -la "$to"

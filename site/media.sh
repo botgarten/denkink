@@ -21,8 +21,8 @@ loop() {
 }
 loop neat 10 4 27 13.6 &
 loop zoom 14 5.9 28 19.4 &
-loop agents 30.4 7.6 28 37.4 &
-loop strokes 44 6 31 49.6 &
+loop together 40.3 5.6 27 45.7 &
+loop strokes 46 6 31 51.6 &
 
 # What other sites show for a link to this one.
 (cd ../promo && cargo run --quiet --release -- title)

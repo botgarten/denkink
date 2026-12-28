@@ -1,10 +1,10 @@
 //! The picture above the README: the film's cards and lights on one canvas that goes on past its edges.
 
+use crate::cards::{Spot, card_at};
 use crate::draw::*;
 use crate::film::{DENK, NAME, grid, wave};
 use crate::gpu::{Look, Moment};
-use crate::score::MESS;
-use crate::world::{Spot, TEAM, YOU, card_at, tagged};
+use crate::world::{YOU, tagged};
 use std::f64::consts::TAU;
 
 /// Less high than a picture of the film.
@@ -35,6 +35,9 @@ const CARDS: [(usize, P, f64); 6] = [
 const SIZE: f64 = 0.50;
 
 const LEFT: f64 = -850.0;
+
+/// Agents at a table, each in a color.
+const TEAM: [(&str, Color); 3] = [("scout", PINK), ("skeptic", ORANGE), ("designer", GREEN)];
 
 fn icon(s: &mut Stage, m: P, wide: f64) {
     for j in (1..=8).rev() {
@@ -87,10 +90,9 @@ pub fn moment(atlas: &Atlas) -> Moment {
             at,
             angle,
             size: SIZE,
-            wide: 1.0,
         };
         // Every card is there, and has its number.
-        card_at(&mut s, i, MESS - 0.1, spot);
+        card_at(&mut s, i, spot);
     }
 
     // The person likes one of them, and has just drawn a ring around it.

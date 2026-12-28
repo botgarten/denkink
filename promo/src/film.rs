@@ -282,7 +282,7 @@ const ON_PAPER: Inks = [INK, BLUE];
 pub const NAME: &str = "Denkink";
 /// So many of its letters are from "denken", the others are "ink".
 pub const DENK: usize = 4;
-const TAGLINE: &str = "An infinite canvas for your ideas.";
+const TAGLINE: &str = "Endless paper that thinks along.";
 const TAG_AT: P = [0.0, 318.0];
 const TAG_SIZE: f64 = 72.0;
 
@@ -871,7 +871,10 @@ pub fn outro_scene(s: &mut Stage, t: f64) {
     );
     let small = blend(PAPER, INK, 0.55 * span(age, 2.6, 0.4));
     s.write(
-        &text("Agents need Claude Code on your Mac.", 0.02),
+        &text(
+            "Thinking along needs Claude Code or opencode on your Mac.",
+            0.02,
+        ),
         [0.0, DOWN - 40.0],
         36.0,
         0.1,
@@ -894,7 +897,7 @@ pub fn outro_scene(s: &mut Stage, t: f64) {
         (PUSHED + 0.5, [430.0, -300.0]),
     ]);
     let low = corner(-1.02, 0.62);
-    let green = steps(&[
+    let helps = steps(&[
         (RIGHTED - 0.75, [-1100.0, 40.0]),
         (RIGHTED - 0.25, [low[0] - 90.0, low[1] + 20.0]),
         (RIGHTED, low),
@@ -905,7 +908,8 @@ pub fn outro_scene(s: &mut Stage, t: f64) {
         world::lamp(s, you, BLUE, "you", 1.35, 0.0);
     }
     if t > RIGHTED - 0.75 {
-        world::tagged(s, green, GREEN, "designer", 1.35, 0.0, -1.0);
+        let (name, c) = world::TEAM[0];
+        world::tagged(s, helps, c, name, 1.35, 0.0, -1.0);
     }
 }
 
@@ -928,7 +932,7 @@ pub fn moment<'a>(t: f64, atlas: &'a Atlas) -> Moment {
 pub fn moments(t: f64) -> usize {
     match t {
         ZOOM..ALONE => 28,
-        LOGO..SHAPES | MESS..ALL => 18,
+        LOGO..SHAPES => 18,
         ALL..OUTRO => 10,
         _ => 14,
     }
@@ -937,15 +941,15 @@ pub fn moments(t: f64) -> usize {
 pub fn look(t: f64, back: [f32; 3], frame: u64) -> Look {
     let light = 0.3 * back[0] + 0.6 * back[1] + 0.1 * back[2];
     let hit = thump(t) as f32;
-    let loud = matches!(t, LOGO..ALONE | WORK..OUTRO);
+    let loud = matches!(t, LOGO..ALONE | WORK..SHARE | ALL..OUTRO);
     let mut split = if loud { 0.0010 + 0.0040 * hit } else { 0.0008 };
     // Where the picture is torn open.
-    for at in [LOGO, WORK, TIDY[0], TIDY[1], OUTRO] {
+    for at in [LOGO, PRESS, WORK, SORT, OUTRO] {
         split += 0.024 * (-(t - at).abs() * 9.0).exp() as f32;
     }
     let open = ((t / 0.4).min(1.0) * ((END - t) / 0.35).clamp(0.0, 1.0)) as f32;
     let dark = f64::from(1.0 - light) * 0.30 + 0.05;
-    let white = [LOGO, WORK]
+    let white = [LOGO, PRESS, WORK]
         .iter()
         .map(|at| {
             if t >= *at {
