@@ -15,10 +15,30 @@ pub struct Thing {
     pub written: bool,
     /// The box around it, in pixels.
     pub area: [f64; 4],
+    /// It is an arrow that goes along with what it holds on to, or a line of a form.
+    pub link: Option<Link>,
+    /// What it is made of, if that can be told apart: lines that only touch each other.
+    pub parts: Vec<Thing>,
+}
+
+/// Where an arrow leads.
+#[derive(Clone, Debug, Default)]
+pub struct Link {
+    /// The places in the list of what it holds on to. None: nothing there, or nothing that is in the list.
+    pub ends: [Option<usize>; 2],
+    /// Points along it, in pixels: the box around an arrow is mostly empty.
+    pub way: Vec<P>,
 }
 
 /// The first number of things that are new. Before that are those of the list.
 pub const NEW: usize = 1000;
+/// From here on there are the parts of things, see `part`.
+const PARTS: usize = 10_000;
+
+/// The number of a part of something in the list. Both count from 0 on.
+pub fn part(thing: usize, part: usize) -> usize {
+    PARTS * (thing + 1) + part.min(PARTS - 1)
+}
 
 /// What shall be done. Things are known by their places in the list, and several of them stay as they are to each other.
 #[derive(Clone, Debug, PartialEq)]
@@ -33,6 +53,12 @@ pub enum Order {
     /// Its middle goes there, in pixels.
     Move(Vec<usize>, P),
     Color(Vec<usize>, [u8; 3]),
+    /// So many times as large as now, all of it together and around its middle.
+    Size(Vec<usize>, f64),
+    /// Other lines in the place of those that are there, in a field of 100 by 100.
+    Redraw(Vec<usize>, Vec<Vec<P>>),
+    /// An arrow from the first to the second, and a word beside it, or nothing.
+    Arrow([Vec<usize>; 2], String),
     /// Lines, words, and where the middle goes.
     Draw(Vec<Vec<P>>, String, P),
     Write(String, P),
@@ -45,9 +71,11 @@ impl Order {
     fn turn(&self) -> u8 {
         match self {
             Self::New(..) => 0,
-            Self::Words(..) => 1,
-            Self::Remove(_) => 2,
+            Self::Words(..) | Self::Redraw(..) => 1,
+            Self::Remove(_) | Self::Size(..) => 2,
             Self::Arrange(..) => 3,
+            // What it leads to has to be where it stays.
+            Self::Arrow(..) => 5,
             _ => 4,
         }
     }
@@ -62,6 +90,12 @@ const HEADING: f64 = 28.0;
 /// More than that is not looked at, and nobody could say anything sensible about it.
 const STROKES: usize = 4000;
 const THINGS: usize = 80;
+const LINKS: usize = 160;
+/// So many parts of one thing are told, the largest ones, and so many of all of them.
+const PIECES: usize = 16;
+const ALL_PIECES: usize = 200;
+/// How thick the arrows between things are, in points.
+const LINK: f64 = 2.4;
 /// Lines that come so close to each other belong together, in points.
 const CLOSE: f64 = 9.0;
 /// Which ones belong together: each points to another one, or to itself.
@@ -148,8 +182,8 @@ impl Board {
         [px(a, 0), px(b, 1), px(c, 0), px(d, 1)]
     }
 
-    /// Everything that can be seen, in the order in which one reads. Without what is locked, and arrows that hold on to
-    /// something, because they go along with that. None: there is too much of it.
+    /// Everything that can be seen, in the order in which one reads, and after that the arrows between it, which go along.
+    /// Without what is locked. None: there is too much of it.
     pub fn things_in_view(&self, r: &mut TileRenderer) -> Option<Vec<Thing>> {
         let (from, to) = (self.world([0.0; 2]), self.world(self.size));
         let view = [from[0], from[1], to[0], to[1]];
@@ -159,16 +193,26 @@ impl Board {
         if keys.len() > STROKES {
             return None;
         }
-        let follows = |a: Arrow| a.from.is_some() || a.to.is_some();
-        let free = |d: &Drawn| {
-            let e = d.stroke().extra();
-            !e.locked && !e.arrow.is_some_and(follows) && d.stroke().color != FORM
-        };
-        let mut all: Vec<Drawn> = keys
+        let seen: Vec<Drawn> = keys.iter().filter_map(|k| r.drawn(*k)).collect();
+        let links = seen
             .iter()
-            .filter_map(|k| r.drawn(*k))
-            .filter(free)
-            .collect();
+            .filter(|d| is_link(d) && !d.stroke().extra().locked);
+        let links: Vec<Drawn> = links.take(LINKS).cloned().collect();
+        // The word beside an arrow is a part of it.
+        let mut named: HashSet<u64> = HashSet::new();
+        let mut arrows: Vec<Vec<Drawn>> = Vec::new();
+        if !links.is_empty() {
+            let there = r.document();
+            for d in links {
+                let mut own = words_beside(&d, &there);
+                own.retain(|w| !w.stroke().extra().locked);
+                named.extend(own.iter().map(|w| w.key));
+                own.insert(0, d);
+                arrows.push(own);
+            }
+        }
+        let free = |d: &Drawn| !d.stroke().extra().locked && !is_link(d) && !named.contains(&d.key);
+        let mut all: Vec<Drawn> = seen.into_iter().filter(free).collect();
         // Groups are there as a whole, also if the window ends in the middle of them.
         let groups = groups_of(all.iter());
         if !groups.is_empty() {
@@ -232,31 +276,100 @@ impl Board {
         if lists.len() > THINGS {
             return None;
         }
-        let thing = |l: &Vec<usize>| {
-            let mut words: Vec<String> = Vec::new();
-            for i in l {
-                if let Some(t) = &all[*i].stroke().extra().text {
-                    let t = t.content.split_whitespace().collect::<Vec<_>>().join(" ");
-                    if !words.contains(&t) {
-                        words.push(t);
-                    }
-                }
-            }
+        let thing = |l: &[usize]| {
+            let own: Vec<Drawn> = l.iter().map(|i| all[*i].clone()).collect();
             Some(Thing {
-                keys: l.iter().map(|i| all[*i].key).collect(),
-                words: words.join(" / "),
+                keys: keys_of(&own),
+                words: words_on(&own),
                 written: is_text(l),
                 area: self.to_pixels(area(l)?),
+                link: None,
+                parts: Vec::new(),
             })
         };
-        let mut things: Vec<Thing> = lists.iter().filter_map(thing).collect();
+        let whole = |l: &Vec<usize>| {
+            let mut t = thing(l)?;
+            // Groups stay whole, and every other line is a part of its own.
+            let mut parts: BTreeMap<(Id, usize), Vec<usize>> = BTreeMap::new();
+            for &i in l {
+                let group = all[i].stroke().extra().group;
+                let alone = group.is_none()
+                    || (sizes[&group] < 2 && all[i].stroke().extra().text.is_none());
+                let own = if alone { (Id::NONE, i) } else { (group, 0) };
+                parts.entry(own).or_default().push(i);
+            }
+            if parts.len() > 1 {
+                t.parts = parts.values().filter_map(|l| thing(l)).collect();
+                let long = |t: &Thing| (t.area[2] - t.area[0]).hypot(t.area[3] - t.area[1]);
+                t.parts.sort_by(|a, b| long(b).total_cmp(&long(a)));
+                t.parts.truncate(PIECES);
+            }
+            Some(t)
+        };
+        let mut things: Vec<Thing> = lists.iter().filter_map(whole).collect();
         let row = 60.0 * self.scale;
         let at = |t: &Thing| ((t.area[1] / row).floor(), t.area[0]);
-        things.sort_by(|a, b| {
+        let reads = |a: &Thing, b: &Thing| {
             let (a, b) = (at(a), at(b));
             a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
-        });
+        };
+        things.sort_by(reads);
+        let mut left = ALL_PIECES;
+        for t in &mut things {
+            // Some of them alone would look as if that were all.
+            if t.parts.len() > left {
+                t.parts.clear();
+            }
+            left -= t.parts.len();
+        }
+        let mut holds: HashMap<Id, usize> = HashMap::new();
+        for (i, t) in things.iter().enumerate() {
+            let own: Vec<Drawn> = t.keys.iter().filter_map(|k| r.drawn(*k)).collect();
+            holds.extend(groups_of(own.iter()).into_iter().map(|g| (g, i)));
+        }
+        let arrow = |own: &Vec<Drawn>| {
+            let mut way = Vec::new();
+            along(&own[0], close, r, |[x, y]| {
+                let b = self.to_pixels([x, y, x, y]);
+                way.push([b[0], b[1]]);
+            });
+            let a = own[0].stroke().extra().arrow.unwrap_or_default();
+            Some(Thing {
+                keys: keys_of(own),
+                words: words_on(own),
+                written: false,
+                area: self.to_pixels(extent(own, close, r)?),
+                link: Some(Link {
+                    ends: [a.from, a.to].map(|g| holds.get(&g).copied()),
+                    way,
+                }),
+                parts: Vec::new(),
+            })
+        };
+        let mut arrows: Vec<Thing> = arrows.iter().filter_map(arrow).collect();
+        arrows.sort_by(reads);
+        things.extend(arrows);
         Some(things)
+    }
+
+    /// Where something is that the person has locked, in pixels: nobody else may change it. At most eight.
+    pub fn locked_in_view(&self, r: &mut TileRenderer) -> Vec<[f64; 4]> {
+        let (from, to) = (self.world([0.0; 2]), self.world(self.size));
+        let mut all: BTreeMap<(Id, u64), Vec<u64>> = BTreeMap::new();
+        let there = r.look(&[from[0], from[1], to[0], to[1]]);
+        let mut keys: Vec<u64> = there.into_iter().map(|l| l.0).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        for k in keys {
+            let Some(d) = r.drawn(k).filter(|d| d.stroke().extra().locked) else {
+                continue;
+            };
+            let group = d.stroke().extra().group;
+            let alone = if group.is_some() { 0 } else { k };
+            all.entry((group, alone)).or_default().push(k);
+        }
+        let areas = all.values().filter_map(|l| self.extent_of(l, r));
+        areas.take(8).map(|a| self.to_pixels(a)).collect()
     }
 
     /// Does all of it in one step. `room`: where there is nothing
@@ -273,6 +386,10 @@ impl Board {
         let mut step = Step::default();
         let mut touched: Vec<u64> = Vec::new();
         let mut all: BTreeMap<usize, Thing> = things.iter().cloned().enumerate().collect();
+        for (i, t) in things.iter().enumerate() {
+            let own = t.parts.iter().cloned().enumerate();
+            all.extend(own.map(|(k, p)| (part(i, k), p)));
+        }
         let used: HashSet<usize> = orders.iter().flat_map(arranged).collect();
         let mut orders: Vec<&Order> = orders.iter().collect();
         orders.sort_by_key(|o| o.turn());
@@ -314,6 +431,8 @@ impl Board {
                         words: words.clone(),
                         written: lines.is_empty(),
                         area: [0.0; 4],
+                        link: None,
+                        parts: Vec::new(),
                     };
                     touched.extend(&thing.keys);
                     if !new.is_empty() && !all.contains_key(i) {
@@ -340,7 +459,7 @@ impl Board {
                     touched.extend(self.arrange(&all, heading, parts, room, &mut step, r)?);
                 }
                 Order::Move(list, to) => {
-                    let before = drawn_of(&all, list, r);
+                    let before = drawn_of(&all, &moved_with(&all, list), r);
                     if let Some(b) = extent(&before, CLOSE * self.pt(), r) {
                         let to = self.world(*to);
                         let by = [0, 1].map(|i| to[i] - (b[i] + b[i + 2]) / 2.0);
@@ -350,12 +469,40 @@ impl Board {
                 Order::Color(list, [red, green, blue]) => {
                     let before = drawn_of(&all, list, r);
                     let new =
-                        |d: &Drawn| d.changed(|s| s.color = [*red, *green, *blue, s.color[3]]);
+                        |d: &Drawn| d.changed(|s| recolor(s, |alpha| [*red, *green, *blue, alpha]));
                     let after: Vec<Drawn> = before.iter().map(new).collect();
                     touched.extend(keys_of(&after));
                     if !before.is_empty() {
                         self.put(&mut step, before, after, r)?;
                     }
+                }
+                Order::Size(list, by) => {
+                    let before = drawn_of(&all, &moved_with(&all, list), r);
+                    if let Some(b) = extent(&before, CLOSE * self.pt(), r) {
+                        let shift = [0, 1].map(|i| (b[i + 2] - b[i]) * (1.0 - by) / 2.0);
+                        touched.extend(self.bring(&before, *by, shift, &mut step, r)?);
+                    }
+                }
+                Order::Redraw(list, lines) => {
+                    for i in list {
+                        if let Some(t) = all.get_mut(i).filter(|t| t.link.is_none()) {
+                            self.redraw(t, lines, &mut step, r)?;
+                            touched.extend(&t.keys);
+                        }
+                    }
+                }
+                Order::Arrow(ends, words) => {
+                    let ends = ends.each_ref().map(|l| {
+                        let own = drawn_of(&all, &without_links(&all, l), r);
+                        keys_of(&own)
+                    });
+                    let others = things_of(&all).filter(|(_, t)| {
+                        let own = |k| ends.iter().any(|e| e.contains(k));
+                        !t.keys.iter().any(own)
+                    });
+                    let others = others.filter_map(|(_, t)| self.extent_of(&t.keys, r));
+                    let others: Vec<[f64; 4]> = others.collect();
+                    touched.extend(self.link(ends, words, color, &others, &mut step, r)?);
                 }
                 Order::Draw(lines, words, middle) => {
                     let (side, scale) = (beside::SIDE, self.scale);
@@ -472,7 +619,7 @@ impl Board {
             [0.0, room[3], w, h],
         ];
         // Their whole boxes: also an empty corner is a part of them.
-        let areas = all.values().filter_map(|t| self.extent_of(&t.keys, r));
+        let areas = things_of(all).filter_map(|(_, t)| self.extent_of(&t.keys, r));
         taken.extend(areas.map(|b| self.to_pixels(b)));
         taken
     }
@@ -489,6 +636,13 @@ impl Board {
         let is_text = |d: &&Drawn| d.stroke().extra().text.is_some();
         let old: Vec<Drawn> = all.iter().filter(is_text).cloned().collect();
         let Some(first) = old.first() else {
+            // An arrow can get a word that it did not have.
+            if let (Some(_), [arrow]) = (&t.link, &all[..])
+                && arrow.stroke().extra().arrow.is_some()
+            {
+                t.keys = self.name_link(arrow, words, step, r)?;
+                t.words = words.into();
+            }
             return Ok(());
         };
         let (e, color) = (first.stroke().extra().clone(), first.stroke().color);
@@ -538,15 +692,13 @@ impl Board {
         for list in joined.filter(|l| l.len() > 1) {
             self.come_together(all, list, step, r)?;
         }
-        let mut moved: HashSet<usize> = HashSet::new();
+        // By their strokes: something and a part of it have different numbers.
+        let mut moved: HashSet<u64> = HashSet::new();
         let mut cells: Vec<Cell> = Vec::new();
         let mut cell = |board: &Self, list: &[usize], heading: bool, r: &TileRenderer| {
+            let mut drawn = drawn_of(all, &without_links(all, list), r);
             // Nothing can be in two places.
-            let list = list
-                .iter()
-                .filter(|i| all.contains_key(i) && moved.insert(**i));
-            let list: Vec<usize> = list.copied().collect();
-            let drawn = drawn_of(all, &list, r);
+            drawn.retain(|d| moved.insert(d.key));
             let area = board.to_pixels(extent(&drawn, CLOSE * board.pt(), r)?);
             let mut scale = 1.0;
             if heading && drawn.iter().all(|d| d.stroke().extra().text.is_some()) {
@@ -596,10 +748,12 @@ impl Board {
         )?;
         // About where they are, but inside of what one sees, if they fit in there.
         let mut at = [0, 1].map(|i| now[i].min(room[i + 2] - whole.size[i]).max(room[i]));
-        let stay = all.iter().filter(|(i, _)| !moved.contains(i));
-        let stay: Vec<[f64; 4]> = stay
-            .filter_map(|(_, t)| self.extent_of(&t.keys, r).map(|b| self.to_pixels(b)))
-            .collect();
+        let stay = things_of(all).filter_map(|(_, t)| {
+            let own = t.keys.iter().filter(|k| !moved.contains(k));
+            let own: Vec<u64> = own.copied().collect();
+            Some(self.to_pixels(self.extent_of(&own, r)?))
+        });
+        let stay: Vec<[f64; 4]> = stay.collect();
         for _ in 0..=stay.len() {
             let own = [at[0], at[1], at[0] + whole.size[0], at[1] + whole.size[1]];
             let below = stay.iter().filter(|s| overlap(s, &own)).map(|s| s[3]);
@@ -634,24 +788,201 @@ impl Board {
         let keys = r.keys_at_end(lines.len(), self.doc.rank(layer), true);
         let mut new = Vec::new();
         for ((ends, link), key) in lines.into_iter().zip(keys) {
-            let mut s = self.arrow_stroke(ends);
-            let width = (2.4 * self.pt()) as f32;
-            s.points = shapes::arrow(ends[0], ends[1], width.into(), self.pt());
-            (s.width, s.color, s.id) = (width, FORM, self.doc.new_id());
-            s.handles.clear();
-            shapes::straighten(&mut s);
-            s.set_dashed(false);
-            s.set_extra(|e| (e.layer, e.arrow) = (layer, Some(link.unwrap_or_default())));
-            let d = Drawn::new(r.place().clone(), s).with_key(key);
-            // Not from middle to middle, but from edge to edge.
-            let short = link.and_then(|a| self.pointed_anew(&d, a, r));
-            new.push(short.unwrap_or(d));
+            new.push(self.link_line(ends, link, None, FORM, key, r));
         }
         touched.extend(keys_of(&new));
         if !new.is_empty() {
             self.put(step, Vec::new(), new, r)?;
         }
         Ok(touched)
+    }
+
+    /// An arrow between two things, or a line of a form if it holds on to nothing.
+    fn link_line(
+        &mut self,
+        ends: [P; 2],
+        link: Option<Arrow>,
+        bend: Option<Bend>,
+        color: [u8; 4],
+        key: u64,
+        r: &mut TileRenderer,
+    ) -> Drawn {
+        let layer = self.doc.active;
+        let mut s = self.arrow_stroke(ends);
+        let width = (LINK * self.pt()) as f32;
+        s.points = shapes::arrow(ends[0], ends[1], width.into(), self.pt());
+        (s.width, s.color, s.id) = (width, color, self.doc.new_id());
+        s.handles.clear();
+        shapes::straighten(&mut s);
+        if let Some(b) = bend {
+            (s.points, s.handles) = b.arrow(ends, width.into(), self.pt());
+        }
+        s.set_dashed(false);
+        s.set_extra(|e| (e.layer, e.arrow) = (layer, Some(link.unwrap_or_default())));
+        let d = Drawn::new(r.place().clone(), s).with_key(key);
+        // Not from middle to middle, but from edge to edge.
+        let short = link.and_then(|a| self.pointed_anew(&d, a, r));
+        short.unwrap_or(d)
+    }
+
+    /// An arrow from some strokes to others, with a word beside it. If there is one already, it stays and only gets the word.
+    /// `others`: the boxes that it goes around, if it can.
+    fn link(
+        &mut self,
+        ends: [Vec<u64>; 2],
+        words: &str,
+        color: [u8; 4],
+        others: &[[f64; 4]],
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<Vec<u64>> {
+        let [a, b] = &ends;
+        if a.is_empty() || b.is_empty() || a.iter().any(|k| b.contains(k)) {
+            return Ok(Vec::new());
+        }
+        let from = self.one_group(a, step, r)?;
+        let to = self.one_group(b, step, r)?;
+        if from == to {
+            return Ok(Vec::new());
+        }
+        let link = Arrow { from, to };
+        let there = r.document().into_iter().find(|d| {
+            let e = d.stroke().extra();
+            e.arrow == Some(link) && !e.locked
+        });
+        let arrow = match there {
+            Some(d) => d,
+            None => {
+                let middle = |keys: &[u64]| {
+                    let b = self.extent_of(keys, r).unwrap_or_default();
+                    [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0]
+                };
+                let ends = [middle(a), middle(b)];
+                let keys = r.keys_at_end(1, self.doc.rank(self.doc.active), true);
+                let Some(key) = keys.into_iter().next() else {
+                    return Ok(Vec::new());
+                };
+                let mut best: Option<(usize, Drawn)> = None;
+                for by in [0.0, 0.15, -0.15, 0.25, -0.25, 0.4, -0.4] {
+                    let bend = (by != 0.0).then(|| Bend::to_side(by));
+                    let d = self.link_line(ends, Some(link), bend, color, key, r);
+                    let mut on = 0;
+                    along(&d, CLOSE / 2.0 * self.pt(), r, |[x, y]| {
+                        let lies = |o: &[f64; 4]| overlap(&[x, y, x, y], o);
+                        on += usize::from(others.iter().any(lies));
+                    });
+                    if best.as_ref().is_none_or(|b| on < b.0) {
+                        best = Some((on, d));
+                    }
+                    if on == 0 {
+                        break;
+                    }
+                }
+                let Some((_, d)) = best else {
+                    return Ok(Vec::new());
+                };
+                self.put(step, Vec::new(), vec![d.clone()], r)?;
+                d
+            }
+        };
+        if words.is_empty() {
+            return Ok(vec![arrow.key]);
+        }
+        self.name_link(&arrow, words, step, r)
+    }
+
+    /// Writes a word beside the middle of an arrow, instead of the one that is there. The keys of both.
+    fn name_link(
+        &mut self,
+        arrow: &Drawn,
+        words: &str,
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<Vec<u64>> {
+        let old = words_beside(arrow, &r.document());
+        let e = arrow.stroke().extra().clone();
+        let group = if old.is_empty() {
+            self.doc.new_id()
+        } else {
+            e.group
+        };
+        let (place, pt) = (r.place().clone(), self.pt());
+        let map = arrow.place.to(&place);
+        let on = |p: P| map.at(p);
+        let s = arrow.stroke();
+        let line = [0, 1].map(|i| on(s.points[i].map(f64::from)));
+        let em = beside::LETTERS * pt;
+        let wide = crate::font::Layout::new(words, 0.0).size[0] * em;
+        let at = shapes::beside_middle(line, on(shapes::at(s, 0.5)), wide, em, pt);
+        let new = self.letters(
+            (self.doc.me, group),
+            &place,
+            (at, em, 0.0),
+            words,
+            cards::GRAY,
+        );
+        let keys = r.keys_at_end(new.len(), self.doc.rank(e.layer), true);
+        let new = new.iter().zip(keys);
+        let mut new: Vec<Drawn> = new
+            .map(|(d, k)| with(d, |x| x.layer = e.layer).with_key(k))
+            .collect();
+        let mut before = old;
+        before.push(arrow.clone());
+        new.push(with(arrow, |x| x.group = group));
+        let keys = keys_of(&new);
+        self.put(step, before, new, r)?;
+        Ok(keys)
+    }
+
+    /// Draws something anew where it is, as large and in the same color. Its words stay, and arrows hold on to it as before.
+    fn redraw(
+        &mut self,
+        t: &mut Thing,
+        lines: &[Vec<P>],
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<()> {
+        let is_drawn = |d: &Drawn| {
+            let e = d.stroke().extra();
+            e.text.is_none() && e.card.is_none()
+        };
+        let there = |r: &TileRenderer| {
+            let all = t.keys.iter().filter_map(|k| r.drawn(*k));
+            all.filter(is_drawn).collect::<Vec<Drawn>>()
+        };
+        if lines.is_empty() || there(r).is_empty() {
+            return Ok(());
+        }
+        let group = self.one_group(&t.keys, step, r)?;
+        let old = there(r);
+        let Some(b) = extent(&old, CLOSE * self.pt(), r) else {
+            return Ok(());
+        };
+        let [x, y, right, foot] = self.to_pixels(b);
+        let side = (right - x).max(foot - y);
+        let shaded = old.iter().any(|d| select::is_shadow(d.stroke()));
+        let first = old.iter().find(|d| !select::is_shadow(d.stroke()));
+        let [red, green, blue, _] = first.unwrap_or(&old[0]).stroke().color;
+        let small = Small {
+            lines,
+            words: "",
+            corner: [(x + right - side) / 2.0, (y + foot - side) / 2.0],
+            side: side / self.scale,
+            wrap: 0.0,
+            right: false,
+            letters: beside::LETTERS,
+        };
+        let layer = old[0].stroke().extra().layer;
+        let mut new = self.strokes_of(&[small], 100.0, [red, green, blue, 255], r);
+        new.retain(|d| shaded || !select::is_shadow(d.stroke()));
+        let new: Vec<Drawn> = new
+            .iter()
+            .map(|d| with(d, |e| (e.layer, e.group) = (layer, group)))
+            .collect();
+        let gone = keys_of(&old);
+        t.keys.retain(|k| !gone.contains(k));
+        t.keys.extend(keys_of(&new));
+        self.put(step, old, new, r)
     }
 
     /// Brings things together that belong together, if they are far apart: drawings beside each other, and words below them.
@@ -664,6 +995,7 @@ impl Board {
     ) -> anyhow::Result<()> {
         const NEAR: f64 = 28.0;
         let near = NEAR * self.pt();
+        let list = without_links(all, list);
         let some = list.iter().filter_map(|i| all.get(i));
         let boxes: Vec<(&Thing, [f64; 4])> = some
             .filter_map(|t| Some((t, self.extent_of(&t.keys, r)?)))
@@ -797,9 +1129,51 @@ impl Board {
     }
 }
 
+/// It goes along with what it holds on to, or shows a form.
+fn is_link(d: &Drawn) -> bool {
+    let follows = |a: Arrow| a.from.is_some() || a.to.is_some();
+    d.stroke().extra().arrow.is_some_and(follows) || d.stroke().color == FORM
+}
+
+/// What is written there, each text once.
+fn words_on(all: &[Drawn]) -> String {
+    let mut words: Vec<String> = Vec::new();
+    for t in all.iter().filter_map(|d| d.stroke().extra().text.as_ref()) {
+        let t = t.content.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !words.contains(&t) {
+            words.push(t);
+        }
+    }
+    words.join(" / ")
+}
+
+/// Without the parts, which would count twice, and without the arrows, which take no place.
+fn things_of(all: &BTreeMap<usize, Thing>) -> impl Iterator<Item = (&usize, &Thing)> {
+    all.iter().filter(|(i, t)| **i < PARTS && t.link.is_none())
+}
+
+fn without_links(all: &BTreeMap<usize, Thing>, list: &[usize]) -> Vec<usize> {
+    let is = |i: &&usize| all.get(i).is_some_and(|t| t.link.is_none());
+    list.iter().filter(is).copied().collect()
+}
+
+/// Arrows go along anyway with what they hold on to. Moved with only a part of that, they would let go of the rest. Alone, they are
+/// meant themselves.
+fn moved_with(all: &BTreeMap<usize, Thing>, list: &[usize]) -> Vec<usize> {
+    let things = without_links(all, list);
+    if things.is_empty() {
+        list.to_vec()
+    } else {
+        things
+    }
+}
+
 /// The strokes of these things that are still there.
 fn drawn_of(all: &BTreeMap<usize, Thing>, list: &[usize], r: &TileRenderer) -> Vec<Drawn> {
     let keys = list.iter().filter_map(|i| all.get(i)).flat_map(|t| &t.keys);
+    // Something and a part of it may both be meant.
+    let mut had = HashSet::new();
+    let keys = keys.filter(|k| had.insert(**k));
     keys.filter_map(|k| r.drawn(*k)).collect()
 }
 
@@ -1077,8 +1451,10 @@ mod tests {
         };
         let was = arrow(&mut r);
         let things = b.things_in_view(&mut r).unwrap();
-        // The arrow is not one of them, because it goes along.
-        assert_eq!(things.len(), 2);
+        // The arrow comes after them, and one knows where it leads.
+        assert_eq!(things.len(), 3);
+        let ends = things[2].link.as_ref().unwrap().ends;
+        assert!(ends == [Some(0), Some(1)] || ends == [Some(1), Some(0)]);
         let i = usize::from(things[0].area[0] < things[1].area[0]);
         let orders = [Order::Move(vec![i], [850.0, 200.0])];
         b.obey(&things, &orders, ROOM, PINK, &mut r).unwrap();
@@ -1138,9 +1514,11 @@ mod tests {
         assert!((em(&head[0]) - 28.0).abs() < 0.1);
         let top = b.to_pixels(extent(&head, 5.0, &r).unwrap());
         assert!((top[1] - area[1]).abs() < 1.0, "{top:?} {area:?}");
-        // They are no things, and the house with its window is still one.
+        // They come after the things, and the house with its window is still one.
         let now = b.things_in_view(&mut r).unwrap();
-        assert_eq!(now.len(), 5, "{now:?}");
+        let count = |all: &[Thing]| all.iter().filter(|t| t.link.is_none()).count();
+        assert_eq!((count(&now), now.len()), (5, 9), "{now:?}");
+        assert!(now[..5].iter().all(|t| t.link.is_none()));
         // In another form the old arrows are gone.
         let all = (0..5).map(one).collect();
         let line = [Order::Arrange(Vec::new(), vec![(Form::Time, vec![all])])];
@@ -1150,7 +1528,7 @@ mod tests {
         assert_eq!(axis[0].stroke().extra().arrow, Some(Arrow::default()));
         // And so is the line of time in rows.
         let now = b.things_in_view(&mut r).unwrap();
-        assert_eq!(now.len(), 5);
+        assert_eq!((count(&now), now.len()), (5, 6));
         let rows = [Order::Arrange(
             Vec::new(),
             vec![(Form::Rows, vec![(0..5).map(one).collect()])],
@@ -1163,6 +1541,224 @@ mod tests {
             assert_eq!(arrows(&mut r).len(), n);
         }
         assert_eq!(r.document().len(), was);
+    }
+
+    /// Pulled by hand from the house to the cross.
+    fn pull_arrow(b: &mut Board, r: &mut TileRenderer) {
+        for e in [
+            Input::Use(Tool::Arrow),
+            Input::Move([400.0, 350.0]),
+            Input::Primary(true),
+            Input::Move([500.0, 450.0]),
+            Input::Move([640.0, 520.0]),
+            Input::Primary(false),
+        ] {
+            b.handle(Instant::now(), e, r).unwrap();
+        }
+        b.land(r);
+    }
+
+    fn held(d: &Drawn) -> [bool; 2] {
+        let a = d.stroke().extra().arrow.unwrap();
+        [a.from.is_some(), a.to.is_some()]
+    }
+
+    #[test]
+    fn arrows_can_be_changed_and_taken_away() {
+        let (mut b, mut r) = board();
+        sketch(&mut b, &mut r);
+        pull_arrow(&mut b, &mut r);
+        let was = r.document().len();
+        let me = b.doc.me;
+        let obey = |b: &mut Board, r: &mut TileRenderer, all: &[Order]| {
+            let things = b.things_in_view(r).unwrap();
+            assert!(b.obey(&things, all, ROOM, PINK, r).unwrap().is_some());
+        };
+        let red = [200, 10, 20];
+        // Another color or a word is no reason to let go.
+        obey(
+            &mut b,
+            &mut r,
+            &[
+                Order::Color(vec![2], red),
+                Order::Words(vec![2], "führt zu".into()),
+            ],
+        );
+        let now = arrows(&mut r);
+        assert_eq!((now.len(), held(&now[0])), (1, [true; 2]));
+        assert_eq!(now[0].stroke().color, [200, 10, 20, 255]);
+        let things = b.things_in_view(&mut r).unwrap();
+        assert_eq!((things.len(), &things[2].words[..]), (3, "führt zu"));
+        // Another word comes in the place of the first, and all of it goes at once.
+        obey(&mut b, &mut r, &[Order::Words(vec![2], "dann".into())]);
+        let things = b.things_in_view(&mut r).unwrap();
+        assert_eq!((things.len(), &things[2].words[..]), (3, "dann"));
+        // Moved with only one of its things, it goes along and still holds on to both.
+        obey(&mut b, &mut r, &[Order::Move(vec![0, 2], [800.0, 150.0])]);
+        assert_eq!(held(&arrows(&mut r)[0]), [true; 2]);
+        obey(&mut b, &mut r, &[Order::Remove(vec![2])]);
+        assert_eq!((arrows(&mut r).len(), r.document().len()), (0, was - 1));
+        assert_eq!(b.things_in_view(&mut r).unwrap().len(), 2);
+        for _ in 0..4 {
+            assert!(b.undo(me, &mut r).unwrap());
+        }
+        assert_eq!((arrows(&mut r).len(), r.document().len()), (1, was));
+        // What is locked stays, and one is told where it is.
+        assert!(b.locked_in_view(&mut r).is_empty());
+        let key = arrows(&mut r)[0].key;
+        let lock = |d: &Drawn| with(d, |e| e.locked = true);
+        let (old, new) = (r.drawn(key).unwrap(), lock(&r.drawn(key).unwrap()));
+        r.replace(&[old.key], &[new]).unwrap();
+        assert_eq!(b.things_in_view(&mut r).unwrap().len(), 2);
+        assert_eq!(b.locked_in_view(&mut r).len(), 1);
+    }
+
+    /// Those that came with a form can go without it.
+    #[test]
+    fn the_arrows_of_a_form_can_be_taken_away() {
+        let (mut b, mut r) = board();
+        sketch(&mut b, &mut r);
+        write(&mut b, &mut r, "Garten", [420.0, 210.0]);
+        let things = b.things_in_view(&mut r).unwrap();
+        let chain = vec![vec![vec![0], vec![1], vec![2]]];
+        let chain = [Order::Arrange(Vec::new(), vec![(Form::Chain, chain)])];
+        b.obey(&things, &chain, ROOM, PINK, &mut r).unwrap();
+        let things = b.things_in_view(&mut r).unwrap();
+        assert_eq!((arrows(&mut r).len(), things.len()), (2, 5));
+        // Also if somebody puts them into the form as if they were things.
+        let again = vec![vec![vec![0], vec![3], vec![1], vec![4], vec![2]]];
+        let again = [Order::Arrange(Vec::new(), vec![(Form::Chain, again)])];
+        b.obey(&things, &again, ROOM, PINK, &mut r).unwrap();
+        let things = b.things_in_view(&mut r).unwrap();
+        assert_eq!((arrows(&mut r).len(), things.len()), (2, 5));
+        let first = [Order::Remove(vec![3])];
+        b.obey(&things, &first, ROOM, PINK, &mut r).unwrap();
+        assert_eq!(arrows(&mut r).len(), 1);
+    }
+
+    #[test]
+    fn arrows_are_drawn_from_one_thing_to_another() {
+        let (mut b, mut r) = board();
+        sketch(&mut b, &mut r);
+        let things = b.things_in_view(&mut r).unwrap();
+        let link = |words: &str| [Order::Arrow([vec![0], vec![1]], words.into())];
+        b.obey(&things, &link(""), ROOM, PINK, &mut r).unwrap();
+        let now = arrows(&mut r);
+        assert_eq!((now.len(), held(&now[0])), (1, [true; 2]));
+        assert_eq!(now[0].stroke().color, PINK);
+        // From edge to edge, and not across what it leads to.
+        let [from, to] = [0, 1].map(|i| {
+            let p = now[0].stroke().points[i].map(f64::from);
+            let b = b.to_pixels([p[0], p[1], 0.0, 0.0]);
+            [b[0], b[1]]
+        });
+        let far =
+            |p: P, a: [f64; 4]| (p[0] - (a[0] + a[2]) / 2.0).hypot(p[1] - (a[1] + a[3]) / 2.0);
+        let ends = [far(from, things[0].area), far(to, things[1].area)];
+        assert!(ends[0] > 50.0 && ends[1] > 15.0, "{ends:?}");
+        // Once more it is the same one, now with a word.
+        let things = b.things_in_view(&mut r).unwrap();
+        b.obey(&things, &link("dann"), ROOM, PINK, &mut r).unwrap();
+        let things = b.things_in_view(&mut r).unwrap();
+        assert_eq!((things.len(), arrows(&mut r).len()), (3, 1));
+        assert_eq!(things[2].words, "dann");
+        assert_eq!(things[2].link.as_ref().unwrap().ends, [Some(0), Some(1)]);
+        // Nothing leads to itself.
+        let own = [Order::Arrow([vec![0], vec![0, 1]], String::new())];
+        assert!(b.obey(&things, &own, ROOM, PINK, &mut r).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_arrow_goes_around_what_is_in_its_way() {
+        let (mut b, mut r) = board();
+        for (i, w) in ["Fleisch", "Tisch", "Grillen"].into_iter().enumerate() {
+            write(&mut b, &mut r, w, [200.0 + 200.0 * i as f64, 300.0]);
+        }
+        let things = b.things_in_view(&mut r).unwrap();
+        let link = |to: usize| [Order::Arrow([vec![0], vec![to]], String::new())];
+        for (to, straight) in [(2, false), (1, true)] {
+            b.obey(&things, &link(to), ROOM, PINK, &mut r).unwrap();
+            let now = b.things_in_view(&mut r).unwrap();
+            let is = |t: &&Thing| t.link.as_ref().is_some_and(|l| l.ends[1] == Some(to));
+            let arrow = now.iter().find(is).unwrap();
+            let on = |p: &P| overlap(&[p[0], p[1], p[0], p[1]], &things[3 - to].area);
+            assert!(!arrow.link.as_ref().unwrap().way.iter().any(on));
+            assert_eq!(
+                arrow.area[3] - arrow.area[1] < 20.0,
+                straight,
+                "{:?}",
+                arrow.area
+            );
+        }
+    }
+
+    /// An arrow that somebody has drawn by hand touches what it leads to.
+    #[test]
+    fn a_part_of_something_can_go_alone() {
+        let (mut b, mut r) = board();
+        sketch(&mut b, &mut r);
+        draw(
+            &mut b,
+            &mut r,
+            &[[402.0, 350.0], [450.0, 352.0], [520.0, 350.0]],
+        );
+        let things = b.things_in_view(&mut r).unwrap();
+        assert_eq!((things.len(), things[0].parts.len()), (2, 4));
+        let line = |t: &Thing| t.area[0] > 390.0;
+        let k = things[0].parts.iter().position(line).unwrap();
+        let count = r.document().len();
+        let orders = [
+            Order::Remove(vec![part(0, k)]),
+            Order::Color(vec![0], [1, 2, 3]),
+        ];
+        b.obey(&things, &orders, ROOM, PINK, &mut r).unwrap();
+        assert_eq!(r.document().len(), count - 1);
+        let now = b.things_in_view(&mut r).unwrap();
+        assert_eq!((now.len(), now[0].parts.len()), (2, 3));
+        assert!(now[0].area[2] < 415.0, "{:?}", now[0].area);
+        // In a form a part is not there twice, and what is left of the thing is not in its way.
+        let cells = vec![vec![vec![0], vec![part(0, 0)], vec![1]]];
+        let rows = [Order::Arrange(Vec::new(), vec![(Form::Rows, cells)])];
+        let area = b.obey(&now, &rows, ROOM, PINK, &mut r).unwrap().unwrap();
+        assert!((area[1] - now[0].area[1]).abs() < 30.0, "{area:?}");
+        assert_eq!(b.things_in_view(&mut r).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn things_get_another_size_and_are_drawn_anew() {
+        let (mut b, mut r) = board();
+        sketch(&mut b, &mut r);
+        pull_arrow(&mut b, &mut r);
+        let things = b.things_in_view(&mut r).unwrap();
+        let was = things[0].area;
+        let size = |a: [f64; 4]| (a[2] - a[0]).max(a[3] - a[1]);
+        let middle = |a: [f64; 4]| [(a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0];
+        let near = |a: P, b: P, far: f64| (a[0] - b[0]).hypot(a[1] - b[1]) < far;
+        let larger = [Order::Size(vec![0, 2], 1.5)];
+        b.obey(&things, &larger, ROOM, PINK, &mut r).unwrap();
+        let things = b.things_in_view(&mut r).unwrap();
+        let now = things[0].area;
+        assert!(
+            (size(now) / size(was) - 1.5).abs() < 0.02,
+            "{was:?} {now:?}"
+        );
+        assert!(near(middle(now), middle(was), 1.0));
+        let cross = vec![
+            vec![[4.0, 4.0], [96.0, 96.0]],
+            vec![[96.0, 4.0], [4.0, 96.0]],
+        ];
+        let anew = [Order::Redraw(vec![0], cross)];
+        b.obey(&things, &anew, ROOM, PINK, &mut r).unwrap();
+        let things = b.things_in_view(&mut r).unwrap();
+        assert_eq!(things.len(), 3);
+        let new = things[0].area;
+        assert!(near(middle(new), middle(now), 4.0) && size(new) > size(now) * 0.85);
+        let strokes: Vec<Drawn> = things[0].keys.iter().filter_map(|k| r.drawn(*k)).collect();
+        assert_eq!(strokes.len(), 2);
+        // Ink, as the house was, and the arrow still leads from there.
+        assert!(strokes.iter().all(|d| d.stroke().color != PINK));
+        assert_eq!(held(&arrows(&mut r)[0]), [true; 2]);
+        assert_eq!(things[2].link.as_ref().unwrap().ends, [Some(0), Some(1)]);
     }
 
     #[test]

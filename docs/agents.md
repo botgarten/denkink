@@ -55,6 +55,10 @@ something if the person says so.
 - **Things are put into the form that says most about them:** a chain with arrows for steps, a ring for what begins again, a line of time
   for days and phases, columns to compare, a middle with others around it for a topic, or rows. There can be a large heading, new things
   with a drawing in their place among the others, and shorter words. What belongs together comes together.
+- **They can change and take away everything that one can see:** also the arrows between things, whoever has drawn them, and single lines of a
+  drawing by hand, such as an arrow that touches a house. They draw new arrows from one thing to another, with a word if they want, around
+  what is in the way. They make things larger or smaller, and draw something anew in its place, and its arrows still hold on to it. Only what
+  is locked (`⇧⌘L`) stays as it is, and they are told where that is.
 - **They search the internet if one asks for it:** "Find three grills under 200 €", "What does a tent cost?", or `✓` at a thought that cannot
   be answered without facts. What they find comes on up to four cards beside what was meant, each with an image, one to three facts and
   the page where it is. One undo takes all of them back. Tried once with Claude Code: two grills with images and prices after 20 s, at list

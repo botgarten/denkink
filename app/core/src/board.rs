@@ -44,7 +44,7 @@ pub use beside::{
     Beside, LETTERS as SMALL_LETTERS, SHADOW, SHADOW_COLOR, SIDE as SMALL_SIDE, Small, Window,
 };
 pub use forms::Form;
-pub use orders::{NEW, Order, Thing};
+pub use orders::{Link, NEW, Order, Thing, part};
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
 pub use table::{
     Answer, Call, Colleague, Doing, FINDS, Found, Grip, Handed, Is, Keep, Mark as Marked, New,
@@ -688,6 +688,23 @@ fn groups_of<'a>(all: impl Iterator<Item = &'a Drawn>) -> HashSet<Id> {
 /// Of a stroke with other data.
 fn with(d: &Drawn, f: impl FnOnce(&mut bench_core::Extra)) -> Drawn {
     d.changed(|s| s.set_extra(f))
+}
+
+/// Gives a stroke another color. `f` gets how opaque it is.
+fn recolor(s: &mut Stroke, f: impl Fn(u8) -> [u8; 4]) {
+    if select::is_shadow(s) {
+        s.color = SHADOW_COLOR;
+    } else if select::only_fill(s) {
+        let [red, green, blue, _] = f(255);
+        s.color = [red, green, blue, 0];
+        s.set_extra(|e| {
+            if let Some(f) = &mut e.fill {
+                f.color = Some([red, green, blue]);
+            }
+        });
+    } else {
+        s.color = f(s.color[3]);
+    }
 }
 
 fn between(a: f64, b: f64, t: f64) -> f64 {
@@ -2449,9 +2466,19 @@ impl Board {
         step: &mut Step,
         r: &mut TileRenderer,
     ) -> anyhow::Result<()> {
-        let own: HashSet<u64> = step.strokes(1).map(|d| d.key).collect();
+        let mut own: HashSet<u64> = step.strokes(1).map(|d| d.key).collect();
         if self.arrows.is_empty() || own.is_empty() {
             return Ok(());
+        }
+        // One that only has another color or another word has not moved.
+        for p in &step.pieces {
+            if let [Some(a), Some(b)] = &p.was
+                && b.stroke().extra().arrow.is_some()
+                && a.stroke().points == b.stroke().points
+                && a.place.to(r.place()).at([0.0; 2]) == b.place.to(r.place()).at([0.0; 2])
+            {
+                own.remove(&b.key);
+            }
         }
         let groups = groups_of(step.strokes(1));
         let (mut old, mut new) = (Vec::new(), Vec::new());
@@ -3351,23 +3378,7 @@ impl Board {
     /// `f` gets how opaque a stroke is.
     fn recolor(&mut self, r: &mut TileRenderer, f: impl Fn(u8) -> [u8; 4]) -> anyhow::Result<()> {
         self.edit(r, None, |_, old| {
-            let new = |d: &Drawn| {
-                d.changed(|s| {
-                    if select::is_shadow(s) {
-                        s.color = SHADOW_COLOR;
-                    } else if select::only_fill(s) {
-                        let [red, green, blue, _] = f(255);
-                        s.color = [red, green, blue, 0];
-                        s.set_extra(|e| {
-                            if let Some(f) = &mut e.fill {
-                                f.color = Some([red, green, blue]);
-                            }
-                        });
-                    } else {
-                        s.color = f(s.color[3]);
-                    }
-                })
-            };
+            let new = |d: &Drawn| d.changed(|s| recolor(s, &f));
             old.iter().map(new).collect()
         })
     }

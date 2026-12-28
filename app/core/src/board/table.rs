@@ -1883,20 +1883,7 @@ impl Board {
             let middle = shapes::at(arrow.stroke(), 0.5);
             let wide = Layout::new(word, 0.0).size[0] * SMALL * pt;
             let (from, to) = (p(0), p(1));
-            // Beside its middle, not on it.
-            let flat = (to[0] - from[0]).abs() > (to[1] - from[1]).abs();
-            // Of a bow, on its outer side.
-            let below = middle[1] > (from[1] + to[1]) / 2.0 + 2.0 * pt;
-            let at = if flat && below {
-                [
-                    middle[0] - wide / 2.0,
-                    middle[1] + (0.82 * SMALL + 6.0) * pt,
-                ]
-            } else if flat {
-                [middle[0] - wide / 2.0, middle[1] - 7.0 * pt]
-            } else {
-                [middle[0] + 8.0 * pt, middle[1] + 4.0 * pt]
-            };
+            let at = shapes::beside_middle([from, to], middle, wide, SMALL * pt, pt);
             // It goes where the arrow goes.
             let group = self.id_for(who);
             let line = (at, SMALL * pt, 0.0);

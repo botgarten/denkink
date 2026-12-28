@@ -874,6 +874,12 @@ fn tell_at(meant: Option<Rect>, shelf: Option<Rect>, window: [f32; 2]) -> [f32; 
 /// The thing that is meant by this point: the smallest one there, or one close by.
 fn meant(things: &[Thing], at: [f64; 2], near: f64) -> Option<usize> {
     let far = |t: &Thing| {
+        if let Some(l) = &t.link {
+            // On the line of an arrow, or as good as on it.
+            let to = |p: &[f64; 2]| (p[0] - at[0]).hypot(p[1] - at[1]);
+            let far = l.way.iter().map(to).fold(f64::MAX, f64::min);
+            return (far - near / 3.0).max(0.0);
+        }
         let [a, b, c, d] = t.area;
         let x = (a - at[0]).max(at[0] - c).max(0.0);
         let y = (b - at[1]).max(at[1] - d).max(0.0);
@@ -1642,7 +1648,10 @@ fn thought_words(said: &[String]) -> String {
 fn called_words(b: &Board, r: &mut TileRenderer) -> String {
     let small = (PICTURE / b.size[0].max(b.size[1])).min(1.0);
     let things = b.things_in_view(r).filter(|t| !t.is_empty());
-    let things = things.map_or(String::new(), |t| format!("\n{}", listed(&t, small)));
+    let locked = b.locked_in_view(r);
+    let things = things.map_or(String::new(), |t| {
+        format!("\n{}", listed(&t, &locked, small))
+    });
     format!(
         " The person has called you to this, and waits for what you say about what is there now.{things}"
     )
@@ -1879,7 +1888,7 @@ fn tell_them(s: &mut Shared, said: Said, b: &Board, r: &mut TileRenderer, by: By
     let mut told = format!(
         "{} Today is {today}. The person tells you: “{words}”\n{}\n",
         begin_words(),
-        listed(&things, small)
+        listed(&things, &b.locked_in_view(r), small)
     );
     if let Some([x, y]) = at {
         let _ = write!(told, "They point at {:.0},{:.0}", x * small, y * small);
@@ -1938,21 +1947,48 @@ fn not_done(s: &mut Shared, why: &str) {
 }
 
 /// What is on the canvas, as it is told to somebody who sees a picture of it that is so much smaller.
-fn listed(things: &[Thing], by: f64) -> String {
-    if things.is_empty() {
-        return "There is nothing on the canvas.".into();
-    }
-    let mut out = String::from("On the canvas there is:");
-    for (i, t) in things.iter().enumerate() {
-        let [x, y, right, foot] = t.area.map(|v| v * by);
+fn listed(things: &[Thing], locked: &[[f64; 4]], by: f64) -> String {
+    let place = |area: [f64; 4]| {
+        let [x, y, right, foot] = area.map(|v| v * by);
+        format!("{x:.0},{y:.0},{:.0},{:.0}", right - x, foot - y)
+    };
+    let one = |t: &Thing| {
         let short: String = t.words.chars().take(120).collect();
-        let what = match (t.written, short.is_empty()) {
-            (true, _) => format!("words “{short}”"),
-            (false, true) => "drawing".into(),
-            (false, false) => format!("drawing with “{short}”"),
+        let mut what = match &t.link {
+            _ if t.written => return format!("words “{short}” at {}", place(t.area)),
+            None => "drawing".into(),
+            Some(l) if l.ends == [None; 2] => "line or arrow".into(),
+            Some(l) => {
+                let end = |i: usize| {
+                    l.ends[i].map_or("something without a number".into(), |n| (n + 1).to_string())
+                };
+                format!("arrow from {} to {}", end(0), end(1))
+            }
         };
-        let (w, h) = (right - x, foot - y);
-        let _ = write!(out, "\n{}: {what} at {x:.0},{y:.0},{w:.0},{h:.0}", i + 1);
+        if !short.is_empty() {
+            let _ = write!(what, " with “{short}”");
+        }
+        format!("{what} at {}", place(t.area))
+    };
+    let mut out = if things.is_empty() {
+        String::from("There is nothing on the canvas.")
+    } else {
+        String::from("On the canvas there is:")
+    };
+    for (i, t) in things.iter().enumerate() {
+        let _ = write!(out, "\n{}: {}", i + 1, one(t));
+        for (k, p) in t.parts.iter().enumerate() {
+            let begin = if k == 0 { ". Its parts: " } else { "; " };
+            let _ = write!(out, "{begin}{}.{} {}", i + 1, k + 1, one(p));
+        }
+    }
+    if !locked.is_empty() {
+        let all: Vec<String> = locked.iter().map(|a| place(*a)).collect();
+        let _ = write!(
+            out,
+            "\nLocked by the person, so it stays as it is and has no number: what is at {}",
+            all.join("; ")
+        );
     }
     out
 }
@@ -3888,7 +3924,7 @@ mod tests {
 
     #[test]
     fn what_is_there_is_told_in_the_pixels_of_the_picture() {
-        assert_eq!(listed(&[], 1.0), "There is nothing on the canvas.");
+        assert_eq!(listed(&[], &[], 1.0), "There is nothing on the canvas.");
         rune::gpu::register_wgsl_compiler();
         let mut r = TileRenderer::new(512, [Duration::ZERO; 2], 1 << 20);
         r.init(200, 100).unwrap();
@@ -3904,7 +3940,7 @@ mod tests {
             letters: 20.0,
         };
         b.put_pieces(&[small], FIELD, pink(), &mut r).unwrap();
-        let all = listed(&b.things_in_view(&mut r).unwrap(), 0.5);
+        let all = listed(&b.things_in_view(&mut r).unwrap(), &[], 0.5);
         assert!(all.contains("\n1: words “Garten” at 5"), "{all}");
         // Somewhere on it, or close to it, it is meant.
         let things = b.things_in_view(&mut r).unwrap();
@@ -3913,6 +3949,29 @@ mod tests {
         assert_eq!(meant(&things, middle, 24.0), Some(0));
         assert_eq!(meant(&things, [right + 20.0, foot], 24.0), Some(0));
         assert_eq!(meant(&things, [right + 60.0, foot], 24.0), None);
+        // Arrows say where they lead, and are meant only close to their line.
+        let mut all = things.clone();
+        let mut arrow = things[0].clone();
+        (arrow.words, arrow.written) = ("dann".into(), false);
+        arrow.area = [400.0, 0.0, 600.0, 200.0];
+        arrow.link = Some(denkink_core::board::Link {
+            ends: [Some(0), None],
+            way: (0..=20)
+                .map(|i| [400.0 + 10.0 * f64::from(i), 10.0 * f64::from(i)])
+                .collect(),
+        });
+        arrow.parts = vec![things[0].clone()];
+        all.push(arrow);
+        let told = listed(&all, &[[0.0, 0.0, 10.0, 20.0]], 0.5);
+        let arrow = "\n2: arrow from 1 to something without a number with “dann” at 200,0,100,100";
+        assert!(told.contains(arrow), "{told}");
+        assert!(
+            told.contains(". Its parts: 2.1 words “Garten” at "),
+            "{told}"
+        );
+        assert!(told.ends_with("no number: what is at 0,0,5,10"), "{told}");
+        assert_eq!(meant(&all, [500.0, 105.0], 24.0), Some(1));
+        assert_eq!(meant(&all, [590.0, 10.0], 24.0), None);
     }
 
     #[test]

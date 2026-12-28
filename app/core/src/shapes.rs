@@ -414,6 +414,20 @@ pub fn at(s: &Stroke, part: f64) -> P {
     on_curve(&curve::cubic(s, 0), part)
 }
 
+/// Where a word of this width goes that belongs to an arrow: beside its middle, not on it. `em`: how high its letters are.
+pub fn beside_middle([from, to]: [P; 2], middle: P, wide: f64, em: f64, pt: f64) -> P {
+    let flat = (to[0] - from[0]).abs() > (to[1] - from[1]).abs();
+    // Of a bow, on its outer side.
+    let below = middle[1] > (from[1] + to[1]) / 2.0 + 2.0 * pt;
+    if flat && below {
+        [middle[0] - wide / 2.0, middle[1] + 0.82 * em + 6.0 * pt]
+    } else if flat {
+        [middle[0] - wide / 2.0, middle[1] - 7.0 * pt]
+    } else {
+        [middle[0] + 8.0 * pt, middle[1] + 4.0 * pt]
+    }
+}
+
 /// Which part of the way along an arrow is nearest to `p`.
 pub fn nearest(s: &Stroke, p: P) -> f64 {
     let q = curve::cubic(s, 0);
