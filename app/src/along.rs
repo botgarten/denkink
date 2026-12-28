@@ -305,7 +305,8 @@ impl Ways {
         if self.list {
             ([x, y + i * LIST[1]], WAY)
         } else {
-            ([x + i * ROW[0], y], WAY)
+            // In the middle of its column, because its words are below its middle.
+            ([x + i * ROW[0] + (self.wrap() - WAY) / 2.0, y], WAY)
         }
     }
 
@@ -3065,7 +3066,7 @@ fn solved(t: &Solves, m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
         let at = if ways.list {
             [side + 8.0, side / 2.0 - 8.0]
         } else {
-            [0.0, side + 7.0]
+            [(side - ways.wrap()) / 2.0, side + 7.0]
         };
         el().key(format!("way-{i}"))
             .absolute(x, y)
@@ -3077,7 +3078,15 @@ fn solved(t: &Solves, m: &Mind, window: [f32; 2], skin: Skin) -> Vec<El> {
                 pink,
                 2.2,
             ))
-            .child(el().absolute(at[0], at[1]).w(ways.wrap()).child(words))
+            .child({
+                let place = col().absolute(at[0], at[1]).w(ways.wrap());
+                let place = if ways.list {
+                    place
+                } else {
+                    place.items_center()
+                };
+                place.child(words)
+            })
     };
     ways.all.iter().enumerate().map(one).collect()
 }

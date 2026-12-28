@@ -99,7 +99,7 @@ pub struct Small<'a> {
     /// Of the drawing, and where the lines of the words are broken, in points.
     pub side: f64,
     pub wrap: f64,
-    /// The words are to its right, and not below it.
+    /// The words are to its right, and not below its middle.
     pub right: bool,
     /// How high its letters are, in points.
     pub letters: f64,
@@ -427,11 +427,16 @@ impl Board {
             let em = p.letters * pt;
             let wrap = p.wrap / p.letters;
             let drawn = !p.lines.is_empty();
-            let high = crate::font::Layout::new(p.words, wrap).size[1] * em + 0.82 * em;
+            let size = crate::font::Layout::new(p.words, wrap).size;
+            let high = size[1] * em + 0.82 * em;
             let from = match (p.right, drawn) {
                 (_, false) => corner,
                 (true, _) => [corner[0] + side + 8.0 * pt, corner[1] + (side - high) / 2.0],
-                (false, _) => [corner[0], corner[1] + side + em * 0.6],
+                // Below its middle, as on the shelf.
+                (false, _) => [
+                    corner[0] + (side - size[0] * em) / 2.0,
+                    corner[1] + side + em * 0.6,
+                ],
             };
             let at = [from[0], from[1] + 0.82 * em];
             let text = self.letters((self.doc.me, group), &place, (at, em, wrap), p.words, color);
@@ -588,6 +593,31 @@ mod tests {
     }
 
     #[test]
+    fn a_drawing_with_a_shadow_has_one_color_and_the_shadow_keeps_its_own() {
+        let (mut b, mut r) = board();
+        let middle = [300.0, 300.0];
+        b.put_beside(&cross(), 100.0, "Zelt", middle, &mut r)
+            .unwrap();
+        b.refresh();
+        assert!(b.look.chosen && b.look.current().is_some());
+        let shadows = |r: &mut TileRenderer| {
+            let all = r.document();
+            let all = all.iter().filter(|d| d.stroke().color == SHADOW_COLOR);
+            all.count()
+        };
+        assert_eq!(shadows(&mut r), cross().len());
+        // Whatever the wheel gives is the color of all of it, so the wheel stays where it is.
+        for c in [[200, 40, 60, 255], [20, 160, 90, 255]] {
+            let ink = Input::Ink(u32::from_be_bytes(c));
+            b.handle(Instant::now(), ink, &mut r).unwrap();
+            assert_eq!(b.look.current(), Some(c));
+            assert_eq!(shadows(&mut r), cross().len());
+        }
+        b.handle(Instant::now(), Input::Color(1), &mut r).unwrap();
+        assert_eq!(b.look.current(), Some(b.look.palette()[1]));
+    }
+
+    #[test]
     fn what_somebody_else_puts_there_does_not_disturb() {
         let (mut b, mut r) = board();
         draw(
@@ -634,6 +664,24 @@ mod tests {
         };
         assert!(edges(false, true)[1] > edges(false, false)[3]);
         assert!(edges(true, true)[0] > edges(true, false)[2]);
+        // Whether they are wider than the drawing or not, both have the same middle.
+        for words in ["Zelt", "Lichterkette mit Lampions"] {
+            let one = Small {
+                words,
+                wrap: 400.0,
+                ..piece(100.0, false)
+            };
+            let new = b.strokes_of(&[one], 100.0, pink, &mut r);
+            let text = new
+                .iter()
+                .find_map(|d| d.stroke().extra().text.as_ref())
+                .unwrap();
+            let em = f64::from(text.em[0]);
+            let wide = crate::font::Layout::new(words, 0.0).size[0] * em;
+            let [x, _] = b.world([100.0 + 20.0 * b.scale, 0.0]);
+            let middle = f64::from(text.at[0]) + wide / 2.0;
+            assert!((middle - x).abs() < 0.01 * em, "{words}: {middle} {x}");
+        }
         // All of it is one step.
         let me = b.doc.me;
         assert!(b.undo(me, &mut r).unwrap());

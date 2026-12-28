@@ -3,6 +3,7 @@
 //! Drawing around strokes chooses them, and so does a tap on one. Everything here is in the units
 //! of the canvas; `pt` is how long a point of the screen is in them.
 
+use crate::board::SHADOW_COLOR;
 use crate::body::flat;
 use crate::cursor;
 use crate::input::Also;
@@ -265,8 +266,11 @@ impl Select {
         } else {
             Nib::Pen.pen()
         };
-        let mut colors = lines.iter().map(|d| color_of(d.stroke()));
-        self.color = colors.next().filter(|c| colors.all(|d| d == *c));
+        // The light shadow of a small drawing is nothing that somebody has given a color. And whether one can see through
+        // something does not make it another one.
+        let inked = lines.iter().filter(|d| !is_shadow(d.stroke()));
+        let mut colors = inked.map(|d| color_of(d.stroke()));
+        self.color = colors.next().filter(|c| colors.all(|d| d[..3] == c[..3]));
         let arrows = self.keys.iter().filter_map(|&k| r.drawn(k));
         let gaps = arrows.filter(|d| d.stroke().extra().arrow.is_some());
         self.dashed = gaps.map(|d| d.stroke().is_dashed()).reduce(|a, b| a && b);
@@ -707,6 +711,11 @@ fn is_alone(key: u64, r: &TileRenderer) -> bool {
 /// Color between lines of others, without a line of its own.
 pub fn only_fill(s: &Stroke) -> bool {
     s.color[3] == 0 && s.extra().fill.is_some()
+}
+
+/// Whether it lies below the lines of a small drawing, see `board::SHADOW`. Older versions have given it a color.
+pub fn is_shadow(s: &Stroke) -> bool {
+    s.color[3] == SHADOW_COLOR[3] && s.extra().group.is_some()
 }
 
 /// The color that one sees of it.

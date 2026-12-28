@@ -3353,7 +3353,9 @@ impl Board {
         self.edit(r, None, |_, old| {
             let new = |d: &Drawn| {
                 d.changed(|s| {
-                    if select::only_fill(s) {
+                    if select::is_shadow(s) {
+                        s.color = SHADOW_COLOR;
+                    } else if select::only_fill(s) {
                         let [red, green, blue, _] = f(255);
                         s.color = [red, green, blue, 0];
                         s.set_extra(|e| {

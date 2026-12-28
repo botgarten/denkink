@@ -294,7 +294,11 @@ impl Board {
                     let wide = (size[0] * letters).max(side);
                     let size = [wide, side + (size[1] + 1.5) * letters];
                     let there = (!used.contains(i)).then_some(&all);
-                    let corner = self.spot_for(size, there, room, r);
+                    let mut corner = self.spot_for(size, there, room, r);
+                    if !lines.is_empty() {
+                        // Its words are below its middle, and can be wider.
+                        corner[0] += (wide - side) / 2.0 * self.scale;
+                    }
                     let small = Small {
                         lines,
                         words,
