@@ -9,6 +9,7 @@ is loaded from anywhere else.
 |---|---|
 | `public/index.html`, `style.css` | The page |
 | `public/imprint.html` | Who runs the site |
+| `public/404.html` | What one sees at an address that does not exist |
 | `public/paper.js` | The paper one can draw on. A stroke becomes neat by the same rules as in `app/core/src/shapes.rs` |
 | `public/loops.js` | The silent scenes play while they are seen |
 | `public/along.js` | Below "Denk it!", whoever agrees with the question gets answers |
@@ -16,6 +17,7 @@ is loaded from anywhere else.
 | `font.py` | Makes the web font out of the app's letters in `app/core/src/font.rs` |
 | `media.sh` | Makes the film and the scenes, small enough for the web, out of the film in full quality |
 
-**Before it goes online,** the repository has to be public, or the links to it lead nowhere.
+**What is on `main` goes online by itself:** Cloudflare Pages publishes `site/public` after each push. The repository has to be public, or
+the links to it lead nowhere.
 
 Who has asked the system for less motion sees no flights, and the scenes stand still until they are started.
