@@ -20,4 +20,7 @@ is loaded from anywhere else.
 **What is on `main` goes online by itself:** Cloudflare Pages publishes `site/public` after each push. The repository has to be public, or
 the links to it lead nowhere.
 
+Cloudflare and browsers keep films and pictures for a day. Whoever changes one raises the number behind its name in `index.html`
+(`film.mp4?v=2`), and it is new for everybody at once.
+
 Who has asked the system for less motion sees no flights, and the scenes stand still until they are started.
