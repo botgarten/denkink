@@ -1956,7 +1956,7 @@ fn listed(things: &[Thing], locked: &[[f64; 4]], by: f64) -> String {
         let short: String = t.words.chars().take(120).collect();
         let mut what = match &t.link {
             _ if t.written => return format!("words “{short}” at {}", place(t.area)),
-            None => "drawing".into(),
+            None => t.what.to_string(),
             Some(l) if l.ends == [None; 2] => "line or arrow".into(),
             Some(l) => {
                 let end = |i: usize| {
@@ -1980,6 +1980,9 @@ fn listed(things: &[Thing], locked: &[[f64; 4]], by: f64) -> String {
         for (k, p) in t.parts.iter().enumerate() {
             let begin = if k == 0 { ". Its parts: " } else { "; " };
             let _ = write!(out, "{begin}{}.{} {}", i + 1, k + 1, one(p));
+            if let Some(w) = p.within {
+                let _ = write!(out, " in {}.{}", i + 1, w + 1);
+            }
         }
     }
     if !locked.is_empty() {

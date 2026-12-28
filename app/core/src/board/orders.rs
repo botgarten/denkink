@@ -17,8 +17,12 @@ pub struct Thing {
     pub area: [f64; 4],
     /// It is an arrow that goes along with what it holds on to, or a line of a form.
     pub link: Option<Link>,
-    /// What it is made of, if that can be told apart: lines that only touch each other.
+    /// What it is, in a word for whoever cannot see it.
+    pub what: &'static str,
+    /// What it is made of, if that can be told apart: lines that touch each other, and what is in a group.
     pub parts: Vec<Thing>,
+    /// Of a part: the other part that it belongs to, by its place among them.
+    pub within: Option<usize>,
 }
 
 /// Where an arrow leads.
@@ -57,8 +61,14 @@ pub enum Order {
     Size(Vec<usize>, f64),
     /// Other lines in the place of those that are there, in a field of 100 by 100.
     Redraw(Vec<usize>, Vec<Vec<P>>),
-    /// An arrow from the first to the second, and a word beside it, or nothing.
-    Arrow([Vec<usize>; 2], String),
+    /// An arrow from the first to the second, a word beside it, or nothing, and whether it has gaps.
+    Arrow([Vec<usize>; 2], String, bool),
+    /// So many times as thick as now.
+    Thick(Vec<usize>, f64),
+    /// Arrows with gaps in their line, or without.
+    Dashed(Vec<usize>, bool),
+    /// What is inside of its lines: nothing, or whether it is hatched, and a color, or that of the line.
+    Fill(Vec<usize>, Option<(bool, Option<[u8; 3]>)>),
     /// Lines, words, and where the middle goes.
     Draw(Vec<Vec<P>>, String, P),
     Write(String, P),
@@ -284,9 +294,13 @@ impl Board {
                 written: is_text(l),
                 area: self.to_pixels(area(l)?),
                 link: None,
+                what: what(&own),
                 parts: Vec::new(),
+                within: None,
             })
         };
+        let long = |t: &Thing| (t.area[2] - t.area[0]).hypot(t.area[3] - t.area[1]);
+        // With the lines of its groups, if there is more in it than those.
         let whole = |l: &Vec<usize>| {
             let mut t = thing(l)?;
             // Groups stay whole, and every other line is a part of its own.
@@ -298,30 +312,55 @@ impl Board {
                 let own = if alone { (Id::NONE, i) } else { (group, 0) };
                 parts.entry(own).or_default().push(i);
             }
+            let inside = |l: &[usize]| -> Vec<Thing> {
+                let all = pieces(&all, l, close, r);
+                let mut all: Vec<Thing> = all.iter().filter_map(|l| thing(l)).collect();
+                all.sort_by(|a, b| long(b).total_cmp(&long(a)));
+                all.truncate(PIECES);
+                all
+            };
+            let mut inner = Vec::new();
             if parts.len() > 1 {
-                t.parts = parts.values().filter_map(|l| thing(l)).collect();
-                let long = |t: &Thing| (t.area[2] - t.area[0]).hypot(t.area[3] - t.area[1]);
-                t.parts.sort_by(|a, b| long(b).total_cmp(&long(a)));
-                t.parts.truncate(PIECES);
+                let own = parts.values().filter_map(|l| Some((thing(l)?, l)));
+                let mut own: Vec<(Thing, &Vec<usize>)> = own.collect();
+                own.sort_by(|a, b| long(&b.0).total_cmp(&long(&a.0)));
+                own.truncate(PIECES);
+                for (k, (_, l)) in own.iter().enumerate() {
+                    let all = inside(l).into_iter();
+                    inner.extend(all.map(|p| Thing {
+                        within: Some(k),
+                        ..p
+                    }));
+                }
+                t.parts = own.into_iter().map(|o| o.0).collect();
+            } else {
+                t.parts = inside(l);
             }
-            Some(t)
+            Some((t, inner))
         };
-        let mut things: Vec<Thing> = lists.iter().filter_map(whole).collect();
+        let mut things: Vec<(Thing, Vec<Thing>)> = lists.iter().filter_map(whole).collect();
         let row = 60.0 * self.scale;
         let at = |t: &Thing| ((t.area[1] / row).floor(), t.area[0]);
         let reads = |a: &Thing, b: &Thing| {
             let (a, b) = (at(a), at(b));
             a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1))
         };
-        things.sort_by(reads);
+        things.sort_by(|a, b| reads(&a.0, &b.0));
         let mut left = ALL_PIECES;
-        for t in &mut things {
+        for (t, _) in &mut things {
             // Some of them alone would look as if that were all.
             if t.parts.len() > left {
                 t.parts.clear();
             }
             left -= t.parts.len();
         }
+        for (t, inner) in &mut things {
+            if !t.parts.is_empty() && inner.len() <= left {
+                left -= inner.len();
+                t.parts.append(inner);
+            }
+        }
+        let mut things: Vec<Thing> = things.into_iter().map(|t| t.0).collect();
         let mut holds: HashMap<Id, usize> = HashMap::new();
         for (i, t) in things.iter().enumerate() {
             let own: Vec<Drawn> = t.keys.iter().filter_map(|k| r.drawn(*k)).collect();
@@ -343,7 +382,9 @@ impl Board {
                     ends: [a.from, a.to].map(|g| holds.get(&g).copied()),
                     way,
                 }),
+                what: "arrow",
                 parts: Vec::new(),
+                within: None,
             })
         };
         let mut arrows: Vec<Thing> = arrows.iter().filter_map(arrow).collect();
@@ -385,6 +426,7 @@ impl Board {
         self.show_active(r);
         let mut step = Step::default();
         let mut touched: Vec<u64> = Vec::new();
+        let mut thicker: Vec<u64> = Vec::new();
         let mut all: BTreeMap<usize, Thing> = things.iter().cloned().enumerate().collect();
         for (i, t) in things.iter().enumerate() {
             let own = t.parts.iter().cloned().enumerate();
@@ -432,7 +474,9 @@ impl Board {
                         written: lines.is_empty(),
                         area: [0.0; 4],
                         link: None,
+                        what: "drawing",
                         parts: Vec::new(),
+                        within: None,
                     };
                     touched.extend(&thing.keys);
                     if !new.is_empty() && !all.contains_key(i) {
@@ -443,12 +487,37 @@ impl Board {
                 Order::Words(list, words) => {
                     for i in list {
                         if let Some(t) = all.get_mut(i) {
-                            self.reword(t, words, &mut step, r)?;
+                            let other = self.reword(t, words, &mut step, r)?;
                             touched.extend(&t.keys);
+                            come_instead(&mut all, &other);
                         }
                     }
                 }
                 Order::Remove(list) => {
+                    // Without its title or its text, a card is as high as what is left of it.
+                    let mut on_cards: BTreeMap<Id, (Vec<usize>, Vec<u64>)> = BTreeMap::new();
+                    for i in list {
+                        let Some(t) = all.get(i).filter(|t| t.written) else {
+                            continue;
+                        };
+                        let first = t.keys.first().and_then(|k| r.drawn(*k));
+                        let group = first.map_or(Id::NONE, |d| d.stroke().extra().group);
+                        let own = on_cards.entry(group).or_default();
+                        own.0.push(*i);
+                        own.1.extend(&t.keys);
+                    }
+                    for (group, (own, keys)) in on_cards {
+                        if group.is_some()
+                            && let Some(new) = self.rewritten(group, &keys, "", r)
+                        {
+                            own.iter().for_each(|i| drop(all.remove(i)));
+                            if let Some(new) = new {
+                                touched.extend(keys_of(&new.after));
+                                let other = self.put_card(new, &mut step, r)?;
+                                come_instead(&mut all, &other);
+                            }
+                        }
+                    }
                     let before = drawn_of(&all, list, r);
                     list.iter().for_each(|i| drop(all.remove(i)));
                     if !before.is_empty() {
@@ -486,12 +555,50 @@ impl Board {
                 Order::Redraw(list, lines) => {
                     for i in list {
                         if let Some(t) = all.get_mut(i).filter(|t| t.link.is_none()) {
-                            self.redraw(t, lines, &mut step, r)?;
+                            let other = self.redraw(t, lines, &mut step, r)?;
                             touched.extend(&t.keys);
+                            come_instead(&mut all, &other);
                         }
                     }
                 }
-                Order::Arrow(ends, words) => {
+                Order::Thick(list, by) => {
+                    let before = drawn_of(&all, list, r);
+                    let is_line = |d: &&Drawn| {
+                        let e = d.stroke().extra();
+                        e.text.is_none() && d.stroke().image().is_none()
+                    };
+                    // Words get bold only if they are meant alone.
+                    let lines: Vec<Drawn> = before.iter().filter(is_line).cloned().collect();
+                    let before = if lines.is_empty() { before } else { lines };
+                    let new = |d: &Drawn| d.changed(|s| s.width *= *by as f32);
+                    let after: Vec<Drawn> = before.iter().map(new).collect();
+                    thicker.extend(keys_of(&after));
+                    touched.extend(keys_of(&after));
+                    if !before.is_empty() {
+                        self.put(&mut step, before, after, r)?;
+                    }
+                }
+                Order::Dashed(list, on) => {
+                    let mut before = drawn_of(&all, list, r);
+                    before.retain(|d| d.stroke().extra().arrow.is_some());
+                    let new = |d: &Drawn| d.changed(|s| s.set_dashed(*on));
+                    let after: Vec<Drawn> = before.iter().map(new).collect();
+                    touched.extend(keys_of(&after));
+                    if !before.is_empty() {
+                        self.put(&mut step, before, after, r)?;
+                    }
+                }
+                Order::Fill(list, inside) => {
+                    for i in list {
+                        let own = drawn_of(&all, &[*i], r);
+                        if let Some((by, new)) = self.fill_in(&own, *inside, &mut step, r)? {
+                            touched.push(new);
+                            come_instead(&mut all, &(vec![by], vec![by, new]));
+                        }
+                        touched.extend(keys_of(&own));
+                    }
+                }
+                Order::Arrow(ends, words, dashed) => {
                     let ends = ends.each_ref().map(|l| {
                         let own = drawn_of(&all, &without_links(&all, l), r);
                         keys_of(&own)
@@ -502,7 +609,8 @@ impl Board {
                     });
                     let others = others.filter_map(|(_, t)| self.extent_of(&t.keys, r));
                     let others: Vec<[f64; 4]> = others.collect();
-                    touched.extend(self.link(ends, words, color, &others, &mut step, r)?);
+                    let how = (color, *dashed);
+                    touched.extend(self.link(ends, words, how, &others, &mut step, r)?);
                 }
                 Order::Draw(lines, words, middle) => {
                     let (side, scale) = (beside::SIDE, self.scale);
@@ -553,6 +661,14 @@ impl Board {
         }
         let me = self.doc.me;
         self.pull_along(me, &mut step, r)?;
+        // The head of an arrow is as large as its line is thick. Only now: before, it would look as if it had been moved.
+        for k in thicker {
+            let Some(d) = r.drawn(k) else { continue };
+            let link = d.stroke().extra().arrow.filter(|_| is_link(&d));
+            if let Some(new) = link.and_then(|a| self.pointed_anew(&d, a, r)) {
+                self.put(&mut step, vec![d], vec![new], r)?;
+            }
+        }
         self.drop_along(me, &mut step, r)?;
         self.note(step, r);
         self.refresh();
@@ -624,6 +740,68 @@ impl Board {
         taken
     }
 
+    /// Color inside of these lines, or none. What none of them goes around alone they may go around together: then there is
+    /// something new, and the key of a line that it belongs to comes with it.
+    fn fill_in(
+        &mut self,
+        own: &[Drawn],
+        inside: Option<(bool, Option<[u8; 3]>)>,
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<Option<(u64, u64)>> {
+        let mut before: Vec<Drawn> = own.to_vec();
+        before.retain(|d| select::can_be_filled(d.stroke()));
+        let mut after = Vec::new();
+        let Some((hatch, color)) = inside else {
+            before.retain(|d| d.stroke().extra().fill.is_some());
+            for d in before.iter().filter(|d| !select::only_fill(d.stroke())) {
+                after.push(with(d, |e| e.fill = None));
+            }
+            if !before.is_empty() {
+                self.put(step, before, after, r)?;
+            }
+            return Ok(None);
+        };
+        if before.is_empty() {
+            let Some((outline, by)) = select::figure(&keys_of(own), r) else {
+                return Ok(None);
+            };
+            let Some(new) = self.filled_between(&outline, by, hatch, color, r) else {
+                return Ok(None);
+            };
+            let group = r.drawn(by).map_or(Id::NONE, |d| d.stroke().extra().group);
+            let new = with(&new, |e| e.group = group);
+            let key = new.key;
+            self.put(step, Vec::new(), vec![new], r)?;
+            return Ok(Some((by, key)));
+        }
+        for d in &before {
+            let was = d.stroke().extra().fill.and_then(|f| f.color);
+            let line = d.stroke().color;
+            let color = color.or(was);
+            let color = color.filter(|c| select::only_fill(d.stroke()) || c[..] != line[..3]);
+            after.push(with(d, |e| e.fill = Some(Fill { hatch, color })));
+        }
+        self.put(step, before, after, r)?;
+        Ok(None)
+    }
+
+    /// Puts a card there that has other words, and those below it further down. What was there, and what is there now.
+    fn put_card(
+        &self,
+        new: writing::Rewritten,
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<Instead> {
+        let other = (keys_of(&new.before), keys_of(&new.after));
+        self.put(step, new.before, new.after, r)?;
+        for (all, by) in new.down {
+            let after = TileRenderer::shifted(&all, [0.0, by], &r.place().clone());
+            self.put(step, all, after, r)?;
+        }
+        Ok(other)
+    }
+
     /// Writes other words where there are some, as high and in the same color.
     fn reword(
         &mut self,
@@ -631,10 +809,25 @@ impl Board {
         words: &str,
         step: &mut Step,
         r: &mut TileRenderer,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Instead> {
+        let nothing = Instead::default();
         let all: Vec<Drawn> = t.keys.iter().filter_map(|k| r.drawn(*k)).collect();
         let is_text = |d: &&Drawn| d.stroke().extra().text.is_some();
         let old: Vec<Drawn> = all.iter().filter(is_text).cloned().collect();
+        let on_card = |d: &&Drawn| d.stroke().extra().card.is_some();
+        let on = all.iter().find(on_card).or(old.first());
+        let group = on.map_or(Id::NONE, |d| d.stroke().extra().group);
+        if group.is_some()
+            && let Some(new) = self.rewritten(group, &t.keys, words, r)
+        {
+            let Some(new) = new else { return Ok(nothing) };
+            // Something else that belongs to it stays.
+            let before = keys_of(&new.before);
+            t.keys.retain(|k| !before.contains(k));
+            t.keys.extend(&new.own);
+            t.words = words.into();
+            return self.put_card(new, step, r);
+        }
         let Some(first) = old.first() else {
             // An arrow can get a word that it did not have.
             if let (Some(_), [arrow]) = (&t.link, &all[..])
@@ -643,10 +836,12 @@ impl Board {
                 t.keys = self.name_link(arrow, words, step, r)?;
                 t.words = words.into();
             }
-            return Ok(());
+            return Ok(nothing);
         };
         let (e, color) = (first.stroke().extra().clone(), first.stroke().color);
-        let Some(was) = &e.text else { return Ok(()) };
+        let Some(was) = &e.text else {
+            return Ok(nothing);
+        };
         let em = f64::from(was.em[0]).hypot(f64::from(was.em[1]));
         // A line that was short enough to have no end may get a long one now.
         let wrap = match f64::from(was.wrap) {
@@ -664,7 +859,9 @@ impl Board {
         t.keys.retain(|k| !gone.contains(k));
         t.keys.extend(keys_of(&new));
         t.words = words.into();
-        self.put(step, old, new, r)
+        let other = (gone, keys_of(&new));
+        self.put(step, old, new, r)?;
+        Ok(other)
     }
 
     /// Puts things into forms, about where they are now, and over nothing else. The keys of everything that belongs to it.
@@ -780,6 +977,10 @@ impl Board {
                 ends[k] = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
             }
             let [from, to] = held;
+            // Two parts of one group: an arrow would hold on to the same thing with both ends.
+            if from == to {
+                continue;
+            }
             lines.push((ends, Some(Arrow { from, to })));
         }
         let world = |p: P| self.world([0, 1].map(|k| at[k] + p[k]));
@@ -831,7 +1032,7 @@ impl Board {
         &mut self,
         ends: [Vec<u64>; 2],
         words: &str,
-        color: [u8; 4],
+        (color, dashed): ([u8; 4], bool),
         others: &[[f64; 4]],
         step: &mut Step,
         r: &mut TileRenderer,
@@ -878,9 +1079,12 @@ impl Board {
                         break;
                     }
                 }
-                let Some((_, d)) = best else {
+                let Some((_, mut d)) = best else {
                     return Ok(Vec::new());
                 };
+                if dashed {
+                    d = d.changed(|s| s.set_dashed(true));
+                }
                 self.put(step, Vec::new(), vec![d.clone()], r)?;
                 d
             }
@@ -941,7 +1145,7 @@ impl Board {
         lines: &[Vec<P>],
         step: &mut Step,
         r: &mut TileRenderer,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Instead> {
         let is_drawn = |d: &Drawn| {
             let e = d.stroke().extra();
             e.text.is_none() && e.card.is_none()
@@ -951,12 +1155,12 @@ impl Board {
             all.filter(is_drawn).collect::<Vec<Drawn>>()
         };
         if lines.is_empty() || there(r).is_empty() {
-            return Ok(());
+            return Ok(Instead::default());
         }
         let group = self.one_group(&t.keys, step, r)?;
         let old = there(r);
         let Some(b) = extent(&old, CLOSE * self.pt(), r) else {
-            return Ok(());
+            return Ok(Instead::default());
         };
         let [x, y, right, foot] = self.to_pixels(b);
         let side = (right - x).max(foot - y);
@@ -982,7 +1186,9 @@ impl Board {
         let gone = keys_of(&old);
         t.keys.retain(|k| !gone.contains(k));
         t.keys.extend(keys_of(&new));
-        self.put(step, old, new, r)
+        let other = (gone, keys_of(&new));
+        self.put(step, old, new, r)?;
+        Ok(other)
     }
 
     /// Brings things together that belong together, if they are far apart: drawings beside each other, and words below them.
@@ -1133,6 +1339,78 @@ impl Board {
 fn is_link(d: &Drawn) -> bool {
     let follows = |a: Arrow| a.from.is_some() || a.to.is_some();
     d.stroke().extra().arrow.is_some_and(follows) || d.stroke().color == FORM
+}
+
+/// The keys that were there, and those that are there now.
+type Instead = (Vec<u64>, Vec<u64>);
+
+/// Whatever had all of those strokes, such as the thing that they were a part of, has the new ones now.
+fn come_instead(all: &mut BTreeMap<usize, Thing>, (gone, new): &Instead) {
+    if gone.is_empty() {
+        return;
+    }
+    for t in all.values_mut() {
+        if gone.iter().all(|k| t.keys.contains(k)) {
+            t.keys.retain(|k| !gone.contains(k));
+            t.keys.extend(new);
+        }
+    }
+}
+
+fn what(all: &[Drawn]) -> &'static str {
+    let is = |f: fn(&Stroke) -> bool| all.iter().all(|d| f(d.stroke()));
+    let has_card = all.iter().any(|d| d.stroke().extra().card.is_some());
+    let lines = all.iter().filter(|d| !select::is_shadow(d.stroke()));
+    match lines.count() {
+        _ if is(|s| s.extra().text.is_some()) => "words",
+        _ if is(|s| s.image().is_some()) => "image",
+        _ if is(select::only_fill) => "color",
+        1 if has_card => "frame",
+        _ if has_card => "card",
+        1 => "line",
+        _ => "drawing",
+    }
+}
+
+/// What a group is made of: each text, and each line with its shadow. Nothing if that is all the same.
+fn pieces(all: &[Drawn], list: &[usize], step: f64, r: &TileRenderer) -> Vec<Vec<usize>> {
+    /// With more it is a drawing by hand that somebody has put into a group, and nobody can tell its lines apart.
+    const MANY: usize = 200;
+    if !(2..=MANY).contains(&list.len()) {
+        return Vec::new();
+    }
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    let mut lines: Vec<(usize, [f64; 4])> = Vec::new();
+    let around = |i: usize| extent(std::slice::from_ref(&all[i]), step, r);
+    for &i in list
+        .iter()
+        .filter(|i| !select::is_shadow(all[**i].stroke()))
+    {
+        let text = &all[i].stroke().extra().text;
+        let same = |l: &&mut Vec<usize>| all[l[0]].stroke().extra().text == *text;
+        match out.iter_mut().find(same).filter(|_| text.is_some()) {
+            Some(l) => l.push(i),
+            None => {
+                if let (None, Some(b)) = (text, around(i)) {
+                    lines.push((out.len(), b));
+                }
+                out.push(vec![i]);
+            }
+        }
+    }
+    for &i in list.iter().filter(|i| select::is_shadow(all[**i].stroke())) {
+        let Some(b) = around(i) else { continue };
+        // It has the shape of its line, only a little beside it.
+        let far = |a: &[f64; 4]| (0..4).map(|k| (a[k] - b[k]).abs()).sum::<f64>();
+        let own = lines.iter().min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)));
+        if let Some((l, _)) = own {
+            out[*l].push(i);
+        }
+    }
+    if out.len() < 2 {
+        out.clear();
+    }
+    out
 }
 
 /// What is written there, each text once.
@@ -1641,7 +1919,7 @@ mod tests {
         let (mut b, mut r) = board();
         sketch(&mut b, &mut r);
         let things = b.things_in_view(&mut r).unwrap();
-        let link = |words: &str| [Order::Arrow([vec![0], vec![1]], words.into())];
+        let link = |words: &str| [Order::Arrow([vec![0], vec![1]], words.into(), false)];
         b.obey(&things, &link(""), ROOM, PINK, &mut r).unwrap();
         let now = arrows(&mut r);
         assert_eq!((now.len(), held(&now[0])), (1, [true; 2]));
@@ -1664,7 +1942,7 @@ mod tests {
         assert_eq!(things[2].words, "dann");
         assert_eq!(things[2].link.as_ref().unwrap().ends, [Some(0), Some(1)]);
         // Nothing leads to itself.
-        let own = [Order::Arrow([vec![0], vec![0, 1]], String::new())];
+        let own = [Order::Arrow([vec![0], vec![0, 1]], String::new(), false)];
         assert!(b.obey(&things, &own, ROOM, PINK, &mut r).unwrap().is_none());
     }
 
@@ -1675,7 +1953,7 @@ mod tests {
             write(&mut b, &mut r, w, [200.0 + 200.0 * i as f64, 300.0]);
         }
         let things = b.things_in_view(&mut r).unwrap();
-        let link = |to: usize| [Order::Arrow([vec![0], vec![to]], String::new())];
+        let link = |to: usize| [Order::Arrow([vec![0], vec![to]], String::new(), false)];
         for (to, straight) in [(2, false), (1, true)] {
             b.obey(&things, &link(to), ROOM, PINK, &mut r).unwrap();
             let now = b.things_in_view(&mut r).unwrap();
@@ -1690,6 +1968,209 @@ mod tests {
                 arrow.area
             );
         }
+    }
+
+    #[test]
+    fn title_and_text_of_a_card_are_changed_alone() {
+        let (mut b, mut r) = board();
+        let card = |i: usize| {
+            Order::Card(Found {
+                title: format!("Grill {i}"),
+                text: "57 cm, 149 €".into(),
+                source: "https://shop.example.com/a".into(),
+                by: "Claude Code".into(),
+                near: Some([300.0, 200.0, 320.0, 220.0]),
+                ..Found::default()
+            })
+        };
+        b.obey(&[], &[card(1)], ROOM, PINK, &mut r).unwrap();
+        let there = |b: &mut Board, r: &mut TileRenderer| {
+            let all = b.things_in_view(r).unwrap();
+            assert_eq!((all.len(), all[0].what), (1, "card"));
+            all
+        };
+        let find = |t: &Thing, w: &str| t.parts.iter().position(|p| p.words == w);
+        let high = |t: &Thing| t.area[3] - t.area[1];
+        let was = there(&mut b, &mut r);
+        let inside = |r: &mut TileRenderer| {
+            let all = r.document().into_iter();
+            let mut all = all.filter(|d| d.stroke().extra().card.is_some());
+            all.next().unwrap().stroke().extra().fill
+        };
+        let pale = inside(&mut r);
+        assert!(pale.unwrap().color.is_some());
+        assert_eq!(was[0].parts.len(), 4, "frame, title, text and source");
+        let text = part(0, find(&was[0], "57 cm, 149 €").unwrap());
+        let long =
+            "Ein Grill mit Deckel, 57 cm breit, für 149 €, und dazu noch eine Haube gegen Regen";
+        let orders = [
+            Order::Words(vec![text], long.into()),
+            // All of it goes along, also what is new.
+            Order::Move(vec![0], [600.0, 500.0]),
+        ];
+        b.obey(&was, &orders, ROOM, PINK, &mut r).unwrap();
+        let now = there(&mut b, &mut r);
+        assert!(find(&now[0], "Grill 1").is_some() && find(&now[0], long).is_some());
+        assert!(high(&now[0]) > high(&was[0]) + 10.0);
+        assert_eq!(inside(&mut r), pale);
+        // What is written stays inside of the frame.
+        let frame = now[0]
+            .parts
+            .iter()
+            .find(|p| p.what == "frame")
+            .unwrap()
+            .area;
+        for p in &now[0].parts {
+            assert!(
+                p.area[1] >= frame[1] - 0.5 && p.area[3] <= frame[3] + 0.5,
+                "{p:?}"
+            );
+        }
+        let title = part(0, find(&now[0], "Grill 1").unwrap());
+        b.obey(
+            &now,
+            &[Order::Words(vec![title], "Kugelgrill".into())],
+            ROOM,
+            PINK,
+            &mut r,
+        )
+        .unwrap();
+        let now = there(&mut b, &mut r);
+        assert!(find(&now[0], "Kugelgrill").is_some() && find(&now[0], long).is_some());
+        // Where it is from stays, whatever somebody says.
+        let source = now[0]
+            .parts
+            .iter()
+            .position(|p| p.words.contains("example"))
+            .unwrap();
+        let none = [Order::Words(vec![part(0, source)], "anderswo".into())];
+        assert!(b.obey(&now, &none, ROOM, PINK, &mut r).unwrap().is_none());
+        // Without its text it is lower.
+        let text = part(0, find(&now[0], long).unwrap());
+        b.obey(&now, &[Order::Remove(vec![text])], ROOM, PINK, &mut r)
+            .unwrap();
+        let last = there(&mut b, &mut r);
+        assert_eq!(last[0].parts.len(), 3);
+        assert!(high(&last[0]) < high(&now[0]) - 10.0);
+        let me = b.doc.me;
+        for _ in 0..3 {
+            assert!(b.undo(me, &mut r).unwrap());
+        }
+        let back = there(&mut b, &mut r);
+        assert_eq!((back[0].area, &back[0].words), (was[0].area, &was[0].words));
+    }
+
+    #[test]
+    fn single_lines_of_a_small_drawing_can_be_reached() {
+        let (mut b, mut r) = board();
+        let house = vec![
+            vec![
+                [10.0, 40.0],
+                [90.0, 40.0],
+                [90.0, 95.0],
+                [10.0, 95.0],
+                [10.0, 40.0],
+            ],
+            vec![[5.0, 40.0], [50.0, 5.0], [95.0, 40.0]],
+        ];
+        let draw = [Order::Draw(house, "Haus".into(), [400.0, 300.0])];
+        b.obey(&[], &draw, ROOM, PINK, &mut r).unwrap();
+        let count = r.document().len();
+        let all = b.things_in_view(&mut r).unwrap();
+        assert_eq!((all.len(), all[0].parts.len()), (1, 3));
+        let roof = |t: &Thing| {
+            let is = |p: &Thing| p.what == "line" && p.area[3] - p.area[1] < 28.0;
+            t.parts.iter().position(is)
+        };
+        let k = roof(&all[0]).unwrap();
+        // With its shadow, which stays gray.
+        assert_eq!(all[0].parts[k].keys.len(), 2);
+        let red = [Order::Color(vec![part(0, k)], [200, 0, 0])];
+        b.obey(&all, &red, ROOM, PINK, &mut r).unwrap();
+        let colors = |r: &mut TileRenderer, c: [u8; 4]| {
+            r.document()
+                .iter()
+                .filter(|d| d.stroke().color == c)
+                .count()
+        };
+        assert_eq!(
+            (
+                colors(&mut r, [200, 0, 0, 255]),
+                colors(&mut r, SHADOW_COLOR)
+            ),
+            (1, 2)
+        );
+        // Color inside of the walls only: the shadow is no shape.
+        let fill = [Order::Fill(vec![0], Some((true, Some([0, 200, 0]))))];
+        b.obey(&all, &fill, ROOM, PINK, &mut r).unwrap();
+        let filled = |r: &mut TileRenderer| {
+            let all = r.document();
+            let all = all.iter().filter_map(|d| d.stroke().extra().fill);
+            all.collect::<Vec<Fill>>()
+        };
+        let green = Fill {
+            hatch: true,
+            color: Some([0, 200, 0]),
+        };
+        assert_eq!(filled(&mut r), [green]);
+        b.obey(&all, &[Order::Fill(vec![0], None)], ROOM, PINK, &mut r)
+            .unwrap();
+        assert!(filled(&mut r).is_empty());
+        let gone = [Order::Remove(vec![part(0, k)])];
+        b.obey(&all, &gone, ROOM, PINK, &mut r).unwrap();
+        assert_eq!(r.document().len(), count - 2);
+        // One line is left, and the name.
+        let all = b.things_in_view(&mut r).unwrap();
+        assert_eq!((all.len(), all[0].parts.len(), roof(&all[0])), (1, 2, None));
+    }
+
+    #[test]
+    fn lines_get_thicker_and_arrows_get_gaps() {
+        let (mut b, mut r) = board();
+        sketch(&mut b, &mut r);
+        write(&mut b, &mut r, "Garten", [420.0, 210.0]);
+        let things = b.things_in_view(&mut r).unwrap();
+        let widths = |r: &TileRenderer, t: &Thing| -> Vec<f32> {
+            let all = t.keys.iter().filter_map(|k| r.drawn(*k));
+            all.map(|d| d.stroke().width).collect()
+        };
+        let house = things.iter().position(|t| t.keys.len() == 3).unwrap();
+        let cross = things.iter().position(|t| t.keys.len() == 2).unwrap();
+        let was = widths(&r, &things[house]);
+        let orders = [
+            Order::Thick(vec![house], 2.0),
+            Order::Arrow([vec![house], vec![cross]], String::new(), true),
+        ];
+        b.obey(&things, &orders, ROOM, PINK, &mut r).unwrap();
+        let now = widths(&r, &things[house]);
+        assert!(
+            was.iter()
+                .zip(&now)
+                .all(|(a, b)| (b / a - 2.0).abs() < 0.01)
+        );
+        let arrow = arrows(&mut r).remove(0);
+        assert!(arrow.stroke().is_dashed());
+        let things = b.things_in_view(&mut r).unwrap();
+        let orders = [
+            Order::Dashed(vec![3, house], false),
+            Order::Thick(vec![3], 2.0),
+        ];
+        b.obey(&things, &orders, ROOM, PINK, &mut r).unwrap();
+        let new = arrows(&mut r).remove(0);
+        assert!(!new.stroke().is_dashed() && held(&new) == [true; 2]);
+        assert!((new.stroke().width / arrow.stroke().width - 2.0).abs() < 0.01);
+        // The three lines of the house go around something only together.
+        let fill = [Order::Fill(vec![house], Some((false, Some([0, 0, 200]))))];
+        let count = r.document().len();
+        b.obey(&things, &fill, ROOM, PINK, &mut r).unwrap();
+        assert_eq!(r.document().len(), count + 1);
+        let things = b.things_in_view(&mut r).unwrap();
+        assert_eq!(things.len(), 4);
+        let is = |p: &&Thing| p.what == "color";
+        assert!(things.iter().flat_map(|t| &t.parts).any(|p| is(&p)));
+        let none = [Order::Fill(vec![house], None)];
+        b.obey(&things, &none, ROOM, PINK, &mut r).unwrap();
+        assert_eq!(r.document().len(), count);
     }
 
     /// An arrow that somebody has drawn by hand touches what it leads to.

@@ -57,8 +57,12 @@ something if the person says so.
   with a drawing in their place among the others, and shorter words. What belongs together comes together.
 - **They can change and take away everything that one can see:** also the arrows between things, whoever has drawn them, and single lines of a
   drawing by hand, such as an arrow that touches a house. They draw new arrows from one thing to another, with a word if they want, around
-  what is in the way. They make things larger or smaller, and draw something anew in its place, and its arrows still hold on to it. Only what
-  is locked (`⇧⌘L`) stays as it is, and they are told where that is.
+  what is in the way. They make things larger or smaller, and draw something anew in its place, and its arrows still hold on to it.
+- **They reach into groups as well:** a single line of a small drawing, with its shadow, or the title, the text or the image of a card. The card
+  is laid out again for that, as if somebody had typed in it. Where it was found stays. They change how thick lines are, put color or
+  hatching inside of them, and give arrows gaps. Other lines cannot have gaps, by hand neither.
+- **What they cannot reach:** what is locked (`⇧⌘L`), and they are told where that is, and what is outside of the window. The picture that they
+  get shows no more than you see, so nothing changes where you do not look.
 - **They search the internet if one asks for it:** "Find three grills under 200 €", "What does a tent cost?", or `✓` at a thought that cannot
   be answered without facts. What they find comes on up to four cards beside what was meant, each with an image, one to three facts and
   the page where it is. One undo takes all of them back. Tried once with Claude Code: two grills with images and prices after 20 s, at list

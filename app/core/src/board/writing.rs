@@ -12,7 +12,7 @@ use crate::select;
 use crate::settings::{CARDS, LETTERS};
 use crate::shapes;
 use backend_capsule::{Drawn, TileRenderer};
-use bench_core::{Card, Id, Image, ImageData, Stroke, Text, deep::Map};
+use bench_core::{Card, Fill, Id, Image, ImageData, Stroke, Text, deep::Map};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -74,6 +74,8 @@ struct OnCard {
     card: Card,
     color: [u8; 4],
     image: Option<(Id, Arc<ImageData>)>,
+    /// What its frame has that is not as in a new one: what is inside of it, and how thick it is, in points of the card.
+    looks: Option<(Option<Fill>, f64)>,
 }
 
 /// How many strokes a text has.
@@ -220,7 +222,11 @@ impl Typing {
             let sizes = self.sizes(c, [open, open && self.text.contains('\n')]);
             let parts = self.parts();
             let blocks = sizes.blocks(&c.form, parts, [0, parts[0].len() + 1]);
-            let frame = sizes.frame(&c.form, c.id, c.color, c.card.clone());
+            let mut frame = sizes.frame(&c.form, c.id, c.color, c.card.clone());
+            if let Some((fill, wide)) = c.looks {
+                frame.width = (wide * c.form.pt()) as f32;
+                frame.set_extra(|e| e.fill = fill);
+            }
             all.push((cards::FRAME, frame));
             if let Some((id, data)) = &c.image {
                 all.push((cards::IMAGE, sizes.picture(&c.form, *id, data.clone())));
@@ -331,6 +337,27 @@ pub fn say(all: &mut [Drawn], texts: &[(HashSet<u64>, Text)]) {
             *d = with(d, |e| e.text = Some(text.clone()));
         }
     }
+}
+
+/// Without empty lines around it, so there is always a title if there is a text.
+fn tidied(text: &str) -> String {
+    let text = text.trim();
+    match text.split_once('\n') {
+        Some((title, text)) => {
+            format!("{}\n{}", title.trim_end(), text.trim_start_matches('\n'))
+        }
+        None => text.into(),
+    }
+}
+
+/// A card with other words, see `Board::rewritten`.
+pub(super) struct Rewritten {
+    pub before: Vec<Drawn>,
+    pub after: Vec<Drawn>,
+    /// The keys of what was meant, as it is now.
+    pub own: Vec<u64>,
+    /// The cards below it that have to go down, and how far.
+    pub down: Vec<(Vec<Drawn>, f64)>,
 }
 
 /// The texts of some strokes, each once, the largest letters first, with where they are on the canvas.
@@ -496,12 +523,17 @@ impl Board {
             now.push(Now { key, part, stroke });
             old.push(d.clone());
         }
+        let wide = f64::from(frame.stroke().width) * map.scale / form.pt();
+        // The same number for everybody who writes in it.
+        let usual = (wide / cards::FRAME_WIDE - 1.0).abs() < 0.05;
+        let wide = if usual { cards::FRAME_WIDE } else { wide };
         let on = OnCard {
             id: frame.id(),
             form,
             card,
             color: frame.stroke().color,
             image,
+            looks: Some((frame.stroke().extra().fill, wide)),
         };
         let text = joined(&texts);
         let was = (text.clone(), (on.form.unit, on.color));
@@ -605,6 +637,7 @@ impl Board {
             card: Card::default(),
             color: self.settings.pens[CARDS].color,
             image: None,
+            looks: None,
         };
         Typing {
             was: (String::new(), (form.unit, card.color)),
@@ -785,11 +818,7 @@ impl Board {
         }
         let t = self.typing.as_mut().expect("just seen");
         if !same && t.is_card() {
-            // Without empty lines around it, so there is always a title if there is a text.
-            t.text = t.text.trim().into();
-            if let Some((title, text)) = t.text.split_once('\n') {
-                t.text = format!("{}\n{}", title.trim_end(), text.trim_start_matches('\n'));
-            }
+            t.text = tidied(&t.text);
             self.lay(false, r)?;
         }
         let t = self.typing.take().expect("just seen");
@@ -820,6 +849,64 @@ impl Board {
             self.note(step, r);
         }
         Ok(())
+    }
+
+    /// A card in which something else is written, laid out anew like one that somebody has typed in. `own`: what is meant of it, the title,
+    /// the text or all of it, which has only a title then. None: this group is no card. Nothing changes where it is from.
+    pub(super) fn rewritten(
+        &mut self,
+        group: Id,
+        own: &[u64],
+        words: &str,
+        r: &mut TileRenderer,
+    ) -> Option<Option<Rewritten>> {
+        let mut t = self.open_card(group, r)?;
+        let named = |p: usize| t.now.iter().any(|n| n.part == p && own.contains(&n.key));
+        let is = [cards::TITLE, cards::TEXT, cards::FRAME].map(named);
+        let [title, text] = t.parts();
+        let new = match is {
+            [true, false, _] => format!("{words}\n{text}"),
+            [false, true, _] => format!("{title}\n{words}"),
+            [true, true, _] => words.into(),
+            // One with nothing but an image gets a title.
+            [false, false, true] => format!("{words}\n{text}"),
+            _ => return Some(None),
+        };
+        t.text = tidied(&new);
+        let mut there: HashMap<usize, VecDeque<(u64, Id)>> = HashMap::new();
+        for n in &t.now {
+            let one = (n.key, n.stroke.id);
+            there.entry(n.part).or_default().push_back(one);
+        }
+        let layer = t.old.first()?.stroke().extra().layer;
+        let laid = t.laid(layer, false);
+        let keys = r.keys_at_end(laid.len(), self.doc.rank(layer), true);
+        let (mut after, mut now) = (Vec::new(), Vec::new());
+        for ((part, mut stroke), fresh) in laid.into_iter().zip(keys) {
+            // A line in the place of another one is that one, changed.
+            let was = there.get_mut(&part).and_then(VecDeque::pop_front);
+            let (key, id) = was.unwrap_or_else(|| (fresh, self.doc.new_id()));
+            stroke.id = id;
+            if let Some(b) = t.blocks.iter().find(|b| b.part == part) {
+                stroke.set_extra(|e| e.text = Some(b.as_text()));
+            }
+            let meant = match part {
+                cards::TITLE => is[0] || is[2] && !is[1],
+                cards::TEXT => is[1],
+                _ => own.contains(&key),
+            };
+            if meant {
+                now.push(key);
+            }
+            after.push(Drawn::new(r.place().clone(), stroke).with_key(key));
+        }
+        let down = self.pushed_down(&t, r);
+        Some(Some(Rewritten {
+            before: t.old,
+            after,
+            own: now,
+            down,
+        }))
     }
 
     /// The cards that this one has grown into, or that would be pushed into by those: their strokes, and how far

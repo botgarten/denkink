@@ -15,6 +15,8 @@ pub const ROOM: f64 = 13.0;
 pub const LARGE: f64 = 16.0;
 pub const SMALL: f64 = 12.0;
 pub const TINY: f64 = 9.5;
+/// How thick the line around a card is.
+pub const FRAME_WIDE: f64 = 1.5;
 /// An image is not higher than this.
 const HIGH: f64 = 170.0;
 /// Between its parts.
@@ -153,7 +155,7 @@ impl Sizes {
         let around = corners.iter().map(|&[x, y]| form.at(x, y)).collect();
         let mut s = Stroke {
             points: Vec::new(),
-            width: (1.5 * form.pt()) as f32,
+            width: (FRAME_WIDE * form.pt()) as f32,
             color,
             pressure: Vec::new(),
             curve: true,

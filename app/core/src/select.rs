@@ -577,7 +577,7 @@ pub fn can_be_filled(s: &Stroke) -> bool {
     e.image.is_none()
         && e.text.is_none()
         && e.arrow.is_none()
-        && (e.fill.is_some() || area::is_closed(s))
+        && (e.fill.is_some() || area::is_closed(s) && !is_shadow(s))
 }
 
 /// The smallest shape around a place, or the one whose line is there.

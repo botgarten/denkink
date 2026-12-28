@@ -2248,11 +2248,31 @@ impl Board {
         hatch: bool,
         r: &mut TileRenderer,
     ) -> anyhow::Result<Option<u64>> {
-        let Some(line) = r.drawn(by) else {
+        let Some(new) = self.filled_between(&outline, by, hatch, None, r) else {
             return Ok(None);
         };
+        let key = new.key;
+        let b = bench_core::cull::bbox(new.stroke()).map(f64::from);
+        self.soften(Some(b), SHADE, r);
+        let mut step = Step::default();
+        self.put(&mut step, Vec::new(), vec![new], r)?;
+        self.note(step, r);
+        Ok(Some(key))
+    }
+
+    /// That stroke. `color`: None is like the line.
+    fn filled_between(
+        &mut self,
+        outline: &[P],
+        by: u64,
+        hatch: bool,
+        color: Option<[u8; 3]>,
+        r: &mut TileRenderer,
+    ) -> Option<Drawn> {
+        let line = r.drawn(by)?;
         let scale = line.place.to(r.place()).scale;
         let [red, green, blue, _] = line.stroke().color;
+        let [red, green, blue] = color.unwrap_or([red, green, blue]);
         let mut points: Vec<[f32; 2]> = outline.iter().map(|p| p.map(|v| v as f32)).collect();
         points.extend(points.first().copied());
         let mut s = Stroke {
@@ -2275,13 +2295,7 @@ impl Board {
             });
         });
         let key = self.below_ink(&s, layer, r);
-        let new = Drawn::new(r.place().clone(), s).with_key(key);
-        let b = bench_core::cull::bbox(new.stroke()).map(f64::from);
-        self.soften(Some(b), SHADE, r);
-        let mut step = Step::default();
-        self.put(&mut step, Vec::new(), vec![new], r)?;
-        self.note(step, r);
-        Ok(Some(key))
+        Some(Drawn::new(r.place().clone(), s).with_key(key))
     }
 
     fn fill_chosen(
