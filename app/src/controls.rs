@@ -73,6 +73,9 @@ pub fn peek_picture([_, _, w, h]: Rect) -> [f32; 2] {
     [w - 2.0 * PADDING, h - 2.0 * PADDING - HEAD]
 }
 
+/// The right button moves the canvas from this distance on, points. A hand is never quite still.
+const STILL: f32 = 4.0;
+
 /// So long after the pointer has gone back to the canvas, the settings of a tool close.
 pub const LINGER: Duration = Duration::from_millis(1500);
 
@@ -151,6 +154,10 @@ pub enum Naming {
 pub struct Controls {
     pub open: Option<Open>,
     pub naming: Option<Naming>,
+    /// Where the menu is, if it was opened with the right button. Points.
+    pub menu_at: Option<[f32; 2]>,
+    /// Where the right button went down, as long as the pointer has not moved the canvas.
+    right: Option<[f32; 2]>,
     /// The drawing that goes to the trash if the answer is yes.
     pub leaving: Option<std::path::PathBuf>,
     /// The place that was visited last.
@@ -209,6 +216,8 @@ impl Default for Controls {
         Self {
             open: None,
             naming: None,
+            menu_at: None,
+            right: None,
             leaving: None,
             mark: None,
             found: 0,
@@ -275,6 +284,27 @@ fn above(window: [f32; 2], size: [f32; 2]) -> Rect {
     [x, bottom - h, size[0], h]
 }
 
+/// A menu at the pointer: below it and to its right, or on the other sides where there is no room. The pointer is on its
+/// edge, so that it does not count as one that has left the menu, and nothing is lit yet.
+fn beside(at: [f32; 2], window: [f32; 2], size: [f32; 2]) -> Rect {
+    const ON: f32 = 3.0;
+    let low = [APART, STRIP + APART];
+    let h = size[1].min(window[1] - low[1] - APART);
+    let size = [size[0], h];
+    let [x, y] = [0, 1].map(|i| {
+        let after = at[i] - ON;
+        let before = at[i] + ON - size[i];
+        let fits = after + size[i] <= window[i] - APART;
+        let to = if fits || before < low[i] {
+            after
+        } else {
+            before
+        };
+        to.min(window[i] - APART - size[i]).max(low[i]).round()
+    });
+    [x, y, size[0], size[1]]
+}
+
 /// How large the wheel is in this window.
 pub fn wheel(window: [f32; 2]) -> f32 {
     let room = bar(window)[1] - 2.0 * APART - BELOW - length(1);
@@ -296,7 +326,8 @@ pub enum Panel {
     /// Only to unlock it.
     Locked,
     Colors,
-    Menu,
+    /// Above the bar, or where one has pressed the right button.
+    Menu(Option<[f32; 2]>),
     Paper,
     Layers,
     /// With the switch that lets the view fly there.
@@ -333,7 +364,7 @@ impl Panel {
             Self::Fill(_) => "fill-panel",
             Self::Locked => "locked-panel",
             Self::Colors => "colors-panel",
-            Self::Menu => "menu",
+            Self::Menu(_) => "menu",
             Self::Paper => "paper-panel",
             Self::Layers => "layers-panel",
             Self::Marks(_) => "marks-panel",
@@ -363,11 +394,15 @@ impl Panel {
             Self::Fill(true) => [length(6), length(2)],
             Self::Locked => [length(1), length(1)],
             Self::Colors => [length(COLORS), wheel(window) + BELOW + length(1)],
-            Self::Menu => {
+            Self::Menu(at) => {
                 let rules = ITEMS.iter().filter(|i| i.is_none()).count() as f32;
                 let items = ITEMS.len() as f32 - rules;
                 let height = items * ITEM[1] + rules * RULE + 2.0 * PADDING;
-                [ITEM[0] + 2.0 * PADDING, height]
+                let size = [ITEM[0] + 2.0 * PADDING, height];
+                if let Some(at) = at {
+                    return beside(at, window, size);
+                }
+                size
             }
             Self::Paper => [length(5), length(1)],
             Self::Layers => list(doc.layers.len()),
@@ -413,7 +448,7 @@ impl Controls {
             })),
             Some(Open::Helper(i)) => Some(Panel::Helper(self.keeps.get(i).copied().unwrap_or(0))),
             Some(Open::People) => Some(Panel::People(self.people)),
-            Some(Open::Menu) => Some(Panel::Menu),
+            Some(Open::Menu) => Some(Panel::Menu(self.menu_at)),
             Some(Open::Paper) => Some(Panel::Paper),
             Some(Open::Gallery) => Some(Panel::Gallery),
             Some(Open::Colors) if wheel::is_for(&look) => Some(Panel::Colors),
@@ -477,6 +512,10 @@ impl Controls {
         let on_hint = |c: &Self, more| hint.is_some_and(|r| holds(r, c.at, more));
         if let Input::Move(p) = e {
             self.at = p.map(|v| v as f32);
+            let far = |p: [f32; 2]| (p[0] - self.at[0]).hypot(p[1] - self.at[1]) > STILL;
+            if self.right.is_some_and(far) {
+                self.right = None;
+            }
             let near = holds(bar(window), self.at, NEAR);
             self.aside = near && (self.aside || self.press == Press::Canvas);
             let near = on_hint(self, NEAR);
@@ -540,6 +579,25 @@ impl Controls {
         self.lit =
             free && !matches!(self.open, Some(Open::Gallery | Open::Keys)) && on_hint(self, 0.0);
         (goes, before != looks(self))
+    }
+
+    /// The right button, or a tap with two fingers on a trackpad, after `route` has seen it. Held and moved it moves the
+    /// canvas. Let go where it was pressed, it opens the menu there. True if it did.
+    pub fn right(&mut self, pressed: bool) -> bool {
+        let free = !self.over && self.press == Press::None;
+        if pressed {
+            self.right = free.then_some(self.at);
+            return false;
+        }
+        let Some(at) = self.right.take().filter(|_| free) else {
+            return false;
+        };
+        self.show(Open::Menu);
+        // Asked for, as with the keyboard.
+        (self.menu_at, self.hidden) = (Some(at), false);
+        // It lies below the pointer, which may stay where it is.
+        self.over = true;
+        true
     }
 
     /// What is there of others now.
@@ -660,11 +718,11 @@ impl Controls {
     /// Goes there from wherever one was, done with what was open.
     pub fn show(&mut self, what: Open) {
         (self.open, self.naming, self.leaving) = (Some(what), None, None);
-        self.forget = None;
+        (self.forget, self.menu_at, self.outside) = (None, None, None);
     }
 
     pub fn toggle(&mut self, what: Open) {
-        self.outside = None;
+        (self.outside, self.menu_at) = (None, None);
         self.open = (self.open != Some(what)).then_some(what);
         (self.naming, self.leaving) = (None, None);
         // Asked for with the keyboard, too.
@@ -843,6 +901,114 @@ mod tests {
         let away = Input::Move([200.0, 200.0]);
         assert!(c.route(away, WINDOW, look, &doc).1 && !c.aside);
         assert_eq!(go(&mut c, look, on_bar), Goes::Controls);
+    }
+
+    #[test]
+    fn the_right_button_opens_the_menu_where_it_is_pressed_or_moves_the_canvas() {
+        let (look, doc) = (Look::default(), Doc::default());
+        let press = |c: &mut Controls, on: bool| {
+            let goes = go(c, look, Input::Pan(on));
+            (goes, c.right(on))
+        };
+        let menu = |c: &Controls| c.panel(look, false).unwrap().area(WINDOW, &doc);
+        // In every part of the window all of it can be seen, and the pointer is on its edge.
+        for x in [20.0, 400.0, 790.0] {
+            for y in [40.0, 300.0, 600.0] {
+                let mut c = Controls::default();
+                go(&mut c, look, Input::Move([x, y]));
+                assert_eq!(press(&mut c, true), (Goes::Canvas, false));
+                // Not quite still.
+                go(&mut c, look, Input::Move([x + 2.0, y + 1.0]));
+                assert_eq!(press(&mut c, false), (Goes::Canvas, true));
+                assert_eq!(c.open, Some(Open::Menu));
+                let [a, b, w, h] = menu(&c);
+                assert!(a >= 0.0 && b >= STRIP && a + w <= WINDOW[0] && b + h <= WINDOW[1]);
+                assert!(holds([a, b, w, h], [x as f32, y as f32], 1.0), "{x} {y}");
+                // It does not go away while the pointer rests there.
+                let now = Instant::now();
+                c.watch(now);
+                assert!(!c.tidy(now + LINGER * 2));
+                // From the bar it opens where it always was.
+                c.toggle(Open::Menu);
+                c.toggle(Open::Menu);
+                assert_eq!(c.menu_at, None);
+            }
+        }
+        // Moved, it takes the canvas along.
+        let mut c = Controls::default();
+        go(&mut c, look, Input::Move([300.0, 300.0]));
+        press(&mut c, true);
+        go(&mut c, look, Input::Move([330.0, 300.0]));
+        go(&mut c, look, Input::Move([300.0, 300.0]));
+        assert_eq!(press(&mut c, false), (Goes::Canvas, false));
+        assert_eq!(c.open, None);
+        // On the bar, and while a line is drawn, it does nothing.
+        go(&mut c, look, Input::Move(middle(bar(WINDOW))));
+        press(&mut c, true);
+        assert!(!press(&mut c, false).1);
+        go(&mut c, look, Input::Move([300.0, 300.0]));
+        go(&mut c, look, Input::Primary(true));
+        press(&mut c, true);
+        assert!(!press(&mut c, false).1 && c.open.is_none());
+        go(&mut c, look, Input::Primary(false));
+        // A press beside it only closes it, and another right one brings it there.
+        for right in [false, true] {
+            press(&mut c, true);
+            assert!(press(&mut c, false).1);
+            go(&mut c, look, Input::Move([700.0, 100.0]));
+            if right {
+                press(&mut c, true);
+                assert!(press(&mut c, false).1);
+                assert_eq!(c.menu_at, Some([700.0, 100.0]));
+            } else {
+                assert_eq!(go(&mut c, look, Input::Primary(true)), Goes::Nowhere);
+                go(&mut c, look, Input::Primary(false));
+                go(&mut c, look, Input::Move([300.0, 300.0]));
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_pasted_from_the_menu_at_the_pointer_goes_there() {
+        use rune::{PointerButton, WindowEvent};
+        let shared = crate::Link::default();
+        {
+            let s = &mut *shared.borrow_mut();
+            s.pad.window = WINDOW.map(f64::from);
+            s.pad.scale = 2.0;
+        }
+        let mut state = State(shared.clone(), Fields::default());
+        let mut send = |e: WindowEvent| crate::on_event(&mut state, &e, &mut rune::Tx::default());
+        let moved = |x: f64, y: f64| WindowEvent::PointerMoved {
+            x: (x / 2.0) as f32,
+            y: (y / 2.0) as f32,
+            physical_x: x,
+            physical_y: y,
+            mods: rune::Mods::default(),
+        };
+        let press = |button, pressed| WindowEvent::PointerButton {
+            button,
+            pressed,
+            position: None,
+            mods: rune::Mods::default(),
+        };
+        for button in [PointerButton::Middle, PointerButton::Secondary] {
+            send(moved(400.0, 300.0));
+            send(press(button, true));
+            send(press(button, false));
+        }
+        // Only the right one opens it, and the canvas is not held any more.
+        assert_eq!(shared.borrow().controls.menu_at, Some([200.0, 150.0]));
+        assert_eq!(shared.borrow().controls.open, Some(Open::Menu));
+        let last = |n: usize| {
+            let s = shared.borrow();
+            let all: Vec<Input> = s.queue.iter().map(|e| e.1).collect();
+            all[all.len() - n..].to_vec()
+        };
+        assert_eq!(last(1), [Input::Pan(false)]);
+        send(moved(500.0, 700.0));
+        crate::paste_at_menu(&mut state);
+        assert_eq!(last(2), [Input::Move([400.0, 300.0]), Input::Paste(true)]);
     }
 
     #[test]
@@ -1572,7 +1738,6 @@ mod tests {
             doing: String::new(),
             again: false,
             since: 0,
-            beat: 0,
             thorough: false,
             model: "Sonnet".into(),
             keeps,

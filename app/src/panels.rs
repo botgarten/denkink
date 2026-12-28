@@ -202,7 +202,7 @@ pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
             .gap(BELOW)
             .child(turning(s, c, skin))
             .child(colors(s.look, true, skin)),
-        Panel::Menu => menu(s, skin),
+        Panel::Menu(at) => menu(s, at.is_some(), skin),
         Panel::Paper => paper(s.look, skin),
         Panel::Layers => layers(s, c.naming.as_ref(), skin),
         Panel::Marks(_) => marks(s, c, skin),
@@ -570,7 +570,9 @@ pub const ITEMS: [Option<(&str, &str, bool, Action)>; 21] = [
     Some((EXPORT, "⇧⌘E", true, crate::save_picture)),
     None,
     Some(("Redo", "⇧U", false, |s, _| push(s, Input::Redo))),
-    Some(("Paste", "⌘V", false, |s, _| crate::paste(s, false))),
+    Some((PASTE, "⌘V", false, |s, _| {
+        crate::paste(s, crate::Put::Middle)
+    })),
     Some(("Draw with the trackpad", "T", false, |s, tx| {
         crate::use_pad(s, true, tx)
     })),
@@ -578,13 +580,15 @@ pub const ITEMS: [Option<(&str, &str, bool, Action)>; 21] = [
         s.0.borrow_mut().controls.hidden = true
     })),
 ];
+const PASTE: &str = "Paste";
 const EXPORT: &str = "Export…";
 /// Agents may work where one looks now.
 /// Somebody looks at this drawing and says what they think, see `along`.
 const ALONG: &str = "Think along…";
 const TABLE: &str = "Open a table for agents";
 
-fn menu(s: &Seen, skin: Skin) -> El {
+/// `here`: it was opened at a place on the canvas, and what is pasted goes there.
+fn menu(s: &Seen, here: bool, skin: Skin) -> El {
     let look = s.look;
     let files = s.files;
     let item = |i: &Option<(&'static str, &'static str, bool, Action)>| {
@@ -627,6 +631,9 @@ fn menu(s: &Seen, skin: Skin) -> El {
         e.hover(skin.quiet())
             .on_press(move |s: &mut State, tx: &mut Tx| {
                 s.0.borrow_mut().controls.close();
+                if here && name == PASTE {
+                    return crate::paste_at_menu(s);
+                }
                 action(s, tx);
             })
     };

@@ -26,6 +26,7 @@ What one can do in the Mac app. `?` in the app shows all keys. What is different
 | Pressure | In the panel of the pen. Without a sensor, as when a finger draws on the trackpad, quick lines get thinner |
 | Groups, locking, front and back | For what is chosen |
 | Choosing | The line is smoothed like one of the pen and shown as walking dashes, then a tinted frame with round handles. ⇧ adds, ⌥ takes away, arrow keys move by 1 pt, with ⇧ by 10 |
+| Menu at the pointer | Right click, or a tap with two fingers on the trackpad: the same menu as `…`. What is pasted from it goes there. Held and moved, the right button moves the canvas |
 | Settings of a tool, menu, paper, colors | Close when the pointer has been over the canvas for 1.5 s |
 | Layers | L |
 | Search | ⌘F, over texts, places and layers, in all drawings. Forgives wrong, missing and swapped letters, accents and capitals. ↑↓ fly from find to find, ↩ stays there, Esc goes back. 5,000 texts take 1 to 11 ms |

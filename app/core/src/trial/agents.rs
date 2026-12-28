@@ -493,6 +493,7 @@ fn an_agent_comes_through_the_door() {
 /// With an @, the person tells agents something. Only what they have typed themself counts, and everybody hears it once.
 #[test]
 fn agents_hear_what_the_person_says_to_them() {
+    use crate::board::{Doing, Is};
     use rune_json::Value;
     let mut t = Trial::large();
     t.act(Act::OpenTable);
@@ -537,12 +538,28 @@ fn agents_hear_what_the_person_says_to_them() {
         let all = t.b.scene(&t.r).words;
         all.into_iter().map(|w| (w.text, w.heard)).collect()
     };
+    // The dots go on until somebody has heard it, and then as long as they work on that.
+    let works =
+        |t: &mut Trial| -> Vec<bool> { t.b.scene(&t.r).words.iter().map(|w| w.works).collect() };
+    let does = |t: &mut Trial, state| {
+        let doing = Doing {
+            state,
+            ..Doing::default()
+        };
+        t.b.agent_does("scout", doing);
+    };
     assert_eq!(hears(&mut t, "scout"), None);
     types(&mut t, [400.0, 400.0], "@Scout such mehr zu Preisen");
     assert_eq!(words(&mut t), [("scout is busy".into(), false)]);
+    assert_eq!(works(&mut t), [true]);
     let (text, id) = hears(&mut t, "scout").unwrap();
     assert_eq!(text, "@Scout such mehr zu Preisen");
     assert_eq!(words(&mut t), [("✓ scout".into(), true)]);
+    for (state, goes_on) in [(Is::Working, true), (Is::Paused, false), (Is::Free, false)] {
+        does(&mut t, state);
+        assert_eq!(works(&mut t), [goes_on]);
+    }
+    t.b.agent_does("scout", Doing::default());
     assert_eq!(
         (hears(&mut t, "scout"), hears(&mut t, "skeptic")),
         (None, None)
@@ -597,6 +614,7 @@ fn agents_hear_what_the_person_says_to_them() {
     t.now += Duration::from_secs(130);
     t.frame();
     assert!(words(&mut t).contains(&("skeptic is not listening".into(), false)));
+    assert!(!works(&mut t).contains(&true));
     t.input(Input::Undo);
     assert_eq!(hears(&mut t, "skeptic"), None);
     t.input(Input::Redo);

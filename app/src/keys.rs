@@ -15,7 +15,7 @@ const HANDS: [(&Icon, &str, &str); 4] = [
     (
         &icons::HAND,
         "Move the paper",
-        "Two fingers, or the right button",
+        "Two fingers, or hold the right button",
     ),
     (
         &icons::SEARCH,
@@ -28,6 +28,8 @@ const HANDS: [(&Icon, &str, &str); 4] = [
         "Rest at the end of a stroke",
     ),
 ];
+
+const RIGHT: &str = "right click";
 
 /// Several keys behind one name do one thing each.
 pub const GROUPS: [(&str, &[Key]); 6] = [
@@ -100,6 +102,7 @@ pub const GROUPS: [(&str, &[Key]); 6] = [
             ("Save as", &["⇧⌘S"]),
             ("Insert an image", &["⇧⌘I"]),
             ("Export", &["⇧⌘E"]),
+            ("Menu at the pointer", &[RIGHT]),
         ],
     ),
 ];
@@ -129,7 +132,8 @@ fn cap(sign: &str, skin: Skin) -> El {
 
 /// Keys that are held together stand close together.
 fn caps(keys: &str, skin: Skin) -> El {
-    if keys.contains('–') {
+    // Not letters one after the other, but words.
+    if keys.contains(['–', ' ']) {
         return cap(keys, skin);
     }
     let one = |c: char| cap(c.encode_utf8(&mut [0; 4]), skin);
@@ -333,6 +337,11 @@ mod tests {
                 continue;
             }
             let shared = crate::Link::default();
+            if *keys == RIGHT {
+                let c = &mut shared.borrow_mut().controls;
+                assert!(!c.right(true) && c.right(false));
+                continue;
+            }
             {
                 let mut s = shared.borrow_mut();
                 s.store = Some(crate::store::Store::new(dir.clone()));

@@ -6,6 +6,7 @@ use crate::desk::SENT;
 use crate::{Naming, Open, Shared, State, act, field};
 use denkink_core::around::{pen, sign_of};
 use denkink_core::board::{Act, Seat, Sign, Way};
+use denkink_core::busy;
 use denkink_core::contacts::{self, One};
 use denkink_core::icons;
 use denkink_core::link::Invitation;
@@ -135,9 +136,15 @@ pub fn panel(l: &Shared, name: &TextEdit, width: f32, skin: Skin) -> El {
     let line = |line: Line| {
         let r = row().w_full().px(4.0).items_center().gap(8.0);
         match line {
-            Line::Title(t) => r
-                .py(4.0)
-                .child(text(t).font(type_::TITLE).color(skin.ink())),
+            Line::Title(t) => {
+                // What goes on says so with the same dots as everywhere.
+                let (t, goes_on) = t.strip_suffix('…').map_or((t, false), |t| (t, true));
+                r.py(4.0)
+                    .items_center()
+                    .gap(8.0)
+                    .child(text(t).font(type_::TITLE).color(skin.ink()))
+                    .children(goes_on.then(|| busy::dots(skin.accent())))
+            }
             Line::Words(w) => r.child(
                 text(w)
                     .font(type_::BODY)

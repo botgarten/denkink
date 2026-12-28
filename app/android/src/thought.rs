@@ -7,6 +7,7 @@ use crate::{Shared, State};
 use backend_capsule::TileRenderer;
 use denkink_core::board::Board;
 use denkink_core::brand::{PENS, color};
+use denkink_core::busy;
 use denkink_core::icons;
 use denkink_core::settings::By;
 use denkink_core::skin::Skin;
@@ -51,7 +52,7 @@ impl Visit {
     /// Something of it is moving.
     pub fn moves(&self, calm: bool) -> bool {
         let new = self.question().is_some() && self.since.elapsed().as_secs_f64() < DRAWS + 0.1;
-        !calm && (new || self.busy.is_some())
+        !calm && new
     }
 }
 
@@ -148,15 +149,14 @@ pub fn view(l: &Shared, [from, to]: [[f32; 2]; 2], skin: Skin) -> Vec<El> {
     let mut all = Vec::new();
     if let Some([x, y, w, h]) = v.busy {
         let does = v.state.does.as_deref();
-        let [mut x, mut y] = [x + w + 10.0, y + h / 2.0 - 3.0];
+        let [mut x, mut y] = [x + w + 10.0, y + h / 2.0 - busy::WIDE / 2.0];
         if does.is_some() {
             // All of it can be read.
             let far = (to[0] - thinking::DOES).max(from[0]);
-            (x, y) = (x.clamp(from[0], far), y - 10.0);
+            (x, y) = (x.clamp(from[0], far), y - 3.0);
         }
         if x > from[0] && x < to[0] && y > from[1] && y < to[1] {
-            let t = v.since.elapsed().as_secs_f64();
-            let dots = thinking::waiting(t, does, pink, l.calm, skin);
+            let dots = thinking::waiting(does, skin);
             all.push(el().key("thinks").absolute(x, y).inert().child(dots));
         }
     }

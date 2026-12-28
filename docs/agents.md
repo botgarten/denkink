@@ -36,6 +36,9 @@ something if the person says so.
 - **Once the hand has rested for about two seconds,** a picture of what the window shows goes to that program, which was started
   while one drew. It answers with one question and a small drawing, shown in pink where there is room beside the drawing. `×` takes it
   away, and so does drawing over it. After 40 seconds it goes by itself. It may also say nothing.
+- **Called to something that is there already,** with "Think along" in the menu or `?` on the shelf, it says something about just that. It
+  gets the picture and a list of what is written there, and is told that the person waits. Then its question stays until one has
+  answered it. Tried with opencode on four short texts: a question about them and fitting blocks within 22 s.
 - **`✓` says that this is a good point.** The question stays where it is, as a part of the drawing, and somebody draws two or three ways
   to deal with it where there is room close to it, each with a few words. They are in pink, so one sees whose they are. Each can be
   moved and deleted on its own, and one undo takes all of them away. Then the hand is in use, so that one can move them at once, unless one
@@ -56,7 +59,7 @@ something if the person says so.
   be answered without facts. What they find comes on up to four cards beside what was meant, each with an image, one to three facts and
   the page where it is. One undo takes all of them back. Tried once with Claude Code: two grills with images and prices after 20 s, at list
   prices for $0.06. What needs no facts is done without searching, as before. Thoughts and blocks, which come by themselves, never search.
-- **One sees what they look for** beside the pink dots, on a phone too, and in a shared drawing everybody does: "searches for …", "reads …".
+- **One sees what they look for** beside the dots, on a phone too, and in a shared drawing everybody does: "searches for …", "reads …".
 - **What leaves this computer:** search words, which can hold words from the drawing. They are told to search only for the thing itself, and never
   for names, addresses or other private things. That is a request to a model and no lock.
 - **Images are loaded by the app,** in `web.rs`, with the same rules as at the table: only `https`, only public hosts, at most 10 MB. If the address of
@@ -66,9 +69,16 @@ something if the person says so.
   stays a house. The arrows hold on to the things and go with them when one moves them. In another form the old ones are gone. One undo
   takes everything back.
 - **The shelf at the left edge** has up to eight small drawings that fit the plan. A press puts one in the middle, a drag where one
-  wants it. There it is like drawn by hand, in the color of the pen, and one undo takes it back. `+` asks for something else by its name.
-- **One sees that somebody is at it:** three pink dots go on in the place of `?` while they think, and a line scribbles at the top of the
-  shelf while they draw, with the name of what one has asked for. New things draw themselves. While the hand draws, nothing moves.
+  wants it. There it is like drawn by hand, in the color of the pen, with its name below, and one undo takes both back. `+` asks for
+  something else by its name.
+- **What is on the shelf stays there.** What comes later only takes places that are still free. Over a block there is a small `×`: another
+  one is drawn in its place, and neither it nor the same thing by another name comes back. Several can be pressed one after the other,
+  they are asked for together. If nothing else fits, the place goes. In a shared drawing everybody can do that.
+- **Small, at the foot of the shelf, is which model it is** and how hard it thinks, as the program itself says it: "Sonnet 5 · low". Claude Code
+  gets Sonnet with low effort, opencode the model that was used there last, with low effort if that model has a choice.
+- **One sees that somebody is at it** by three dots that are lit one after the other, see `core/src/busy.rs`. They are the same everywhere: on the shelf
+  while they think or draw, beside a thought, below the seat of an agent, below a question to agents and while one joins a drawing. Rune
+  moves them without building the window again, so they go on evenly, also while the hand draws. New things draw themselves.
 - **Later** it speaks again only if at least six things are new, after 45 seconds or more. It goes by what one does: `✓` lets it go on, two
   thoughts in a row that nobody wants, or `×`, make it fall silent, and so do six that nobody takes. `?` on the shelf asks for another
   thought at once, and wakes it again.

@@ -195,6 +195,8 @@ pub struct Word {
     pub at: [f32; 2],
     pub text: String,
     pub heard: bool,
+    /// Something still comes for it.
+    pub works: bool,
     /// Of the text itself.
     pub group: Id,
 }

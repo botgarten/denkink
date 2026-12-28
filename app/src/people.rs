@@ -6,6 +6,7 @@ use crate::panels::{Skin, name_or_field};
 use crate::session::{self, State as Is};
 use crate::{State, icons, seats};
 use denkink_core::around::{face, ring};
+use denkink_core::busy;
 use denkink_core::contacts::One;
 use rune::tok::type_;
 use rune::{Color, Cursor, El, ScrollSpec, SurfaceFit, TextEdit, col, el, row, text};
@@ -80,7 +81,12 @@ pub fn panel(s: &Seen, c: &Controls, name: &TextEdit, skin: Skin) -> El {
         let h = height_of(&l);
         let line = row().w_full().h(h).px(4.0).items_center().gap(6.0);
         match l {
-            Line::Title(t) => line.child(text(t).font(type_::TITLE).color(skin.ink())),
+            Line::Title(t) => {
+                // What goes on says so with the same dots as everywhere.
+                let (t, goes_on) = t.strip_suffix('…').map_or((t, false), |t| (t, true));
+                line.child(text(t).font(type_::TITLE).color(skin.ink()))
+                    .children(goes_on.then(|| busy::dots(skin.accent())))
+            }
             Line::Words(w) => line.child(
                 text(w)
                     .font(type_::LABEL)

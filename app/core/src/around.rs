@@ -6,6 +6,7 @@ use crate::board::{
     FOOT, Grip, HEAD, Question, SIDE, Scene, Tag, Way, Word, handles, is_told, says,
 };
 use crate::brand::{BLUE, PENS, clear, color};
+use crate::busy;
 use crate::face::View;
 use crate::icons;
 use crate::skin::Skin;
@@ -74,12 +75,18 @@ pub fn on_paper<S: 'static>(
     let table = scene.table.map(|area| table(area, scene, grip, skin));
     let words = scene.words.iter().map(|w| {
         let color = if w.heard { skin.pale() } else { skin.accent() };
-        text(w.text.clone())
+        let words = text(w.text.clone())
             .font(type_::LABEL)
             .color(color)
-            .max_lines(1)
-            .absolute(w.at[0] + CLOSE + 2.0, w.at[1] + 5.0)
+            .max_lines(1);
+        row()
+            .absolute(w.at[0] + CLOSE + 2.0, w.at[1] + 1.0)
+            .h(busy::WIDE)
+            .gap(7.0)
+            .items_center()
             .inert()
+            .child(words)
+            .children(w.works.then(|| busy::dots(skin.accent())))
     });
     let own = scene.words.iter().map(|w| (close_area(w), w.group));
     let asked = scene.questions.iter().map(|q| (end_area(q), q.group));
@@ -229,7 +236,12 @@ fn question(q: &Question, scene: &Scene, keys: bool, skin: Skin) -> El {
                 .child(small(head.into(), skin.accent()))
                 .children(q.to.iter().map(name)),
         )
-        .child(line(h - FOOT + 4.0, FOOT - 8.0).child(small(foot, color)))
+        .child(
+            line(h - FOOT + 4.0, FOOT - 8.0)
+                .gap(8.0)
+                .child(small(foot, color))
+                .children(q.works.then(|| busy::dots(skin.accent()))),
+        )
         .child(
             canvas_vector(&tail, 0.0)
                 .absolute(26.0, h - 1.0)

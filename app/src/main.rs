@@ -1368,7 +1368,7 @@ fn on_drop(state: &mut State, paths: &[PathBuf], _: &mut Tx) {
     read_images(
         &state.0,
         images.into_iter().map(Source::File).collect(),
-        true,
+        Put::Pointer,
     );
 }
 
@@ -1378,7 +1378,16 @@ enum Source {
 }
 
 /// Reading a photo takes longer than a frame, so another thread does it.
-fn read_images(shared: &Link, from: Vec<Source>, at_pointer: bool) {
+/// Where something goes that is brought from elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Put {
+    Middle,
+    Pointer,
+    /// Here, px, wherever the pointer is by then.
+    There([f64; 2]),
+}
+
+fn read_images(shared: &Link, from: Vec<Source>, to: Put) {
     if from.is_empty() {
         return;
     }
@@ -1391,10 +1400,15 @@ fn read_images(shared: &Link, from: Vec<Source>, at_pointer: bool) {
                 Source::Bytes(b) => Ok(b),
             };
             match bytes.and_then(photo::read) {
-                Ok(d) => arrived
-                    .lock()
-                    .expect("acts")
-                    .push(Act::Image(d, at_pointer)),
+                Ok(d) => {
+                    let there = match to {
+                        Put::There(at) => Some(Act::BringTo(at)),
+                        _ => None,
+                    };
+                    let image = Act::Image(d, to != Put::Middle);
+                    let all = there.into_iter().chain([image]);
+                    arrived.lock().expect("acts").extend(all);
+                }
                 Err(e) => eprintln!("no image: {e:#}"),
             }
             due.store(true, Ordering::Relaxed);
@@ -1407,14 +1421,34 @@ fn choose_images(state: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions::default().filter("Images", &photo::ENDINGS);
     tx.open_files(options, |s: &mut State, paths, _| {
         if let Ok(Some(paths)) = paths {
-            read_images(&s.0, paths.into_iter().map(Source::File).collect(), false);
+            read_images(
+                &s.0,
+                paths.into_iter().map(Source::File).collect(),
+                Put::Middle,
+            );
         }
     });
     let _ = state;
 }
 
 /// What was copied last: strokes here, or something in another app.
-fn paste(state: &mut State, at_pointer: bool) {
+/// From the menu that was opened with the right button: it goes where that was pressed.
+fn paste_at_menu(state: &mut State) {
+    let there = {
+        let s = state.0.borrow();
+        let at = s.controls.menu_at;
+        at.map(|p| p.map(|v| f64::from(v) * s.pad.scale))
+    };
+    let Some(there) = there else {
+        return paste(state, Put::Middle);
+    };
+    // The pointer is on the menu by now.
+    push(state, Input::Move(there));
+    paste(state, Put::There(there));
+}
+
+fn paste(state: &mut State, to: Put) {
+    let at_pointer = to != Put::Middle;
     #[cfg(target_os = "macos")]
     {
         use photo::mac::{Found, clipboard as look};
@@ -1427,12 +1461,12 @@ fn paste(state: &mut State, at_pointer: bool) {
         if !ours && state.0.borrow().by_hand {
             match look() {
                 Found::Image(b) => {
-                    read_images(&state.0, vec![Source::Bytes(b)], at_pointer);
+                    read_images(&state.0, vec![Source::Bytes(b)], to);
                     return;
                 }
                 Found::Files(f) if f.iter().any(|p| photo::is_image(p)) => {
                     let images = f.into_iter().filter(|p| photo::is_image(p));
-                    read_images(&state.0, images.map(Source::File).collect(), at_pointer);
+                    read_images(&state.0, images.map(Source::File).collect(), to);
                     return;
                 }
                 Found::Files(f) if f.iter().any(|p| people::is_invitation(p)) => {
@@ -1595,8 +1629,11 @@ fn on_shortcut(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) ->
     }
     if c == "v" {
         // While the trackpad is drawn on, the pointer stands still somewhere.
-        let at_pointer = !state.0.borrow().pad.on;
-        paste(state, at_pointer);
+        let to = match state.0.borrow().pad.on {
+            true => Put::Middle,
+            false => Put::Pointer,
+        };
+        paste(state, to);
         return true;
     }
     let input = match (c.as_str(), shift) {
@@ -2128,7 +2165,20 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         tx.focus_when_shown("name", false);
     }
     let (goes, changed) = s.controls.route(points, window, look, &s.doc);
-    let changed = changed || taken;
+    let mut changed = changed || taken;
+    // Only here one knows the right button from the middle one.
+    if let WindowEvent::PointerButton {
+        button: rune::PointerButton::Secondary,
+        pressed,
+        ..
+    } = e
+    {
+        let menu = s.controls.right(*pressed);
+        if menu {
+            show_again(s);
+        }
+        changed |= menu;
+    }
     let open = s.controls.open;
     if let Some(wait) = s.controls.watch(Instant::now())
         && let Some(wake) = s.waker.clone()

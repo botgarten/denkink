@@ -39,6 +39,8 @@ pub struct Question {
     /// Who has heard it, in words, and whether that is everybody.
     pub state: String,
     pub heard: bool,
+    /// Somebody still has to hear it, or works on the answer.
+    pub works: bool,
 }
 
 impl Asked {
@@ -228,8 +230,10 @@ impl Board {
                 () if state.is_empty() => ("Nobody is here for this".into(), false),
                 () => (state, heard),
             };
+            let works = asked.sent && self.any_table() && self.works_on(*group, typed);
             all.push(Question {
                 group: *group,
+                works,
                 area,
                 to: self.asked_in(&typed.text),
                 typing: false,
@@ -250,6 +254,7 @@ impl Board {
                 sent: false,
                 state: String::new(),
                 heard: false,
+                works: false,
             });
         }
         all

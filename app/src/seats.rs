@@ -9,6 +9,7 @@ use crate::panels::{Skin, switch};
 use crate::settings::By;
 use crate::{State, act, icons};
 pub use denkink_core::around::*;
+use denkink_core::busy;
 use rune::tok::type_;
 use rune::{
     Color, Cursor, El, Icon, ScrollSpec, Transition, Tx, col, el, icon, row, text, text_input,
@@ -563,17 +564,9 @@ fn seat(
             .fill(c)
     };
     match helper.map(|i| &crew.helpers[i]) {
-        Some(h) if h.state == Is::Works => {
-            let one = |i: usize| {
-                let lit = i == h.beat;
-                let c = if lit {
-                    skin.accent()
-                } else {
-                    skin.pale().alpha(0.45)
-                };
-                dot((i as f32 - 1.0) * 8.0, c)
-            };
-            e = e.children((0..3).map(one));
+        Some(helper) if helper.state == Is::Works => {
+            let at = [(w - busy::WIDE) / 2.0, h + 7.5 - busy::WIDE / 2.0];
+            e = e.child(busy::dots(skin.accent()).absolute(at[0], at[1]).inert());
         }
         Some(h) if matches!(h.state, Is::Failed(_)) => e = e.child(dot(0.0, skin.alarm())),
         _ => {}
@@ -988,7 +981,8 @@ fn models(s: &Seen, skin: Skin) -> El {
     }
     match &s.crew.models {
         Models::Unknown | Models::Looks => {
-            rows.push(says("Asks opencode for its models…".into(), skin.pale()));
+            let line = says("Asks opencode for its models".into(), skin.pale());
+            rows.push(line.child(busy::dots(skin.accent())));
         }
         Models::Failed(why) => rows.push(says(why.clone(), skin.alarm())),
         Models::There(all) => {

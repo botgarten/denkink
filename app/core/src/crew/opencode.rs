@@ -3,6 +3,7 @@
 //! set here holds for this agent only and not for the opencode that the person uses.
 
 use super::{LEAVES, Role, alone, short};
+use crate::thinking::How;
 use rune_json::{Value, json};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,8 @@ pub struct Talk {
     /// The way to the table, for the program.
     way: Value,
     effort: &'static str,
+    /// How hard the model thinks here. Empty: it is not known yet, or the model has nothing to choose.
+    thinks: String,
     /// The number of the last message.
     last: u64,
     /// An answer to this one is needed before it goes on, and what it is about.
@@ -159,6 +162,7 @@ impl Talk {
                 "env": []
             }]),
             effort: if thorough { "high" } else { "low" },
+            thinks: String::new(),
             last: 0,
             opening: None,
             session: None,
@@ -172,6 +176,14 @@ impl Talk {
     /// What the model is called. Empty: not known yet.
     pub fn model(&self) -> String {
         short(self.model.parts().1, 24)
+    }
+
+    /// The model and how hard it thinks, once all of that is set.
+    pub fn how(&self) -> Option<How> {
+        self.ready.then(|| How {
+            model: self.model.parts().1.into(),
+            effort: self.thinks.clone(),
+        })
     }
 
     pub fn opened(&self) -> bool {
@@ -328,6 +340,7 @@ impl Talk {
                     let name = self.model();
                     return Err(format!("opencode has no {name} now. Choose another model"));
                 }
+                self.thinks = options.now("effort").into();
                 // Each model has its own ways to think, and some have none.
                 let mut ways = options.choices("effort").iter();
                 if ways.any(|c| text(c, "/value") == self.effort) {
@@ -342,7 +355,12 @@ impl Talk {
                 self.ready = true;
             }
             // If it does not take that, it stays as it was.
-            Step::Effort => self.ready = true,
+            Step::Effort => {
+                if wrong.is_none() {
+                    self.thinks = self.effort.into();
+                }
+                self.ready = true;
+            }
         }
         Ok(self.go_on())
     }

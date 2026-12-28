@@ -1536,6 +1536,7 @@ fn a_thought_of_somebody_else_is_seen_and_answered() {
             drawn: None,
             spot: None,
             does: None,
+            how: None,
         };
         let link = p.link();
         let mut l = link.borrow_mut();
@@ -1606,6 +1607,7 @@ fn a_thought_of_somebody_else_is_seen_and_answered() {
             drawn: None,
             spot: Some((spot, [120.0, 40.0])),
             does: Some(words.into()),
+            how: None,
         };
         mia.borrow_mut()
             .session

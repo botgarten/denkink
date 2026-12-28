@@ -107,6 +107,8 @@ pub struct Board {
     /// The window has a field for questions. None is written on the canvas then: a press only tells where the next one
     /// belongs.
     pub asks_below: bool,
+    /// Where the next thing goes that is brought from elsewhere. px.
+    brought_to: Option<P>,
     ask_at: Option<(Place, P)>,
     pointer: P,
     panning: bool,
@@ -570,6 +572,8 @@ pub enum Act {
     Type(String, usize, usize),
     /// The field has taken what others have written, see `script::Retyped`.
     Took(u32),
+    /// The next thing that is brought from elsewhere goes here, px, and not to the pointer.
+    BringTo(P),
     /// At the pointer, or in the middle.
     Image(Arc<ImageData>, bool),
     PasteText(String, bool),
@@ -697,6 +701,7 @@ impl Board {
             size: [1.0, 1.0],
             scale: 1.0,
             asks_below: false,
+            brought_to: None,
             ask_at: None,
             pointer: [0.0; 2],
             panning: false,
@@ -773,6 +778,7 @@ impl Board {
             size: self.size,
             scale: self.scale,
             asks_below: self.asks_below,
+            brought_to: None,
             pointer: self.pointer,
             filter: self.filter,
             steady: self.steady,
@@ -1432,7 +1438,10 @@ impl Board {
     }
 
     /// The pointer if it is over the canvas, or the middle. px.
-    fn place_for(&self, at_pointer: bool) -> P {
+    fn place_for(&mut self, at_pointer: bool) -> P {
+        if let Some(p) = self.brought_to.take() {
+            return p;
+        }
         let inside = (0..2).all(|i| (0.0..self.size[i]).contains(&self.pointer[i]));
         if at_pointer && inside {
             self.pointer
@@ -2770,6 +2779,7 @@ impl Board {
                 self.show_paper(r);
             }
             Act::Type(text, anchor, focus) => self.write(&text, anchor, focus, r)?,
+            Act::BringTo(at) => self.brought_to = Some(at),
             Act::Image(data, at_pointer) => self.add_image(data, at_pointer, r)?,
             Act::PasteText(text, at_pointer) => {
                 self.land(r);
@@ -2818,7 +2828,8 @@ impl Board {
         let px = [data.width, data.height].map(f64::from);
         let most = self.size.map(|v| v * 0.7);
         let by = (most[0] / px[0]).min(most[1] / px[1]).min(1.0) / self.cam.zoom;
-        let middle = self.world(self.place_for(at_pointer));
+        let place = self.place_for(at_pointer);
+        let middle = self.world(place);
         let mut s = picture(data, middle, px.map(|v| v * by / 2.0));
         self.finish_extra(&mut s, None);
         let key = r.finish_live(s)?;

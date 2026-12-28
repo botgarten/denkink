@@ -956,6 +956,24 @@ impl Board {
         (words, to.iter().all(|s| heard(s.1)))
     }
 
+    /// Whether something still comes for a text: one that it names has not heard it yet, or works on just that.
+    pub(super) fn works_on(&self, group: Id, typed: &Typed) -> bool {
+        if let Some(v) = &self.visit {
+            let (words, heard) = self.heard_there(v, group, typed);
+            return !heard && !words.contains("not listening");
+        }
+        let seats = self.table.iter().flat_map(|t| &t.seats);
+        let mut to = seats.filter(|s| told(&typed.text).any(|said| is_name(said, s.0)));
+        to.any(|(_, s)| {
+            let state = s.doing.as_ref().map(|d| d.state);
+            if s.heard.get(&group) == Some(&typed.text) {
+                return state == Some(Is::Working) && s.asked_for == typed.text;
+            }
+            let deaf = self.now > s.waits && self.now - s.asked > LISTENS;
+            !deaf && !matches!(state, Some(Is::Paused | Is::Failed))
+        })
+    }
+
     /// Below what was said to agents: who has heard it.
     pub(super) fn words(&self, r: &TileRenderer) -> Vec<Word> {
         let Some((place, _)) = self.table_top() else {
@@ -973,6 +991,7 @@ impl Board {
             };
             let ([x, y, _, h], by) = (self.on_screen(&b, place, r), self.gone_along());
             all.push(Word {
+                works: self.works_on(*group, typed),
                 at: [x + by[0], y + h + by[1]],
                 heard,
                 group: *group,

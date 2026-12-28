@@ -4,6 +4,7 @@
 //! What is told can come from anybody, so whatever does not fit is refused.
 
 use crate::board::{Beside, SHADOW, SHADOW_COLOR, Window};
+use crate::busy;
 use crate::merge::{Reader, list, put};
 use crate::settings::By;
 use crate::skin::Skin;
@@ -52,6 +53,15 @@ pub struct State {
     pub spot: Option<(Beside, [f32; 2])>,
     /// What it looks for there, in words.
     pub does: Option<String>,
+    /// The model and how hard it thinks, once that is known.
+    pub how: Option<How>,
+}
+
+/// Which model thinks along, and how hard. Not every model has something to choose there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct How {
+    pub model: String,
+    pub effort: String,
 }
 
 #[derive(Clone, Debug)]
@@ -66,6 +76,8 @@ pub enum Wish {
     Tell(String, Window, Option<Beside>),
     /// They want to have it.
     Take,
+    /// Another block instead of the one of this name.
+    Other(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -152,8 +164,12 @@ impl State {
             size.iter().for_each(|v| out.extend(v.to_le_bytes()));
         }
         // Older versions do not read on here.
-        if let Some(does) = &self.does {
-            put_text(&mut out, does);
+        if self.does.is_some() || self.how.is_some() {
+            put_text(&mut out, self.does.as_deref().unwrap_or(""));
+        }
+        if let Some(how) = &self.how {
+            put_text(&mut out, &how.model);
+            put_text(&mut out, &how.effort);
         }
         out
     }
@@ -198,7 +214,14 @@ impl State {
         // Older versions do not say it.
         let does = match r.0.is_empty() {
             true => None,
-            false => Some(r.text(SHORT)?),
+            false => Some(r.text(SHORT)?).filter(|t| !t.is_empty()),
+        };
+        let how = match r.0.is_empty() {
+            true => None,
+            false => Some(How {
+                model: r.text(SHORT)?,
+                effort: r.text(SHORT)?,
+            }),
         };
         Ok(Self {
             by: By::ALL.get(usize::from(by)).copied().unwrap_or_default(),
@@ -208,6 +231,7 @@ impl State {
             drawn,
             spot,
             does,
+            how,
         })
     }
 }
@@ -233,6 +257,10 @@ impl Wish {
                 aim.iter().for_each(|a| a.put(&mut out));
             }
             Self::Take => out.push(5),
+            Self::Other(t) => {
+                out.push(6);
+                put_text(&mut out, t);
+            }
         }
         out
     }
@@ -255,6 +283,7 @@ impl Wish {
                 Self::Tell(words, window, aim)
             }
             5 => Self::Take,
+            6 => Self::Other(r.text(60)?),
             _ => bail!("an unknown wish"),
         })
     }
@@ -325,13 +354,13 @@ pub fn part(d: &Drawing, [from, to]: [f64; 2]) -> Drawing {
     out
 }
 
-/// The points while somebody thinks, and what it looks for if that takes longer.
-pub fn waiting(t: f64, does: Option<&str>, color: Color, calm: bool, skin: Skin) -> El {
-    let dots = dots(t, color, calm);
+/// The dots while somebody thinks, and what it looks for if that takes longer.
+pub fn waiting(does: Option<&str>, skin: Skin) -> El {
+    let dots = busy::dots(skin.accent());
     let Some(does) = does else { return dots };
     let words = text(does.to_string())
         .font(type_::LABEL)
-        .color(color)
+        .color(skin.ink())
         .max_lines(1);
     row()
         .gap(8.0)
@@ -343,21 +372,7 @@ pub fn waiting(t: f64, does: Option<&str>, color: Color, calm: bool, skin: Skin)
         .fill(skin.fill())
         .border(1.0, skin.edge())
         .child(dots)
-        .child(words.min_w(0.0))
-}
-
-/// One after the other is lit while somebody thinks.
-pub fn dots(t: f64, color: Color, calm: bool) -> El {
-    let lit = |i: usize| {
-        let far = (t * 2.2 - i as f64 * 0.33).rem_euclid(1.0);
-        if calm { 1.0 } else { 1.0 - far * 0.75 }
-    };
-    row().gap(3.0).items_center().children((0..3).map(|i| {
-        el().size(5.0, 5.0)
-            .radius(2.5)
-            .fill(color)
-            .opacity(lit(i) as f32)
-    }))
+        .child(words.shrink().min_w(0.0))
 }
 
 pub fn sketch(d: &Drawing, size: [f32; 2], color: Color, width: f32) -> El {
@@ -435,6 +450,10 @@ mod tests {
             drawn: Some("Hüpfburg".into()),
             spot: Some((b.beside([1.0, 2.0], &r), [30.0, 40.0])),
             does: Some("searches for “Grill”".into()),
+            how: Some(How {
+                model: "Sonnet".into(),
+                effort: "low".into(),
+            }),
         }
     }
 
@@ -447,14 +466,23 @@ mod tests {
         assert_eq!((back.by, back.busy, back.drawn), (s.by, s.busy, s.drawn));
         assert_eq!(back.thought.unwrap().0, s.thought.unwrap().0);
         assert_eq!(back.spot.unwrap().1, [30.0, 40.0]);
-        assert_eq!(back.does, s.does);
+        assert_eq!((&back.does, &back.how), (&s.does, &s.how));
+        // While it looks for nothing.
+        let rests = State {
+            does: None,
+            ..state()
+        };
+        let back = State::decode(&rests.encode()).unwrap();
+        assert_eq!((back.does, back.how), (None, s.how));
         // From a version that does not say it.
         let older = State {
             does: None,
+            how: None,
             ..state()
         }
         .encode();
-        assert_eq!(State::decode(&older).unwrap().does, None);
+        let older = State::decode(&older).unwrap();
+        assert_eq!((older.does, older.how), (None, None));
         let (b, r) = board();
         let mut b = b;
         b.size = [800.0, 600.0];
@@ -464,7 +492,8 @@ mod tests {
             panic!()
         };
         assert_eq!((&words[..], w.points()), ("Sortier alles", [800.0, 600.0]));
-        for w in [Wish::More, Wish::Take, Wish::Block("Zelt".into())] {
+        let named = [Wish::Block("Zelt".into()), Wish::Other("Zelt".into())];
+        for w in [Wish::More, Wish::Take].into_iter().chain(named) {
             let back = Wish::decode(&w.encode()).unwrap();
             assert_eq!(format!("{back:?}"), format!("{w:?}"));
         }
@@ -495,7 +524,7 @@ mod tests {
                 }
             }
             let _ = (State::decode(&m), Answer::decode(&m));
-            m[0] = (i % 6) as u8;
+            m[0] = (i % 7) as u8;
             let _ = Wish::decode(&m);
         }
     }

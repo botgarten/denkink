@@ -27,8 +27,8 @@ use std::time::{Duration, Instant};
 const MOST: usize = 4;
 /// What one does is told in so many letters.
 const DOES: usize = 1000;
-/// How fast the dots below one that works go on.
-const BEAT: Duration = Duration::from_millis(450);
+/// How often the window looks again while one works: what is told of it has the seconds in it.
+const BEAT: Duration = Duration::from_millis(500);
 /// So long the window shows why somebody has done nothing.
 const FRESH: Duration = Duration::from_secs(12);
 /// How long one may take to clear up behind itself when it is sent away. Mostly it is some hundredths of a second.
@@ -137,9 +137,8 @@ pub struct Helper {
     pub doing: String,
     /// It has failed, but it may work another time.
     pub again: bool,
-    /// Since when it does that, in seconds, and which of three dots is lit: so one sees that it is not stuck.
+    /// Since when it does that, in seconds: so one sees that it is not stuck.
     pub since: u64,
-    pub beat: usize,
     pub thorough: bool,
     /// Which model it is, and from where if that is not Claude Code.
     pub model: String,
@@ -434,11 +433,6 @@ impl Crew {
             again: m.to.is_some(),
             since: if m.state == State::Works {
                 m.since.elapsed().as_secs()
-            } else {
-                0
-            },
-            beat: if m.state == State::Works {
-                (m.since.elapsed().as_millis() / BEAT.as_millis()) as usize % 3
             } else {
                 0
             },

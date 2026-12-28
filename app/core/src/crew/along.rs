@@ -10,7 +10,7 @@
 use super::{alone, find, opencode, short, traces};
 use crate::board::{FINDS, Form, Found, NEW, Order};
 use crate::settings::By;
-use crate::thinking::{BLOCKS, Block, Drawing, FIELD, Thought};
+use crate::thinking::{BLOCKS, Block, Drawing, FIELD, How, Thought};
 use crate::web;
 use anyhow::Context as _;
 use rune_base64::STANDARD;
@@ -35,6 +35,9 @@ const SEARCHES: Duration = Duration::from_secs(180);
 const LOADS: Duration = Duration::from_secs(14);
 /// A program that was started before it was needed does not wait longer than that.
 const IDLE: Duration = Duration::from_secs(300);
+/// What Claude Code gets: it has to be quick, and the drawings have to be good. opencode takes the model that was used there last.
+const MODEL: &str = "sonnet";
+const EFFORT: &str = "low";
 /// Of one small drawing.
 const LINES: usize = 40;
 const POINTS: usize = 900;
@@ -49,6 +52,9 @@ correct as a person would say it. No praise, no introduction, no solution.
 - Claim nothing that is not in the sketch, and guess no distances or sizes from it.
 - Silence is a good answer. If the sketch does not say what is planned, if it is only a word or two, or if your question \
 would sound forced, write only: SILENT
+- Unless you are told that the person has called you to it. Then they wait for what you say about what is there, and you do not \
+stay silent: if it does not say what is planned, ask about the one thing in it that you would have to know first. Only if \
+there is nothing at all in the picture, write only: SILENT
 Otherwise answer with exactly three lines and nothing else:
 1. the question
 2. x,y: where it belongs in the picture, in pixels, beside what it is about and where nothing is drawn
@@ -194,6 +200,8 @@ pub enum News {
     Answer(Vec<Block>),
     /// Places in the list are from 0 on here, and points are in the picture. Then answers, and what the person shall hear.
     Orders(Vec<Order>, Vec<Block>, Option<String>),
+    /// What it runs with, as soon as it says that.
+    Runs(How),
     /// It takes longer because it looks for something: in words for the person.
     Does(Task, String),
     /// There was nothing good to say.
@@ -316,9 +324,15 @@ impl Along {
     pub fn hear(&mut self) -> Vec<News> {
         let mut all = Vec::new();
         while let Ok((task, news)) = self.news.try_recv() {
+            // One that is only started says already with what it runs.
+            let starts = self.ready.iter().any(|w| w.task == task);
+            if starts && matches!(news, News::Runs(_)) {
+                all.push(news);
+                continue;
+            }
             // It may come from one that was stopped.
             if self.is_busy(task) {
-                if !matches!(news, News::Does(..)) {
+                if !matches!(news, News::Does(..) | News::Runs(_)) {
                     self.busy.retain(|w| w.task != task);
                 }
                 all.push(news);
@@ -348,8 +362,8 @@ impl Along {
                         acp: (by == By::OpenCode).then(|| Acp::new(&folder)),
                         searched: false,
                     };
-                    let tells = |what: String| {
-                        let _ = tell.send((task, News::Does(task, what)));
+                    let tells = |news: News| {
+                        let _ = tell.send((task, news));
                         wake();
                     };
                     let mut news = talk.go(&all, &tells);
@@ -466,7 +480,7 @@ fn claude(claude: &Path, task: Task) -> Command {
                 .flatten(),
         )
         .args(["--permission-prompts", "none"])
-        .args(["--model", "sonnet", "--effort", "low"])
+        .args(["--model", MODEL, "--effort", EFFORT])
         .arg("--no-session-persistence")
         .args(["--system-prompt", &about(task)])
         // It uses the plan that the person has signed in with.
@@ -536,7 +550,7 @@ struct Talk {
 impl Talk {
     /// Images are loaded here and not by the program: it cannot write files. Those that do not come are left out. A card says
     /// who has found it.
-    fn with_images(&self, news: News, by: By, folder: &Path, tells: &dyn Fn(String)) -> News {
+    fn with_images(&self, news: News, by: By, folder: &Path, tells: &dyn Fn(News)) -> News {
         let News::Orders(mut all, answers, mut said) = news else {
             return news;
         };
@@ -549,7 +563,7 @@ impl Talk {
         });
         let mut cards: Vec<&mut Found> = cards.collect();
         if !cards.is_empty() {
-            tells("loads images".into());
+            tells(News::Does(self.task, "loads images".into()));
         }
         let (tell, images) = channel();
         for (i, f) in cards.iter_mut().enumerate() {
@@ -585,12 +599,13 @@ impl Talk {
     }
 
     /// Until there is an answer. None: nobody waits for it any more.
-    fn go(&mut self, all: &Receiver<To>, tells: &dyn Fn(String)) -> Option<News> {
+    fn go(&mut self, all: &Receiver<To>, tells: &dyn Fn(News)) -> Option<News> {
         let task = self.task;
         let failed = |why: &str| Some(News::Failed(task, short(why, 160)));
         let mut until = Instant::now() + IDLE;
         let mut asked = false;
         let mut last = until;
+        let mut runs = None;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             match all.recv_timeout(left) {
@@ -622,6 +637,14 @@ impl Talk {
                         continue;
                     };
                     let mut uses = None;
+                    let how = match &self.acp {
+                        None => runs_with(&v),
+                        Some(a) => a.talk.how(),
+                    };
+                    if let Some(how) = how.filter(|h| runs.as_ref() != Some(h)) {
+                        runs = Some(how.clone());
+                        tells(News::Runs(how));
+                    }
                     let done = match &mut self.acp {
                         None => {
                             uses = used(&v);
@@ -645,7 +668,7 @@ impl Talk {
                     if let Some(what) = uses {
                         self.searched = true;
                         until = (Instant::now() + PATIENCE).min(last);
-                        tells(what);
+                        tells(News::Does(task, what));
                     }
                     match done {
                         Some(Ok(said)) => return Some(read(self.task, &said)),
@@ -681,6 +704,28 @@ impl Talk {
             }
         }
     }
+}
+
+/// The model that Claude Code has taken, which it says before anything else: `claude-sonnet-5` is Sonnet 5 for the person.
+fn runs_with(v: &Value) -> Option<How> {
+    let text = |key: &str| v.get(key).and_then(Value::as_str).unwrap_or("");
+    if (text("type"), text("subtype")) != ("system", "init") {
+        return None;
+    }
+    let all = text("model").strip_prefix("claude-").unwrap_or(MODEL);
+    let mut parts = all.split(['-', '[']);
+    let name = parts
+        .next()
+        .filter(|n| n.is_ascii() && !n.is_empty())
+        .unwrap_or(MODEL);
+    let number = |p: &&str| p.len() < 3 && p.parse::<u8>().is_ok();
+    // A date may follow.
+    let numbers: Vec<&str> = parts.take_while(number).collect();
+    let name = name[..1].to_uppercase() + &name[1..];
+    Some(How {
+        model: format!("{name} {}", numbers.join(".")).trim().into(),
+        effort: EFFORT.into(),
+    })
 }
 
 /// The tool that Claude Code uses now, in words for the person.
@@ -1575,6 +1620,25 @@ done
             assert_eq!(rules.contains("websearch"), may, "{task:?}");
             assert!(!rules.contains("denkink_"));
         }
+    }
+
+    #[test]
+    fn it_says_with_which_model_it_runs() {
+        let of = |model: &str| {
+            runs_with(&json!({ "type": "system", "subtype": "init", "model": (model) }))
+                .map(|h| (h.model, h.effort))
+        };
+        for (model, name) in [
+            ("claude-sonnet-5", "Sonnet 5"),
+            ("claude-sonnet-5-6", "Sonnet 5.6"),
+            ("claude-haiku-4-5-20251001", "Haiku 4.5"),
+            ("claude-sonnet-5[1m]", "Sonnet 5"),
+            ("", "Sonnet"),
+            ("something", "Sonnet"),
+        ] {
+            assert_eq!(of(model), Some((name.into(), EFFORT.into())), "{model}");
+        }
+        assert_eq!(runs_with(&json!({ "type": "result" })), None);
     }
 
     #[test]
