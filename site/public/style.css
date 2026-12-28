@@ -183,7 +183,7 @@ dd { max-width: 31em; margin-top: .45rem; }
 .try a:hover { color: #fff; }
 .try .button:hover { background: #fff; color: var(--night); }
 .try :focus-visible { outline-color: #8db7ff; }
-.shell { min-width: 0; }
+.try > * { min-width: 0; }
 .shell p { font-size: 1.0625rem; }
 pre { overflow-x: auto; margin: .6rem 0 1.8rem; padding: 1rem 1.2rem; border-radius: 10px; background: #1e2230; font: 1rem/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
 
