@@ -84,9 +84,17 @@ Press `J` for a table, call somebody with `+`, and talk to them where you think,
 
 ## Try it
 
-It is a personal project. For Macs with an Apple chip and for phones with Android 10 or later there is something
-[to download](https://github.com/botgarten/denkink/releases); it has been tried on one phone so far. macOS asks once whether you
-really want to open it, and the page of the release says how.
+It is a personal project, for Macs with an Apple chip and for phones with Android 10 or later. It has been tried on one phone so far.
+
+**On a Mac** with [Homebrew](https://brew.sh) and macOS 14 or later:
+
+```sh
+brew install --cask botgarten/tap/denkink
+```
+
+**Or download it,** for the Mac or the phone, [from the releases](https://github.com/botgarten/denkink/releases/latest). Apple has not
+checked the app (it is not notarized): Homebrew lets it start right away, and after a download macOS asks once whether you really want
+to open it. The page of the release says how.
 
 To build it from source needs a Mac and Rust. The first build fetches [Rune](https://github.com/anomalyco/rune), which the window is built on.
 
