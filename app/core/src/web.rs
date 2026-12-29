@@ -30,7 +30,7 @@ pub fn load(address: &str, to: &Path, most: usize, seconds: u32) -> Result<(), S
     if !is_public(address) {
         return Err("An address begins with https:// and the name of a public host.".into());
     }
-    let mut curl = std::process::Command::new("/usr/bin/curl");
+    let mut curl = crate::system::command(&crate::system::curl());
     curl.args(["--fail", "--silent", "--show-error", "--location"])
         .args(["--proto", "=https", "--proto-redir", "=https"])
         .args(["--max-redirs", "5", "--max-time", &seconds.to_string()])

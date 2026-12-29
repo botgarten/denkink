@@ -29,6 +29,11 @@ fn number(name: &str, or: u64) -> u64 {
     v.and_then(|v| v.parse().ok()).unwrap_or(or)
 }
 
+/// So many seconds something may take. A computer that is only emulated needs more: TRIAL_PATIENCE.
+fn patience() -> u64 {
+    number("TRIAL_PATIENCE", 8)
+}
+
 /// Of the window, which some tests make larger.
 fn size_of(t: &Trial) -> [u32; 2] {
     t.b.size.map(|v| v as u32)
@@ -1348,7 +1353,7 @@ impl Meeting {
         let start = Instant::now();
         while !is(self) {
             self.frame();
-            if start.elapsed().as_secs() >= 8 {
+            if start.elapsed().as_secs() >= patience() {
                 for (t, s) in &mut self.all {
                     let shared = t.b.shared.as_ref();
                     let busy = shared.map(|s| (s.is_busy(), s.merge.lacking().count()));

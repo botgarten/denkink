@@ -13,6 +13,9 @@
 - Another phone, with another graphics chip.
 - Joining a shared drawing, and deleting the one that is open, still read a large drawing without the logo, and the window waits.
 
+- **Linux and Windows on real computers:** a graphics chip, a pen, a touchpad, a touch screen and a camera. Windows has only
+  been tested with Wine, see [linux-windows.md](linux-windows.md).
+
 ## Not built yet
 
 - **Together:** only looking, without changing. Going on while the one who shares is away.
@@ -26,6 +29,8 @@
 
 - Registering `app.denkink` with the key for signing, as Google wants it outside of its store as well.
 - For the Mac: signed with a developer account and checked by Apple, or everybody has to allow it by hand, as with the first release.
+- For Windows: signed, or SmartScreen warns everybody who starts the installer.
+- For Linux and Windows: who pays for the patents of H.264, see [linux-windows.md](linux-windows.md).
 - For Android: as a file or over the Play Store, which wants apps made for Android 16 since 31 August 2026. Outside of it Google
   wants to know who makes an app: since 30 September 2026 in four countries, elsewhere from 2027. See
   [target level](https://support.google.com/googleplay/android-developer/answer/11926878) and

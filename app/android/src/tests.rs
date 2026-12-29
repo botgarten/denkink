@@ -1750,6 +1750,10 @@ fn guests_get_to_know_each_other() {
     });
     all[1].link().borrow_mut().close();
     all[1].frames(3);
+    // As long as she is with Mia, she is asked first.
+    wait(&mut all, "she has gone, too", &|all| {
+        all[2].link().borrow().people.session.is_none()
+    });
     let link = link_of(&all[1]).unwrap();
     all[2].rt.update(|s, tx| on_open_url(s, &link, tx));
     wait(&mut all, "a knock", &|all| {

@@ -13,6 +13,7 @@ pub use traces::sweep;
 
 use crate::board::{Board, Colleague, Doing, Handed, Is, Keep, check_name};
 use crate::settings::By;
+use crate::system;
 use anyhow::Context as _;
 use backend_capsule::TileRenderer;
 use rune_json::{Value, json};
@@ -862,7 +863,7 @@ fn doing(tool: &str, input: &Value) -> String {
 /// Where programs are. The app does not know what a shell knows: started from the Finder, it has a short list of
 /// folders only.
 fn folders() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = system::home();
     let own = [
         ".local/bin",
         ".claude/local",
@@ -872,21 +873,16 @@ fn folders() -> Vec<PathBuf> {
         ".volta/bin",
     ];
     let own = own.iter().filter_map(|p| Some(home.as_ref()?.join(p)));
-    let all = ["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from);
     let path = std::env::var_os("PATH").unwrap_or_default();
     let path = std::env::split_paths(&path).filter(|p| p.is_absolute());
-    own.chain(all).chain(path).collect()
+    own.chain(system::more_folders()).chain(path).collect()
 }
 
 fn find(program: &str) -> Option<PathBuf> {
-    let mut all = folders().into_iter().map(|p| p.join(program));
-    all.find(|p| is_program(p))
-}
-
-fn is_program(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-    p.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    let names = system::names_of(program);
+    let mut all = (folders().into_iter())
+        .flat_map(|p| names.iter().map(move |n| p.join(n)).collect::<Vec<_>>());
+    all.find(|p| system::is_program(p))
 }
 
 /// What one is told about itself.
@@ -910,7 +906,7 @@ fn claude(claude: &Path, me: &Path, role: &Role, thorough: bool) -> Command {
     } else {
         ("sonnet", "low")
     };
-    let mut c = Command::new(claude);
+    let mut c = system::command(claude);
     c.args(["--print", "--verbose"])
         .args(["--input-format", "stream-json"])
         .args(["--output-format", "stream-json"])
@@ -943,9 +939,12 @@ fn alone<'a>(c: &'a mut Command, program: &Path, folder: &Path) -> &'a mut Comma
         }
     }
     // It may need others: opencode looks for Claude Code if the person uses a model from there.
-    let system = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from);
     let own = program.parent().map(Path::to_path_buf);
-    let mut all: Vec<PathBuf> = own.into_iter().chain(folders()).chain(system).collect();
+    let mut all: Vec<PathBuf> = own
+        .into_iter()
+        .chain(folders())
+        .chain(system::folders())
+        .collect();
     // What cannot be in such a list is left out.
     all.retain(|p| std::env::join_paths([p]).is_ok());
     c.env("PATH", std::env::join_paths(all).unwrap_or_default())
@@ -1039,15 +1038,19 @@ done
 "#;
 
     fn program(dir: &Path, name: &str, does: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         std::fs::create_dir_all(dir).unwrap();
         let fake = dir.join(name);
         std::fs::write(&fake, does).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         fake
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "the program it starts is a script for a shell")]
     fn opencode_is_started_called_paused_and_stopped() {
         use crate::board::Act;
         let dir = std::env::temp_dir().join(format!("denkink-fake-oc-{}", std::process::id()));
@@ -1233,6 +1236,7 @@ done
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "the program it starts is a script for a shell")]
     fn one_is_started_called_paused_and_stopped() {
         let dir = std::env::temp_dir().join(format!("denkink-fake-{}", std::process::id()));
         let fake = program(&dir, "claude", FAKE);

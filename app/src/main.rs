@@ -47,6 +47,9 @@
 //!   --rate R          how many changes each of them makes in a second, 0.5 by default
 //!   --check           compares the last picture with the same strokes drawn directly
 
+// Without a black window beside the app. What is written there is seen nevertheless, see `keep_messages`.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod along;
 mod controls;
 #[cfg(test)]
@@ -56,6 +59,8 @@ mod keys;
 mod log;
 mod pad;
 mod panels;
+#[cfg(any(target_os = "linux", windows))]
+mod pc;
 mod people;
 mod seats;
 mod warm;
@@ -63,7 +68,7 @@ mod warm;
 use denkink_core::{
     agents, board, brand, contacts, crew, crowd, cursor, desk, doc, face, icons, input, kept,
     library, link, logo, mcp, opens, photo, picture, script, search, session, settings, skin,
-    smooth, store, talk, wheel,
+    smooth, store, system, talk, wheel,
 };
 #[cfg(test)]
 use denkink_core::{font, trial};
@@ -84,11 +89,12 @@ use library::{Glance, Library, News, Spot};
 use log::{GpuClock, Log, Row};
 use opens::Coming;
 use people::Device;
+use photo::here;
 use picture::{Gpu, Job, Painter, Take, To, clipboard};
 use rune::compose::{Compositor, Frame};
 use rune::{
-    App, AppSpec, Color, Cx, El, FileDialogOptions, FileDialogResult, LogicalKey, PointerGrab,
-    PointerMode, TextEdit, Tx, Waker, WindowEvent, el,
+    App, AppSpec, Color, Cx, El, FileDialogOptions, LogicalKey, PointerGrab, PointerMode, TextEdit,
+    Tx, Waker, WindowEvent, el,
 };
 use search::Kind;
 use settings::{Nib, Settings};
@@ -96,7 +102,6 @@ use smooth::Filter;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::IsTerminal;
-use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -272,6 +277,10 @@ struct Shared {
     /// A recorded event is due while the window rests.
     due: Arc<AtomicBool>,
     pad: PadMode,
+    #[cfg(not(target_os = "macos"))]
+    scrolls: pc::Scrolls,
+    #[cfg(not(target_os = "macos"))]
+    screen: pc::Screen,
     commands: Vec<Command>,
     store: Option<Store>,
     painter: Option<Painter>,
@@ -333,6 +342,9 @@ struct Shared {
     people: people::Seen,
     people_orders: Vec<people::Order>,
     contacts: Option<Contacts>,
+    /// The file of an invitation that the app was started with.
+    #[cfg(not(target_os = "macos"))]
+    invitation: Option<PathBuf>,
     /// Where to go once the own copy of that drawing is open.
     goes_to: Option<link::Invitation>,
     /// What the system says to the microphone, once it has said it.
@@ -447,6 +459,18 @@ fn state() -> State {
 
 /// Called when a thread has woken the window. True asks for a frame.
 fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
+    #[cfg(not(target_os = "macos"))]
+    for (at, fingers, shape) in pc::reports() {
+        on_touch(&state.0, at, &fingers, shape);
+    }
+    #[cfg(target_os = "linux")]
+    for (then, paths) in pc::dialog::answers() {
+        then(&state.0, paths);
+    }
+    #[cfg(not(target_os = "macos"))]
+    if let Some(i) = { state.0.borrow_mut().invitation.take() } {
+        open_invitation(state, &i);
+    }
     // Not with a frame: an agent mostly works while its own window covers this one.
     let canvas = CANVAS.with(|c| c.borrow().clone());
     if let Some(mut canvas) = canvas.as_ref().and_then(|c| c.try_borrow_mut().ok()) {
@@ -584,6 +608,10 @@ fn save_when_left(shared: &Link) {
 }
 
 fn setup(state: &mut State, waker: Waker) {
+    #[cfg(not(target_os = "macos"))]
+    if state.0.borrow().by_hand {
+        pc::watch(waker.clone());
+    }
     state.0.borrow_mut().waker = Some(waker);
 }
 
@@ -591,23 +619,7 @@ fn setup(state: &mut State, waker: Waker) {
 /// around it in two zooms, and some more.
 fn tile_memory((w, h): (u32, u32)) -> u64 {
     let view = u64::from(w + 1024) * u64::from(h + 1024) * 4;
-    (memory() / 64).max(3 * view).min(512 << 20)
-}
-
-/// Of the computer, in bytes.
-#[cfg(target_os = "macos")]
-fn memory() -> u64 {
-    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-    // SAFETY: as in NSProcessInfo.h.
-    unsafe {
-        let info: Retained<AnyObject> = msg_send![class!(NSProcessInfo), processInfo];
-        msg_send![&info, physicalMemory]
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn memory() -> u64 {
-    8 << 30
+    (system::memory() / 64).max(3 * view).min(512 << 20)
 }
 
 /// Wakes a resting window at each recorded event, like the real pointer does.
@@ -693,9 +705,18 @@ fn view(state: &State, cx: &mut Cx<State>) -> El {
             skin,
         ));
     }
+    // The buttons of the window lie on the strip, where the Mac has its own.
+    #[cfg(not(target_os = "macos"))]
+    cx.caption_color(skin.ink());
+    let insets = cx.chrome_insets();
+    let beside = insets.leading.max(insets.trailing);
     let strip = |paper| {
-        let title = if pad.on { PAD_TITLE } else { &shared.title };
-        let strip = panels::strip(skin, title, cx.window_size().0, paper);
+        let title = if pad.on {
+            &*skin::words(PAD_TITLE)
+        } else {
+            &shared.title
+        };
+        let strip = panels::strip(skin, title, cx.window_size().0, beside, paper);
         shared.controls.strip.then_some(strip)
     };
     page = if shared.controls.open == Some(Open::Gallery) {
@@ -1076,9 +1097,7 @@ fn copy_invitation(state: &State) {
     let Some(i) = s.people.session.as_ref().and_then(|n| n.invitation.clone()) else {
         return;
     };
-    #[cfg(target_os = "macos")]
-    photo::mac::copy_text(&i);
-    let _ = i;
+    here::copy_text(&i);
     has_copied(s);
 }
 
@@ -1186,13 +1205,10 @@ fn enlarge(state: &State, who: u16) {
 
 /// If there is an invitation on the clipboard, asks whether to go there.
 fn paste_invitation(state: &State) {
-    #[cfg(target_os = "macos")]
-    let text = match photo::mac::clipboard() {
-        photo::mac::Found::Text(t) => t,
+    let text = match here::clipboard() {
+        here::Found::Text(t) => t,
         _ => String::new(),
     };
-    #[cfg(not(target_os = "macos"))]
-    let text = String::new();
     if !invited(state, &text) {
         let s = &mut *state.0.borrow_mut();
         let note =
@@ -1419,13 +1435,15 @@ fn read_images(shared: &Link, from: Vec<Source>, to: Put) {
 
 fn choose_images(state: &mut State, tx: &mut Tx) {
     let options = FileDialogOptions::default().filter("Images", &photo::ENDINGS);
-    tx.open_files(options, |s: &mut State, paths, _| {
-        if let Ok(Some(paths)) = paths {
-            read_images(
-                &s.0,
-                paths.into_iter().map(Source::File).collect(),
-                Put::Middle,
-            );
+    let other = options.clone();
+    tx.open_files(options, move |s: &mut State, paths, _| {
+        let read = |shared: &Link, paths: Vec<PathBuf>| {
+            let all = paths.into_iter().map(Source::File).collect();
+            read_images(shared, all, Put::Middle);
+        };
+        match paths {
+            Ok(paths) => read(&s.0, paths.unwrap_or_default()),
+            Err(e) => no_dialog(&s.0, &e.to_string(), Way::Several, &other, read),
         }
     });
     let _ = state;
@@ -1449,45 +1467,50 @@ fn paste_at_menu(state: &mut State) {
 
 fn paste(state: &mut State, to: Put) {
     let at_pointer = to != Put::Middle;
-    #[cfg(target_os = "macos")]
-    {
-        use photo::mac::{Found, clipboard as look};
-        let ours = {
-            let s = state.0.borrow();
-            let now = clipboard::count();
-            let own = s.painter.as_ref().and_then(|p| p.own);
-            s.look.can_paste && (Some(now) == own || Some(now) == s.copied_at)
-        };
-        if !ours && state.0.borrow().by_hand {
-            match look() {
-                Found::Image(b) => {
-                    read_images(&state.0, vec![Source::Bytes(b)], to);
-                    return;
-                }
-                Found::Files(f) if f.iter().any(|p| photo::is_image(p)) => {
-                    let images = f.into_iter().filter(|p| photo::is_image(p));
-                    read_images(&state.0, images.map(Source::File).collect(), to);
-                    return;
-                }
-                Found::Files(f) if f.iter().any(|p| people::is_invitation(p)) => {
-                    let one = f.iter().find(|p| people::is_invitation(p));
-                    one.into_iter().for_each(|p| open_invitation(state, p));
-                    return;
-                }
-                Found::Text(t) if invited(state, &t) => return,
-                Found::Text(t) => {
-                    act(state, Act::PasteText(t, at_pointer));
-                    return;
-                }
-                _ => {}
+    use here::{Found, clipboard as look};
+    let ours = {
+        let s = state.0.borrow();
+        let now = clipboard::count();
+        let own = s.painter.as_ref().and_then(|p| p.own);
+        s.look.can_paste && (Some(now) == own || Some(now) == s.copied_at)
+    };
+    if !ours && state.0.borrow().by_hand {
+        match look() {
+            Found::Image(b) => {
+                read_images(&state.0, vec![Source::Bytes(b)], to);
+                return;
             }
+            Found::Files(f) if f.iter().any(|p| photo::is_image(p)) => {
+                let images = f.into_iter().filter(|p| photo::is_image(p));
+                read_images(&state.0, images.map(Source::File).collect(), to);
+                return;
+            }
+            Found::Files(f) if f.iter().any(|p| people::is_invitation(p)) => {
+                let one = f.iter().find(|p| people::is_invitation(p));
+                one.into_iter().for_each(|p| open_invitation(state, p));
+                return;
+            }
+            Found::Text(t) if invited(state, &t) => return,
+            Found::Text(t) => {
+                act(state, Act::PasteText(t, at_pointer));
+                return;
+            }
+            _ => {}
         }
     }
     push(state, Input::Paste(at_pointer));
 }
 
+/// How hard is pressed now, if something can tell.
+fn pressure() -> Option<f32> {
+    #[cfg(target_os = "macos")]
+    return pad::mac::pressure();
+    #[cfg(not(target_os = "macos"))]
+    pc::pressure()
+}
+
 /// What a finger on the trackpad does while it is a drawing pad.
-fn on_touch(shared: &Link, fingers: &[pad::Finger], shape: [f64; 2]) {
+fn on_touch(shared: &Link, now: Instant, fingers: &[pad::Finger], shape: [f64; 2]) {
     // AppKit can report touches while a frame is being made.
     let Ok(mut s) = shared.try_borrow_mut() else {
         return;
@@ -1497,19 +1520,17 @@ fn on_touch(shared: &Link, fingers: &[pad::Finger], shape: [f64; 2]) {
     }
     s.pad.shape = shape;
     if !fingers.is_empty() {
-        s.pad.reports.push(Instant::now());
+        s.pad.reports.push(now);
         if s.pad.reports.len() > 20_000 {
             s.pad.reports.drain(..10_000);
         }
     }
     let (frame, scale) = (s.pad.frame(), s.pad.scale);
-    let now = Instant::now();
     let events = s.pad.fingers.touch(now, fingers, frame.map(|v| v * scale));
     if events.is_empty() {
         return;
     }
-    #[cfg(target_os = "macos")]
-    if let Some(p) = pad::mac::pressure().filter(|_| s.look.pressure) {
+    if let Some(p) = pressure().filter(|_| s.look.pressure) {
         s.queue.push((now, Input::Pressure(p)));
     }
     s.queue.extend(events.into_iter().map(|e| (now, e)));
@@ -1520,6 +1541,13 @@ fn on_touch(shared: &Link, fingers: &[pad::Finger], shape: [f64; 2]) {
 }
 
 fn use_pad(state: &mut State, on: bool, tx: &mut Tx) {
+    #[cfg(not(target_os = "macos"))]
+    if let Err(why) = pc::report_touches(on) {
+        state.0.borrow_mut().pad.wanted = false;
+        // Before the first event nobody has asked for it here.
+        state.0.borrow_mut().title = why;
+        return;
+    }
     let mut s = state.0.borrow_mut();
     if s.pad.on && !on {
         println!("{}", s.pad.summary());
@@ -1540,7 +1568,7 @@ fn use_pad(state: &mut State, on: bool, tx: &mut Tx) {
     });
     // The other title comes back with the next `poll`.
     if on {
-        tx.set_title(PAD_TITLE);
+        tx.set_title(&*skin::words(PAD_TITLE));
         state.0.borrow_mut().shown_title.clear();
     }
 }
@@ -1575,15 +1603,40 @@ fn on_open_files(state: &mut State, paths: &[PathBuf], _: &mut Tx) {
 }
 
 /// The answer of a dialog. Nothing happens if it was cancelled.
-fn chosen(shared: &Link, answer: FileDialogResult, c: fn(PathBuf) -> Command) {
-    match answer {
-        Ok(Some(path)) => ask(shared, c(path)),
-        Ok(None) => {}
-        Err(e) => {
-            eprintln!("no dialog: {e}");
-            shared.borrow_mut().title = format!("No dialog: {e}");
-        }
+fn chosen(shared: &Link, answer: Option<PathBuf>, c: fn(PathBuf) -> Command) {
+    if let Some(path) = answer {
+        ask(shared, c(path));
     }
+}
+
+#[cfg(target_os = "linux")]
+use pc::dialog::Way;
+
+#[cfg(not(target_os = "linux"))]
+enum Way {
+    Open,
+    Several,
+    Save,
+}
+
+/// Some computers with Linux have nothing that Rune could ask. Then there may be something else.
+fn no_dialog(
+    shared: &Link,
+    why: &str,
+    way: Way,
+    options: &FileDialogOptions,
+    then: fn(&Link, Vec<PathBuf>),
+) {
+    #[cfg(target_os = "linux")]
+    if pc::dialog::choose(way, options, then) {
+        return;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (way, options, then);
+    eprintln!("no dialog: {why}");
+    #[cfg(target_os = "linux")]
+    let why = "zenity, kdialog or a desktop portal has to be installed for that";
+    shared.borrow_mut().title = format!("No dialog: {why}");
 }
 
 fn save_as(state: &mut State, tx: &mut Tx) {
@@ -1592,8 +1645,15 @@ fn save_as(state: &mut State, tx: &mut Tx) {
     options.file_name = Some(format!("{name}.{}", store::EXTENSION));
     // Not next to the app's own files, where nobody would look for it.
     options.directory = None;
-    tx.save_file(options, |s: &mut State, path, _| {
-        chosen(&s.0, path, Command::SaveAs);
+    let other = options.clone();
+    tx.save_file(options, move |s: &mut State, path, _| {
+        let then = |shared: &Link, all: Vec<PathBuf>| {
+            chosen(shared, all.into_iter().next(), Command::SaveAs);
+        };
+        match path {
+            Ok(path) => then(&s.0, path.into_iter().collect()),
+            Err(e) => no_dialog(&s.0, &e.to_string(), Way::Save, &other, then),
+        }
     });
 }
 
@@ -1606,14 +1666,29 @@ fn save_picture(state: &mut State, tx: &mut Tx) {
     let options = options.filter("PNG, a picture", &["png"]);
     let options = options.filter("PDF, for printing", &["pdf"]);
     let options = options.filter("SVG, for other programs", &["svg"]);
-    tx.save_file(options, |s: &mut State, path, _| {
-        chosen(&s.0, path, Command::Picture);
+    let other = options.clone();
+    tx.save_file(options, move |s: &mut State, path, _| {
+        let then = |shared: &Link, all: Vec<PathBuf>| {
+            chosen(shared, all.into_iter().next(), Command::Picture);
+        };
+        match path {
+            Ok(path) => then(&s.0, path.into_iter().collect()),
+            Err(e) => no_dialog(&s.0, &e.to_string(), Way::Save, &other, then),
+        }
     });
 }
 
 fn choose_file(state: &mut State, tx: &mut Tx) {
-    tx.open_file(dialog(&state.0), |s: &mut State, path, _| {
-        chosen(&s.0, path, Command::Open);
+    let options = dialog(&state.0);
+    let other = options.clone();
+    tx.open_file(options, move |s: &mut State, path, _| {
+        let then = |shared: &Link, all: Vec<PathBuf>| {
+            chosen(shared, all.into_iter().next(), Command::Open);
+        };
+        match path {
+            Ok(path) => then(&s.0, path.into_iter().collect()),
+            Err(e) => no_dialog(&s.0, &e.to_string(), Way::Open, &other, then),
+        }
     });
 }
 
@@ -1991,9 +2066,74 @@ fn on_key(state: &mut State, key: &LogicalKey, shift: bool, tx: &mut Tx) -> bool
     true
 }
 
+/// Where there is no command key, the control key takes its place, and is not one of its own then.
+fn own(mut m: rune::Mods) -> rune::Mods {
+    m.ctrl &= cfg!(target_os = "macos") || !m.cmd;
+    m
+}
+
+/// Fingers and pens on the screen, and fingers that scroll. None: that is something else.
+#[cfg(not(target_os = "macos"))]
+fn on_hand(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> Option<bool> {
+    let now = Instant::now();
+    let link = state.0.clone();
+    let mut s = link.borrow_mut();
+    let s = &mut *s;
+    let known = pc::is_touchpad();
+    if let Some(i) = s.scrolls.moves(e, known, now) {
+        let (window, look) = (s.pad.window.map(|v| v as f32), s.look);
+        let (goes, _) = s.controls.route(i, window, look, &s.doc);
+        if goes == Goes::Controls {
+            return None;
+        }
+        s.queue.push((now, i));
+        tx.live_only();
+        return Some(true);
+    }
+    if matches!(e, WindowEvent::Focused(false)) {
+        let rest = s.screen.leave();
+        s.queue.extend(rest.map(|i| (now, i)));
+        return None;
+    }
+    if !matches!(e, WindowEvent::Touch { .. }) {
+        return None;
+    }
+    let (points, look, scale) = (s.pad.window, s.look, s.pad.scale);
+    let (controls, doc) = (&mut s.controls, &s.doc);
+    let free = |at: [f64; 2]| {
+        let window = points.map(|v| v as f32);
+        let at = Input::Move(at.map(|v| v / scale));
+        controls.route(at, window, look, doc).0 != Goes::Controls
+    };
+    let all = s
+        .screen
+        .touch(e, points.map(|v| v * scale), scale, free, now)?;
+    let window = points.map(|v| v as f32);
+    for i in all {
+        // Rests and panels go by it as well.
+        let of_points = match i {
+            Input::Move(p) => Input::Move(p.map(|v| v / scale)),
+            other => other,
+        };
+        along::point(s, of_points);
+        let _ = s.controls.route(of_points, window, look, &s.doc);
+        if let Some(p) = pressure().filter(|_| look.pressure) {
+            s.queue.push((now, Input::Pressure(p)));
+        }
+        s.queue.push((now, i));
+    }
+    s.due.store(true, Ordering::Relaxed);
+    show_again(s);
+    Some(true)
+}
+
 fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
+    #[cfg(not(target_os = "macos"))]
+    if let Some(done) = on_hand(state, e, tx) {
+        return done;
+    }
     if let WindowEvent::Key(k) = e {
-        let (m, key) = (k.mods, &k.logical_key);
+        let (m, key) = (own(k.mods), &k.logical_key);
         let undo =
             matches!(key, LogicalKey::Character(c) if matches!(&*c.to_lowercase(), "u" | "z"));
         if state.0.borrow().controls.open == Some(Open::Search) {
@@ -2194,8 +2334,7 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
     }
     // The canvas always knows where the pointer is, for zooming.
     if goes == Goes::Canvas || matches!(input, Input::Move(_)) {
-        #[cfg(target_os = "macos")]
-        if let Some(p) = pad::mac::pressure().filter(|_| look.pressure) {
+        if let Some(p) = pressure().filter(|_| look.pressure) {
             s.queue.push((Instant::now(), Input::Pressure(p)));
         }
         s.queue.push((Instant::now(), input));
@@ -2260,6 +2399,8 @@ struct Canvas {
     board: Board,
     script: Script,
     recorder: Option<Recorder>,
+    /// The GPU as it was at the last frame.
+    device: Option<rune::compose::DeviceKey>,
     clock: GpuClock,
     /// When the GPU began a frame. It can start late, which says nothing about its speed.
     begin: GpuClock,
@@ -2353,6 +2494,7 @@ impl Canvas {
             told: 0,
             board,
             script,
+            device: None,
             clock: GpuClock::new(steps),
             begin: GpuClock::new(false),
             began: Vec::new(),
@@ -2388,6 +2530,42 @@ impl Canvas {
         }
         desk::load(&mut self.board, strokes, &mut r);
         Ok(r)
+    }
+
+    /// The GPU has started anew, for example because its driver did. Nothing on it is left, but the drawing is with us.
+    fn move_over(&mut self, f: &Frame<'_, State>, r: &mut TileRenderer) -> anyhow::Result<()> {
+        eprintln!("the GPU has started anew");
+        self.kit = Kit::default();
+        let memory = tile_memory(f.size);
+        let new = desk::renderer(f.device, f.queue, f.format, f.size, memory, &self.kit)?;
+        desk::move_over(&mut self.board, r, new)?;
+        let steps = self.steps.is_some();
+        self.clock = GpuClock::new(steps);
+        self.begin = GpuClock::new(false);
+        self.steps = steps.then(|| [GpuClock::new(true), GpuClock::new(true)]);
+        self.free_at = None;
+        let gpu = Gpu {
+            device: f.device.clone(),
+            queue: f.queue.clone(),
+            kit: self.kit.clone(),
+        };
+        let shared = self.shared.clone();
+        let mut s = shared.borrow_mut();
+        s.new_view = true;
+        // What was on its way was meant for the old one.
+        if let Some(old) = self.coming.take() {
+            let (due, waker) = (s.due.clone(), s.waker.clone());
+            let wake = move || {
+                due.store(true, Ordering::Relaxed);
+                waker.iter().for_each(|w| w());
+            };
+            let size = self.board.size;
+            let mut new = Coming::begin(gpu.clone(), f.format, size, memory, old.path, wake);
+            (new.then, new.first) = (old.then, old.first);
+            self.coming = Some(new);
+        }
+        s.gpu = Some(gpu);
+        Ok(())
     }
 
     /// Shows the drawing once it is there. True: one is still on its way.
@@ -2570,8 +2748,7 @@ impl Canvas {
                 }
                 Command::List => Ok(()),
                 Command::Trash(path) => {
-                    #[cfg(target_os = "macos")]
-                    photo::mac::trash(&path)?;
+                    here::trash(&path)?;
                     kept::moved(store.folder(), &path, None)?;
                     if path == store.path {
                         desk::leave(&mut self.board, store, r);
@@ -2826,8 +3003,7 @@ impl Canvas {
                         }
                     }
                     contacts::Event::Called => {
-                        #[cfg(target_os = "macos")]
-                        photo::mac::call();
+                        here::call();
                     }
                     contacts::Event::Declined(name) => {
                         shared.people.note = Some(format!("{name} does not come now."));
@@ -2843,8 +3019,7 @@ impl Canvas {
             match e {
                 session::Event::Came(name) => {
                     say(shared, format!("{name} is here"));
-                    #[cfg(target_os = "macos")]
-                    photo::mac::call();
+                    here::call();
                 }
                 session::Event::Met(key, name, device) => {
                     if let Some(c) = &mut shared.contacts {
@@ -2894,8 +3069,7 @@ impl Canvas {
                     show = true;
                 }
                 session::Event::Asks => {
-                    #[cfg(target_os = "macos")]
-                    photo::mac::call();
+                    here::call();
                 }
                 session::Event::Over(why) => {
                     let host = shared.people.session.as_ref();
@@ -3215,6 +3389,10 @@ impl Canvas {
             Some(r) => r,
             None => self.renderer(f)?,
         };
+        let device = f.device_key();
+        if self.device.replace(device).is_some_and(|old| old != device) {
+            self.move_over(f, &mut r)?;
+        }
         let size = [f.size.0, f.size.1].map(f64::from);
         if self.board.size != size {
             r.resize(f.size.0, f.size.1);
@@ -3449,6 +3627,8 @@ impl Canvas {
 
         let mut encoder = f.device.create_command_encoder(&Default::default());
         let info = r.prepare(self.board.cam, &mut encoder)?;
+        // On the Mac this is when all of it is done, wherever it is said.
+        #[cfg(target_os = "macos")]
         self.clock.watch(f.encoder, frame as u64 + 1);
         let clear = f.rt.clear_color();
         f.prepare_ui();
@@ -3457,6 +3637,14 @@ impl Canvas {
                 r.paint(pass);
             }
         });
+        #[cfg(not(target_os = "macos"))]
+        {
+            let clocks = [&self.clock, &self.begin]
+                .into_iter()
+                .chain(self.steps.iter().flatten());
+            clocks.for_each(|c| c.set_up(f.device, f.queue));
+            self.clock.watch(f.encoder, frame as u64 + 1);
+        }
         // Before the window's own commands, which show what these prepare.
         let mut first = f.device.create_command_encoder(&Default::default());
         self.begin.watch(&mut first, frame as u64 + 1);
@@ -3593,9 +3781,15 @@ impl Compositor<State> for Shown {
     fn animating(&self) -> bool {
         self.0.borrow().busy
     }
+
+    #[cfg(not(target_os = "macos"))]
+    fn features(&self) -> wgpu::Features {
+        GpuClock::NEEDS
+    }
 }
 
 /// By default macOS merges the moves of a fast mouse that arrive while a frame is being made.
+#[cfg(target_os = "macos")]
 fn deliver_every_move() {
     // SAFETY: a class method of NSEvent that takes a BOOL and returns nothing. This is the main
     // thread, and AppKit is loaded because the app links it.
@@ -3604,24 +3798,24 @@ fn deliver_every_move() {
     }
 }
 
-/// Started from the Finder, nobody would see what went wrong. Then it goes to a file.
+/// Started with a click, nobody would see what went wrong. Then it goes to a file.
 fn keep_messages() -> anyhow::Result<()> {
     if std::io::stderr().is_terminal() {
         return Ok(());
     }
-    let home = PathBuf::from(std::env::var_os("HOME").context("no home folder")?);
-    let folder = home.join("Library/Logs");
+    let folder = system::log_folder().context("no home folder")?;
+    // The Mac has one folder for the messages of all apps.
+    let folder = if cfg!(target_os = "macos") {
+        folder
+    } else {
+        folder.join("Denkink")
+    };
     std::fs::create_dir_all(&folder)?;
     let file = std::fs::File::options()
         .create(true)
         .append(true)
         .open(folder.join("Denkink.log"))?;
-    unsafe extern "C" {
-        fn dup2(from: i32, to: i32) -> i32;
-    }
-    // SAFETY: both are open files, and 2 stays open afterwards.
-    let result = unsafe { dup2(file.as_raw_fd(), 2) };
-    anyhow::ensure!(result == 2, std::io::Error::last_os_error());
+    write_errors_to(file)?;
     let now = std::time::SystemTime::now();
     let seconds = now.duration_since(std::time::UNIX_EPOCH)?.as_secs();
     eprintln!(
@@ -3632,12 +3826,94 @@ fn keep_messages() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn write_errors_to(file: std::fs::File) -> anyhow::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    unsafe extern "C" {
+        fn dup2(from: i32, to: i32) -> i32;
+    }
+    // SAFETY: both are open files, and 2 stays open afterwards.
+    let result = unsafe { dup2(file.as_raw_fd(), 2) };
+    anyhow::ensure!(result == 2, std::io::Error::last_os_error());
+    Ok(())
+}
+
+#[cfg(windows)]
+fn write_errors_to(file: std::fs::File) -> anyhow::Result<()> {
+    use std::os::windows::io::IntoRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{STD_ERROR_HANDLE, SetStdHandle};
+    // SAFETY: the file is open, and stays so until the app ends, because nobody closes it any more.
+    unsafe { SetStdHandle(STD_ERROR_HANDLE, HANDLE(file.into_raw_handle())) }?;
+    Ok(())
+}
+
+/// Started from a terminal, it writes there. Windows does not do that by itself for an app with a window.
+#[cfg(windows)]
+fn write_to_terminal() {
+    use windows::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE,
+    };
+    // SAFETY: both only ask, or do nothing if there is no terminal. What is written to somewhere else stays there.
+    unsafe {
+        if !GetStdHandle(STD_ERROR_HANDLE).is_ok_and(|h| !h.is_invalid() && !h.0.is_null()) {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+/// What a later start of the app was given, which has ended at once: a drawing or an invitation. On the Mac the system does
+/// that, see `on_open_files`.
+#[cfg(not(target_os = "macos"))]
+fn on_open_args(state: &mut State, later: rune::LaunchArgs, tx: &mut Tx) {
+    let words = later
+        .args
+        .iter()
+        .filter(|a| !a.to_string_lossy().starts_with("--"));
+    let paths = words.filter(|a| !a.to_string_lossy().contains("://"));
+    let there = |a: &std::ffi::OsString| {
+        later
+            .cwd
+            .as_ref()
+            .map_or_else(|| PathBuf::from(a), |f| f.join(a))
+    };
+    let paths: Vec<PathBuf> = paths.map(there).filter(|p| p.is_file()).collect();
+    if !paths.is_empty() {
+        on_open_files(state, &paths, tx);
+    }
+    if let Some(open) = FRONT.get() {
+        open();
+    }
+}
+
+/// Brings the window to the front.
+#[cfg(not(target_os = "macos"))]
+static FRONT: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
 fn main() -> anyhow::Result<()> {
     let words: Vec<String> = std::env::args().skip(1).collect();
     if words.first().is_some_and(|w| w == "mcp") {
         return mcp::run(&words[1..]);
     }
-    let args = Args::parse()?;
+    #[cfg(windows)]
+    write_to_terminal();
+    #[cfg_attr(target_os = "macos", expect(unused_mut))]
+    let mut args = Args::parse()?;
+    // There is one window for all drawings of a person. If it is open already, it has got what was in the arguments.
+    #[cfg(not(target_os = "macos"))]
+    let given = {
+        // So the desktop knows which windows belong to what was installed.
+        rune::set_app_id("app.denkink");
+        let _ = rune::set_app_icon(include_bytes!("../linux/icons/denkink.png").as_slice());
+        rune::url_schemes(&["denkink"]);
+        if args.keeps_drawings() && !rune::single_instance("app.denkink") {
+            return Ok(());
+        }
+        // An invitation is no drawing, and a link of the app comes back from Rune.
+        let is_link = |p: &PathBuf| p.to_string_lossy().contains("://");
+        args.file = args.file.filter(|p| !is_link(p));
+        args.file.take_if(|p| people::is_invitation(p))
+    };
     // Tests and recordings are read where they were started.
     if args.keeps_drawings()
         && let Err(e) = keep_messages()
@@ -3653,8 +3929,13 @@ fn main() -> anyhow::Result<()> {
         smooth::table(&traces);
         return Ok(());
     }
+    #[cfg(target_os = "macos")]
     deliver_every_move();
     let shared = state().0;
+    #[cfg(not(target_os = "macos"))]
+    if let Some(i) = given {
+        shared.borrow_mut().invitation = Some(i);
+    }
     let title = match &args.record {
         Some(p) => format!("Recording {}: 20 s from the first press", p.display()),
         None => TITLE.into(),
@@ -3679,7 +3960,7 @@ fn main() -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
         let shared = shared.clone();
-        pad::mac::watch(move |fingers, shape| on_touch(&shared, fingers, shape));
+        pad::mac::watch(move |fingers, shape| on_touch(&shared, Instant::now(), fingers, shape));
         pad::mac::watch_pressure();
     }
     let (encoded, presented) = (shared.clone(), shared.clone());
@@ -3689,8 +3970,19 @@ fn main() -> anyhow::Result<()> {
     let mut spec = AppSpec::new(title, WINDOW, state, view);
     spec.setup = Some(setup);
     spec.poll = Some(poll);
-    App::new(spec)
-        .titlebar(rune::Titlebar::new(controls::STRIP))
+    // It is the same on every desktop, so there is only one title.
+    let bar = rune::Titlebar::new(controls::STRIP).own_frame(true);
+    let app = App::new(spec);
+    #[cfg(not(target_os = "macos"))]
+    let app = {
+        let front = app.handle();
+        let _ = FRONT.set(Box::new(move || front.open()));
+        app.on_open_args(on_open_args).on_window(|w| {
+            let w = w.clone();
+            let _ = here::CALL.set(Box::new(move || w.flash(true)));
+        })
+    };
+    app.titlebar(bar)
         .frame_latency(queue)
         .on_window_event(on_event)
         .on_open_files(on_open_files)

@@ -111,7 +111,12 @@ const ROW: f32 = 27.0;
 const TITLE: f32 = 26.0;
 /// Below a group.
 const REST: f32 = 18.0;
-const COLUMN: f32 = 258.0;
+/// Keys that are called by words take more room than the signs of the Mac.
+const COLUMN: f32 = if cfg!(target_os = "macos") {
+    258.0
+} else {
+    322.0
+};
 const APART: f32 = 36.0;
 const ROOM: f32 = 28.0;
 const HEAD: f32 = 44.0;
@@ -135,6 +140,13 @@ fn caps(keys: &str, skin: Skin) -> El {
     // Not letters one after the other, but words.
     if keys.contains(['–', ' ']) {
         return cap(keys, skin);
+    }
+    let here = crate::skin::keys(keys);
+    if here != keys {
+        return row().gap(3.0).children(
+            here.split_inclusive('+')
+                .map(|k| cap(k.strip_suffix('+').unwrap_or(k), skin)),
+        );
     }
     let one = |c: char| cap(c.encode_utf8(&mut [0; 4]), skin);
     row().gap(3.0).children(keys.chars().map(one))
@@ -238,7 +250,7 @@ pub fn page(window: [f32; 2], skin: Skin) -> El {
                 .h(ROW)
                 .items_center()
                 .child(
-                    text(name)
+                    text(crate::skin::words(name).to_string())
                         .font(type_::BODY)
                         .color(skin.ink())
                         .grow(1.0)

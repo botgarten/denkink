@@ -470,7 +470,7 @@ fn tool(name: &str) -> String {
 fn settings_of_the_person() -> Option<PathBuf> {
     let set = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
     let set = set.filter(|p| p.is_absolute());
-    let folder = set.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
+    let folder = set.or_else(|| Some(crate::system::home()?.join(".config")))?;
     let names = ["opencode.jsonc", "opencode.json", "config.json"];
     let mut all = names.map(|n| folder.join("opencode").join(n)).into_iter();
     all.find(|p| p.is_file())
@@ -492,7 +492,7 @@ pub fn command(opencode: &Path, about: &str, folder: &Path) -> Command {
         "default_agent": (AGENT),
         "share": "disabled"
     });
-    let mut c = Command::new(opencode);
+    let mut c = crate::system::command(opencode);
     c.arg("acp")
         .env("OPENCODE_CONFIG_CONTENT", own.to_string())
         // Its rules, skills and plugins stay out, and so do those of Claude Code.

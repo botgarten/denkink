@@ -4114,6 +4114,47 @@ mod tests {
         assert_eq!(play(&mut b, &mut r, &[Input::Redo; 5]), 3);
     }
 
+    #[test]
+    fn a_new_gpu_gets_all_that_was_drawn() {
+        let (mut b, _) = board();
+        let fresh = || TileRenderer::new(512, [Duration::from_millis(4); 2], 1 << 24);
+        let mut r = fresh();
+        r.init(200, 100).unwrap();
+        b.size = [200.0, 100.0];
+        for y in [20.0, 40.0, 60.0] {
+            stroke(&mut b, &mut r, &[[20.0, y], [180.0, y]]);
+        }
+        play(&mut b, &mut r, &[Input::Undo]);
+        let seen = |b: &mut Board, r: &mut TileRenderer| {
+            let sharp = (0..200).any(|_| {
+                let sharp = r.frame(b.cam).unwrap().sharp;
+                r.finish();
+                sharp
+            });
+            assert!(sharp);
+            r.finish();
+            r.read_pixels().unwrap()
+        };
+        let (all, before) = (r.document(), seen(&mut b, &mut r));
+        let mut new = fresh();
+        new.init(200, 100).unwrap();
+        // One that was not finished.
+        play(
+            &mut b,
+            &mut r,
+            &[Input::Move([5.0, 5.0]), Input::Primary(true)],
+        );
+        crate::desk::move_over(&mut b, &mut r, new).unwrap();
+        let keys = |all: &[Drawn]| all.iter().map(|d| (d.key, d.id())).collect::<Vec<_>>();
+        assert_eq!(keys(&r.document()), keys(&all));
+        assert!(seen(&mut b, &mut r) == before);
+        // What was done before can still be undone.
+        play(&mut b, &mut r, &[Input::Undo]);
+        assert_eq!(r.document().len(), 1);
+        play(&mut b, &mut r, &[Input::Redo, Input::Redo]);
+        assert_eq!(r.document().len(), 3);
+    }
+
     /// Whoever turns the wheel sees every color on what is chosen, and undoes all of them at once.
     #[test]
     fn a_color_that_is_turned_is_one_step() {

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds what others get, into target/download: a DMG for the Mac and an APK for Android, without the folders of this
-# computer in them, and their checksums. It uploads nothing.
+# Builds what others get, into target/download: a DMG for the Mac, an APK for Android and, if Docker runs, packages for Linux
+# and an installer for Windows. Without the folders of this computer in them, and with checksums. It uploads nothing.
 set -eu
 cd "$(dirname "$0")"
 root=$(cd .. && pwd)
@@ -19,6 +19,13 @@ rm -r "$out/dmg"
 
 sh android/build.sh
 cp target/android/Denkink.apk "$out/Denkink-$version-android-arm64.apk"
+
+if docker info > /dev/null 2>&1; then
+    sh linux/package.sh
+    sh windows/package.sh
+else
+    echo "Docker does not run: nothing for Linux and Windows" >&2
+fi
 
 for f in target/Denkink.app/Contents/MacOS/Denkink target/android/apk/lib/arm64-v8a/libdenkink_android.so; do
     if strings -a "$f" | grep -q "$HOME"; then

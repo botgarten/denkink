@@ -4,7 +4,7 @@ One brainstorms with a team, and part of the team are agents. They write cards o
 other and to you, and keep to the same rules as people do. An agent is any program that speaks MCP, such as Claude Code or
 opencode. Denkink has no model of its own, no key and no account.
 
-Agents exist on the Mac only. On a phone one sees the table of somebody else and can ask its agents, see [android.md](android.md).
+Agents exist on computers only: Mac, Linux and Windows. On a phone one sees the table of somebody else and can ask its agents, see [android.md](android.md).
 
 ## Rules
 

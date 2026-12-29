@@ -207,7 +207,7 @@ fn question(q: &Question, scene: &Scene, keys: bool, skin: Skin) -> El {
         () if !agents && scene.has_table() => "Nobody to ask yet: + calls an agent".into(),
         () if !agents => "Nobody to ask yet".into(),
         () if !keys => "Choose who is to answer".into(),
-        () => "⇥ ↑↓ agent    ↩ ask    ⇧↩ new line".into(),
+        () => crate::skin::keys("⇥ ↑↓ agent    ↩ ask    ⇧↩ new line").into_owned(),
     };
     let waits = !q.typing && !q.heard;
     let color = if waits { skin.accent() } else { skin.pale() };

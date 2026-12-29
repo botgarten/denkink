@@ -1,6 +1,7 @@
 # The canvas
 
-What one can do in the Mac app. `?` in the app shows all keys. What is different on a phone is in [android.md](android.md).
+What one can do in the app for computers. `?` in the app shows all keys. On Linux and Windows ⌘ is Ctrl and ⌥ is Alt, see
+[linux-windows.md](linux-windows.md). What is different on a phone is in [android.md](android.md).
 
 | What | How it works |
 |---|---|

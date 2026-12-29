@@ -1,0 +1,49 @@
+# Tests the app on a real Windows and on Linux. Only when somebody starts it, on GitHub under Actions or with
+# `gh workflow run linux-windows.yml`, and for every change of the branch on which the ports were made.
+name: Linux and Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/linux-windows-ports-4e8def]
+permissions:
+  contents: read
+env:
+  # Without a graphics chip, tests about real time need more of it.
+  TRIAL_PATIENCE: 24
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_QUICK_DEBUG: "0"
+    defaults:
+      run:
+        shell: bash
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v5
+      # A graphics chip that is computed. Windows has one of its own.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libfontconfig1 \
+            fonts-noto-color-emoji libheif1 libheif-plugin-libde265 nasm
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --profile quick --no-fail-fast -p denkink -- --test-threads 4
+      - if: ${{ !cancelled() }}
+        run: cargo test --profile quick --no-fail-fast -p denkink-core --features agents -- --test-threads 2
+      - if: ${{ !cancelled() }}
+        run: cargo build --release -p denkink
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: windows/measure.ps1 target/release/denkink.exe
+      - if: ${{ !cancelled() && runner.os == 'Windows' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: measured
+          path: app/target/measured

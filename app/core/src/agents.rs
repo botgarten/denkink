@@ -7,19 +7,20 @@ use crate::board::{
 };
 use crate::photo;
 use crate::settings::Nib;
-use anyhow::{Context as _, ensure};
+use anyhow::ensure;
 use backend_capsule::TileRenderer;
 use bench_core::Id;
 use rune_base64::STANDARD;
 use rune_json::{Value, json};
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
+
+mod way;
+use way::Line;
 
 /// An image has at most so many bytes, and a line that much more.
 pub const LARGEST: usize = 10 << 20;
@@ -31,8 +32,12 @@ const LONG_PATIENCE: Duration = Duration::from_secs(600);
 
 /// Where the socket is. Looks at nothing and changes nothing.
 pub fn path() -> Option<PathBuf> {
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    Some(home.join("Library/Application Support/Denkink/table.sock"))
+    Some(in_folder(&crate::system::support()?.join("Denkink")))
+}
+
+/// The one that belongs to this folder.
+pub fn in_folder(folder: &Path) -> PathBuf {
+    way::at(folder)
 }
 
 type Reply = Result<Answer, String>;
@@ -87,26 +92,20 @@ impl Door {
         questions: Questions,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> anyhow::Result<Self> {
-        std::fs::create_dir_all(path.parent().context("no folder")?)?;
-        if path.exists() {
-            // Of another window, or of one that did not end well.
-            ensure!(
-                UnixStream::connect(&path).is_err(),
-                "another window has a table open"
-            );
-            std::fs::remove_file(&path)?;
-        }
-        let door = UnixListener::bind(&path)
-            .with_context(|| format!("no socket at {}", path.display()))?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let mut door = way::Door::open(&path)?;
         let closed = Arc::new(AtomicBool::new(false));
         let (is_closed, wake) = (closed.clone(), Arc::new(wake));
         std::thread::spawn(move || {
-            for agent in door.incoming() {
+            loop {
+                let agent = door.next();
                 if is_closed.load(Ordering::Relaxed) {
                     return;
                 }
-                let Ok(agent) = agent else { continue };
+                let Ok(agent) = agent else {
+                    // Not again at once, whatever it is that does not work.
+                    std::thread::sleep(Duration::from_millis(20));
+                    continue;
+                };
                 let (questions, wake) = (questions.clone(), wake.clone());
                 std::thread::spawn(move || {
                     if let Err(e) = talk(agent, &questions, &*wake) {
@@ -123,14 +122,14 @@ impl Drop for Door {
     fn drop(&mut self) {
         self.closed.store(true, Ordering::Relaxed);
         // Whoever waits for the next one wakes up and leaves.
-        let _ = UnixStream::connect(&self.path);
-        let _ = std::fs::remove_file(&self.path);
+        let _ = Line::to(&self.path);
+        way::Door::forget(&self.path);
     }
 }
 
 /// Answers one agent, line by line, until it leaves.
-fn talk(s: UnixStream, questions: &Questions, wake: &dyn Fn()) -> anyhow::Result<()> {
-    let mut out = s.try_clone()?;
+fn talk(s: Line, questions: &Questions, wake: &dyn Fn()) -> anyhow::Result<()> {
+    let mut out = s.another()?;
     let mut lines = BufReader::new(s);
     loop {
         let mut line = String::new();
@@ -327,7 +326,7 @@ fn image(s: &str) -> Result<Arc<bench_core::ImageData>, String> {
 
 /// One question and its answer, from another program.
 pub fn call(path: &Path, line: &Value) -> anyhow::Result<Value> {
-    let mut s = UnixStream::connect(path)?;
+    let mut s = Line::to(path)?;
     writeln!(s, "{line}")?;
     let mut answer = String::new();
     BufReader::new(s).read_line(&mut answer)?;

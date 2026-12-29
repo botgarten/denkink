@@ -36,6 +36,22 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
 ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."""
+BSD = """Redistribution and use in source and binary forms, with or without modification, are permitted provided that the
+following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the following
+disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following
+disclaimer in the documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING,
+BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT
+SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR
+TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE."""
 
 
 def packages(root, target):
@@ -63,6 +79,9 @@ def texts(p):
     found = sorted(f for f in here.iterdir() if f.is_file() and FILES.match(f.name))
     if p["name"] == "rune-text-fonts":
         found += sorted((here / "assets").glob("*LICENSE*"))
+    if p["name"] == "openh264-sys2":
+        # What it is made of is by others.
+        found += sorted((here / "upstream").glob("LICENSE*"))
     if top and top != here:
         found += sorted(f for f in top.iterdir() if f.is_file() and FILES.match(f.name))
     spelled = p["license"] or ""
@@ -72,10 +91,12 @@ def texts(p):
         found = (mit or [f for f in found if f not in notices])[:1] + notices
     if found:
         return [f.read_text(errors="replace") for f in found]
+    # Its authors have left the text out of the package, but say that this is it.
+    who = ", ".join(re.sub(r"\s*<.*?>", "", a) for a in p["authors"]) or f"The authors of {p['name']}"
     if "MIT" in spelled:
-        # Its authors have left the text out of the package, but say that this is it.
-        who = ", ".join(re.sub(r"\s*<.*?>", "", a) for a in p["authors"]) or f"The authors of {p['name']}"
         return [f"MIT License\n\nCopyright (c) {who}\n\n{MIT}"]
+    if spelled == "BSD-2-Clause":
+        return [f"BSD 2-Clause License\n\nCopyright (c) {who}\n\n{BSD}"]
     sys.exit(f"no license found for {p['name']} {p['version']} ({spelled})")
 
 

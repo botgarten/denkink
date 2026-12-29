@@ -1354,7 +1354,14 @@ pub const WRITES: &str = "↩ text   ⌘↩ next card";
 /// Below the caret: what Return does now.
 pub fn hint(words: &'static str, caret: [f64; 2], window: [f32; 2], skin: Skin) -> El {
     let [x, y, ..] = name_areas(1, caret, window)[0];
-    let [w, h] = [176.0, 24.0];
+    let [w, h] = [
+        if cfg!(target_os = "macos") {
+            176.0
+        } else {
+            236.0
+        },
+        24.0,
+    ];
     row()
         .key("hint")
         .absolute(x.min(window[0] - w - 8.0), y)
@@ -1363,7 +1370,11 @@ pub fn hint(words: &'static str, caret: [f64; 2], window: [f32; 2], skin: Skin) 
         .radius(h / 2.0)
         .fill(skin.fill())
         .border(1.0, skin.edge())
-        .child(text(words).font(type_::LABEL).color(skin.pale()))
+        .child(
+            text(crate::skin::keys(words).to_string())
+                .font(type_::LABEL)
+                .color(skin.pale()),
+        )
 }
 
 /// Below the caret, or above it if there is no room.

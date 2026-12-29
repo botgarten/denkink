@@ -10,7 +10,7 @@ use std::sync::Arc;
 /// The longer side of an image at most. Larger ones are made smaller.
 const LARGEST: u32 = 4096;
 /// Pixels of a file. A small one can claim to be larger than the memory.
-#[cfg(target_os = "macos")]
+#[cfg(not(target_os = "android"))]
 const MOST: u64 = 200_000_000;
 pub const ENDINGS: [&str; 9] = [
     "png", "jpg", "jpeg", "heic", "gif", "webp", "tif", "tiff", "bmp",
@@ -73,7 +73,9 @@ fn letters(text: &str) -> Option<Vec<u8>> {
     }
     #[cfg(target_os = "macos")]
     return mac::letters(text, EMOJI).ok();
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(any(target_os = "linux", windows))]
+    return pc::letters(text, EMOJI);
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     None
 }
 
@@ -155,7 +157,7 @@ fn decode_png(file: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>)> {
     Ok(([info.width, info.height], rgba))
 }
 
-/// Everything but HEIC, which a phone hands over as JPEG. A photo that was taken with the camera held sideways is turned,
+/// Everything but HEIC, which a phone hands over as JPEG, and for which computers have something else. A photo that was taken with the camera held sideways is turned,
 /// as the Mac does it.
 #[cfg(any(test, not(target_os = "macos")))]
 fn decode_anywhere(file: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>)> {
@@ -172,6 +174,10 @@ fn decode(file: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>)> {
     {
         return Ok(d);
     }
+    #[cfg(any(target_os = "linux", windows))]
+    if pc::is_heif(file) {
+        return pc::decode(file);
+    }
     decode_anywhere(file)
 }
 
@@ -185,6 +191,15 @@ fn decode(file: &[u8]) -> anyhow::Result<([u32; 2], Vec<u8>)> {
     }
     mac::decode(file)
 }
+
+/// What the system here has: the clipboard, the trash, and how the app asks for attention.
+#[cfg(target_os = "macos")]
+pub use mac as here;
+#[cfg(any(target_os = "linux", windows))]
+pub use pc as here;
+
+#[cfg(any(target_os = "linux", windows))]
+pub mod pc;
 
 #[cfg(target_os = "macos")]
 pub mod mac {

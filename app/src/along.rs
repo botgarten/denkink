@@ -1601,31 +1601,13 @@ fn tell_all(s: &mut Shared, b: &Board) {
     n.think_for_all(state);
 }
 
-/// What the person reads best, as in `de-DE`.
-#[cfg(target_os = "macos")]
-fn language() -> Option<String> {
-    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
-    // SAFETY: as in NSLocale.h, NSArray.h and NSString.h. The letters are copied while the string is there.
-    unsafe {
-        let all: Retained<AnyObject> = msg_send![class!(NSLocale), preferredLanguages];
-        let first: Option<Retained<AnyObject>> = msg_send![&all, firstObject];
-        let first = first?;
-        let letters: *const std::ffi::c_char = msg_send![&first, UTF8String];
-        let letters = (!letters.is_null()).then(|| std::ffi::CStr::from_ptr(letters));
-        Some(letters?.to_string_lossy().into_owned())
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn language() -> Option<String> {
-    None
-}
-
 fn begin_words() -> String {
     // Nothing else can be in there, because it goes to a model.
     let fits =
         |l: &String| l.len() <= 20 && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    let language = language().filter(fits).unwrap_or_else(|| "en".into());
+    let language = denkink_core::system::language()
+        .filter(fits)
+        .unwrap_or_else(|| "en".into());
     format!(
         "This is the sketch. If there are no words in it, answer in the language \"{language}\"."
     )
@@ -3442,7 +3424,7 @@ mod tests {
     #[test]
     #[cfg(target_os = "macos")]
     fn it_knows_a_language() {
-        let l = language().unwrap();
+        let l = denkink_core::system::language().unwrap();
         assert!((2..=20).contains(&l.len()), "{l}");
         assert!(begin_words().contains(&l));
     }

@@ -3,6 +3,7 @@
 use crate::board::Board;
 use crate::doc::Doc;
 use crate::file;
+use crate::input::Input;
 use crate::kept::{self, Kept, ShareId};
 use crate::session::{Drawing, Session};
 use crate::settings::Settings;
@@ -11,7 +12,7 @@ use anyhow::Context as _;
 use backend_capsule::{Kit, TileRenderer};
 use bench_core::{Id, WORLD_H, WORLD_W, camera::Camera};
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const HOME: Camera = Camera {
     center: [WORLD_W / 2.0, WORLD_H / 2.0],
@@ -42,6 +43,20 @@ pub fn renderer(
     };
     r.init_with(target, kit)?;
     Ok(r)
+}
+
+/// Goes on with a new renderer, when the old one has lost its GPU. All that is drawn keeps its name.
+pub fn move_over(b: &mut Board, r: &mut TileRenderer, new: TileRenderer) -> anyhow::Result<()> {
+    if b.drawing() {
+        b.handle(Instant::now(), Input::Cancel, r)?;
+    }
+    let mut old = std::mem::replace(r, new);
+    let (all, place) = (old.document(), old.place().clone());
+    r.replace(&[], &all)?;
+    r.visit(&place);
+    r.use_layer(b.doc.rank(b.doc.active));
+    b.show_paper(r);
+    Ok(())
 }
 
 pub fn texture(d: &wgpu::Device, format: wgpu::TextureFormat, size: (u32, u32)) -> wgpu::Texture {

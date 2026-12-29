@@ -201,8 +201,7 @@ impl Store {
 
     /// In the home folder, where the system keeps the files of apps.
     pub fn default_folder() -> Option<PathBuf> {
-        let home = PathBuf::from(std::env::var_os("HOME")?);
-        Some(moved(&home.join("Library/Application Support")))
+        Some(moved(&crate::system::support()?))
     }
 
     /// The drawing of the last time.

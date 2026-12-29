@@ -1,0 +1,3 @@
+FROM debian:sid
+RUN apt-get update && apt-get install -y --no-install-recommends qemu-system-x86 e2fsprogs seabios ipxe-qemu \
+ && rm -rf /var/lib/apt/lists/*

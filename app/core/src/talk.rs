@@ -3,12 +3,18 @@
 //! on, and shows who speaks.
 //!
 //! The microphone and the echo in it are the business of the system: it takes away what comes out of the
-//! loudspeaker, and steady noise. As long as somebody only listens, their microphone is not opened at all.
+//! loudspeaker, and steady noise. On Linux and Windows `echo` does it. As long as somebody only listens, their microphone is not opened at all.
 
 mod clean;
+#[cfg(any(target_os = "linux", windows))]
+mod echo;
+#[cfg(any(target_os = "linux", windows))]
+pub mod pc;
 
 use crate::link::{Air, Sound};
-use rune::{AudioOutput, AudioOutputSpec, SampleFormat, Voice, VoiceMic, VoiceSpeaker, VoiceSpec};
+#[cfg(any(test, not(any(target_os = "linux", windows))))]
+use rune::VoiceSpec;
+use rune::{AudioOutput, AudioOutputSpec, SampleFormat, Voice, VoiceMic, VoiceSpeaker};
 use rune_audio::opus::OpusDecoder;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -37,7 +43,7 @@ pub const STEPS: u8 = 4;
 
 // --- Speech as bytes ---
 
-// Writes speech down. The systems have all that is needed for it.
+// Writes speech down. The Mac and phones have all that is needed for it.
 #[cfg(target_os = "android")]
 pub mod android;
 #[cfg(target_os = "macos")]
@@ -47,7 +53,16 @@ mod opus;
 #[path = "talk/opus_android.rs"]
 mod opus;
 
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(any(target_os = "linux", windows))]
+#[path = "talk/opus_pc.rs"]
+mod opus;
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "android",
+    target_os = "linux",
+    windows
+)))]
 mod opus {
     pub struct Encoder;
 
@@ -358,6 +373,9 @@ pub enum Device {
     /// Only the loudspeaker.
     Plays(AudioOutput),
     Both(Voice, VoiceMic, VoiceSpeaker),
+    /// Both, where the system does not take one out of the other.
+    #[cfg(any(target_os = "linux", windows))]
+    Pair(Box<pc::Duplex>),
     /// Those of a phone, and what has to be given back after them.
     #[cfg(target_os = "android")]
     Phone(android::Sound, Box<dyn Send>),
@@ -368,17 +386,27 @@ pub type Open = Box<dyn FnMut(bool) -> anyhow::Result<Device> + Send>;
 
 /// Those of this computer. On a phone it is `android::open`.
 pub fn device(mic: bool) -> anyhow::Result<Device> {
+    #[cfg(any(target_os = "linux", windows))]
+    if mic {
+        return Ok(Device::Pair(Box::new(pc::Duplex::open()?)));
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     if mic {
         let (voice, mic, speaker) = Voice::open(VoiceSpec::new(RATE, 1))?;
         voice.start();
         return Ok(Device::Both(voice, mic, speaker));
     }
+    Ok(Device::Plays(loudspeaker()?))
+}
+
+fn loudspeaker() -> anyhow::Result<AudioOutput> {
     let spec = AudioOutputSpec::new(SampleFormat::F32, RATE, 1)
         .buffer_duration(Duration::from_millis(200))
-        .target_latency(Duration::from_millis(20));
+        .target_latency(Duration::from_millis(20))
+        .app_name("Denkink");
     let out = AudioOutput::open(spec)?;
     out.play();
-    Ok(Device::Plays(out))
+    Ok(out)
 }
 
 impl Device {
@@ -387,6 +415,8 @@ impl Device {
         match self {
             Self::Plays(o) => o.position().queued_frames() as usize,
             Self::Both(_, _, s) => s.queued_frames(),
+            #[cfg(any(target_os = "linux", windows))]
+            Self::Pair(d) => d.waits(),
             #[cfg(target_os = "android")]
             Self::Phone(s, _) => s.waits(),
         }
@@ -397,6 +427,8 @@ impl Device {
         match self {
             Self::Plays(o) => drop(o.push_f32(piece)),
             Self::Both(_, _, s) => drop(s.push(piece)),
+            #[cfg(any(target_os = "linux", windows))]
+            Self::Pair(d) => d.play(piece),
             #[cfg(target_os = "android")]
             Self::Phone(s, _) => s.play(piece),
         }
@@ -407,6 +439,8 @@ impl Device {
         match self {
             Self::Plays(_) => false,
             Self::Both(..) => true,
+            #[cfg(any(target_os = "linux", windows))]
+            Self::Pair(_) => true,
             #[cfg(target_os = "android")]
             Self::Phone(s, _) => s.hears(),
         }
@@ -420,6 +454,8 @@ impl Device {
                 mic.read(&mut piece);
                 Some(piece)
             }
+            #[cfg(any(target_os = "linux", windows))]
+            Self::Pair(d) => d.hear(),
             #[cfg(target_os = "android")]
             Self::Phone(s, _) => s.hear(),
             _ => None,
@@ -434,6 +470,8 @@ impl Device {
                 voice.set_muted(!on);
                 mic.clear();
             }
+            #[cfg(any(target_os = "linux", windows))]
+            Self::Pair(d) => d.clear(),
             #[cfg(target_os = "android")]
             Self::Phone(s, _) => s.clear(),
         }
@@ -454,6 +492,8 @@ impl Device {
                 rune::VoiceState::Failed(e) => Some(e),
                 _ => None,
             },
+            #[cfg(any(target_os = "linux", windows))]
+            Self::Pair(d) => d.trouble(),
             _ => None,
         }
     }

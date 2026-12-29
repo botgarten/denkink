@@ -238,7 +238,9 @@ pub fn button(s: &Seen, [x, y, w, h]: Rect, skin: Skin) -> El {
         None => "Draw together with others (⇧J)",
     };
     let waits = waits_for(s);
-    let help = waits.clone().unwrap_or_else(|| help.into());
+    let help = waits
+        .clone()
+        .unwrap_or_else(|| crate::skin::keys(help).into_owned());
     let (fill, ink) = match (cut, on) {
         (true, _) => (skin.alarm(), Color::WHITE),
         (_, true) => (skin.accent(), Color::WHITE),
@@ -304,10 +306,11 @@ fn own(
     [x, y, w, h]: Rect,
     skin: Skin,
 ) -> El {
+    let help = crate::skin::keys(help).into_owned();
     let e = el()
         .key(key)
         .role("button")
-        .label(help)
+        .label(help.clone())
         .help(help)
         .absolute(x, y)
         .size(w, h)

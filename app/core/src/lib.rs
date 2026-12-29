@@ -1,5 +1,6 @@
 //! Everything of Denkink that does not depend on the window it is in: the drawing and its files, the tools, what
-//! others change, and the way to them. The app for the Mac is built on it, and the one for Android will be.
+//! others change, and the way to them. The apps for the Mac, Linux, Windows and Android are
+//! built on it.
 //!
 //! `agents`: agents can be called and sit at a table here. Without it, there is only the table of somebody else.
 //! `trial`: for tests, somebody who uses a board like a person does.
@@ -54,6 +55,7 @@ pub mod skin;
 pub mod smooth;
 pub mod soft;
 pub mod store;
+pub mod system;
 pub mod talk;
 pub mod thinking;
 #[cfg(any(test, feature = "trial"))]

@@ -1,0 +1,107 @@
+# Linux and Windows
+
+It is the same app as on the Mac, on the same core: canvas, cards, agents, sharing, voices and faces. Only what a system does
+itself is there several times. This page says what is different, how to build it, and what has been tested.
+
+## What is different
+
+- **Keys.** ⌘ is Ctrl, ⌥ is Alt, and in the app they are called that. `?` shows all of them.
+- **Window.** The buttons of the window lie in our own strip at the top. On Linux they are where the desktop wants them.
+- **One window for all.** Whoever opens a drawing, an invitation or a `denkink://` link a second time gets the window that is there.
+- **Pens.** How hard a pen is pressed makes a line thicker, on tablets and on screens. The other end of the pen erases.
+- **Fingers on the screen** draw, and two of them move and zoom, as on the phone.
+- **Drawing with the touchpad** (`T`) needs one that says where the fingers are. On Windows that is a precision touchpad. On Linux
+  the package allows it with a rule for `udev`. After installing the archive by hand, `install.sh` says how to do that.
+
+| | Linux | Windows |
+|---|---|---|
+| Needs | glibc 2.31 or later (Debian 11, Ubuntu 20.04, Fedora 32), Vulkan, X11 or Wayland, `curl` | Windows 10, version 1809, or later, DirectX 12, 64 bit |
+| Drawings | `~/.local/share/Denkink` | `%APPDATA%\Denkink` |
+| Messages | `~/.local/state/Denkink/Denkink.log` | `%LOCALAPPDATA%\Denkink\Denkink.log` |
+| Photos of an iPhone (HEIC) | with `libheif` | with the HEIF and HEVC extensions of the Microsoft Store |
+| Files are chosen | with the portal of the desktop, or else `zenity` or `kdialog` | with the dialog of Windows |
+| The door for agents | a socket beside the drawings | a named pipe that only the same person can open |
+
+## How the parts are made
+
+| Part | On the Mac | On Linux and Windows |
+|---|---|---|
+| Echo of the loudspeaker | the Mac takes it away | [echo.rs](../app/core/src/talk/echo.rs), our own: a filter that learns the room, and another one for what is left |
+| Voices, packed | AudioToolbox | [opus_pc.rs](../app/core/src/talk/opus_pc.rs) with libopus |
+| Faces, packed | VideoToolbox | [pc.rs](../app/core/src/face/pc.rs) with OpenH264 |
+| Camera | AVFoundation | our own for [Video4Linux](../app/core/src/face/camera_linux.rs) and [Media Foundation](../app/core/src/face/camera_windows.rs) |
+| Pens and touchpads | AppKit | our own for [evdev](../app/src/pc/linux.rs) and [raw input](../app/src/pc/windows.rs) |
+| Time of the GPU | shared events of Metal | [log.rs](../app/src/log.rs) with timestamps of the GPU |
+
+Sound and pictures are packed the same way everywhere, so all systems can talk with each other.
+
+A camera that only works through `libcamera`, as in some new notebooks, is not found yet.
+
+## Building
+
+With Docker, from any computer. The first time takes a while:
+
+```sh
+sh app/linux/package.sh     # .deb, .rpm and .tar.gz, for x86_64 and aarch64
+sh app/windows/package.sh   # an installer and a .zip
+```
+
+Both write into `app/target/download`. On Linux or Windows itself, `cargo build --release` in `app` is enough.
+
+OpenH264 is free software, but H.264 has patents. Cisco pays for those only in the library that it hands out itself, not in one that
+is built from source as here. Whoever passes the app on to many people has to look into that.
+
+## Testing without the computers
+
+```sh
+app/linux/in.sh cargo test --profile quick -p denkink -p denkink-core -p denkink-android --features denkink-core/agents
+app/linux/in.sh env ACT='sh linux/tour.sh' sh linux/screen.sh target/shots/end.png 6 /target/quick/denkink --try
+app/windows/build-for-wine.sh                                      # prints where the test programs are
+app/windows/wine.sh windows/tests.sh /target/wine/.../denkink_core-....exe
+app/windows/pc.sh /target/wine/.../denkink_core-....exe trial::together::people_see_each_other
+```
+
+- [screen.sh](../app/linux/screen.sh) shows the app on a screen in memory, and [tour.sh](../app/linux/tour.sh) uses it. With
+  `WM="weston --backend=x11 --socket=wl" WAYLAND_DISPLAY=wl` it runs on Wayland. [The same](../app/windows/screen.sh) for Windows.
+- [sound.sh](../app/linux/sound.sh) is a loudspeaker with a microphone that hears it, and [fake-camera.c](../app/linux/fake-camera.c)
+  a camera.
+- **Windows is tested with Wine 12.** It has DirectX 12, but its compiler for shaders lacks two things that the one of Microsoft has.
+  [build-for-wine.sh](../app/windows/build-for-wine.sh) goes around them in a copy of Rune. What others get is not changed.
+- On a Mac with an Apple chip, the emulator of Docker breaks down when two computers connect. [pc.sh](../app/windows/pc.sh) emulates a
+  whole PC for that. It is about twenty times slower.
+- [A workflow](../.github/workflows/linux-windows.yml) runs the tests on a real Windows, and [measures](../app/windows/measure.ps1) how fast the app is there.
+
+Some tests are about real time. `TRIAL_PATIENCE` gives them more of it on a slow computer: how many seconds something may take, 8
+otherwise. On the emulated PC, `a_drawing_is_shared_for_good` has only been through one round of it instead of eight, because one takes
+seven minutes there.
+
+What Wine does otherwise than Windows, and what is no mistake of the app:
+
+- The newest one takes some letters, such as W and G, for the keys of a player. Wine 10 does not.
+- Once a program has asked for a repaint in the way Rune does (`RDW_INTERNALPAINT`), Wine keeps one core busy for good. Thirty lines of
+  C with nothing else in them do the same. [build-for-wine.sh](../app/windows/build-for-wine.sh) goes around that too, and then Denkink
+  rests.
+- Wine has no font called Segoe UI Emoji, so the image for the tests brings another one under that name. And opening a file by a
+  double click needs entries that Wine does not look at.
+- Submitting a frame waits until the picture is computed. With a graphics chip it does not.
+
+## What was found out
+
+In containers on a Mac with an Apple chip, without a graphics chip. Windows and the second Linux run in the same emulator, so only these
+two can be compared:
+
+| Processor per frame, in ms: middle, and the slowest of a hundred | Linux | Linux, emulated | Windows, emulated |
+|---|---|---|---|
+| Handwriting that is played back, 60 frames per second in all three | 0.18, 0.31 | 0.19, 0.37 | 0.45, 3.9 |
+| The same, until the picture is finished | | 6.2 | 5.8 |
+| Moving over 100,000 strokes | 0.6, 2.8 | 0.7, 2.2 | 7, 28, nearly all of it waiting for Wine to compute the picture |
+
+| | |
+|---|---|
+| Linux, against the same strokes drawn directly | no color is more than 2 of 255 away |
+| Windows, the same | no difference for handwriting. Zoomed out over 100,000 strokes, 8 of a million pixels, and the same 8 on Linux there |
+| Resting window | Linux: no measurable time of the processor. Windows: 0.02 of 10 seconds |
+| A picture of the camera: cut, packed, unpacked | 0.7, 0.4 and 0.3 ms |
+| Taking the echo away | 6 ms for each second |
+| Echo through a real sound server | 26 dB quieter |
+| Linux and a Mac together | strokes from the Mac, sound, and 28 pictures a second from Linux |

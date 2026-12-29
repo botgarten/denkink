@@ -23,6 +23,7 @@ rune-audio = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea9
 rune-base64 = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 rune-json = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 rune-objc = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2", features = ["core-media", "core-video"] }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 rune-wgsl = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 
@@ -37,14 +38,28 @@ license = "AGPL-3.0-only"
 anyhow.workspace = true
 backend-capsule.workspace = true
 bench-core.workspace = true
-block2.workspace = true
 denkink-core = { workspace = true, features = ["agents"] }
-objc2.workspace = true
-objc2-metal.workspace = true
 rune = { workspace = true, features = ["native-file-dialog"] }
-rune-objc.workspace = true
 wgpu.workspace = true
 wgpu-target.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-metal.workspace = true
+rune-objc.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Devices_HumanInterfaceDevice",
+    "Win32_System_Console",
+    "Win32_System_Threading",
+    "Win32_UI_Input_Pointer",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [dev-dependencies]
 denkink-core = { workspace = true, features = ["agents", "trial"] }

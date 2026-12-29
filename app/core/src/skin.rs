@@ -115,7 +115,7 @@ impl Skin {
             .role("button")
             .label(help[0])
             .help(help[0])
-            .help_keys([help[1]])
+            .help_keys([keys(help[1])])
             .help_above()
             .size(CELL, CELL)
             .center()
@@ -139,5 +139,81 @@ impl Skin {
     pub fn small(self, key: String, help: [&str; 2], i: &'static Icon) -> El {
         let e = self.button(key, help, false, icon(i, 17.0).color(self.pale()));
         e.size(26.0, 26.0).radius(7.0)
+    }
+}
+
+/// Keys as they are called here. The Mac has signs for them, and everywhere else they are words: `⇧⌘G` is Ctrl+Shift+G. The
+/// same for several of them in a line, between other words.
+pub fn keys(signs: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(any(target_os = "linux", windows)) {
+        in_words(signs).into()
+    } else {
+        signs.into()
+    }
+}
+
+fn in_words(signs: &str) -> String {
+    const HELD: [(char, &str); 3] = [('⌘', "Ctrl+"), ('⌥', "Alt+"), ('⇧', "Shift+")];
+    const OTHERS: [(char, &str); 4] = [
+        ('↩', "Enter"),
+        ('⇥', "Tab"),
+        ('⌫', "Backspace"),
+        ('⎋', "Esc"),
+    ];
+    let (mut all, mut held) = (String::new(), Vec::new());
+    for c in signs.chars() {
+        if HELD.iter().any(|h| h.0 == c) {
+            held.push(c);
+            continue;
+        }
+        // They are always said in the same sequence.
+        all.extend(HELD.iter().filter(|h| held.contains(&h.0)).map(|h| h.1));
+        held.clear();
+        match OTHERS.iter().find(|o| o.0 == c) {
+            Some(o) => all += o.1,
+            None => all.push(c),
+        }
+    }
+    all
+}
+
+/// A text about what one touches, with the word for it that is used here.
+pub fn words(text: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(any(target_os = "linux", windows)) && text.contains("trackpad") {
+        text.replace("trackpad", "touchpad").into()
+    } else {
+        text.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_have_names_where_they_have_no_signs() {
+        for (signs, is) in [
+            ("", ""),
+            ("B", "B"),
+            ("⌘C", "Ctrl+C"),
+            ("⇧⌘G", "Ctrl+Shift+G"),
+            ("⇧J", "Shift+J"),
+            ("⌥↑", "Alt+↑"),
+            ("⇧↩", "Shift+Enter"),
+            (
+                "⌥↑↓ sort  ↩ name  ⌫ delete",
+                "Alt+↑↓ sort  Enter name  Backspace delete",
+            ),
+            (
+                "Draw together with others (⇧J)",
+                "Draw together with others (Shift+J)",
+            ),
+            ("right click", "right click"),
+        ] {
+            assert_eq!(in_words(signs), is, "{signs}");
+        }
+        let here = cfg!(any(target_os = "linux", windows));
+        assert_eq!(keys("⌘[") == "⌘[", !here);
+        assert_eq!(words("Draw with the trackpad").ends_with("touchpad"), here);
     }
 }

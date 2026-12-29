@@ -426,6 +426,8 @@ mod tests {
         let later = SystemTime::now() + Duration::from_secs(5);
         let file = std::fs::File::options().write(true).open(&garden).unwrap();
         file.set_modified(later).unwrap();
+        // Windows keeps what somebody has open.
+        drop(file);
         l.list(&dir, &open);
         assert!(names(&all(&l)).contains(&("Garten", "Neu")));
         std::fs::remove_file(&garden).unwrap();

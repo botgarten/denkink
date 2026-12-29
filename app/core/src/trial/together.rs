@@ -358,12 +358,8 @@ fn others_see_how_one_draws() {
         let others: Vec<usize> = (0..3).filter(|i| *i != from).collect();
         let before = count(&mut m);
         let y = 100.0 + 120.0 * before[0] as f64;
-        let way = |i: u32| {
-            [
-                100.0 + f64::from(i) * 8.0,
-                y + 20.0 * f64::from(i % 20 / 10),
-            ]
-        };
+        // Straight, because on a slow computer the pen rests for so long that a neat shape is made of it.
+        let way = |i: u32| [100.0 + f64::from(i) * 8.0, y];
         say(&mut m, from, Input::Use(tool));
         if tool == Tool::Brush {
             say(&mut m, from, Input::Nib(nib));
@@ -372,11 +368,6 @@ fn others_see_how_one_draws() {
         say(&mut m, from, Input::Primary(true));
         (1..60).for_each(|i| say(&mut m, from, Input::Move(way(i))));
         let dark = way(30);
-        let dark = if tool == Tool::Arrow {
-            [dark[0], (way(0)[1] + way(59)[1]) / 2.0]
-        } else {
-            dark
-        };
         let level = nib == Nib::Marker;
         let seen = |t: &Trial, p: P| match level {
             true => at(&t.r.read_pixels().unwrap(), p).iter().any(|v| *v < 215),
@@ -531,7 +522,7 @@ fn others_see_what_one_does() {
                     seen.push(ink(&m.all[i].0));
                 }
                 done += u32::from(is(m));
-                assert!(start.elapsed().as_secs() < 8, "no {what}");
+                assert!(start.elapsed().as_secs() < patience(), "no {what}");
             }
             // An arrow may become shorter on the way, but nothing is there twice or not at all.
             // For one frame the tiles and the hand show the same, which makes soft edges a little darker.
@@ -878,7 +869,12 @@ fn people_talk_with_each_other() {
 
 /// People see each other in the same way.
 #[test]
-#[cfg(any(target_os = "macos", target_os = "android"))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "android",
+    target_os = "linux",
+    windows
+))]
 fn people_see_each_other() {
     use crate::face::tests::{DYES, Eye};
     use crate::link::{Piece, Sight};
@@ -1021,7 +1017,12 @@ fn somebody_comes_and_listens() {
     head.loud.store(0, std::sync::atomic::Ordering::Relaxed);
     let s = crate::session::Session::join(crate::link::Reach::World, to, None, "Ben", 4711, || {});
     // Shows a made-up face, and says what comes from the other camera without keeping it.
-    #[cfg(any(target_os = "macos", target_os = "android"))]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "android",
+        target_os = "linux",
+        windows
+    ))]
     let (s, eye) = {
         let (eye, sees) = crate::face::tests::Eye::new([90, 200, 110]);
         (s.with_sight(sees), eye)
@@ -1061,7 +1062,12 @@ fn somebody_comes_and_listens() {
             head.loud.store(tone, std::sync::atomic::Ordering::Relaxed);
             m.all[0].1.speak(true);
         }
-        #[cfg(any(target_os = "macos", target_os = "android"))]
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "android",
+            target_os = "linux",
+            windows
+        ))]
         if face && now > told {
             m.all[0].1.show(true);
             print!(
@@ -1083,7 +1089,12 @@ fn somebody_comes_and_listens() {
                 seen.state,
                 seen.talk
             );
-            #[cfg(any(target_os = "macos", target_os = "android"))]
+            #[cfg(any(
+                target_os = "macos",
+                target_os = "android",
+                target_os = "linux",
+                windows
+            ))]
             for o in seen.talk.into_iter().flat_map(|t| t.others) {
                 let Some(view) = o.face else { continue };
                 let last = view.last.lock().unwrap();
@@ -1172,9 +1183,11 @@ fn hands_that_never_rest() {
     });
     let (start, mut hands, mut seen) = (Instant::now(), (0, 0), [0; 3]);
     let mut moved = Instant::now();
-    while start.elapsed().as_secs_f64() < 9.0 {
+    // An emulated computer gets more time for each step.
+    let slow = patience() as f64 / 8.0;
+    while start.elapsed().as_secs_f64() < 9.0 * slow {
         // Three times as fast as in a window.
-        let now = start.elapsed().as_secs_f64() * 3.0;
+        let now = start.elapsed().as_secs_f64() * 3.0 / slow;
         let step = hands.0;
         busy_hands(&mut m.all[1].0, now, &mut hands);
         if hands.0 != step {
@@ -1182,7 +1195,7 @@ fn hands_that_never_rest() {
         }
         m.frame();
         // The first part of each step is on its way for a moment.
-        if moved.elapsed().as_secs_f64() < 0.7 || hands.0 % 3 != 2 {
+        if moved.elapsed().as_secs_f64() < 0.7 * slow || hands.0 % 3 != 2 {
             continue;
         }
         let ben = m.all[1].0.r.document().len();
@@ -1893,7 +1906,7 @@ fn two_write_in_one_text() {
                 return;
             }
             assert!(
-                start.elapsed().as_secs() < 8,
+                start.elapsed().as_secs() < patience(),
                 "{what:?}: {seen:?} {:?} {:?}",
                 a.0.text,
                 b.0.text

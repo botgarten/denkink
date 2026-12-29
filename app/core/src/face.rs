@@ -27,11 +27,33 @@ pub use android::{Give, Picture, Raw};
 #[cfg(target_os = "android")]
 use android::{Packer, Unpacker};
 
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(any(target_os = "linux", windows))]
+mod pc;
+#[cfg(any(target_os = "linux", windows))]
+use pc::{Camera, Packer, Unpacker};
+#[cfg(any(target_os = "linux", windows))]
+pub use pc::{Give, Picture};
+
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "android",
+    target_os = "linux",
+    windows
+)))]
 mod none;
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "android",
+    target_os = "linux",
+    windows
+)))]
 use none::{Camera, Packer, Unpacker};
-#[cfg(not(any(target_os = "macos", target_os = "android")))]
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "android",
+    target_os = "linux",
+    windows
+)))]
 pub use none::{Give, Picture};
 
 /// Of a picture that is sent, in pixels: what somebody who was made large has on a sharp screen.
@@ -581,7 +603,7 @@ impl Looks {
     }
 }
 
-#[cfg(all(test, any(target_os = "macos", target_os = "android")))]
+#[cfg(test)]
 pub mod tests {
     use super::*;
     use std::sync::atomic::AtomicU32;

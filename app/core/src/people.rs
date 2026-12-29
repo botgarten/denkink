@@ -192,38 +192,11 @@ const NAME: &str = "name";
 pub fn name_in(folder: &Path) -> String {
     let own = std::fs::read_to_string(folder.join(NAME)).ok();
     let own = own.filter(|n| !n.trim().is_empty());
-    session::clean_name(&own.unwrap_or_else(name_here))
+    session::clean_name(&own.unwrap_or_else(crate::system::name))
 }
 
 pub fn keep_name(folder: &Path, name: &str) -> anyhow::Result<()> {
     crate::file::write(&folder.join(NAME), session::clean_name(name).as_bytes())
-}
-
-/// The first name of the account.
-fn name_here() -> String {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::{msg_send, rc::Retained, runtime::AnyObject};
-        #[link(name = "Foundation", kind = "framework")]
-        unsafe extern "C" {
-            fn NSFullUserName() -> *mut AnyObject;
-        }
-        // SAFETY: as in NSPathUtilities.h, it gives a string that belongs to nobody. `retain` keeps it as long as
-        // its bytes are read.
-        let name = unsafe {
-            Retained::retain(NSFullUserName()).map(|s| {
-                let at: *const std::ffi::c_char = msg_send![&*s, UTF8String];
-                match at.is_null() {
-                    true => String::new(),
-                    false => std::ffi::CStr::from_ptr(at).to_string_lossy().into_owned(),
-                }
-            })
-        };
-        let name = name.unwrap_or_default();
-        name.split_whitespace().next().unwrap_or("").into()
-    }
-    #[cfg(not(target_os = "macos"))]
-    String::new()
 }
 
 // --- The panel ---

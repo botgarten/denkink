@@ -10,7 +10,7 @@
 
 # Denkink
 
-**An endless canvas for notes and ideas, on the Mac and on Android.** Sketch something, zoom into it, and go on thinking inside
+**An endless canvas for notes and ideas, on the Mac, Linux, Windows and Android.** Sketch something, zoom into it, and go on thinking inside
 of it. Alone, with friends, or with a few agents that sit down at the same table.
 
 The name is German *denken*, to think, and *ink*.
@@ -55,11 +55,11 @@ minutes. To see the app itself, watch it [plan Christmas](promo/denkink-christma
 
 ## Denk it!
 
-Press it on empty paper on the Mac, and say what you are planning. Or just start to draw.
+Press it on empty paper on a computer, and say what you are planning. Or just start to draw.
 
 - **It asks** one thing at a time that you have probably not thought of. Agree, and a few ways to deal with it are drawn beside it.
 - **It does what you say:** "Sort everything", "Compare the two", "Find three grills under 200 €". One undo takes it back.
-- **You choose who sees it.** Claude Code or opencode on your Mac gets a picture of what the window shows, and passes it on to its model.
+- **You choose who sees it.** Claude Code or opencode on your computer gets a picture of what the window shows, and passes it on to its model.
   It searches the web only if you ask. Choose "Nobody", and no picture is sent.
 
 [How thinking along works](docs/agents.md#thinking-along-before-there-is-a-table)
@@ -77,7 +77,7 @@ Press `J` for a table, call somebody with `+`, and talk to them where you think,
 - **They are members, not a button.** They write real cards. Everybody may change them, and each one says who wrote it.
 - **You decide.** You let them in, you lock what must stay, and one button takes back what they did. They see the table and
   nothing else of your drawing.
-- **Bring your own.** Denkink starts Claude Code or opencode, if one of them is installed on your Mac. Any other program that speaks
+- **Bring your own.** Denkink starts Claude Code or opencode, if one of them is installed on your computer. Any other program that speaks
   MCP can knock. Denkink has no model of its own and no key.
 
 [Rules, tools and safety](docs/agents.md)
@@ -96,7 +96,10 @@ brew install --cask botgarten/tap/denkink
 checked the app (it is not notarized): Homebrew lets it start right away, and after a download macOS asks once whether you really want
 to open it. The page of the release says how.
 
-To build it from source needs a Mac and Rust. The first build fetches [Rune](https://github.com/anomalyco/rune), which the window is built on.
+**On Linux or Windows,** the app is new and has not been tried on many computers yet. [This page](docs/linux-windows.md) says what it needs
+and how to build a package or an installer.
+
+To build it from source needs Rust, on a Mac, Linux or Windows. The first build fetches [Rune](https://github.com/anomalyco/rune), which the window is built on.
 
 **Have a look,** without installing anything, on paper that is only kept in a temporary folder:
 
@@ -120,7 +123,7 @@ sh app/android/build.sh --install
 <summary>Where your drawings are</summary>
 
 They are in `~/Library/Application Support/Denkink`, with daily copies in `Backups`. Messages of the installed app go to
-`~/Library/Logs/Denkink.log`.
+`~/Library/Logs/Denkink.log`. On Linux they are in `~/.local/share/Denkink`, and on Windows in `%APPDATA%\Denkink`.
 
 </details>
 
@@ -147,6 +150,7 @@ They are in `~/Library/Application Support/Denkink`, with daily copies in `Backu
 | [Drawing together](docs/together.md) | Sharing, contacts, coming back, talking, faces |
 | [Agents](docs/agents.md) | The table, their tools, who starts them, safety |
 | [Android](docs/android.md) | Building, how it feels in the hand, the key for signing |
+| [Linux and Windows](docs/linux-windows.md) | What is different, building, testing |
 | [Changes, ids and undo](docs/changes.md) | What a drawing is made of so that several can write to it |
 | [The renderer](docs/renderer.md) | Strokes, levels, tiles, deep zoom |
 | [Benchmarks](docs/benchmarks/README.md) | Against Skia and Vello, latency, a million strokes |
@@ -159,7 +163,9 @@ They are in `~/Library/Application Support/Denkink`, with daily copies in `Backu
 <summary>What is where</summary>
 
 ```
-app/            the app for the Mac, and a workspace of its own
+app/            the app for computers, and a workspace of its own
+app/linux/      building, testing and packing for Linux
+app/windows/    the same for Windows
 app/core/       board, document, tools, files, sharing, agents, and most tests
 app/android/    the app for Android, on the same core
 app/renderer/   builds the renderer's sources against Rune's graphics layer

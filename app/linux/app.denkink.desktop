@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Denkink
+GenericName=Whiteboard
+GenericName[de]=Zeichenfläche
+Comment=An endless canvas for notes and ideas
+Comment[de]=Eine endlose Zeichenfläche für Notizen und Ideen
+Exec=denkink %U
+Icon=app.denkink
+Terminal=false
+Categories=Graphics;2DGraphics;VectorGraphics;
+Keywords=draw;sketch;whiteboard;canvas;notes;ink;zeichnen;skizze;
+MimeType=application/vnd.denkink.drawing;application/vnd.denkink.invitation;x-scheme-handler/denkink;
+StartupNotify=true
+StartupWMClass=app.denkink
+SingleMainWindow=true

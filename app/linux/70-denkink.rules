@@ -1,0 +1,4 @@
+# Whoever sits at the computer may read where fingers lie on the touchpad and how hard the pen of a tablet is pressed.
+# Keyboards and mice are not among them.
+ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", TAG+="uaccess"
+ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TABLET}=="1", TAG+="uaccess"

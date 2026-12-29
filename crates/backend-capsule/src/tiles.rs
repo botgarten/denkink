@@ -2736,8 +2736,12 @@ impl TileRenderer {
         self.worlds.len()
     }
 
-    /// What has to stay mapped while no frames are drawn. Changes when the document grows.
+    /// What has to stay mapped while no frames are drawn. Changes when the document grows. Nothing on a PC, where it
+    /// stays by itself.
     pub fn resident(&self) -> Option<Resident> {
+        if cfg!(any(target_os = "linux", windows)) {
+            return None;
+        }
         let target = self.target()?;
         Some(Resident {
             device: target.device.clone(),

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/vnd.denkink.drawing">
+    <comment>Denkink drawing</comment>
+    <comment xml:lang="de">Denkink-Zeichnung</comment>
+    <glob pattern="*.strokes"/>
+  </mime-type>
+  <mime-type type="application/vnd.denkink.invitation">
+    <comment>Denkink invitation</comment>
+    <comment xml:lang="de">Denkink-Einladung</comment>
+    <glob pattern="*.denkink"/>
+  </mime-type>
+</mime-info>

@@ -112,14 +112,29 @@ pub(super) fn clock_in(seconds: f64) -> String {
         off: i64,
         zone: usize,
     }
+    #[cfg(not(windows))]
     unsafe extern "C" {
         fn localtime_r(time: *const i64, out: *mut Tm) -> *mut Tm;
+    }
+    #[cfg(windows)]
+    unsafe extern "C" {
+        #[link_name = "_localtime64_s"]
+        fn localtime_s(out: *mut Tm, time: *const i64) -> i32;
     }
     let at = SystemTime::now() + Duration::from_secs_f64(seconds.max(0.0));
     let time = at.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     let mut tm = Tm::default();
-    // SAFETY: both live until it returns, and `Tm` has the fields of the `struct tm` of macOS and Linux.
-    unsafe { localtime_r(&time, &mut tm) };
+    // SAFETY: both live until it returns, and `Tm` has the fields of the `struct tm` of macOS and Linux. That
+    // of Windows has only the first ones.
+    #[cfg(not(windows))]
+    unsafe {
+        localtime_r(&time, &mut tm)
+    };
+    // SAFETY: the same.
+    #[cfg(windows)]
+    unsafe {
+        localtime_s(&mut tm, &time)
+    };
     format!("{:02}:{:02}", tm.hour, tm.min)
 }
 

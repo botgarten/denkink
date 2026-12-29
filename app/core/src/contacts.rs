@@ -32,6 +32,9 @@ pub enum Device {
     Other,
     Mac,
     Phone,
+    /// Older versions call these two `Other`.
+    Linux,
+    Windows,
 }
 
 impl Device {
@@ -39,13 +42,24 @@ impl Device {
     const OWN: Self = Self::Mac;
     #[cfg(target_os = "android")]
     const OWN: Self = Self::Phone;
-    #[cfg(not(any(target_os = "macos", target_os = "android")))]
+    #[cfg(target_os = "linux")]
+    const OWN: Self = Self::Linux;
+    #[cfg(windows)]
+    const OWN: Self = Self::Windows;
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "android",
+        target_os = "linux",
+        windows
+    )))]
     const OWN: Self = Self::Other;
 
     pub fn of(n: u8) -> Self {
         match n {
             1 => Self::Mac,
             2 => Self::Phone,
+            3 => Self::Linux,
+            4 => Self::Windows,
             _ => Self::Other,
         }
     }
@@ -54,6 +68,8 @@ impl Device {
         match self {
             Self::Mac => "Mac",
             Self::Phone => "Phone",
+            Self::Linux => "Linux",
+            Self::Windows => "Windows",
             Self::Other => "",
         }
     }
@@ -769,8 +785,18 @@ mod tests {
         f
     }
 
+    /// A program that another test starts at this moment holds the lock of the ones before a little longer.
     fn open(f: &Path, name: &str) -> Contacts {
-        Contacts::open(f, name, Reach::Here, || {})
+        let from = std::time::Instant::now();
+        loop {
+            let c = Contacts::open(f, name, Reach::Here, || {});
+            let trouble = format!("{:?}", c.seen().trouble);
+            if !trouble.contains("another Denkink") || from.elapsed().as_secs() > 2 {
+                return c;
+            }
+            drop(c);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     #[test]

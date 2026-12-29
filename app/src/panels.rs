@@ -25,9 +25,11 @@ use std::time::Instant;
 const LARGEST: f64 = 22.0;
 
 pub use crate::skin::Skin;
+use crate::skin::{self, words};
 
 /// The title bar. The buttons of the window lie on its left end. `paper`: its color, if it is over the canvas.
-pub fn strip(skin: Skin, title: &str, width: f32, paper: Option<Color>) -> El {
+/// On other systems they lie on the right. `beside`: how much room they take.
+pub fn strip(skin: Skin, title: &str, width: f32, beside: f32, paper: Option<Color>) -> El {
     let name = text(title.to_string()).font(type_::LABEL);
     let bar = col()
         .key("strip")
@@ -38,7 +40,7 @@ pub fn strip(skin: Skin, title: &str, width: f32, paper: Option<Color>) -> El {
         .child(
             row()
                 .size(width, STRIP - 1.0)
-                .px(84.0)
+                .px(beside.max(84.0))
                 .center()
                 .child(name.color(skin.pale()).max_lines(1).min_w(0.0)),
         );
@@ -619,8 +621,17 @@ fn menu(s: &Seen, here: bool, skin: Skin) -> El {
             .px(10.0)
             .radius(8.0)
             .cursor(Cursor::Default)
-            .child(text(shown).font(type_::BODY).color(skin.ink()).grow(1.0))
-            .child(text(keys).font(type_::LABEL).color(skin.pale()));
+            .child(
+                text(words(shown).to_string())
+                    .font(type_::BODY)
+                    .color(skin.ink())
+                    .grow(1.0),
+            )
+            .child(
+                text(skin::keys(keys).to_string())
+                    .font(type_::LABEL)
+                    .color(skin.pale()),
+            );
         if more {
             e = e.child(icon(&icons::NEXT, 14.0).color(skin.pale()));
         }
@@ -788,7 +799,7 @@ pub fn switch(
 
 fn foot(keys: &'static str, skin: Skin) -> El {
     row().w_full().h(FOOT).items_center().center().child(
-        text(keys)
+        text(skin::keys(keys).to_string())
             .font(type_::LABEL)
             .color(skin.pale())
             .max_lines(1),

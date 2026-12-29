@@ -482,7 +482,7 @@ fn claude(claude: &Path, task: Task) -> Command {
     } else {
         ""
     };
-    let mut c = Command::new(claude);
+    let mut c = crate::system::command(claude);
     c.args(["--print", "--verbose"])
         .args(["--input-format", "stream-json"])
         .args(["--output-format", "stream-json"])
@@ -1521,11 +1521,14 @@ done
 "#;
 
     fn program(dir: &Path) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt as _;
         std::fs::create_dir_all(dir).unwrap();
         let fake = dir.join("claude");
         std::fs::write(&fake, FAKE).unwrap();
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         fake
     }
 
@@ -1545,6 +1548,7 @@ done
     }
 
     #[test]
+    #[cfg_attr(windows, ignore = "the program it starts is a script for a shell")]
     fn one_is_prepared_asked_and_stopped() {
         let dir = std::env::temp_dir().join(format!("denkink-along-{}", std::process::id()));
         let program = program(&dir);
@@ -1652,6 +1656,7 @@ done
 "#;
 
     #[test]
+    #[cfg_attr(windows, ignore = "the program it starts is a script for a shell")]
     fn it_searches_only_if_the_person_wants_something() {
         let dir = std::env::temp_dir().join(format!("denkink-finds-{}", std::process::id()));
         let program = program(&dir);

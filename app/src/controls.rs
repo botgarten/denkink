@@ -25,7 +25,12 @@ pub const RULE: f32 = 9.0;
 /// How high the title bar is. The window is moved with it, and nothing is drawn there.
 pub const STRIP: f32 = 28.0;
 /// Of a list: how wide it is, a row, and the most rows without scrolling.
-pub const LIST: f32 = 292.0;
+/// The keys below it are words where they have no signs.
+pub const LIST: f32 = if cfg!(target_os = "macos") {
+    292.0
+} else {
+    348.0
+};
 pub const ROW: f32 = 34.0;
 const ROWS: usize = 9;
 pub const HEAD: f32 = 36.0;
@@ -1882,6 +1887,8 @@ mod tests {
             rt.frame(1.0 + t as f64 * 9.0);
             rt.pointer_move(300.0, STRIP / 2.0);
             rt.pointer_down(300.0, STRIP / 2.0);
+            // On Linux only a move makes it one, because otherwise a double click could be lost.
+            rt.pointer_move(330.0, STRIP / 2.0);
             assert_eq!(rt.take_titlebar_action(), Some(TitlebarAction::Drag));
             rt.pointer_up(300.0, STRIP / 2.0);
         }

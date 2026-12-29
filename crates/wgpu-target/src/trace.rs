@@ -26,7 +26,29 @@ thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
 }
 
+/// CPU time of this thread in ms. Windows counts it in steps of about 16 ms.
+#[cfg(windows)]
+fn thread_ms() -> f64 {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentThread() -> *mut std::ffi::c_void;
+        fn GetThreadTimes(
+            thread: *mut std::ffi::c_void,
+            created: *mut u64,
+            ended: *mut u64,
+            kernel: *mut u64,
+            user: *mut u64,
+        ) -> i32;
+    }
+    let mut t = [0u64; 4];
+    let [created, ended, kernel, user] = &mut t;
+    // SAFETY: a FILETIME is 64 bits, and all four are written.
+    unsafe { GetThreadTimes(GetCurrentThread(), created, ended, kernel, user) };
+    (t[2] + t[3]) as f64 / 1e4
+}
+
 /// CPU time of this thread in ms.
+#[cfg(not(windows))]
 fn thread_ms() -> f64 {
     let mut t = libc::timespec {
         tv_sec: 0,

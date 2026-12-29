@@ -5,6 +5,7 @@
 //! Each agent has a folder of its own, whose name nobody else uses, and Claude Code keeps sessions by the folder they
 //! began in. So it is known exactly which ones are ours, and nothing else is touched.
 
+use crate::system::{self, is_there};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,7 +24,7 @@ fn kept() -> Option<PathBuf> {
         return None;
     }
     let set = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from);
-    let own = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude"));
+    let own = || Some(system::home()?.join(".claude"));
     Some(set.or_else(own)?.join("projects"))
 }
 
@@ -49,15 +50,6 @@ fn owner(name: &str) -> Option<u32> {
     let (pid, number) = name.strip_prefix(NAME)?.split_once('-')?;
     let whole = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
     (whole(pid) && whole(number)).then(|| pid.parse().ok())?
-}
-
-/// Whether there is such a process. If in doubt, there is.
-fn is_there(pid: u32) -> bool {
-    let mut c = std::process::Command::new("/bin/kill");
-    c.args(["-0", &pid.to_string()]);
-    c.stdout(std::process::Stdio::null());
-    c.stderr(std::process::Stdio::null());
-    c.status().map_or(true, |s| s.success())
 }
 
 fn forget_in(kept: &Path, folder: &Path) {
