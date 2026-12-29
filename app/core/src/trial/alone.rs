@@ -2397,8 +2397,9 @@ fn light_from_far_above_is_seen_soon() {
 #[test]
 fn a_view_one_has_looked_at_is_still_there() {
     let mut t = Trial::large();
-    // As if 100 times as much time went by.
-    t.r.haste = 100;
+    // As if 100 times as much time went by, or less on a slow computer.
+    let slow = (patience() / 8).max(1) as u32;
+    t.r.haste = 100 / slow;
     t.r.open(curls(6, 1500, false), &Place::root()).unwrap();
     let look = |t: &mut Trial, zoom: f64| {
         t.b.cam = Camera {
@@ -2414,7 +2415,7 @@ fn a_view_one_has_looked_at_is_still_there() {
     };
     assert!(look(&mut t, 7.3) > 5);
     look(&mut t, 90.1);
-    std::thread::sleep(Duration::from_millis(400));
+    std::thread::sleep(Duration::from_millis(400) * slow);
     (0..4).for_each(|_| _ = t.frame());
     assert_eq!(look(&mut t, 7.3), 0);
 }

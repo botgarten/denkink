@@ -37,7 +37,8 @@ jobs:
       - run: cargo test --no-run --profile quick -p denkink-core --features agents
       - if: ${{ !cancelled() }}
         run: |
-          E=$(ls -t target/quick/build/denkink-core/*/out/denkink_core-*.exe target/quick/deps/denkink_core-*.exe 2>/dev/null | head -1)
+          set +e +o pipefail
+          E=$(find target/quick -name 'denkink_core-*.exe' | head -1); echo "$E"
           D="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"; ls "$D"
           for i in 1 2; do echo "== door $i"; timeout 200 "$E" --exact trial::agents::an_agent_comes_through_the_door --nocapture 2>&1 | tail -15; echo "exit ${PIPESTATUS[0]}"; done
           "$E" --list 2>/dev/null | tr -d '\r' | sed -n 's/: test$//p' | grep -E '^(trial::|logo|session|table|talk|photo|face|board::table)' > all; wc -l all
@@ -47,7 +48,7 @@ jobs:
           echo "== all of the agents at once"
           MSYS2_ARG_CONV_EXCL='*' timeout 500 "$D" -g -G -lines -c ".ecxr; k 45; ~*k 14; q" "$E" trial::agents --test-threads 2 2>&1 < /dev/null | grep -v "^ModLoad" | tail -150 | cut -c1-220
       - if: ${{ !cancelled() }}
-        run: cargo build --release -p denkink
-      - if: ${{ !cancelled() }}
-        shell: pwsh
-        run: windows/measure.ps1 target/release/denkink.exe
+        run: |
+          set +e +o pipefail
+          ls -d /c/Program\ Files*/Windows\ Kits/10/bin/*/x64/rc.exe; which rc windres
+          touch build.rs; cargo build -vv --profile quick -p denkink 2>&1 | grep -iE "rc.exe|RC[0-9]{4}|\[denkink|fatal|warning|Finished" | cut -c1-300 | tail -20
