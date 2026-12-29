@@ -3717,7 +3717,9 @@ impl Canvas {
         let mut picture = |cached: bool| -> anyhow::Result<Vec<u8>> {
             r.cached = cached;
             r.draw_into(desk::texture(f.device, f.format, f.size));
-            for _ in 0..1000 {
+            // The curves are made beside this, which takes its time on a slow computer.
+            let from = Instant::now();
+            while from.elapsed() < Duration::from_secs(60) {
                 let mut encoder = f.device.create_command_encoder(&Default::default());
                 let sharp = r.prepare(self.board.cam, &mut encoder)?.sharp;
                 let view = r.target().context("target")?.view.clone();
