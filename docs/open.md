@@ -13,8 +13,8 @@
 - Another phone, with another graphics chip.
 - Joining a shared drawing, and deleting the one that is open, still read a large drawing without the logo, and the window waits.
 
-- **Linux and Windows on real computers:** a graphics chip, a pen, a touchpad, a touch screen and a camera. Windows has only
-  been tested with Wine, see [linux-windows.md](linux-windows.md).
+- **Linux and Windows on real computers:** a graphics chip, a pen, a touchpad, a touch screen and a camera. All tests have run on a
+  real Windows, but on one without any of these, see [linux-windows.md](linux-windows.md).
 
 ## Not built yet
 

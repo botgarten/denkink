@@ -51,10 +51,17 @@ Both write into `app/target/download`. On Linux or Windows itself, `cargo build 
 OpenH264 is free software, but H.264 has patents. Cisco pays for those only in the library that it hands out itself, not in one that
 is built from source as here. Whoever passes the app on to many people has to look into that.
 
-## Testing without the computers
+## Testing
+
+[A workflow](../.github/workflows/linux-windows.yml) runs all tests on a real Windows and on Linux, and
+[measures](../app/windows/measure.ps1) how fast the app is on Windows. It takes between one and two hours, because the computers there have no
+graphics chip. On Windows the tests of the core run one after the other: what DirectX uses instead of a chip there (WARP) has broken down
+in its own compiler while two tests compiled shaders at once. The app itself only ever has one device.
+
+Without those computers, in containers:
 
 ```sh
-app/linux/in.sh cargo test --profile quick -p denkink -p denkink-core -p denkink-android --features denkink-core/agents
+app/linux/in.sh cargo test --profile quick -p denkink -p denkink-core -p denkink-android --features denkink-core/agents -- --test-threads 2
 app/linux/in.sh env ACT='sh linux/tour.sh' sh linux/screen.sh target/shots/end.png 6 /target/quick/denkink --try
 app/windows/build-for-wine.sh                                      # prints where the test programs are
 app/windows/wine.sh windows/tests.sh /target/wine/.../denkink_core-....exe
@@ -65,11 +72,13 @@ app/windows/pc.sh /target/wine/.../denkink_core-....exe trial::together::people_
   `WM="weston --backend=x11 --socket=wl" WAYLAND_DISPLAY=wl` it runs on Wayland. [The same](../app/windows/screen.sh) for Windows.
 - [sound.sh](../app/linux/sound.sh) is a loudspeaker with a microphone that hears it, and [fake-camera.c](../app/linux/fake-camera.c)
   a camera.
-- **Windows is tested with Wine 12.** It has DirectX 12, but its compiler for shaders lacks two things that the one of Microsoft has.
+- **For Windows there is Wine 12.** It has DirectX 12, but its compiler for shaders lacks two things that the one of Microsoft has.
   [build-for-wine.sh](../app/windows/build-for-wine.sh) goes around them in a copy of Rune. What others get is not changed.
 - On a Mac with an Apple chip, the emulator of Docker breaks down when two computers connect. [pc.sh](../app/windows/pc.sh) emulates a
   whole PC for that. It is about twenty times slower.
-- [A workflow](../.github/workflows/linux-windows.yml) runs the tests on a real Windows, and [measures](../app/windows/measure.ps1) how fast the app is there.
+
+With many tests at once on Linux, the loader of Vulkan has broken down twice in `vkGetDeviceProcAddr`, while other tests opened and
+closed devices of their own. That is why there are only two at a time.
 
 Some tests are about real time. `TRIAL_PATIENCE` gives them more of it on a slow computer: how many seconds something may take, 8
 otherwise. On the emulated PC, `a_drawing_is_shared_for_good` has only been through one round of it instead of eight, because one takes
@@ -86,6 +95,22 @@ What Wine does otherwise than Windows, and what is no mistake of the app:
 - Submitting a frame waits until the picture is computed. With a graphics chip it does not.
 
 ## What was found out
+
+On a real Windows (10.0.26100) without a graphics chip, where the processor computes every picture:
+
+| Times in ms | Processor per frame: middle, slowest of a hundred | Next frame after | Picture finished after |
+|---|---|---|---|
+| Handwriting that is played back | 0.30, 0.70 | 16.1 | 7.4 |
+| Moving over 100,000 strokes | 1.34, 3.58 | 17.1 | 16.9 |
+| Zooming over them | 0.57, 3.39 | 19.5 | 18.9 |
+| Adding to them | 1.20, 4.16 | 18.4 | 19.3 |
+
+A resting window takes at most 0.02 of 10 seconds of the processor there, and 310 MB. Against the same strokes drawn directly there is no
+difference for handwriting, and 8 of a million pixels differ when zoomed out over 100,000 strokes.
+
+The tests there have also shown a mistake that all systems had: a computer too slow for the plan of a frame stopped drawing for good, and
+what changed never appeared. Now a visible tile waits for three frames at most until some of it is drawn, and those at the edge get their
+turn as well.
 
 In containers on a Mac with an Apple chip, without a graphics chip. Windows and the second Linux run in the same emulator, so only these
 two can be compared:
