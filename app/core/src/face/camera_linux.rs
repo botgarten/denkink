@@ -1,6 +1,9 @@
 //! The camera of a computer with Linux, over Video4Linux: https://docs.kernel.org/userspace-api/media/v4l/v4l2.html
 //! The kernel fills a few buffers one after the other, and a thread takes them out again.
 
+#[path = "camera_pipewire.rs"]
+mod pipewire;
+
 use super::{Give, Kind, Picture, of_jpeg};
 use anyhow::{Context as _, bail, ensure};
 use std::ffi::{CString, c_int, c_ulong, c_void};
@@ -355,14 +358,35 @@ impl Drop for Device {
 }
 
 /// It is on until this is dropped.
-pub struct Camera {
+pub enum Camera {
+    Kernel(#[allow(dead_code)] Kernel),
+    PipeWire(#[allow(dead_code)] pipewire::Camera),
+}
+
+impl Camera {
+    /// Takes a moment. PipeWire is asked if no camera gives its pictures to the kernel.
+    pub fn open(give: Give) -> anyhow::Result<Self> {
+        let e = match Kernel::open(give.clone()) {
+            Ok(k) => return Ok(Self::Kernel(k)),
+            Err(e) => e,
+        };
+        match pipewire::Camera::open(give) {
+            Ok(p) => Ok(Self::PipeWire(p)),
+            Err(other) => {
+                eprintln!("the camera, with PipeWire: {other:#}");
+                Err(e)
+            }
+        }
+    }
+}
+
+pub struct Kernel {
     ends: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Camera {
-    /// Takes a moment.
-    pub fn open(give: Give) -> anyhow::Result<Self> {
+impl Kernel {
+    fn open(give: Give) -> anyhow::Result<Self> {
         let device = Device::find()?;
         let ends = Arc::new(AtomicBool::new(false));
         let over = ends.clone();
@@ -385,7 +409,7 @@ impl Camera {
     }
 }
 
-impl Drop for Camera {
+impl Drop for Kernel {
     fn drop(&mut self) {
         self.ends.store(true, Ordering::Relaxed);
         if let Some(t) = self.thread.take() {

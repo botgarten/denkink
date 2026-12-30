@@ -32,7 +32,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libfontconfig1 \
-            fonts-noto-color-emoji libheif1 libheif-plugin-libde265 nasm
+            fonts-noto-color-emoji libheif1 libheif-plugin-libde265 nasm \
+            xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 dbus pipewire wireplumber pipewire-bin libspa-0.2-modules
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --profile quick --no-fail-fast -p denkink -- --test-threads 4
       # On Windows one after the other: what DirectX uses instead of a graphics chip (WARP) can break down when two of
@@ -41,6 +42,10 @@ jobs:
         run: cargo test --profile quick --no-fail-fast -p denkink-core --features agents -- --test-threads ${{ runner.os == 'Windows' && 1 || 2 }}
       - if: ${{ !cancelled() }}
         run: cargo build --release -p denkink
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: sh linux/fake-pipewire.sh cargo test --profile quick -p denkink-core --features agents -- --ignored --nocapture pipewire_gives
+      - if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: python3 linux/measure.py target/release/denkink
       - if: ${{ !cancelled() && runner.os == 'Windows' }}
         shell: pwsh
         run: windows/measure.ps1 target/release/denkink.exe

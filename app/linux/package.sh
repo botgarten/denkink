@@ -51,7 +51,7 @@ Architecture: $deb
 Maintainer: deemkeen (botgarten) <deemkeen@users.noreply.github.com>
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: libc6 (>= 2.31), libstdc++6, libgcc-s1, libvulkan1, libfontconfig1, libxkbcommon0, curl
-Recommends: mesa-vulkan-drivers, libxkbcommon-x11-0, libwayland-client0, libpulse0 | libasound2 | libasound2t64, libheif1, fonts-noto-color-emoji, xdg-desktop-portal | zenity
+Recommends: mesa-vulkan-drivers, libxkbcommon-x11-0, libwayland-client0, libpulse0 | libasound2 | libasound2t64, libheif1, libpipewire-0.3-0 | libpipewire-0.3-0t64, fonts-noto-color-emoji, xdg-desktop-portal | zenity
 Section: graphics
 Priority: optional
 Homepage: https://denkink.app
@@ -73,7 +73,7 @@ Summary: Endless canvas for notes and ideas
 License: AGPL-3.0-only
 URL: https://denkink.app
 Requires: curl libvulkan.so.1()(64bit) libfontconfig.so.1()(64bit) libxkbcommon.so.0()(64bit)
-Recommends: mesa-vulkan-drivers libheif.so.1()(64bit) libxkbcommon-x11.so.0()(64bit)
+Recommends: mesa-vulkan-drivers libheif.so.1()(64bit) libpipewire-0.3.so.0()(64bit) libxkbcommon-x11.so.0()(64bit)
 %global __strip /bin/true
 %global _build_id_links none
 %description

@@ -29,13 +29,14 @@ itself is there several times. This page says what is different, how to build it
 | Echo of the loudspeaker | the Mac takes it away | [echo.rs](../app/core/src/talk/echo.rs), our own: a filter that learns the room, and another one for what is left |
 | Voices, packed | AudioToolbox | [opus_pc.rs](../app/core/src/talk/opus_pc.rs) with libopus |
 | Faces, packed | VideoToolbox | [pc.rs](../app/core/src/face/pc.rs) with OpenH264 |
-| Camera | AVFoundation | our own for [Video4Linux](../app/core/src/face/camera_linux.rs) and [Media Foundation](../app/core/src/face/camera_windows.rs) |
+| Camera | AVFoundation | our own for [Video4Linux](../app/core/src/face/camera_linux.rs), [PipeWire](../app/core/src/face/camera_pipewire.rs) and [Media Foundation](../app/core/src/face/camera_windows.rs) |
 | Pens and touchpads | AppKit | our own for [evdev](../app/src/pc/linux.rs) and [raw input](../app/src/pc/windows.rs) |
 | Time of the GPU | shared events of Metal | [log.rs](../app/src/log.rs) with timestamps of the GPU |
 
 Sound and pictures are packed the same way everywhere, so all systems can talk with each other.
 
-A camera that only works through `libcamera`, as in some new notebooks, is not found yet.
+Some new notebooks have a camera that only works through `libcamera`. If the kernel has no camera that gives ready pictures, Denkink asks
+PipeWire, which hands out those of `libcamera`. On Debian and Ubuntu that needs the package `libspa-0.2-libcamera`.
 
 ## Building
 
@@ -53,10 +54,10 @@ is built from source as here. Whoever passes the app on to many people has to lo
 
 ## Testing
 
-[A workflow](../.github/workflows/linux-windows.yml) runs all tests on a real Windows and on Linux, and
-[measures](../app/windows/measure.ps1) how fast the app is on Windows. It takes between one and two hours, because the computers there have no
-graphics chip. On Windows the tests of the core run one after the other: what DirectX uses instead of a chip there (WARP) has broken down
-in its own compiler while two tests compiled shaders at once. The app itself only ever has one device.
+[A workflow](../.github/workflows/linux-windows.yml) runs all tests on a real Windows and on Linux, and measures how fast the app is,
+[on Windows](../app/windows/measure.ps1) and [on Linux](../app/linux/measure.py). It takes between one and two hours, because the
+computers there have no graphics chip. On Windows the tests of the core run one after the other: what DirectX uses instead of a chip
+there (WARP) has broken down in its own compiler while two tests compiled shaders at once. The app itself only ever has one device.
 
 Without those computers, in containers:
 
@@ -71,7 +72,7 @@ app/windows/pc.sh /target/wine/.../denkink_core-....exe trial::together::people_
 - [screen.sh](../app/linux/screen.sh) shows the app on a screen in memory, and [tour.sh](../app/linux/tour.sh) uses it. With
   `WM="weston --backend=x11 --socket=wl" WAYLAND_DISPLAY=wl` it runs on Wayland. [The same](../app/windows/screen.sh) for Windows.
 - [sound.sh](../app/linux/sound.sh) is a loudspeaker with a microphone that hears it, and [fake-camera.c](../app/linux/fake-camera.c)
-  a camera.
+  a camera. [fake-pipewire.sh](../app/linux/fake-pipewire.sh) is one that only PipeWire has.
 - **For Windows there is Wine 12.** It has DirectX 12, but its compiler for shaders lacks two things that the one of Microsoft has.
   [build-for-wine.sh](../app/windows/build-for-wine.sh) goes around them in a copy of Rune. What others get is not changed.
 - On a Mac with an Apple chip, the emulator of Docker breaks down when two computers connect. [pc.sh](../app/windows/pc.sh) emulates a
@@ -111,6 +112,21 @@ difference for handwriting, and 8 of a million pixels differ when zoomed out ove
 The tests there have also shown a mistake that all systems had: a computer too slow for the plan of a frame stopped drawing for good, and
 what changed never appeared. Now a visible tile waits for three frames at most until some of it is drawn, and those at the edge get their
 turn as well.
+
+The same on Linux, in a container with ten cores of a Mac and without a graphics chip:
+
+| Times in ms | Processor per frame: middle, slowest of a hundred | Next frame after | Picture finished after |
+|---|---|---|---|
+| Handwriting that is played back | 0.18, 0.29 | 16.7 | 3.4 |
+| Moving over 100,000 strokes | 0.66, 2.94 | 31.4 | 16.9 |
+| Zooming over them | 0.22, 1.93 | 30.9 | 21.7 |
+| Adding to them | 0.23, 1.22 | 17.2 | 9.2 |
+
+A picture that is not finished after 16.7 ms misses its turn there, so moving and zooming have 30 frames per second without a graphics
+chip. A resting window takes no measurable time, and 400 MB. The pictures differ from strokes drawn directly just as on Windows.
+
+The packages have been installed and started: the `.deb` on Debian 13, for both kinds of processors, the `.rpm` for aarch64 on Fedora 45,
+and the installer in Wine. The `.deb` and the installer have also taken the app away again.
 
 In containers on a Mac with an Apple chip, without a graphics chip. Windows and the second Linux run in the same emulator, so only these
 two can be compared:
