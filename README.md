@@ -84,7 +84,8 @@ Press `J` for a table, call somebody with `+`, and talk to them where you think,
 
 ## Try it
 
-It is a personal project, for Macs with an Apple chip and for phones with Android 10 or later. It has been tried on one phone so far.
+It is a personal project, for Macs with an Apple chip, for computers with Linux or Windows, and for phones with Android 10 or later. It has
+been tried on one phone so far. On Linux and Windows it is new and has hardly been tried on real computers yet.
 
 **On a Mac** with [Homebrew](https://brew.sh) and macOS 14 or later:
 
@@ -92,12 +93,14 @@ It is a personal project, for Macs with an Apple chip and for phones with Androi
 brew install --cask botgarten/tap/denkink
 ```
 
-**Or download it,** for the Mac or the phone, [from the releases](https://github.com/botgarten/denkink/releases/latest). Apple has not
-checked the app (it is not notarized): Homebrew lets it start right away, and after a download macOS asks once whether you really want
+**Or download it,** for the Mac, Linux, Windows or the phone, [from the releases](https://github.com/botgarten/denkink/releases/latest).
+Apple has not checked the app (it is not notarized): Homebrew lets it start right away, and after a download macOS asks once whether you really want
 to open it. The page of the release says how.
 
-**On Linux or Windows,** the app is new and has not been tried on many computers yet. [This page](docs/linux-windows.md) says what it needs
-and how to build a package or an installer.
+**On Linux,** there is a `.deb` for Debian and Ubuntu, a `.rpm` for Fedora, and a `.tar.gz` for others, for x86_64 and aarch64. It needs Vulkan.
+
+**On Windows** 10 or 11 with 64 bit, there is an installer, and a `.zip` that needs none. The installer is not signed, so Windows may warn before
+it starts. [This page](docs/linux-windows.md) says what both systems need, and how to build the packages.
 
 To build it from source needs Rust, on a Mac, Linux or Windows. The first build fetches [Rune](https://github.com/anomalyco/rune), which the window is built on.
 
@@ -107,7 +110,7 @@ To build it from source needs Rust, on a Mac, Linux or Windows. The first build 
 cd app && cargo run --release -- --try
 ```
 
-**Keep it,** as Denkink.app in `~/Applications`:
+**Keep it** on a Mac, as Denkink.app in `~/Applications`:
 
 ```sh
 sh app/bundle.sh --install

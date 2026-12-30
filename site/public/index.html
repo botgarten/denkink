@@ -4,14 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Denkink: an endless canvas for notes and ideas</title>
-<meta name="description" content="Sketch something, zoom into it, and go on thinking inside of it. Alone, with friends, or with a few agents. For the Mac and Android.">
+<meta name="description" content="Sketch something, zoom into it, and go on thinking inside of it. Alone, with friends, or with a few agents. For the Mac, Linux, Windows and Android.">
 <meta name="theme-color" content="#fafaf7">
 <link rel="canonical" href="https://denkink.app/">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://denkink.app/">
 <meta property="og:title" content="Denkink. Think in ink. Without edges.">
-<meta property="og:description" content="An endless canvas for notes and ideas, on the Mac and on Android.">
+<meta property="og:description" content="An endless canvas for notes and ideas, on the Mac, Linux, Windows and Android.">
 <meta property="og:image" content="https://denkink.app/media/link.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
@@ -48,8 +48,8 @@
     <div class="pad"></div>
     <div class="words">
       <h1>Think in ink. <br>Without edges.</h1>
-      <p>An endless canvas for notes and ideas, on the Mac and on Android. Sketch something, zoom into it, and go on thinking
-        inside of it.</p>
+      <p>An endless canvas for notes and ideas, on the Mac, Linux, Windows and Android. Sketch something, zoom into it,
+        and go on thinking inside of it.</p>
       <p class="do"><a class="button" href="#film">Watch the film</a> <a href="#try">Try it</a></p>
     </div>
     <div class="hint">
@@ -173,20 +173,23 @@
   <section class="try" id="try">
     <div class="text">
       <h2>Try it</h2>
-      <p>For Macs with an Apple chip, and for phones with Android 10 or later. Denkink is a personal project and an early version,
-        and it has been tried on one phone so far.</p>
+      <p>For Macs with an Apple chip, for computers with Linux or Windows, and for phones with Android 10 or later. Denkink is a
+        personal project and an early version. It has been tried on one phone so far. On Linux and Windows it is new and has
+        hardly been tried on real computers yet.</p>
       <p>On a Mac with <a href="https://brew.sh">Homebrew</a>:</p>
       <pre tabindex="0"><code>brew install --cask botgarten/tap/denkink</code></pre>
-      <p>Or download it. Apple has not checked the app: Homebrew lets it start right away, and after a download macOS asks once
-        whether you really want to open it. The page of the download says how.</p>
+      <p>Or download it, for the Mac, Linux, Windows or the phone. Apple has not checked the app: Homebrew lets it start right away,
+        and after a download macOS asks once whether you really want to open it. The installer for Windows is not signed, so
+        Windows may warn, too. The page of the download says how.</p>
       <p class="do"><a class="button" href="https://github.com/botgarten/denkink/releases/latest">Download</a> <a href="https://github.com/botgarten/denkink">Get the source</a></p>
     </div>
     <div class="shell">
-      <p>Or build it from source, on a Mac with Rust. To have a look, on paper that is only kept in a temporary folder:</p>
+      <p>Or build it from source with Rust, on a Mac, Linux or Windows. To have a look, on paper that is only kept in a temporary folder:</p>
       <pre tabindex="0"><code>cd app &amp;&amp; cargo run --release -- --try</code></pre>
-      <p>To keep it, as an app in your own Applications folder:</p>
+      <p>To keep it on a Mac, as an app in your own Applications folder:</p>
       <pre tabindex="0"><code>sh app/bundle.sh --install</code></pre>
-      <p>A phone needs <a href="https://github.com/botgarten/denkink/blob/main/docs/android.md">a few more things</a>.</p>
+      <p><a href="https://github.com/botgarten/denkink/blob/main/docs/linux-windows.md">Linux and Windows</a> have their own page, and a
+        phone needs <a href="https://github.com/botgarten/denkink/blob/main/docs/android.md">a few more things</a>.</p>
     </div>
   </section>
 </main>
