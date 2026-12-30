@@ -1259,7 +1259,10 @@ fn nothing_flickers_while_others_work() {
     t.b.ask(mia, Deed::Color(vec![last], [240, 20, 0, 255]));
     let spot = [1000.0, 740.0];
     let mut seen = false;
-    for i in 0..200 {
+    // Without a graphics chip there is less in each frame.
+    let most = if cfg!(target_os = "macos") { 200 } else { 2000 };
+    let mut after = 0;
+    for i in 0..most {
         // Always some tiles are outdated, and that one waits for those in the middle.
         for (by, often) in [([-100.0, 0.0], i % 4 < 2), ([420.0, 330.0], i % 4 == 0)] {
             let at = [0, 1].map(|k| t.b.cam.center[k] + by[k]);
@@ -1275,6 +1278,10 @@ fn nothing_flickers_while_others_work() {
         let red = r > g + 100;
         assert!(red || !seen, "{i}: it was seen in its new color before");
         seen |= red;
+        after += u32::from(seen);
+        if i >= 200 && after > 100 {
+            break;
+        }
     }
     assert!(seen);
 }
