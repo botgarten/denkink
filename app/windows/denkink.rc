@@ -1,14 +1,14 @@
-#include <windows.h>
+// Numbers instead of names, because rc.exe only finds windows.h if somebody has told it where.
 
 1 ICON "denkink.ico"
 2 ICON "drawing.ico"
-1 RT_MANIFEST "denkink.manifest"
+1 24 "denkink.manifest"
 
 1 VERSIONINFO
 FILEVERSION NUMBERS
 PRODUCTVERSION NUMBERS
-FILEOS VOS_NT_WINDOWS32
-FILETYPE VFT_APP
+FILEOS 0x40004
+FILETYPE 1
 BEGIN
     BLOCK "StringFileInfo"
     BEGIN

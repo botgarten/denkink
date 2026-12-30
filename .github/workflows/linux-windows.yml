@@ -40,13 +40,14 @@ jobs:
           set +e +o pipefail
           E=$(find target/quick -name 'denkink_core-*.exe' | head -1); echo "$E"
           D="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"; ls "$D"
-          for i in 1 2; do echo "== door $i"; timeout 200 "$E" --exact trial::agents::an_agent_comes_through_the_door --nocapture 2>&1 | tail -15; echo "exit ${PIPESTATUS[0]}"; done
-          "$E" --list 2>/dev/null | tr -d '\r' | sed -n 's/: test$//p' | grep -E '^(trial::|logo|session|table|talk|photo|face|board::table)' > all; wc -l all
-          while read -r t; do timeout 300 "$E" --exact "$t" > out 2>&1 < /dev/null; c=$?; [ $c = 0 ] || { echo "== $t exit $c"; grep -A4 "panicked" out | cut -c1-300 | head -12; echo "$t" >> bad; }; done < all
-          echo "== bad"; cat bad || true
-          for t in $(cat bad); do echo "== cdb $t"; MSYS2_ARG_CONV_EXCL='*' timeout 250 "$D" -g -G -lines -c ".ecxr; k 45; q" "$E" --exact $t --nocapture 2>&1 < /dev/null | grep -v "^ModLoad" | tail -70 | cut -c1-220; done
-          echo "== all of the agents at once"
-          MSYS2_ARG_CONV_EXCL='*' timeout 500 "$D" -g -G -lines -c ".ecxr; k 45; ~*k 14; q" "$E" trial::agents --test-threads 2 2>&1 < /dev/null | grep -v "^ModLoad" | tail -150 | cut -c1-220
+          for i in 1 2 3; do echo "== flickers $i"; "$E" --exact trial::alone::nothing_flickers_while_others_work --nocapture 2>&1 | grep -A3 "panicked\|test result"; done
+          powershell -Command 'while ($true) { $p = Get-Process denkink_core* -ErrorAction SilentlyContinue; $o = Get-CimInstance Win32_OperatingSystem; if ($p) { "{0:HH:mm:ss} private {1:n0} MB, handles {2}, threads {3}, free {4:n0} MB, commit left {5:n0} MB" -f (Get-Date), ($p[0].PrivateMemorySize64/1MB), $p[0].HandleCount, $p[0].Threads.Count, ($o.FreePhysicalMemory/1KB), ($o.FreeVirtualMemory/1KB) }; Start-Sleep 20 }' > memory.txt 2>&1 &
+          M=$!
+          echo "== whole"
+          MSYS2_ARG_CONV_EXCL='*' RUST_BACKTRACE=1 timeout 3000 "$D" -g -G -lines -c ".ecxr; k 45; !address -summary; ~*k 12; q" "$E" --test-threads 2 > whole.txt 2>&1 < /dev/null
+          kill $M; grep -v "^ModLoad\|NatVis\|\.\.\. ok\|ignored" whole.txt | tail -260 | cut -c1-230
+          echo "== last tests"; grep "^test " whole.txt | tail -5
+          echo "== memory"; tr -d '\0' < memory.txt | awk 'NR%3==1' | tail -80; tail -4 memory.txt
       - if: ${{ !cancelled() }}
         run: |
           set +e +o pipefail
