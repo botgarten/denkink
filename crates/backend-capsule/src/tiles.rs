@@ -50,6 +50,12 @@ const MOST_EMPTY: usize = 2048;
 const TOUCH_EVERY: u64 = 16;
 /// Fixed cost of starting a render pass on a tile.
 const PASS_NS: f64 = 90_000.0;
+/// So many frames in a row may have no time for a visible tile. On a computer that is too slow for the plan, that would
+/// go on for good, so the next one renders some of it nevertheless, even if it takes too long.
+const MOST_WITHOUT: u32 = 3;
+/// After so many frames in a row in which something visible was outdated, the oldest tile is next after at most three
+/// others and those of the same frame. Otherwise the ones in the middle could take all the time for good.
+const LONG_BEHIND: u32 = 30;
 /// What a pixel takes that a line of light covers, as a share of `AREA_NS`: they only look for the nearest line.
 /// 16,289 of them took 72 ms on an M1 Max for a tile of 512 x 512 pixels.
 const LIGHT_SHARE: f64 = 0.0169 / AREA_NS;
@@ -675,6 +681,12 @@ pub struct TileRenderer {
     /// Draw calls and render passes of tiles in this frame.
     draws: u32,
     passes: u32,
+    /// Frames in a row that had no time for a visible tile that was waiting.
+    without: u32,
+    /// Frames in a row in which a visible tile was missing or outdated.
+    behind: u32,
+    /// Tiles begun since it was the turn of the oldest one.
+    begun: u32,
     /// Megapixels of cached tiles put on the screen.
     quad_mpx: f64,
     estimate: f64,
@@ -764,6 +776,9 @@ impl TileRenderer {
             delay_ms: SUBMIT_MS,
             draws: 0,
             passes: 0,
+            without: 0,
+            behind: 0,
+            begun: 0,
             quad_mpx: 0.0,
             estimate: 0.0,
             submitted: None,
@@ -2611,6 +2626,9 @@ impl TileRenderer {
 
     /// GPU time that tiles may still use in this frame, in ns at full clock.
     fn left(&self, start: Instant, budget_ms: f64, urgent: bool) -> f64 {
+        if urgent && self.without > MOST_WITHOUT {
+            return (budget_ms * 1e6 / self.slowdown).max(PASS_NS * 2.0);
+        }
         let cpu = start.elapsed().as_secs_f64() * 1e3
             + self.delay_ms
             + PASS_CPU_MS * f64::from(self.passes + 1)
@@ -2897,6 +2915,11 @@ impl TileRenderer {
                 .iter()
                 .filter(|k| self.tiles.get(k).is_none_or(|t| t.dirty))
                 .count() as u32;
+            self.behind = if info.missing > 0 {
+                self.behind.saturating_add(1)
+            } else {
+                0
+            };
             if info.missing == 0 && self.dropping.is_none() && self.held.is_none() {
                 self.spare = self.frozen.take().map(|f| f.page).or(self.spare.take());
             }
@@ -3368,6 +3391,17 @@ impl TileRenderer {
         let resting = self.rest > 0 && self.held.is_none();
         let budget_ms = self.budget[usize::from(resting)].as_secs_f64() * 1e3;
         let mut done = 0;
+        let mut by_age = Vec::new();
+        let behind = self.behind > LONG_BEHIND;
+        let oldest = behind && self.begun >= 3 && self.work.is_none();
+        let todo = if oldest || self.without > MOST_WITHOUT {
+            self.begun = 0;
+            by_age.extend_from_slice(todo);
+            by_age[..visible].sort_by_key(|k| self.tiles.get(k).map_or(0, |t| t.made));
+            &by_age
+        } else {
+            todo
+        };
         let ask = Instant::now();
         for &key in todo {
             if ask.elapsed().as_secs_f64() * 1e3 > ASK_MS {
@@ -3397,11 +3431,16 @@ impl TileRenderer {
         }
         let mut queue = todo.iter().enumerate();
         let mut waiting = 0;
+        let (mut late, mut any) = (false, false);
         while *camera < CARRY_CAMERA {
             if self.work.is_none() {
                 let next = queue.find(|(_, k)| self.outdated(k));
                 let Some((i, &key)) = next else { break };
-                if waiting > 2 || self.left(start, budget_ms, i < visible) < PASS_NS {
+                if waiting > 2 {
+                    break;
+                }
+                if self.left(start, budget_ms, i < visible) < PASS_NS {
+                    late = i < visible;
                     break;
                 }
                 let Some((around, strokes)) = self.asked.get(&key) else {
@@ -3436,12 +3475,14 @@ impl TileRenderer {
                     next: 0,
                     outdated: false,
                 });
+                self.begun = self.begun.saturating_add(1);
             }
             let mut w = self.work.take().expect("work");
             let rect = self.rect(w.key);
             let around = self.around(w.key);
             let urgent = todo[..visible].contains(&w.key);
             if self.left(start, budget_ms, urgent) < PASS_NS {
+                late = urgent;
                 self.work = Some(w);
                 break;
             }
@@ -3449,7 +3490,13 @@ impl TileRenderer {
             self.passes += 1;
             let first = w.next;
             // GPU time for this pass. Every stroke also takes some of it away as CPU time.
-            let until = self.estimate + self.left(start, budget_ms, urgent);
+            let mut time = self.left(start, budget_ms, urgent);
+            if behind {
+                // To begin a pass and then draw next to nothing would be a waste.
+                time = time.max(PASS_NS);
+            }
+            let until = self.estimate + time;
+            (self.without, any) = (0, true);
             let draw = STROKE_CPU_MS * 1e6 / self.slowdown;
             let mut drawing = 0.0;
             // At least one stroke per frame, however expensive.
@@ -3486,6 +3533,7 @@ impl TileRenderer {
             self.finish_tile(w.key, Some(w.slot), w.outdated);
             done += 1;
         }
+        self.without += u32::from(late && !any);
         Ok(done)
     }
 
@@ -3959,6 +4007,45 @@ mod tests {
         assert!(differ(&empty, &shot(&mut r)) > 1000);
         r.draw_guests(&[]);
         assert_eq!(differ(&empty, &shot(&mut r)), 0);
+    }
+
+    /// However slow a computer is, everything appears at some point, and what changes later does, too.
+    #[test]
+    fn a_slow_computer_gets_there() {
+        let mut r = TileRenderer::new(512, [Duration::from_micros(150); 2], 64 << 20);
+        r.init(1000, 700).unwrap();
+        let line = |y: f32| Stroke {
+            points: vec![[20.0, y], [980.0, y]],
+            width: 6.0,
+            color: [20, 30, 60, 255],
+            pressure: Vec::new(),
+            curve: false,
+            handles: Vec::new(),
+            id: Id::NONE,
+            extra: None,
+        };
+        r.load(
+            &(0..60)
+                .map(|i| line(20.0 + i as f32 * 10.0))
+                .collect::<Vec<_>>(),
+        );
+        let cam = Camera {
+            center: [500.0, 350.0],
+            zoom: 1.0,
+        };
+        let arrives = |r: &mut TileRenderer| {
+            (0..400).any(|_| {
+                // As if every frame had taken six times as long as planned.
+                (r.slowdown, r.delay_ms) = (6.0, 3.0);
+                r.frame(cam).unwrap().sharp
+            })
+        };
+        assert!(arrives(&mut r));
+        let new = Drawn::new(Place::root(), line(660.0)).with_key(1 << 40);
+        r.replace(&[], &[new]).unwrap();
+        assert!(arrives(&mut r));
+        let px = r.read_pixels().unwrap();
+        assert!(px[(660 * 1000 + 500) * 4] < 60);
     }
 
     /// While somebody else moves strokes, and also when they are let go or put back, one sees the same as if they were

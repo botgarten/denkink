@@ -492,7 +492,18 @@ fn an_agent_comes_through_the_door() {
     }
     t.act(Act::CloseTable);
     drop(door);
+    // Whoever has just talked to the last agent may still have the pipe for a moment.
+    let from = Instant::now();
+    while cfg!(windows) && path.exists() && from.elapsed().as_secs() < patience() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(!path.exists());
+    // It can be opened again.
+    drop(crate::agents::Door::open(path.clone(), questions.clone(), || {}).unwrap());
+    let from = Instant::now();
+    while cfg!(windows) && path.exists() && from.elapsed().as_secs() < patience() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let line = r#"{"id":1,"method":"tools/call","params":{"name":"table_look"}}"#;
     let v = crate::mcp::reply("scout", false, &path, line).unwrap();
     assert!(v.to_string().contains("no table is open"));

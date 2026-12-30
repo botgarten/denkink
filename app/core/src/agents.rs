@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 mod way;
 use way::Line;
@@ -83,6 +83,8 @@ pub fn answer(all: &Questions, b: &mut Board, r: &mut TileRenderer) -> bool {
 pub struct Door {
     path: PathBuf,
     closed: Arc<AtomicBool>,
+    /// Lets them in, and has what they come through.
+    porter: std::thread::JoinHandle<()>,
 }
 
 impl Door {
@@ -95,7 +97,7 @@ impl Door {
         let mut door = way::Door::open(&path)?;
         let closed = Arc::new(AtomicBool::new(false));
         let (is_closed, wake) = (closed.clone(), Arc::new(wake));
-        std::thread::spawn(move || {
+        let porter = std::thread::spawn(move || {
             loop {
                 let agent = door.next();
                 if is_closed.load(Ordering::Relaxed) {
@@ -114,7 +116,11 @@ impl Door {
                 });
             }
         });
-        Ok(Self { path, closed })
+        Ok(Self {
+            path,
+            closed,
+            porter,
+        })
     }
 }
 
@@ -123,6 +129,11 @@ impl Drop for Door {
         self.closed.store(true, Ordering::Relaxed);
         // Whoever waits for the next one wakes up and leaves.
         let _ = Line::to(&self.path);
+        // A pipe is there as long as somebody has it, and a table that is opened again at once would find it taken.
+        let from = Instant::now();
+        while cfg!(windows) && !self.porter.is_finished() && from.elapsed().as_millis() < 500 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         way::Door::forget(&self.path);
     }
 }
