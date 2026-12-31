@@ -1,10 +1,11 @@
 # Uses the app on a real Windows the way a person does, and looks at the screen whether it has worked. It takes what others get:
 # the installer of a release, or the one that is given. With -Exe it is an app that has just been built, without installing.
 #
-#   powershell -ExecutionPolicy Bypass -File windows\tour.ps1 [-Version 0.2.0] [-Installer setup.exe] [-Exe denkink.exe] [-Out folder] [-Replace]
+#   powershell -ExecutionPolicy Bypass -File windows\tour.ps1 [-Version 0.2.0] [-Installer setup.exe] [-Exe denkink.exe] [-Out folder] [-Replace] [-Quick]
 #
 # It moves the pointer and types, so nobody can use the computer in the meantime. Drawings of the person here are not touched:
 # the app gets folders of its own. If Denkink is installed here already, it needs -Replace, and is gone at the end.
+# -Quick only looks whether a window shows what is drawn in it, where Windows has put it and elsewhere, in about a minute.
 # In the folder there are then report.md, a picture of every step and what the app has said. It ends with 1 if something failed.
 # For Windows PowerShell 5.1, which is on every Windows.
 param(
@@ -12,7 +13,8 @@ param(
     [string]$Installer,
     [string]$Exe,
     [string]$Out = "denkink-tour",
-    [switch]$Replace
+    [switch]$Replace,
+    [switch]$Quick
 )
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
@@ -46,6 +48,24 @@ public static class Hand {
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr w, out RECT r);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr w, ref POINT p);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+    delegate bool Each(IntPtr w, IntPtr none);
+    [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr none);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint process);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, out RECT r);
+    [DllImport("user32.dll")] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
+    /// All windows of a program that Windows counts as visible, with their places on the screen.
+    public static string Windows(int process) {
+        var all = new StringBuilder();
+        EnumWindows((w, none) => {
+            uint p; GetWindowThreadProcessId(w, out p);
+            if (p != process || !IsWindowVisible(w)) return true;
+            RECT r; GetWindowRect(w, out r); var name = new StringBuilder(200); GetClassName(w, name, 200);
+            all.AppendFormat("[{0} at {1},{2} to {3},{4}] ", name, r.left, r.top, r.right, r.bottom);
+            return true;
+        }, IntPtr.Zero);
+        return all.ToString();
+    }
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr CreateSyntheticPointerDevice(uint type, uint most, uint feedback);
     [DllImport("user32.dll", SetLastError = true)] static extern bool InjectSyntheticPointerInput(IntPtr device, IntPtr all, uint n);
     [DllImport("user32.dll")] static extern void DestroySyntheticPointerDevice(IntPtr device);
@@ -352,9 +372,49 @@ Step "Install" {
     "version $((Get-ItemProperty $gone).DisplayVersion)"
 }
 
-# ---- Drawing
+# ---- What is drawn is seen
 
 $script:app = $null
+# A line across the window, and how much of it is there.
+function Across($part) {
+    $wide = $script:in[2] - 300; $y = [int]($script:in[3] * $part)
+    $n = Brings @(140, ($y - 20), ($wide + 20), 40) { Line 150, $y, (150 + $wide), $y }
+    "$n of $($wide * 5)"
+    if ($n -lt $wide * 3) { $script:lost = $true }
+}
+# Every start is another try: with what the library does by itself, and without parts of it.
+$tries = @(@("", ""), @("RUNE_CPU_FIRST", "off"), @("RUNE_WHOLE_FRAMES", "1"))
+if ($Quick) {
+    for ($t = 0; $t -lt $tries.Count; $t++) {
+        $key, $value = $tries[$t]
+        Step "Lines are seen $(if ($key) { "with $key=$value" } else { "as it is" })" {
+            if ($key) { [Environment]::SetEnvironmentVariable($key, $value) }
+            $script:lost = $false
+            try {
+                $script:app = Start-App ""
+                $h = Window-Of $script:app
+                Start-Sleep 6; Use-Window $h
+                $said = "opened at $($script:in -join ','): $(Across (0.2 + 0.05 * $t))"
+                $s = [Hand]::Screen(); $b = [Hand]::Shot(0, 0, $s[0], $s[1]); $b.Save("$Out\opened-$t.png"); $b.Dispose()
+                [Hand]::Place($h, 0, 0, [Math]::Min(1280, $screen[0]), [Math]::Min(800, $screen[1] - 40))
+                Start-Sleep 1; Use-Window $h
+                $said += "; moved to $($script:in -join ','): $(Across (0.5 + 0.05 * $t)); $([Hand]::Windows($script:app.Id))"
+            } finally {
+                if ($key) { [Environment]::SetEnvironmentVariable($key, $null) }
+            }
+            if ($script:lost) { Fail $said }
+            $said
+        }
+        if ($t -lt $tries.Count - 1 -and $script:app -and -not $script:app.HasExited) {
+            [void]$script:app.CloseMainWindow()
+            if (-not $script:app.WaitForExit(15000)) { $script:app.Kill() }
+        }
+    }
+}
+if (-not $Quick) {
+
+# ---- Drawing
+
 $all = @(20, 60, 900, 480)
 Step "Start" {
     $script:app = Start-App ""
@@ -616,6 +676,7 @@ foreach ($run in "pan", "zoom", "append") {
         $steps = @(for ($i = 1; $i -lt $start.Count; $i++) { $start[$i] - $start[$i - 1] }) | Sort-Object
         "{0:n0} frames in a second; {1}" -f (1000 / $steps[[int]($steps.Count / 2)]), $said
     }
+}
 }
 Step "Nothing went wrong in its messages" {
     if ($script:app -and -not $script:app.HasExited) {
