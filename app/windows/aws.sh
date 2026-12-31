@@ -73,7 +73,7 @@ clean() {
 }
 
 run() {
-    what=${1:-0.2.0} setup=
+    what=${1:-0.2.1} setup=
     case $what in *.exe) [ -f "$what" ] || { echo "there is no $what" >&2; exit 1; }; setup=$what ;; esac
     me=$(account)
     quota

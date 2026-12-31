@@ -1,7 +1,7 @@
 # Uses the app on a real Windows the way a person does, and looks at the screen whether it has worked. It takes what others get:
 # the installer of a release, or the one that is given. With -Exe it is an app that has just been built, without installing.
 #
-#   powershell -ExecutionPolicy Bypass -File windows\tour.ps1 [-Version 0.2.0] [-Installer setup.exe] [-Exe denkink.exe] [-Out folder] [-Replace] [-Quick]
+#   powershell -ExecutionPolicy Bypass -File windows\tour.ps1 [-Version 0.2.1] [-Installer setup.exe] [-Exe denkink.exe] [-Out folder] [-Replace] [-Quick]
 #
 # It moves the pointer and types, so nobody can use the computer in the meantime. Drawings of the person here are not touched:
 # the app gets folders of its own. If Denkink is installed here already, it needs -Replace, and is gone at the end.
@@ -9,7 +9,7 @@
 # In the folder there are then report.md, a picture of every step and what the app has said. It ends with 1 if something failed.
 # For Windows PowerShell 5.1, which is on every Windows.
 param(
-    [string]$Version = "0.2.0",
+    [string]$Version = "0.2.1",
     [string]$Installer,
     [string]$Exe,
     [string]$Out = "denkink-tour",

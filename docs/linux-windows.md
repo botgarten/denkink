@@ -76,7 +76,7 @@ one yet:
 
 ```sh
 app/windows/aws.sh quota                    # whether the account may, and how to ask for it
-app/windows/aws.sh run 0.2.0                # or run path/to/setup.exe
+app/windows/aws.sh run 0.2.1                # or run path/to/setup.exe
 ```
 
 Without those computers, in containers:

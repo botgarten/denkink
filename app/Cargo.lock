@@ -486,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "denkink"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "backend-capsule",
@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "denkink-android"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "backend-capsule",
@@ -521,7 +521,7 @@ dependencies = [
 
 [[package]]
 name = "denkink-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "backend-capsule",
