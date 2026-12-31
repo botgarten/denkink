@@ -100,14 +100,14 @@ public static class Hand {
 
     // Pens and fingers that Windows itself makes up. For the app they are like real ones.
     const int EACH = 152, INFO = 8;
-    static void Put(IntPtr b, int n, uint type, uint id, uint flags, int x, int y, double pressure, bool rubber) {
+    static void Put(IntPtr b, int n, uint type, uint id, uint flags, int x, int y, double pressure, int about) {
         IntPtr p = new IntPtr(b.ToInt64() + n * EACH);
         for (int k = 0; k < EACH; k++) Marshal.WriteByte(p, k, 0);
         Marshal.WriteInt32(p, 0, (int)type);
         Marshal.WriteInt32(p, INFO, (int)type); Marshal.WriteInt32(p, INFO + 4, (int)id); Marshal.WriteInt32(p, INFO + 12, (int)flags);
         Marshal.WriteInt32(p, INFO + 32, x); Marshal.WriteInt32(p, INFO + 36, y);
         if (type == 3) {
-            Marshal.WriteInt32(p, INFO + 96, rubber ? 6 : 0); Marshal.WriteInt32(p, INFO + 100, 1);
+            Marshal.WriteInt32(p, INFO + 96, about); Marshal.WriteInt32(p, INFO + 100, 1);
             Marshal.WriteInt32(p, INFO + 104, (int)(pressure * 1024));
         } else {
             Marshal.WriteInt32(p, INFO + 100, 7);
@@ -119,8 +119,9 @@ public static class Hand {
             Marshal.WriteInt32(p, INFO + 136, 90); Marshal.WriteInt32(p, INFO + 140, 512);
         }
     }
-    /// Several at once, each along a line x0, y0, x1, y1. type: 2 fingers, 3 a pen.
-    public static void Touch(uint type, int[][] lines, double from, double to, bool rubber) {
+    /// Several at once, each along a line x0, y0, x1, y1. type: 2 fingers, 3 a pen. above, down: what the pen says of itself in
+    /// the air and on the screen. 2: it is turned around, 4: it erases.
+    public static void Touch(uint type, int[][] lines, double from, double to, int above, int down) {
         uint n = (uint)lines.Length;
         IntPtr d = CreateSyntheticPointerDevice(type, n, 3);
         if (d == IntPtr.Zero) throw new Exception("Windows makes up no such device: " + Marshal.GetLastWin32Error());
@@ -134,7 +135,7 @@ public static class Hand {
                 for (int k = 0; k < n; k++) {
                     int[] l = lines[k];
                     Put(b, k, type, (uint)k, flags, (int)(l[0] + (l[2] - l[0]) * part), (int)(l[1] + (l[3] - l[1]) * part),
-                        s < 0 || s > STEPS ? 0 : from + (to - from) * part, rubber);
+                        s < 0 || s > STEPS ? 0 : from + (to - from) * part, s < 0 || s > STEPS ? above : down);
                 }
                 if (!InjectSyntheticPointerInput(d, b, n))
                     throw new Exception("step " + s + " is not accepted: " + Marshal.GetLastWin32Error());
@@ -477,20 +478,29 @@ Step "Pen that says its pressure" {
     Click ($script:in[2] / 2 - 152) ($script:in[3] - 40); Start-Sleep 1
     Press-Button "Lines get thicker when you press, thinner when you hurry"
     Key "esc", "b"
-    $light = Brings @(60, 80, 400, 60) { [Hand]::Touch(3, @(, (Way 80, 110, 440, 110)), 0.1, 0.1, $false) }
-    $hard = Brings @(60, 160, 400, 60) { [Hand]::Touch(3, @(, (Way 80, 190, 440, 190)), 0.95, 0.95, $false) }
+    $light = Brings @(60, 80, 400, 60) { [Hand]::Touch(3, @(, (Way 80, 110, 440, 110)), 0.1, 0.1, 0, 0) }
+    $hard = Brings @(60, 160, 400, 60) { [Hand]::Touch(3, @(, (Way 80, 190, 440, 190)), 0.95, 0.95, 0, 0) }
     if ($light -lt 100) { Fail "the light line is not there: $light pixels" }
     if ($hard -lt $light * 1.4) { Fail "pressed hard it is not thicker: $light and $hard pixels" }
     "light $light, hard $hard pixels"
 }
 Step "Other end of the pen" {
-    More (-(Brings @(60, 160, 400, 60) { [Hand]::Touch(3, @(, (Way 200, 150, 260, 230)), 0.6, 0.6, $true) })) 60 "what is gone"
+    # Not every pen says it in the same way, and Windows does not pass on everything that is made up.
+    $said = @(); $good = 0
+    foreach ($as in @(@(2, 4), @(2, 6), @(6, 6), @(2, 2))) {
+        $n = Brings @(60, 160, 400, 60) { [Hand]::Touch(3, @(, (Way 200, 150, 260, 230)), 0.6, 0.6, $as[0], $as[1]) }
+        $said += "$($as -join ' then ')`: $n"
+        if ($n -lt -60) { $good++ }
+        if ($n -ne 0) { Key "u" }
+    }
+    if (-not $good) { Fail "nothing was erased. $($said -join ', ')" }
+    "pixels after each way to say it: $($said -join ', ')"
 }
 Step "Finger draws" {
-    More (Brings @(60, 240, 400, 60) { [Hand]::Touch(2, @(, (Way 80, 270, 440, 270)), 0, 0, $false) }) 300 "the line"
+    More (Brings @(60, 240, 400, 60) { [Hand]::Touch(2, @(, (Way 80, 270, 440, 270)), 0, 0, 0, 0) }) 300 "the line"
 }
 Step "Two fingers zoom" {
-    More (Changes $all { [Hand]::Touch(2, @((Way 230, 200, 130, 200), (Way 290, 200, 390, 200)), 0, 0, $false) }) 500 "the view"
+    More (Changes $all { [Hand]::Touch(2, @((Way 230, 200, 130, 200), (Way 290, 200, 390, 200)), 0, 0, 0, 0) }) 500 "the view"
 }
 Step "Touchpad" { Fail "SKIP it needs a driver that makes one up" }
 Step "Camera" { Fail "SKIP none is here" }
