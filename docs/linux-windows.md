@@ -124,7 +124,10 @@ The tour through version 0.2.0 on that Windows: 41 steps passed, 2 failed, and 4
 real Claude Code). What failed has been changed since:
 
 - A picture that is on the clipboard without a PNG, as the key Print Screen puts it there, was not pasted.
-- The other end of a pen drew instead of erasing. Now the eraser is taken as long as it is pressed, on Linux as well.
+- The other end of a pen did not erase. Now the eraser is taken as long as it is pressed, on Linux as well, where that has only been
+  tested without a pen.
+
+Built from there, the app has passed all 41 steps that can be tested without installing it.
 
 The first start took 11 seconds there until something was seen, and what was drawn in the meantime was lost in part. On a computer with a
 graphics chip the canvas of 0.2.0 has stayed empty for one person, although it drew on every computer without one. The cause is not known yet.
