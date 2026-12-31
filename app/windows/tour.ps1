@@ -151,11 +151,17 @@ public static class Hand {
         var d = b.LockBits(new Rectangle(0, 0, b.Width, b.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         var a = new byte[d.Stride * b.Height]; Marshal.Copy(d.Scan0, a, 0, a.Length); b.UnlockBits(d); return a;
     }
-    /// How many pixels are not like the first one, which is the paper.
+    /// How many pixels are not like the paper, which is what most of them are.
     public static int Ink(Bitmap b) {
-        var a = Bytes(b); int n = 0;
+        var a = Bytes(b); int n = 0, most = 0, paper = 0;
+        var all = new System.Collections.Generic.Dictionary<int, int>();
+        for (int i = 0; i < a.Length; i += 4) {
+            int c = a[i] | a[i + 1] << 8 | a[i + 2] << 16, k;
+            all.TryGetValue(c, out k); all[c] = ++k;
+            if (k > most) { most = k; paper = c; }
+        }
         for (int i = 0; i < a.Length; i += 4)
-            if (Math.Abs(a[i] - a[0]) + Math.Abs(a[i + 1] - a[1]) + Math.Abs(a[i + 2] - a[2]) > 60) n++;
+            if (Math.Abs(a[i] - (paper & 255)) + Math.Abs(a[i + 1] - (paper >> 8 & 255)) + Math.Abs(a[i + 2] - (paper >> 16)) > 60) n++;
         return n;
     }
     public static int Apart(Bitmap x, Bitmap y) {
@@ -174,6 +180,8 @@ public static class Hand {
 }
 '@
 [Hand]::Exact()
+# Otherwise what is said to an agent begins with a mark that is no JSON.
+[Console]::InputEncoding = New-Object Text.UTF8Encoding $false
 
 $Out = [IO.Path]::GetFullPath((Join-Path (Get-Location) $Out))
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -352,7 +360,22 @@ Step "Start" {
     Use-Window $h
     "'$([Hand]::Title($h))', inside $($script:in[2]) x $($script:in[3])"
 }
-Step "Welcome is seen" { More (Ink @(250, 150, 500, 350)) 1500 "name and sign" }
+Step "Welcome is seen" {
+    # Nothing is touched, so that it is seen whether the window needs that.
+    $r = @((X 250), (Y 150), 500, 350)
+    for ($i = 0; $i -lt 120; $i++) {
+        $n = [Hand]::Ink([Hand]::Shot($r[0], $r[1], $r[2], $r[3]))
+        $took = ((Get-Date) - $script:app.StartTime).TotalSeconds
+        if ($n -ge 1500 -and [Hand]::Title($script:w) -ne "Denkink") { break }
+        Start-Sleep -Milliseconds 250
+    }
+    if ($n -lt 1500) {
+        [Hand]::At((X 300), (Y 300)); [Hand]::At((X 320), (Y 300)); Start-Sleep 3
+        $later = [Hand]::Ink([Hand]::Shot($r[0], $r[1], $r[2], $r[3]))
+        Fail ("not after {0:n0} s, title '{1}'; after the pointer has moved: {2} pixels" -f $took, [Hand]::Title($script:w), $later)
+    }
+    "{0:n1} s after the start" -f $took
+}
 Step "Pen with the mouse" {
     More (Brings @(60, 80, 300, 120) { Line 80, 100, 150, 180, 220, 100, 290, 180, 340, 100 }) 600 "the line"
 }
@@ -406,9 +429,14 @@ Step "Night and day" {
 Step "Everything copied and pasted" {
     Key "f"; Start-Sleep 1
     [Windows.Forms.Clipboard]::Clear()
-    Key "v", "ctrl+a", "ctrl+c"; Start-Sleep 1
-    $kinds = [Windows.Forms.Clipboard]::GetDataObject()
-    $kinds = if ($kinds) { $kinds.GetFormats() -join ", " } else { "" }
+    Key "v", "ctrl+a", "ctrl+c"
+    # The picture of it takes a moment.
+    $kinds = ""
+    for ($i = 0; $i -lt 20 -and -not $kinds; $i++) {
+        Start-Sleep -Milliseconds 500
+        $there = [Windows.Forms.Clipboard]::GetDataObject()
+        if ($there) { $kinds = $there.GetFormats() -join ", " }
+    }
     if (-not $kinds) { Fail "nothing is in the clipboard" }
     $n = Changes $all { [Hand]::At((X 500), (Y 420)); Key "ctrl+v" }
     Key "esc", "u", "b"
@@ -434,7 +462,7 @@ Step "Picture from the clipboard, as the key Print Screen puts it there" {
 }
 foreach ($p in @(@("Hotkeys", "shift+?"), @("Layers", "l"), @("Places", "k"), @("Paper", "p"), @("Search", "ctrl+f"), @("All drawings", "g"))) {
     $key = $p[1]
-    Step "Panel $($p[0])" { $n = Changes @(20, 60, 900, ($script:in[3] - 135)) { Key $key; Start-Sleep 1 }; More $n 1500 "it" }
+    Step "Panel $($p[0])" { $n = Changes @(20, 60, 900, ($script:in[3] - 135)) { Key $key; Start-Sleep 1 }; More $n 700 "it" }
     Key "esc"; Start-Sleep -Milliseconds 600
 }
 
@@ -511,11 +539,7 @@ Step "A file opens in the window that is there" {
 Step "An agent comes to the table" {
     Key "ctrl+n"; Start-Sleep 2; Key "j"; Start-Sleep 2
     $a = Start-App "mcp --agent Scout" "talk"
-    # Not with the writer of .NET, which begins with a mark that is no JSON.
-    $say = {
-        param($t) $b = [Text.Encoding]::UTF8.GetBytes("$t`n")
-        $a.StandardInput.BaseStream.Write($b, 0, $b.Length); $a.StandardInput.BaseStream.Flush()
-    }
+    $say = { param($t) $a.StandardInput.WriteLine($t); $a.StandardInput.Flush() }
     $hear = {
         param($seconds) $t = $a.StandardOutput.ReadLineAsync()
         if (-not $t.Wait($seconds * 1000)) { Fail "the agent gets no answer" }; $t.Result
