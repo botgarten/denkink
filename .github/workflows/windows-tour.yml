@@ -1,0 +1,32 @@
+# Installs what was released on a real Windows and uses it as a person does, see app/windows/tour.ps1. There is no graphics
+# chip here, so what only a real one shows has to be tested elsewhere, with the same script.
+name: Tour on Windows
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Which release
+        default: "0.2.0"
+  push:
+    branches: [claude/windows-tour]
+    paths: [app/windows/tour.ps1, .github/workflows/windows-tour.yml]
+permissions:
+  contents: read
+jobs:
+  tour:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - shell: powershell
+        env:
+          VERSION: ${{ inputs.version || '0.2.0' }}
+        run: app\windows\tour.ps1 -Version $env:VERSION -Out tour
+      - if: ${{ !cancelled() }}
+        shell: bash
+        run: cat tour/report.md >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tour
+          path: tour
