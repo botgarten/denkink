@@ -69,6 +69,14 @@ pub fn more_folders() -> Vec<PathBuf> {
     own::more_folders()
 }
 
+/// Where something brings a program for itself. That is better than none.
+pub fn last_folders() -> Vec<PathBuf> {
+    #[cfg(windows)]
+    return own::last_folders();
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
 pub fn is_program(p: &Path) -> bool {
     own::is_program(p)
 }

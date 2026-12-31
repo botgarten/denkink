@@ -281,6 +281,8 @@ struct Shared {
     scrolls: pc::Scrolls,
     #[cfg(not(target_os = "macos"))]
     screen: pc::Screen,
+    #[cfg(not(target_os = "macos"))]
+    turned: pc::Turned,
     commands: Vec<Command>,
     store: Option<Store>,
     painter: Option<Painter>,
@@ -1509,6 +1511,16 @@ fn pressure() -> Option<f32> {
     pc::pressure()
 }
 
+/// For the canvas. A pen can have an end that erases, wherever the system says so.
+fn push_by_pen(s: &mut Shared, now: Instant, i: Input) {
+    #[cfg(not(target_os = "macos"))]
+    let [before, after] = s.turned.around(i, s.look.tool);
+    #[cfg(target_os = "macos")]
+    let [before, after] = [None, None];
+    let all = [before, Some(i), after].into_iter().flatten();
+    s.queue.extend(all.map(|i| (now, i)));
+}
+
 /// What a finger on the trackpad does while it is a drawing pad.
 fn on_touch(shared: &Link, now: Instant, fingers: &[pad::Finger], shape: [f64; 2]) {
     // AppKit can report touches while a frame is being made.
@@ -2120,7 +2132,7 @@ fn on_hand(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> Option<bool> {
         if let Some(p) = pressure().filter(|_| look.pressure) {
             s.queue.push((now, Input::Pressure(p)));
         }
-        s.queue.push((now, i));
+        push_by_pen(s, now, i);
     }
     s.due.store(true, Ordering::Relaxed);
     show_again(s);
@@ -2337,7 +2349,7 @@ fn on_event(state: &mut State, e: &WindowEvent, tx: &mut Tx) -> bool {
         if let Some(p) = pressure().filter(|_| look.pressure) {
             s.queue.push((Instant::now(), Input::Pressure(p)));
         }
-        s.queue.push((Instant::now(), input));
+        push_by_pen(s, Instant::now(), input);
     }
     let over = s.controls.over;
     if goes == Goes::Controls {

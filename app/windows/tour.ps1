@@ -1,7 +1,7 @@
 # Uses the app on a real Windows the way a person does, and looks at the screen whether it has worked. It takes what others get:
-# the installer of a release, or the one that is given.
+# the installer of a release, or the one that is given. With -Exe it is an app that has just been built, without installing.
 #
-#   powershell -ExecutionPolicy Bypass -File windows\tour.ps1 [-Version 0.2.0] [-Installer setup.exe] [-Out folder] [-Replace]
+#   powershell -ExecutionPolicy Bypass -File windows\tour.ps1 [-Version 0.2.0] [-Installer setup.exe] [-Exe denkink.exe] [-Out folder] [-Replace]
 #
 # It moves the pointer and types, so nobody can use the computer in the meantime. Drawings of the person here are not touched:
 # the app gets folders of its own. If Denkink is installed here already, it needs -Replace, and is gone at the end.
@@ -10,6 +10,7 @@
 param(
     [string]$Version = "0.2.0",
     [string]$Installer,
+    [string]$Exe,
     [string]$Out = "denkink-tour",
     [switch]$Replace
 )
@@ -189,7 +190,8 @@ $log = New-Object Collections.ArrayList
 $script:number = 0
 $program = "$env:LOCALAPPDATA\Programs\Denkink\Denkink.exe"
 $gone = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Denkink"
-if ((Test-Path $program) -and -not $Replace) {
+if ($Exe) { $program = (Resolve-Path $Exe).Path }
+elseif ((Test-Path $program) -and -not $Replace) {
     Write-Output "Denkink is installed here. With -Replace this takes its place, and removes it at the end. The drawings stay."
     exit 2
 }
@@ -326,7 +328,7 @@ $cards = @(Get-CimInstance Win32_VideoController | ForEach-Object { "$($_.Name) 
 $screen = [Hand]::Screen()
 Write-Output "$($os.Caption) $($os.Version), $cards, $($screen[0]) x $($screen[1])"
 
-if (-not $Installer) {
+if (-not $Installer -and -not $Exe) {
     $at = "https://github.com/botgarten/denkink/releases/download/v$Version"
     $name = "Denkink-$Version-windows-x86_64-setup.exe"
     $Installer = Join-Path $env:TEMP $name
@@ -336,9 +338,10 @@ if (-not $Installer) {
     $sum = (Get-FileHash $Installer -Algorithm SHA256).Hash.ToLower()
     if ($sums -notmatch $sum) { throw "what was loaded is not what was released" }
 }
-$Installer = (Resolve-Path $Installer).Path
+if ($Installer) { $Installer = (Resolve-Path $Installer).Path }
 
 Step "Install" {
+    if ($Exe) { Fail "SKIP it was built here" }
     $p = Start-Process $Installer "/S" -PassThru -Wait
     if ($p.ExitCode -ne 0) { Fail "the installer ended with $($p.ExitCode)" }
     if (-not (Test-Path $program)) { Fail "there is no $program" }
@@ -617,6 +620,7 @@ Step "Nothing went wrong in its messages" {
     "$(@(Get-Content $file).Count) lines"
 }
 Step "Remove" {
+    if ($Exe) { Fail "SKIP it was built here" }
     Start-Process "$env:LOCALAPPDATA\Programs\Denkink\Uninstall.exe" "/S" -Wait
     for ($i = 0; $i -lt 40 -and (Test-Path $program); $i++) { Start-Sleep -Milliseconds 500 }
     if (Test-Path $program) { Fail "it is still there" }

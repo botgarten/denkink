@@ -4,7 +4,7 @@
 //! Not everybody may read these devices. The package brings a rule by which whoever sits at the computer may read touchpads and
 //! tablets, but not keyboards: `linux/70-denkink.rules`.
 
-use super::{press, report};
+use super::{press, report, turn};
 use crate::pad::Finger;
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -119,6 +119,8 @@ struct Device {
     slot: i32,
     changed: bool,
     near: bool,
+    /// Its other end is the one that is near.
+    rubber: bool,
     down: bool,
     hard: i32,
     /// Something was lost, up to the next report.
@@ -129,7 +131,8 @@ struct Device {
 #[derive(Debug, PartialEq)]
 enum Says {
     Fingers(Vec<Finger>, [f64; 2]),
-    Pen(Option<f64>),
+    /// How hard it is pressed, and whether that is the end that erases.
+    Pen(Option<f64>, bool),
 }
 
 impl Device {
@@ -140,6 +143,7 @@ impl Device {
             slot: 0,
             changed: false,
             near: false,
+            rubber: false,
             down: false,
             hard: 0,
             lost: false,
@@ -163,7 +167,10 @@ impl Device {
         }
         let pen = matches!(self.kind, Kind::Pen(_));
         match (kind, code) {
-            (KEY, TOOL_PEN | TOOL_RUBBER) if pen => (self.near, self.changed) = (value != 0, true),
+            (KEY, TOOL_PEN | TOOL_RUBBER) if pen => {
+                (self.near, self.changed) = (value != 0, true);
+                self.rubber = self.near && code == TOOL_RUBBER;
+            }
             (KEY, TOUCH) if pen => (self.down, self.changed) = (value != 0, true),
             (ABS, PRESSURE) if pen => (self.hard, self.changed) = (value, true),
             (ABS, SLOT) => self.slot = value,
@@ -189,7 +196,10 @@ impl Device {
 
     fn says(&self) -> Says {
         match &self.kind {
-            Kind::Pen(r) => Says::Pen((self.near && self.down).then(|| r.part(self.hard))),
+            Kind::Pen(r) => {
+                let hard = (self.near && self.down).then(|| r.part(self.hard));
+                Says::Pen(hard, self.rubber)
+            }
             Kind::Pad([x, y]) => {
                 let one = |(id, at): &(i32, [i32; 2])| Finger {
                     id: *id as usize,
@@ -277,7 +287,10 @@ fn listen(f: &mut File, d: &mut Device) -> bool {
             let two = |i: usize| u16::from_ne_bytes([e[i], e[i + 1]]);
             let value = i32::from_ne_bytes([e[20], e[21], e[22], e[23]]);
             match d.hear(two(16), two(18), value) {
-                Some(Says::Pen(p)) => press(p),
+                Some(Says::Pen(p, rubber)) => {
+                    turn(rubber);
+                    press(p);
+                }
                 Some(Says::Fingers(all, shape)) if ON.load(Ordering::Relaxed) => report(all, shape),
                 _ => {}
             }
@@ -382,7 +395,7 @@ mod tests {
             &mut d,
             &[(KEY, TOOL_PEN, 1), (ABS, PRESSURE, 0), (SYN, 0, 0)],
         );
-        assert_eq!(near, [Says::Pen(None)]);
+        assert_eq!(near, [Says::Pen(None, false)]);
         let down = says(
             &mut d,
             &[
@@ -393,10 +406,13 @@ mod tests {
                 (SYN, 0, 0),
             ],
         );
-        assert_eq!(down, [Says::Pen(Some(0.25)), Says::Pen(Some(1.0))]);
+        assert_eq!(
+            down,
+            [Says::Pen(Some(0.25), false), Says::Pen(Some(1.0), false)]
+        );
         assert_eq!(
             says(&mut d, &[(KEY, TOUCH, 0), (SYN, 0, 0)]),
-            [Says::Pen(None)]
+            [Says::Pen(None, false)]
         );
     }
 }

@@ -875,7 +875,10 @@ fn folders() -> Vec<PathBuf> {
     let own = own.iter().filter_map(|p| Some(home.as_ref()?.join(p)));
     let path = std::env::var_os("PATH").unwrap_or_default();
     let path = std::env::split_paths(&path).filter(|p| p.is_absolute());
-    own.chain(system::more_folders()).chain(path).collect()
+    own.chain(system::more_folders())
+        .chain(path)
+        .chain(system::last_folders())
+        .collect()
 }
 
 fn find(program: &str) -> Option<PathBuf> {

@@ -176,10 +176,94 @@ const IMAGES: [&str; 6] = [
 ];
 
 pub fn clipboard() -> Found {
-    found(
+    let there = found(
         &clipboard::clipboard_available_formats(),
         clipboard::clipboard_read_format,
-    )
+    );
+    #[cfg(windows)]
+    if there == Found::Nothing
+        && let Some(b) = bitmap::read()
+    {
+        return Found::Image(b);
+    }
+    there
+}
+
+/// What the key Print Screen and many programs put on the clipboard of Windows: the pixels without a name that Rune knows.
+#[cfg(any(test, windows))]
+mod bitmap {
+    /// As large as the largest image that is read.
+    #[cfg(windows)]
+    const MOST: usize = 1 << 30;
+
+    /// `CF_DIB` is a BMP file without its first 14 bytes, which say where the pixels begin.
+    pub fn file(dib: &[u8]) -> Option<Vec<u8>> {
+        let long = |i: usize| Some(u32::from_le_bytes(*dib.get(i..)?.first_chunk()?));
+        let head = long(0)?;
+        // The one of OS/2 is shorter, and nobody has it any more.
+        if !(40..=1024).contains(&head) {
+            return None;
+        }
+        let bits = u16::from_le_bytes(*dib.get(14..)?.first_chunk()?);
+        let (packed, colors) = (long(16)?, long(32)?);
+        // Where red, green and blue are. Longer heads have that inside.
+        let masks = match packed {
+            3 if head == 40 => 12,
+            6 if head == 40 => 16,
+            _ => 0,
+        };
+        let colors = match (bits, colors) {
+            (1..=8, 0) => 1 << bits,
+            _ => colors,
+        };
+        let begin = u32::checked_mul(colors, 4)?.checked_add(14 + head + masks)?;
+        let whole = u32::try_from(dib.len() + 14).ok().filter(|n| *n > begin)?;
+        let mut all = Vec::with_capacity(dib.len() + 14);
+        all.extend(b"BM");
+        all.extend(whole.to_le_bytes());
+        all.extend([0; 4]);
+        all.extend(begin.to_le_bytes());
+        all.extend(dib);
+        Some(all)
+    }
+
+    #[cfg(windows)]
+    pub fn read() -> Option<Vec<u8>> {
+        use windows::Win32::Foundation::HGLOBAL;
+        use windows::Win32::System::DataExchange::{
+            CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+        };
+        use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+        const DIB: u32 = 8;
+        // SAFETY: what is on the clipboard belongs to it and stays there until it is closed. Until then it is copied, and not
+        // more than there is.
+        let dib = unsafe {
+            IsClipboardFormatAvailable(DIB).ok()?;
+            // Others look into it for a moment as well.
+            let open = (0..10).any(|i| {
+                std::thread::sleep(std::time::Duration::from_millis(5 * i));
+                OpenClipboard(None).is_ok()
+            });
+            if !open {
+                return None;
+            }
+            let copy = || {
+                let there = HGLOBAL(GetClipboardData(DIB).ok()?.0);
+                let n = GlobalSize(there);
+                let at = GlobalLock(there).cast::<u8>();
+                if at.is_null() {
+                    return None;
+                }
+                let copy = (n <= MOST).then(|| std::slice::from_raw_parts(at, n).to_vec());
+                let _ = GlobalUnlock(there);
+                copy
+            };
+            let copy = copy();
+            let _ = CloseClipboard();
+            copy?
+        };
+        file(&dib)
+    }
 }
 
 fn found(there: &[String], read: impl Fn(&str) -> Option<Vec<u8>>) -> Found {
@@ -282,6 +366,38 @@ pub fn trash(path: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two pixels, blue and red, as Windows hands them over. The fourth byte of a pixel says nothing then.
+    #[test]
+    fn a_picture_of_the_screen_is_read() {
+        let dib = |head: u32, bits: u16, packed: u32, rest: &[u8]| {
+            let mut b = vec![0u8; head as usize];
+            b[..4].copy_from_slice(&head.to_le_bytes());
+            b[4..8].copy_from_slice(&2u32.to_le_bytes());
+            b[8..12].copy_from_slice(&1u32.to_le_bytes());
+            b[12..14].copy_from_slice(&1u16.to_le_bytes());
+            b[14..16].copy_from_slice(&bits.to_le_bytes());
+            b[16..20].copy_from_slice(&packed.to_le_bytes());
+            b.extend(rest);
+            b
+        };
+        let masks = [0xff0000u32, 0xff00, 0xff].map(u32::to_le_bytes).concat();
+        let long = [255, 0, 0, 0, 0, 0, 255, 0];
+        let short = [255, 0, 0, 0, 0, 255, 0, 0];
+        for b in [
+            dib(40, 32, 0, &long),
+            dib(40, 32, 3, &[&masks[..], &long].concat()),
+            dib(40, 24, 0, &short),
+        ] {
+            let d = crate::photo::read(bitmap::file(&b).unwrap()).unwrap();
+            assert_eq!((d.width, d.height), (2, 1));
+            assert_eq!(d.rgba, [0, 0, 255, 255, 255, 0, 0, 255]);
+            // It is kept small.
+            assert!(d.file.starts_with(b"\x89PNG"));
+        }
+        assert!(bitmap::file(&[]).is_none() && bitmap::file(&[40, 0, 0, 0]).is_none());
+        assert!(bitmap::file(&dib(40, 32, 0, &[])).is_none());
+    }
 
     #[test]
     fn a_clipboard_is_read() {

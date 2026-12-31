@@ -2,7 +2,7 @@
 //! touchpads where the fingers are, see
 //! https://learn.microsoft.com/windows-hardware/design/component-guidelines/touchpad-windows-precision-touchpad-collection
 
-use super::{press, report};
+use super::{press, report, turn};
 use crate::pad::Finger;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -14,7 +14,8 @@ use windows::Win32::Devices::HumanInterfaceDevice::{
 use windows::Win32::Foundation::{HANDLE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::Pointer::{
-    GetPointerPenInfo, GetPointerType, POINTER_FLAG_INCONTACT, POINTER_PEN_INFO,
+    GetPointerPenInfo, GetPointerType, POINTER_FLAG_INCONTACT, POINTER_FLAG_INRANGE,
+    POINTER_PEN_INFO,
 };
 use windows::Win32::UI::Input::{
     GetCurrentInputMessageSource, GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList,
@@ -23,9 +24,9 @@ use windows::Win32::UI::Input::{
     RIDI_PREPARSEDDATA, RIM_TYPEHID, RegisterRawInputDevices,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, HC_ACTION, MSG, PEN_MASK_PRESSURE, POINTER_INPUT_TYPE, PT_PEN,
-    SetWindowsHookExW, WH_GETMESSAGE, WM_INPUT, WM_POINTERDOWN, WM_POINTERLEAVE, WM_POINTERUP,
-    WM_POINTERUPDATE,
+    CallNextHookEx, HC_ACTION, MSG, PEN_FLAG_ERASER, PEN_FLAG_INVERTED, PEN_MASK_PRESSURE,
+    POINTER_INPUT_TYPE, PT_PEN, SetWindowsHookExW, WH_GETMESSAGE, WM_INPUT, WM_POINTERDOWN,
+    WM_POINTERLEAVE, WM_POINTERUP, WM_POINTERUPDATE,
 };
 
 /// Usage pages and usages, from the tables of HID.
@@ -80,8 +81,11 @@ fn pen(id: u32) {
     };
     if !is {
         // A finger does not say it.
+        turn(false);
         return press(None);
     }
+    let near = p.pointerInfo.pointerFlags.contains(POINTER_FLAG_INRANGE);
+    turn(near && p.penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER) != 0);
     let down = p.pointerInfo.pointerFlags.contains(POINTER_FLAG_INCONTACT);
     let says = p.penMask & PEN_MASK_PRESSURE != 0;
     press((down && says).then(|| f64::from(p.pressure) / 1024.0));

@@ -4,10 +4,10 @@
 //! A pen and fingers on a screen are not a pointer for Rune. `Screen` makes one of the first finger, and moves the canvas and
 //! zooms with two, as the drawing pad does.
 
-use crate::input::Input;
+use crate::input::{Input, Tool};
 use crate::pad::{Finger, Pad};
 use rune::{TouchPhase, Waker, WheelDelta, WindowEvent};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -75,6 +75,35 @@ static PRESSURE: AtomicU32 = AtomicU32::new(u32::MAX);
 fn press(p: Option<f64>) {
     let p = p.map_or(u32::MAX, |p| (p.clamp(0.0, 1.0) * 65_536.0) as u32);
     PRESSURE.store(p, Ordering::Relaxed);
+}
+
+/// Whether the end of the pen that is turned to the screen is the one that erases.
+static RUBBER: AtomicBool = AtomicBool::new(false);
+
+fn turn(rubber: bool) {
+    RUBBER.store(rubber, Ordering::Relaxed);
+}
+
+/// The eraser is taken while the other end of the pen is pressed, and then what was there before.
+#[derive(Default)]
+pub struct Turned(Option<Tool>);
+
+impl Turned {
+    /// What has to be done before `i`, and after it.
+    pub fn around(&mut self, i: Input, tool: Tool) -> [Option<Input>; 2] {
+        self.with(i, tool, RUBBER.load(Ordering::Relaxed))
+    }
+
+    fn with(&mut self, i: Input, tool: Tool, rubber: bool) -> [Option<Input>; 2] {
+        match i {
+            Input::Primary(true) if rubber && tool != Tool::Eraser => {
+                self.0 = self.0.or(Some(tool));
+                [Some(Input::Use(Tool::Eraser)), None]
+            }
+            Input::Primary(false) | Input::Cancel => [None, self.0.take().map(Input::Use)],
+            _ => [None, None],
+        }
+    }
 }
 
 pub fn pressure() -> Option<f32> {
@@ -273,6 +302,34 @@ mod tests {
             s.moves(&wheel(0.0, 1.0, false), Some(true), after(3000)),
             one
         );
+    }
+
+    #[test]
+    fn the_other_end_of_the_pen_erases() {
+        let (mut t, on, off) = (
+            Turned::default(),
+            Input::Primary(true),
+            Input::Primary(false),
+        );
+        let erase = Some(Input::Use(Tool::Eraser));
+        assert_eq!(t.with(on, Tool::Text, true), [erase, None]);
+        assert_eq!(
+            t.with(Input::Move([1.0, 2.0]), Tool::Eraser, true),
+            [None, None]
+        );
+        // Also if it is turned around in the air at once.
+        assert_eq!(
+            t.with(off, Tool::Eraser, false),
+            [None, Some(Input::Use(Tool::Text))]
+        );
+        assert_eq!(t.with(off, Tool::Text, false), [None, None]);
+        assert_eq!(t.with(on, Tool::Brush, false), [None, None]);
+        // Whoever has the eraser keeps it.
+        assert_eq!(t.with(on, Tool::Eraser, true), [None, None]);
+        assert_eq!(t.with(off, Tool::Eraser, true), [None, None]);
+        t.with(on, Tool::Brush, true);
+        let back = Some(Input::Use(Tool::Brush));
+        assert_eq!(t.with(Input::Cancel, Tool::Eraser, true), [None, back]);
     }
 
     const WINDOW: [f64; 2] = [2000.0, 1000.0];

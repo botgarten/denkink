@@ -8,7 +8,7 @@ itself is there several times. This page says what is different, how to build it
 - **Keys.** ⌘ is Ctrl, ⌥ is Alt, and in the app they are called that. `?` shows all of them.
 - **Window.** The buttons of the window lie in our own strip at the top. On Linux they are where the desktop wants them.
 - **One window for all.** Whoever opens a drawing, an invitation or a `denkink://` link a second time gets the window that is there.
-- **Pens.** How hard a pen is pressed makes a line thicker, on tablets and on screens. That is switched on beside the pens.
+- **Pens.** How hard a pen is pressed makes a line thicker, on tablets and on screens. That is switched on beside the pens. The other end of the pen erases.
 - **Fingers on the screen** draw, and two of them move and zoom, as on the phone.
 - **Drawing with the touchpad** (`T`) needs one that says where the fingers are. On Windows that is a precision touchpad. On Linux
   the package allows it with a rule for `udev`. After installing the archive by hand, `install.sh` says how to do that.
@@ -20,6 +20,7 @@ itself is there several times. This page says what is different, how to build it
 | Messages | `~/.local/state/Denkink/Denkink.log` | `%LOCALAPPDATA%\Denkink\Denkink.log` |
 | Photos of an iPhone (HEIC) | with `libheif` | with the HEIF and HEVC extensions of the Microsoft Store |
 | Files are chosen | with the portal of the desktop, or else `zenity` or `kdialog` | with the dialog of Windows |
+| Claude Code is looked for | in the usual folders | there, and at last in those of the app of Claude, which brings one |
 | The door for agents | a socket beside the drawings | a named pipe that only the same person can open |
 
 ## How the parts are made
@@ -66,6 +67,7 @@ whether something has changed there, and in the end there is a report with pictu
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File app\windows\tour.ps1 -Version 0.2.0
+powershell -ExecutionPolicy Bypass -File app\windows\tour.ps1 -Exe app\target\release\denkink.exe
 ```
 
 Without those computers, in containers:
@@ -119,10 +121,10 @@ A resting window takes at most 0.02 of 10 seconds of the processor there, and 31
 difference for handwriting, and 8 of a million pixels differ when zoomed out over 100,000 strokes.
 
 The tour through version 0.2.0 on that Windows: 41 steps passed, 2 failed, and 4 could not be tested there (touchpad, camera, sound, a
-real Claude Code). What failed is open:
+real Claude Code). What failed has been changed since:
 
-- A picture that is on the clipboard without a PNG, as the key Print Screen puts it there, is not pasted.
-- The other end of a pen draws instead of erasing.
+- A picture that is on the clipboard without a PNG, as the key Print Screen puts it there, was not pasted.
+- The other end of a pen drew instead of erasing. Now the eraser is taken as long as it is pressed, on Linux as well.
 
 The first start took 11 seconds there until something was seen, and what was drawn in the meantime was lost in part. On a computer with a
 graphics chip the canvas of 0.2.0 has stayed empty for one person, although it drew on every computer without one. The cause is not known yet.

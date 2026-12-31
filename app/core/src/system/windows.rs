@@ -110,6 +110,46 @@ pub fn more_folders() -> Vec<PathBuf> {
     all.into_iter().flatten().collect()
 }
 
+/// The app of Claude has a Claude Code of its own, in a folder for each version. From the Microsoft Store, its folders are
+/// somewhere else.
+pub fn last_folders() -> Vec<PathBuf> {
+    let below = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let store = below("LOCALAPPDATA").and_then(|p| std::fs::read_dir(p.join("Packages")).ok());
+    let store = store.into_iter().flatten().flatten().map(|e| e.path());
+    let store = store.filter(|p| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy();
+        name.starts_with("Claude_") || name.contains(".Claude_")
+    });
+    let store = store.map(|p| p.join("LocalCache\\Roaming"));
+    let all = below("APPDATA").into_iter().chain(store);
+    all.flat_map(|p| versions(&p.join("Claude\\claude-code")))
+        .collect()
+}
+
+/// The folders with a `claude.exe`, the newest version first. It can be one folder further down.
+fn versions(folder: &Path) -> Vec<PathBuf> {
+    let inside = |p: &Path| {
+        let all = std::fs::read_dir(p).into_iter().flatten().flatten();
+        all.map(|e| e.path()).filter(|p| p.is_dir())
+    };
+    let number = |p: &PathBuf| -> Option<Vec<u64>> {
+        let name = p.file_name()?.to_str()?;
+        name.split('.').map(|n| n.parse().ok()).collect()
+    };
+    let mut all: Vec<_> = inside(folder)
+        .filter_map(|p| Some((number(&p)?, p)))
+        .collect();
+    all.sort();
+    let all = all.into_iter().rev().map(|(_, p)| p);
+    all.flat_map(|p| {
+        std::iter::once(p.clone())
+            .chain(inside(&p))
+            .collect::<Vec<_>>()
+    })
+    .filter(|p| p.join("claude.exe").is_file())
+    .collect()
+}
+
 pub fn is_program(p: &Path) -> bool {
     let ending = p.extension().map(|e| e.to_string_lossy().to_lowercase());
     p.is_file() && matches!(ending.as_deref(), Some("exe" | "cmd" | "bat" | "com"))
@@ -170,6 +210,28 @@ pub fn command(program: &Path) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_newest_claude_of_the_app_is_found() {
+        let dir = std::env::temp_dir().join(format!("denkink-claude-{}", std::process::id()));
+        for (p, whole) in [
+            ("2.1.9", true),
+            ("2.1.40\\a1b2", true),
+            ("2.1.50", false),
+            ("spare", true),
+        ] {
+            std::fs::create_dir_all(dir.join(p)).unwrap();
+            if whole {
+                std::fs::write(dir.join(p).join("claude.exe"), "").unwrap();
+            }
+        }
+        assert_eq!(
+            versions(&dir),
+            ["2.1.40\\a1b2", "2.1.9"].map(|p| dir.join(p))
+        );
+        assert!(versions(&dir.join("nowhere")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn a_script_of_npm_is_not_called_itself() {
