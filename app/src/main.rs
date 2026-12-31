@@ -3647,6 +3647,10 @@ impl Canvas {
         f.ui.draw_with(f.encoder, f.target, clear, &mut |pass, site| {
             if site.mark == SLOT {
                 r.paint(pass);
+                // On a graphics card of NVIDIA, Windows lets shine through what is not opaque. Rune wants that, so
+                // that the screen keeps its rate.
+                #[cfg(not(target_os = "macos"))]
+                r.cover(pass);
             }
         });
         #[cfg(not(target_os = "macos"))]

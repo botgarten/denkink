@@ -20,8 +20,17 @@ pub(crate) struct Wiper(wgpu::RenderPipeline);
 
 impl Wiper {
     pub fn new(target: &Target, kit: &Kit) -> Self {
+        Self::with(target, kit, "wipe", "fs_wipe")
+    }
+
+    /// Makes everything opaque instead.
+    pub fn cover(target: &Target, kit: &Kit) -> Self {
+        Self::with(target, kit, "cover", "fs_cover")
+    }
+
+    fn with(target: &Target, kit: &Kit, name: &'static str, entry: &str) -> Self {
         let d = &target.device;
-        Self(kit.once("wipe", target.texture.format(), || {
+        Self(kit.once(name, target.texture.format(), || {
             let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("wipe"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("wipe.wgsl").into()),
@@ -45,7 +54,7 @@ impl Wiper {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_wipe"),
+                    entry_point: Some(entry),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: target.texture.format(),

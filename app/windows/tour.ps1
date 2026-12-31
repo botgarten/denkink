@@ -48,24 +48,6 @@ public static class Hand {
     [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr w, out RECT r);
     [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr w, ref POINT p);
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
-    delegate bool Each(IntPtr w, IntPtr none);
-    [DllImport("user32.dll")] static extern bool EnumWindows(Each f, IntPtr none);
-    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr w, out uint process);
-    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
-    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, out RECT r);
-    [DllImport("user32.dll")] static extern int GetClassName(IntPtr w, StringBuilder s, int n);
-    /// All windows of a program that Windows counts as visible, with their places on the screen.
-    public static string Windows(int process) {
-        var all = new StringBuilder();
-        EnumWindows((w, none) => {
-            uint p; GetWindowThreadProcessId(w, out p);
-            if (p != process || !IsWindowVisible(w)) return true;
-            RECT r; GetWindowRect(w, out r); var name = new StringBuilder(200); GetClassName(w, name, 200);
-            all.AppendFormat("[{0} at {1},{2} to {3},{4}] ", name, r.left, r.top, r.right, r.bottom);
-            return true;
-        }, IntPtr.Zero);
-        return all.ToString();
-    }
     [DllImport("user32.dll", SetLastError = true)] static extern IntPtr CreateSyntheticPointerDevice(uint type, uint most, uint feedback);
     [DllImport("user32.dll", SetLastError = true)] static extern bool InjectSyntheticPointerInput(IntPtr device, IntPtr all, uint n);
     [DllImport("user32.dll")] static extern void DestroySyntheticPointerDevice(IntPtr device);
@@ -382,33 +364,19 @@ function Across($part) {
     "$n of $($wide * 5)"
     if ($n -lt $wide * 3) { $script:lost = $true }
 }
-# Every start is another try: with what the library does by itself, and without parts of it.
-$tries = @(@("", ""), @("RUNE_CPU_FIRST", "off"), @("RUNE_WHOLE_FRAMES", "1"))
+# Next to nothing of that was seen with a graphics card of NVIDIA once, depending on where the window had been opened.
 if ($Quick) {
-    for ($t = 0; $t -lt $tries.Count; $t++) {
-        $key, $value = $tries[$t]
-        Step "Lines are seen $(if ($key) { "with $key=$value" } else { "as it is" })" {
-            if ($key) { [Environment]::SetEnvironmentVariable($key, $value) }
-            $script:lost = $false
-            try {
-                $script:app = Start-App ""
-                $h = Window-Of $script:app
-                Start-Sleep 6; Use-Window $h
-                $said = "opened at $($script:in -join ','): $(Across (0.2 + 0.05 * $t))"
-                $s = [Hand]::Screen(); $b = [Hand]::Shot(0, 0, $s[0], $s[1]); $b.Save("$Out\opened-$t.png"); $b.Dispose()
-                [Hand]::Place($h, 0, 0, [Math]::Min(1280, $screen[0]), [Math]::Min(800, $screen[1] - 40))
-                Start-Sleep 1; Use-Window $h
-                $said += "; moved to $($script:in -join ','): $(Across (0.5 + 0.05 * $t)); $([Hand]::Windows($script:app.Id))"
-            } finally {
-                if ($key) { [Environment]::SetEnvironmentVariable($key, $null) }
-            }
-            if ($script:lost) { Fail $said }
-            $said
-        }
-        if ($t -lt $tries.Count - 1 -and $script:app -and -not $script:app.HasExited) {
-            [void]$script:app.CloseMainWindow()
-            if (-not $script:app.WaitForExit(15000)) { $script:app.Kill() }
-        }
+    Step "Lines are seen where the window opens and elsewhere" {
+        $script:lost = $false
+        $script:app = Start-App ""
+        $h = Window-Of $script:app
+        Start-Sleep 6; Use-Window $h
+        $said = "opened at $($script:in -join ','): $(Across 0.3)"
+        [Hand]::Place($h, 0, 0, [Math]::Min(1280, $screen[0]), [Math]::Min(800, $screen[1] - 40))
+        Start-Sleep 1; Use-Window $h
+        $said += "; moved to $($script:in -join ','): $(Across 0.6)"
+        if ($script:lost) { Fail $said }
+        $said
     }
 }
 if (-not $Quick) {

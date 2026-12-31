@@ -138,8 +138,12 @@ real Claude Code). What failed has been changed since:
 
 Built from there, the app has passed all 41 steps that can be tested without installing it.
 
-The first start took 11 seconds there until something was seen, and what was drawn in the meantime was lost in part. On a computer with a
-graphics chip the canvas of 0.2.0 has stayed empty for one person, although it drew on every computer without one. The cause is not known yet.
+The first start took 11 seconds there until something was seen, and what was drawn in the meantime was lost in part.
+
+On graphics cards of NVIDIA the canvas of 0.2.0 stays empty, although the buttons are seen. A rented Tesla T4 has shown the same: white
+began where the window had been opened, and moved out of there the window showed some of the drawing. Rune puts windows together with what
+is behind them on those cards, so that G-SYNC does not make the screen flicker, and the canvas left next to nothing of its alpha. Now it is
+made opaque after it is painted (`TileRenderer::cover`). A test on such a card is still to be done with that.
 
 The tests there have also shown a mistake that all systems had: a computer too slow for the plan of a frame stopped drawing for good, and
 what changed never appeared. Now a visible tile waits for three frames at most until some of it is drawn, and those at the edge get their

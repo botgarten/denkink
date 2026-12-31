@@ -665,6 +665,7 @@ pub struct TileRenderer {
     warp: Option<Warp>,
     warper: Option<Warper>,
     wiper: Option<Wiper>,
+    cover: Option<Wiper>,
     /// Everything visible was there in the last frame.
     complete: bool,
     /// For the next frozen picture. Making a new one takes a few ms.
@@ -765,6 +766,7 @@ impl TileRenderer {
             warp: None,
             warper: None,
             wiper: None,
+            cover: None,
             complete: false,
             spare: None,
             page_layout: None,
@@ -914,6 +916,7 @@ impl TileRenderer {
         self.fader = Some(Fader::new(target, &layouts[0], kit));
         self.warper = Some(Warper::new(target, &layouts[0], kit));
         self.wiper = Some(Wiper::new(target, kit));
+        self.cover = Some(Wiper::cover(target, kit));
         self.page_layout = Some((layouts[0].clone(), sampler));
         self.grow();
         Ok(())
@@ -3012,6 +3015,14 @@ impl TileRenderer {
         self.paint_with(pass, self.quad_bind.as_ref(), true);
     }
 
+    /// After `paint`, for a window that is put together with what is behind it. The strokes need the alpha for themselves
+    /// and leave next to nothing of it, so white from behind would be added to all of them.
+    pub fn cover(&self, pass: &mut wgpu::RenderPass) {
+        if let Some(c) = &self.cover {
+            c.draw(pass);
+        }
+    }
+
     /// `on_screen`: with what goes away, which has the pattern of the paper already.
     fn paint_with(
         &self,
@@ -4198,6 +4209,42 @@ mod tests {
         settle(&mut r);
         assert_eq!(r.document().len(), 90);
         assert!((dark(&settle(&mut r)) / full - 0.9).abs() < 0.01);
+    }
+
+    #[test]
+    fn nothing_shines_through_the_covered_canvas() {
+        let mut r = TileRenderer::new(512, [Duration::from_millis(4); 2], 64 << 20);
+        r.init(300, 200).unwrap();
+        r.load(&bench_core::workload::generate(200, 3, false));
+        let cam = Camera {
+            center: [400.0, 300.0],
+            zoom: 0.5,
+        };
+        while !r.frame(cam).unwrap().sharp {
+            r.finish();
+        }
+        r.finish();
+        let raw = |r: &TileRenderer| r.target().unwrap().read_pixels().unwrap();
+        let before = raw(&r);
+        assert!(before.chunks(4).any(|p| p[3] < 255));
+        let t = r.target().unwrap();
+        let mut encoder = t.device.create_command_encoder(&Default::default());
+        r.cover(&mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &t.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        }));
+        t.queue.submit([encoder.finish()]);
+        for (a, b) in before.chunks(4).zip(raw(&r).chunks(4)) {
+            assert_eq!((&a[..3], 255), (&b[..3], b[3]));
+        }
     }
 
     #[test]
