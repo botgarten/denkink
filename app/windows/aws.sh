@@ -32,6 +32,14 @@ quota() {
         say "the account may use ${has%.*} processors of such computers in $AWS_REGION. One needs 4"
         return
     fi
+    asked=$(aws service-quotas list-requested-service-quota-change-history-by-quota --service-code ec2 --quota-code $QUOTA \
+        --query 'sort_by(RequestedQuotas, &Created)[-1].Status' --output text)
+    case $asked in
+        PENDING | CASE_OPENED)
+            echo "The account may not rent one yet. It has been asked for in $AWS_REGION, and AWS has not decided ($asked). Nothing to do but wait"
+            return 1 ;;
+        DENIED | NOT_APPROVED | CASE_CLOSED) echo "AWS has answered the last request with $asked. The mail from AWS says why" ;;
+    esac
     echo "The account may not rent one yet: ${has%.*} of the 4 processors that it needs, in $AWS_REGION. This asks for it:"
     echo "  aws service-quotas request-service-quota-increase --region $AWS_REGION --service-code ec2 --quota-code $QUOTA --desired-value 4"
     return 1
