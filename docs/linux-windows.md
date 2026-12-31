@@ -8,7 +8,7 @@ itself is there several times. This page says what is different, how to build it
 - **Keys.** ⌘ is Ctrl, ⌥ is Alt, and in the app they are called that. `?` shows all of them.
 - **Window.** The buttons of the window lie in our own strip at the top. On Linux they are where the desktop wants them.
 - **One window for all.** Whoever opens a drawing, an invitation or a `denkink://` link a second time gets the window that is there.
-- **Pens.** How hard a pen is pressed makes a line thicker, on tablets and on screens. The other end of the pen erases.
+- **Pens.** How hard a pen is pressed makes a line thicker, on tablets and on screens. That is switched on beside the pens.
 - **Fingers on the screen** draw, and two of them move and zoom, as on the phone.
 - **Drawing with the touchpad** (`T`) needs one that says where the fingers are. On Windows that is a precision touchpad. On Linux
   the package allows it with a rule for `udev`. After installing the archive by hand, `install.sh` says how to do that.
@@ -59,6 +59,15 @@ is built from source as here. Whoever passes the app on to many people has to lo
 computers there have no graphics chip. On Windows the tests of the core run one after the other: what DirectX uses instead of a chip
 there (WARP) has broken down in its own compiler while two tests compiled shaders at once. The app itself only ever has one device.
 
+[tour.ps1](../app/windows/tour.ps1) uses what others get. It installs a release, draws with a mouse, a pen and fingers that Windows
+makes up, writes, copies, saves, lets an agent and a second person in, and removes the app again. After every step it looks at the screen
+whether something has changed there, and in the end there is a report with pictures.
+[Another workflow](../.github/workflows/windows-tour.yml) runs it, and it runs on any Windows with nothing else installed:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File app\windows\tour.ps1 -Version 0.2.0
+```
+
 Without those computers, in containers:
 
 ```sh
@@ -108,6 +117,15 @@ On a real Windows (10.0.26100) without a graphics chip, where the processor comp
 
 A resting window takes at most 0.02 of 10 seconds of the processor there, and 310 MB. Against the same strokes drawn directly there is no
 difference for handwriting, and 8 of a million pixels differ when zoomed out over 100,000 strokes.
+
+The tour through version 0.2.0 on that Windows: 41 steps passed, 2 failed, and 4 could not be tested there (touchpad, camera, sound, a
+real Claude Code). What failed is open:
+
+- A picture that is on the clipboard without a PNG, as the key Print Screen puts it there, is not pasted.
+- The other end of a pen draws instead of erasing.
+
+The first start took 11 seconds there until something was seen, and what was drawn in the meantime was lost in part. On a computer with a
+graphics chip the canvas of 0.2.0 has stayed empty for one person, although it drew on every computer without one. The cause is not known yet.
 
 The tests there have also shown a mistake that all systems had: a computer too slow for the plan of a frame stopped drawing for good, and
 what changed never appeared. Now a visible tile waits for three frames at most until some of it is drawn, and those at the edge get their
