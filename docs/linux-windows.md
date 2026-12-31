@@ -70,6 +70,15 @@ powershell -ExecutionPolicy Bypass -File app\windows\tour.ps1 -Version 0.2.0
 powershell -ExecutionPolicy Bypass -File app\windows\tour.ps1 -Exe app\target\release\denkink.exe
 ```
 
+None of these has a graphics chip. [aws.sh](../app/windows/aws.sh) rents a Windows with one of NVIDIA from AWS for the same tour, brings the
+report here and gives everything back. It needs an account of one's own that may rent such computers, and has not been tried with a real
+one yet:
+
+```sh
+app/windows/aws.sh quota                    # whether the account may, and how to ask for it
+app/windows/aws.sh run 0.2.0                # or run path/to/setup.exe
+```
+
 Without those computers, in containers:
 
 ```sh
