@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What SignPath signs last: the installer with the signed app in it. Belongs into the artifact configuration "installer" there. -->
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file path="Denkink-${version}-windows-x86_64-setup.exe" product-name="Denkink" product-version="${version}">
+      <authenticode-sign description="Denkink Setup" description-url="https://denkink.app" />
+    </pe-file>
+  </zip-file>
+</artifact-configuration>

@@ -1,0 +1,117 @@
+# Builds the installer for Windows from what is in this repository, and has it signed by SignPath, see docs/signing.md. Without an
+# account there it builds the same, only not signed. It releases nothing: the files are below the run, as artifacts.
+name: Package for Windows
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: [claude/signed-windows]
+  pull_request:
+    paths: [app/windows/**, app/linux/Dockerfile, app/linux/in.sh, app/build.rs, .github/workflows/windows-package.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # Nobody gets a signature for what is only proposed.
+      SIGN: ${{ github.event_name != 'pull_request' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+    outputs:
+      signed: ${{ env.SIGN }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: version
+        run: echo "version=$(sed -n '/^\[workspace.package\]/,/^version/s/^version = "\(.*\)"/\1/p' app/Cargo.toml)" >> "$GITHUB_OUTPUT"
+      - run: sh app/windows/package.sh parts
+
+      - id: parts
+        uses: actions/upload-artifact@v4
+        with:
+          name: parts-not-signed
+          path: app/target/windows/parts
+          if-no-files-found: error
+      - if: env.SIGN == 'true'
+        run: sudo chown -R "$USER" app/target
+      - if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: denkink
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY || 'release-signing' }}
+          artifact-configuration-slug: parts
+          github-artifact-id: ${{ steps.parts.outputs.artifact-id }}
+          parameters: 'version: ${{ toJSON(steps.version.outputs.version) }}'
+          # A person has to approve it.
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: app/target/windows/parts
+
+      - run: sh app/windows/package.sh whole
+      - id: installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: installer-not-signed
+          path: app/target/download/*-setup.exe
+          if-no-files-found: error
+      - if: env.SIGN == 'true'
+        run: sudo chown -R "$USER" app/target
+      - if: env.SIGN == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: denkink
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY || 'release-signing' }}
+          artifact-configuration-slug: installer
+          github-artifact-id: ${{ steps.installer.outputs.artifact-id }}
+          parameters: 'version: ${{ toJSON(steps.version.outputs.version) }}'
+          wait-for-completion-timeout-in-seconds: 3600
+          output-artifact-directory: app/target/download
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Denkink-for-Windows
+          path: app/target/download/Denkink-*
+          if-no-files-found: error
+
+  # What came out is installed, looked at and taken away again.
+  look:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: Denkink-for-Windows
+          path: got
+      - shell: powershell
+        env:
+          SIGNED: ${{ needs.package.outputs.signed }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = (Get-ChildItem got\*-setup.exe).FullName
+          Start-Process $setup "/S" -Wait
+          $at = "$env:LOCALAPPDATA\Programs\Denkink"
+          Expand-Archive (Get-ChildItem got\*.zip).FullName zip
+          $all = @($setup, "$at\Denkink.exe", "$at\Uninstall.exe", (Get-ChildItem zip -Recurse -Filter Denkink.exe).FullName)
+          $bad = 0
+          foreach ($f in $all) {
+              $s = Get-AuthenticodeSignature $f
+              $who = if ($s.SignerCertificate) { $s.SignerCertificate.Subject } else { "nobody" }
+              Write-Output "$($s.Status), by $who, time $([bool]$s.TimeStamperCertificate), $((Get-Item $f).VersionInfo.ProductName) $((Get-Item $f).VersionInfo.ProductVersion): $(Split-Path $f -Leaf)"
+              if ($s.Status -ne "Valid") { $bad++ }
+          }
+          Start-Process "$at\Uninstall.exe" "/S" -Wait
+          Start-Sleep 5
+          if (Test-Path "$at\Denkink.exe") { throw "it is still there" }
+          if ($env:SIGNED -eq "true" -and $bad) { throw "$bad files have no valid signature" }
+      - shell: powershell
+        run: app\windows\tour.ps1 -Quick -Installer (Get-ChildItem got\*-setup.exe).FullName -Out quick
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: look
+          path: quick

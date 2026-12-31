@@ -6,6 +6,13 @@ SetCompressor /SOLID lzma
 
 Name "Denkink"
 OutFile "${OUT}"
+; What takes the app away again is signed on its own, before it goes into the installer. See package.sh.
+!ifdef KEEP
+    !uninstfinalize 'cp "%1" "${KEEP}"' = 0
+!endif
+!ifdef TAKE
+    !uninstfinalize 'cp "${TAKE}" "%1"' = 0
+!endif
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Denkink"
 InstallDirRegKey HKCU "Software\Denkink" "Folder"
