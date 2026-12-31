@@ -63,9 +63,11 @@ jobs:
         run: app\windows\tour.ps1 -Version $env:VERSION -Out tour
       - if: ${{ !cancelled() }}
         shell: bash
-        run: cat tour/report.md >> "$GITHUB_STEP_SUMMARY"
+        run: cat quick/report.md tour/report.md 2> /dev/null >> "$GITHUB_STEP_SUMMARY"
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: tour
-          path: tour
+          path: |
+            tour
+            quick

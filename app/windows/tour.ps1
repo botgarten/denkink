@@ -370,8 +370,14 @@ if ($Quick) {
         $script:lost = $false
         $script:app = Start-App ""
         $h = Window-Of $script:app
-        Start-Sleep 6; Use-Window $h
-        $said = "opened at $($script:in -join ','): $(Across 0.3)"
+        Use-Window $h
+        # The first start takes 11 s without a graphics chip, and what is drawn before the app says hello is lost.
+        for ($i = 0; $i -lt 120; $i++) {
+            if ([Hand]::Ink([Hand]::Shot((X 250), (Y 150), 500, 350)) -ge 1500 -and [Hand]::Title($h) -ne "Denkink") { break }
+            Start-Sleep -Milliseconds 250
+        }
+        Start-Sleep 2; Use-Window $h
+        $said = "seen after $([int]((Get-Date) - $script:app.StartTime).TotalSeconds) s, opened at $($script:in -join ','): $(Across 0.3)"
         [Hand]::Place($h, 0, 0, [Math]::Min(1280, $screen[0]), [Math]::Min(800, $screen[1] - 40))
         Start-Sleep 1; Use-Window $h
         $said += "; moved to $($script:in -join ','): $(Across 0.6)"
