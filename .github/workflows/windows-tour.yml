@@ -25,6 +25,17 @@ jobs:
         working-directory: app
     steps:
       - uses: actions/checkout@v5
+      # What a rented computer is told can only be tried there, but it has to be readable: the whole, and the scripts in it.
+      - shell: powershell
+        run: |
+          $all = Get-Content -Raw windows\aws.ps1
+          $parts = @($all) + @([regex]::Matches($all, "(?ms)^@'\r?\n(.*?)\r?\n'@") | ForEach-Object { $_.Groups[1].Value })
+          foreach ($p in $parts) {
+              $wrong = $null
+              [void][Management.Automation.Language.Parser]::ParseInput($p, [ref]$null, [ref]$wrong)
+              if ($wrong) { $wrong | ForEach-Object { Write-Output $_.Message }; exit 1 }
+          }
+          "$($parts.Count) scripts can be read"
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       # What belongs to Windows. The other workflow runs all of them.
       - run: cargo test --profile quick -p denkink -- --test-threads 4
