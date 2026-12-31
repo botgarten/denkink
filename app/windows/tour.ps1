@@ -414,18 +414,27 @@ Step "Everything copied and pasted" {
     Key "esc", "u", "b"
     "$(More $n 1000 'what was pasted'); $kinds"
 }
-Step "Picture from the clipboard" {
-    $b = New-Object Drawing.Bitmap 200, 120
-    $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::FromArgb(220, 30, 40)); $g.Dispose()
-    [Windows.Forms.Clipboard]::SetImage($b)
+function Paste-Red {
     [Hand]::At((X 450), (Y 300)); Key "ctrl+v"; Start-Sleep 2
     $n = [Hand]::Like((Shot $all), 220, 30, 40)
-    Key "esc", "b"
+    Key "esc", "u", "b"
     More $n 2000 "the red picture"
+}
+$red = New-Object Drawing.Bitmap 200, 120
+$g = [Drawing.Graphics]::FromImage($red); $g.Clear([Drawing.Color]::FromArgb(220, 30, 40)); $g.Dispose()
+Step "Picture from the clipboard, as browsers put it there" {
+    $m = New-Object IO.MemoryStream; $red.Save($m, [Drawing.Imaging.ImageFormat]::Png)
+    $d = New-Object Windows.Forms.DataObject; $d.SetData("PNG", $false, $m)
+    [Windows.Forms.Clipboard]::SetDataObject($d, $true)
+    Paste-Red
+}
+Step "Picture from the clipboard, as the key Print Screen puts it there" {
+    [Windows.Forms.Clipboard]::SetImage($red)
+    Paste-Red
 }
 foreach ($p in @(@("Hotkeys", "shift+?"), @("Layers", "l"), @("Places", "k"), @("Paper", "p"), @("Search", "ctrl+f"), @("All drawings", "g"))) {
     $key = $p[1]
-    Step "Panel $($p[0])" { $n = Changes $all { Key $key; Start-Sleep 1 }; More $n 1500 "it" }
+    Step "Panel $($p[0])" { $n = Changes @(20, 60, 900, ($script:in[3] - 135)) { Key $key; Start-Sleep 1 }; More $n 1500 "it" }
     Key "esc"; Start-Sleep -Milliseconds 600
 }
 
@@ -433,6 +442,10 @@ foreach ($p in @(@("Hotkeys", "shift+?"), @("Layers", "l"), @("Places", "k"), @(
 
 Step "New drawing" { Key "ctrl+n"; Start-Sleep 2; Key "b"; "'$([Hand]::Title($script:w))'" }
 Step "Pen that says its pressure" {
+    # The brush in use opens its settings, and there it is switched on.
+    Click ($script:in[2] / 2 - 152) ($script:in[3] - 40); Start-Sleep 1
+    Press-Button "Lines get thicker when you press, thinner when you hurry"
+    Key "esc", "b"
     $light = Brings @(60, 80, 400, 60) { [Hand]::Touch(3, @(, (Way 80, 110, 440, 110)), 0.1, 0.1, $false) }
     $hard = Brings @(60, 160, 400, 60) { [Hand]::Touch(3, @(, (Way 80, 190, 440, 190)), 0.95, 0.95, $false) }
     if ($light -lt 100) { Fail "the light line is not there: $light pixels" }
@@ -498,7 +511,11 @@ Step "A file opens in the window that is there" {
 Step "An agent comes to the table" {
     Key "ctrl+n"; Start-Sleep 2; Key "j"; Start-Sleep 2
     $a = Start-App "mcp --agent Scout" "talk"
-    $say = { param($t) $a.StandardInput.WriteLine($t); $a.StandardInput.Flush() }
+    # Not with the writer of .NET, which begins with a mark that is no JSON.
+    $say = {
+        param($t) $b = [Text.Encoding]::UTF8.GetBytes("$t`n")
+        $a.StandardInput.BaseStream.Write($b, 0, $b.Length); $a.StandardInput.BaseStream.Flush()
+    }
     $hear = {
         param($seconds) $t = $a.StandardOutput.ReadLineAsync()
         if (-not $t.Wait($seconds * 1000)) { Fail "the agent gets no answer" }; $t.Result
