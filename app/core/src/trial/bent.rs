@@ -913,3 +913,28 @@ fn a_part_of_a_text_has_its_own_color() {
         t.check_file();
     }
 }
+
+/// A copy shares its words with the text that it is from. One of them is bent, and the file keeps how each of them looks.
+#[test]
+fn only_the_copy_is_bent() {
+    for shape in [TextShape::Arc, TextShape::Wave, TextShape::Circle] {
+        let mut t = Trial::large();
+        t.input(Input::Use(Tool::Text));
+        t.tap([500.0, 500.0]);
+        t.act(Act::Type("Hallo Welt".into(), 10, 10));
+        t.act(Act::EndTyping);
+        t.input(Input::Use(Tool::Select));
+        t.input(Input::All);
+        t.input(Input::Copy);
+        t.input(Input::Paste(true));
+        t.act(Act::Bend(shape));
+        t.frame();
+        let forms = |all: &[Drawn]| -> Vec<bool> {
+            let texts = all.iter().filter_map(|d| d.stroke().extra().text.clone());
+            texts.map(|t| t.form.is_some()).collect()
+        };
+        let now = forms(&t.r.document());
+        assert!(now.contains(&true) && now.contains(&false), "{shape:?}");
+        t.check_file();
+    }
+}

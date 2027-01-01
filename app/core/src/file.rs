@@ -93,12 +93,12 @@ pub fn encode(strokes: &[Drawn], at: &Place, cam: Camera, doc: &Doc) -> Vec<u8> 
 }
 
 /// A number for each different thing.
-struct Numbers<T> {
+struct Numbers<K, T> {
     all: Vec<T>,
-    by: HashMap<usize, u32>,
+    by: HashMap<K, u32>,
 }
 
-impl<T> Numbers<T> {
+impl<K: std::hash::Hash + Eq, T> Numbers<K, T> {
     fn new() -> Self {
         Self {
             all: Vec::new(),
@@ -106,12 +106,24 @@ impl<T> Numbers<T> {
         }
     }
 
-    fn of(&mut self, address: usize, make: impl FnOnce() -> T) -> u32 {
-        *self.by.entry(address).or_insert_with(|| {
+    fn of(&mut self, key: K, make: impl FnOnce() -> T) -> u32 {
+        *self.by.entry(key).or_insert_with(|| {
             self.all.push(make());
             self.all.len() as u32 - 1
         })
     }
+}
+
+/// Strokes with the same of these share what is written about their text. A copy shares its words with the text that it is from, but
+/// one of them may be bent or broken into lines in another way.
+fn alike(t: &Text) -> (usize, u32, u32, usize) {
+    let form = t.form.as_ref().map_or(0, |f| Arc::as_ptr(f) as usize);
+    (
+        t.content.as_ptr() as usize,
+        t.wrap.to_bits(),
+        t.strokes,
+        form,
+    )
 }
 
 pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &Doc) -> Vec<u8> {
@@ -124,15 +136,15 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
             places.len() as u32 - 1
         });
     }
-    let mut images: Numbers<&ImageData> = Numbers::new();
-    let mut texts: Numbers<&Text> = Numbers::new();
+    let mut images: Numbers<usize, &ImageData> = Numbers::new();
+    let mut texts: Numbers<_, &Text> = Numbers::new();
     for (_, s) in strokes.iter().filter(|s| s.1.extra.is_some()) {
         let e = s.extra();
         if let Some(i) = &e.image {
             images.of(Arc::as_ptr(&i.data) as usize, || &i.data);
         }
         if let Some(t) = &e.text {
-            texts.of(t.content.as_ptr() as usize, || t);
+            texts.of(alike(t), || t);
         }
     }
     let points: usize = strokes.iter().map(|s| s.1.points.len()).sum();
@@ -241,7 +253,7 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
             i.uv.iter().for_each(|v| out.extend(v.to_le_bytes()));
         }
         if let Some(t) = &e.text {
-            let n = texts.by[&(t.content.as_ptr() as usize)];
+            let n = texts.by[&alike(t)];
             out.extend(n.to_le_bytes());
             let both = t.at.iter().chain(&t.em);
             both.for_each(|v| out.extend(v.to_le_bytes()));
