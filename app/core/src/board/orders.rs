@@ -3,7 +3,7 @@
 
 use super::forms::{self, Form, Placed};
 use super::styling::{
-    Looks, Way, follows, is_led, is_line, is_open, line_among, painted, texts_in,
+    Course, Looks, Way, courses, follows, is_led, line_among, one_course, painted, texts_in,
 };
 use super::*;
 use std::collections::BTreeMap;
@@ -24,14 +24,24 @@ pub struct Thing {
     pub what: &'static str,
     /// How its words look.
     pub looks: Looks,
-    /// The words go along this one: its place in the list, and that of a part of it.
-    pub along: Option<(usize, Option<usize>)>,
+    /// The line that the words go along.
+    pub along: Option<Led>,
     /// Of several lines, the one that was drawn last.
     pub newest: bool,
     /// What it is made of, if that can be told apart: lines that touch each other, and what is in a group.
     pub parts: Vec<Thing>,
     /// Of a part: the other part that it belongs to, by its place among them.
     pub within: Option<usize>,
+}
+
+/// What a text goes along.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Led {
+    /// Its place in the list, and that of a part of it.
+    pub thing: usize,
+    pub part: Option<usize>,
+    /// The line or the text is not as it was then.
+    pub changed: bool,
 }
 
 /// Where an arrow leads.
@@ -294,8 +304,11 @@ impl Board {
                 let inside =
                     |i: &[f64; 4]| o[0] <= i[0] && o[1] <= i[1] && i[2] <= o[2] && i[3] <= o[3];
                 // A text along a line lies beside lines, and not in them.
-                let led = lists[b].iter().all(|i| is_led(&all[*i]))
-                    && lists[a].iter().all(|i| is_open(&all[*i]));
+                let own = |l: &[usize]| l.iter().map(|i| all[*i].clone()).collect::<Vec<_>>();
+                let led = lists[b].iter().all(|i| is_led(&all[*i])) && {
+                    let lines = courses(&own(&lists[a]), r.place());
+                    !lines.is_empty() && lines.iter().all(Course::is_open)
+                };
                 if !led && inner.as_ref().is_some_and(inside) {
                     joined.join(lists[a][0], lists[b][0]);
                 }
@@ -422,27 +435,18 @@ impl Board {
     /// Which line each text goes along, and which one was drawn last: whoever hears "the line" has to know which one is meant.
     fn tell_lines(&self, things: &mut [Thing], r: &TileRenderer) {
         type At = (usize, Option<usize>);
-        let all = |things: &[Thing]| -> Vec<(At, Vec<u64>)> {
-            let one = |(i, t): (usize, &Thing)| {
-                let parts = t.parts.iter().enumerate();
-                let parts: Vec<(At, Vec<u64>)> =
-                    parts.map(|(k, p)| ((i, Some(k)), p.keys.clone())).collect();
-                [((i, None), t.keys.clone())].into_iter().chain(parts)
-            };
-            things.iter().enumerate().flat_map(one).collect()
-        };
-        let all: Vec<(At, Vec<Drawn>)> = all(things)
-            .into_iter()
-            .map(|(at, keys)| (at, keys.iter().filter_map(|k| r.drawn(*k)).collect()))
-            .collect();
-        let line = |own: &[Drawn]| -> Option<Drawn> {
-            let mut lines = own.iter().filter(|d| !select::is_shadow(d.stroke()));
-            let one = lines.next().filter(|d| is_line(d))?;
-            lines.next().is_none().then(|| one.clone())
-        };
-        let lines: Vec<(At, Drawn)> = all
+        let mut all: Vec<(At, Vec<Drawn>)> = Vec::new();
+        for (i, t) in things.iter().enumerate() {
+            let parts = t.parts.iter().enumerate().map(|(k, p)| ((i, Some(k)), p));
+            for (at, t) in [((i, None), t)].into_iter().chain(parts) {
+                let mut own: Vec<Drawn> = t.keys.iter().filter_map(|k| r.drawn(*k)).collect();
+                own.sort_by_key(|d| d.key);
+                all.push((at, own));
+            }
+        }
+        let lines: Vec<&(At, Vec<Drawn>)> = all
             .iter()
-            .filter_map(|(at, own)| Some((*at, line(own)?)))
+            .filter(|(_, own)| one_course(own, r.place()).is_some())
             .collect();
         fn of(things: &mut [Thing], (i, k): (usize, Option<usize>)) -> &mut Thing {
             match k {
@@ -451,18 +455,29 @@ impl Board {
             }
         }
         for (at, own) in &all {
-            if own.iter().all(is_led) && !own.is_empty() {
-                let mut own = own.clone();
-                own.sort_by_key(|d| d.key);
-                let found = lines.iter().find(|l| follows(&own, &l.1));
-                of(things, *at).along = found.map(|l| l.0);
+            if !own.is_empty() && own.iter().all(is_led) {
+                let how = |l: &&(At, Vec<Drawn>)| {
+                    let same = follows(own, &one_course(&l.1, &own[0].place)?)?;
+                    Some(Led {
+                        thing: l.0.0,
+                        part: l.0.1,
+                        changed: !same,
+                    })
+                };
+                let found = lines.iter().filter_map(|l| how(l));
+                of(things, *at).along = found.min_by_key(|l| l.changed);
             }
         }
-        let open = || lines.iter().filter(|l| is_open(&l.1) && !is_link(&l.1));
-        if open().count() > 1
-            && let Some(last) = open().max_by_key(|l| l.1.key)
-        {
-            of(things, last.0).newest = true;
+        let open = lines.iter().filter_map(|(at, own)| {
+            let line = one_course(own, r.place())?;
+            (line.is_open() && !own.iter().any(is_link)).then_some((line.key, *at))
+        });
+        let mut open: Vec<(u64, At)> = open.collect();
+        // A part that is all of a thing is the same line.
+        open.sort_unstable();
+        open.dedup_by_key(|l| l.0);
+        if let [_, .., last] = open[..] {
+            of(things, last.1).newest = true;
         }
     }
 
@@ -651,7 +666,23 @@ impl Board {
                     let before = drawn_of(&all, &moved_with(&all, list), r);
                     if let Some(b) = extent(&before, CLOSE * self.pt(), r) {
                         let shift = [0, 1].map(|i| (b[i + 2] - b[i]) * (1.0 - by) / 2.0);
-                        touched.extend(self.bring(&before, *by, shift, &mut step, r)?);
+                        let keys = self.bring(&before, *by, shift, &mut step, r)?;
+                        // A line that becomes shorter is still as thick.
+                        let (mut old, mut new) = (Vec::new(), Vec::new());
+                        for i in list {
+                            let own = drawn_of(&all, &[*i], r);
+                            if one_course(&own, r.place()).is_none() {
+                                continue;
+                            }
+                            for d in own.into_iter().filter(|d| keys.contains(&d.key)) {
+                                new.push(d.changed(|s| s.width = (f64::from(s.width) / by) as f32));
+                                old.push(d);
+                            }
+                        }
+                        if !old.is_empty() {
+                            self.put(&mut step, old, new, r)?;
+                        }
+                        touched.extend(keys);
                     }
                 }
                 Order::Redraw(list, lines) => {
@@ -1297,6 +1328,41 @@ impl Board {
         Ok(keys)
     }
 
+    /// Another course for something that is one line: as long as it was, as thick, and still the same one. None: it is more than that.
+    fn redraw_line(&self, old: &[Drawn], line: &[P], r: &TileRenderer) -> Option<Drawn> {
+        let first = old.iter().find(|d| !select::is_shadow(d.stroke()))?;
+        let was = one_course(old, &first.place).filter(Course::is_open)?;
+        if old.iter().any(is_link) {
+            return None;
+        }
+        let b = extent(old, CLOSE * self.pt(), r)?;
+        let map = r.place().to(&first.place);
+        let (a, c) = (map.at([b[0], b[1]]), map.at([b[2], b[3]]));
+        // Without the thickness, which comes on top of it.
+        let side = (c[0] - a[0]).max(c[1] - a[1]) - 2.0 * was.half;
+        let edge = |i: usize| {
+            let all = || line.iter().map(|p| p[i]);
+            (
+                all().fold(f64::MAX, f64::min),
+                all().fold(f64::MIN, f64::max),
+            )
+        };
+        let (x, y) = (edge(0), edge(1));
+        let long = (x.1 - x.0).max(y.1 - y.0);
+        if long <= 0.0 || side <= 0.0 {
+            return None;
+        }
+        let middle = [(a[0] + c[0]) / 2.0, (a[1] + c[1]) / 2.0];
+        let of = [(x.0 + x.1) / 2.0, (y.0 + y.1) / 2.0];
+        let at = |p: &P| [0, 1].map(|i| (middle[i] + (p[i] - of[i]) * side / long) as f32);
+        Some(first.changed(|s| {
+            s.points = line.iter().map(at).collect();
+            // Smooth through all points.
+            (s.curve, s.handles, s.pressure) = (true, Vec::new(), Vec::new());
+            s.tidy();
+        }))
+    }
+
     /// Draws something anew where it is, as large and in the same color. Its words stay, and arrows hold on to it as before.
     fn redraw(
         &mut self,
@@ -1315,6 +1381,18 @@ impl Board {
         };
         if lines.is_empty() || there(r).is_empty() {
             return Ok(Instead::default());
+        }
+        if let [line] = lines
+            && let Some(one) = self.redraw_line(&there(r), line, r)
+        {
+            // A line stays one that the hand can bend, and that a text can go along.
+            let old = there(r);
+            let gone = keys_of(&old);
+            t.keys.retain(|k| !gone.contains(k));
+            t.keys.push(one.key);
+            let other = (gone, vec![one.key]);
+            self.put(step, old, vec![one], r)?;
+            return Ok(other);
         }
         let group = self.one_group(&t.keys, step, r)?;
         let old = there(r);
@@ -1338,9 +1416,21 @@ impl Board {
         let layer = old[0].stroke().extra().layer;
         let mut new = self.strokes_of(&[small], 100.0, [red, green, blue, 255], r);
         new.retain(|d| shaded || !select::is_shadow(d.stroke()));
+        // As thick as it was, as far as that fits something so large.
+        let wide = |d: &Drawn| f64::from(d.stroke().width) * d.place.to(r.place()).scale;
+        let plain = |d: &&Drawn| !select::is_shadow(d.stroke());
+        let mut was: Vec<f64> = old.iter().filter(plain).map(wide).collect();
+        was.sort_by(f64::total_cmp);
+        let made = new.iter().find(plain).map_or(0.0, wide);
+        let most = made.max(0.04 * side / self.cam.zoom);
+        let thicker = match was.get(was.len() / 2) {
+            Some(w) if made > 0.0 => (w.min(most) / made) as f32,
+            _ => 1.0,
+        };
         let new: Vec<Drawn> = new
             .iter()
-            .map(|d| with(d, |e| (e.layer, e.group) = (layer, group)))
+            .map(|d| d.changed(|s| s.width *= thicker))
+            .map(|d| with(&d, |e| (e.layer, e.group) = (layer, group)))
             .collect();
         let gone = keys_of(&old);
         t.keys.retain(|k| !gone.contains(k));
@@ -1524,6 +1614,7 @@ fn what(all: &[Drawn]) -> &'static str {
         _ if is(|s| s.extra().text.is_some()) => "words",
         _ if is(|s| s.image().is_some()) => "image",
         _ if is(select::only_fill) => "color",
+        2.. if !has_card && one_course(all, &all[0].place).is_some() => "line",
         1 if has_card => "frame",
         _ if has_card => "card",
         1 => "line",

@@ -1938,8 +1938,14 @@ fn listed(things: &[Thing], locked: &[[f64; 4]], by: f64) -> String {
     let looks = |t: &Thing| {
         let mut out = match t.looks.form {
             Some("line") => match t.along {
-                Some((i, None)) => format!(" along {}", i + 1),
-                Some((i, Some(k))) => format!(" along {}.{}", i + 1, k + 1),
+                Some(l) => {
+                    let part = l.part.map_or(String::new(), |k| format!(".{}", k + 1));
+                    let since = match l.changed {
+                        true => " as that was before it was changed, so no longer quite",
+                        false => "",
+                    };
+                    format!(" along {}{part}{since}", l.thing + 1)
+                }
                 None => String::from(" along a line that is not drawn"),
             },
             Some("spiral") => String::from(" in a spiral"),
@@ -3406,6 +3412,7 @@ fn wish(state: &mut State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use denkink_core::board::Led;
 
     const WINDOW: [f32; 2] = [1280.0, 800.0];
 
@@ -3415,78 +3422,112 @@ mod tests {
         point(s, e)
     }
 
-    /// Asks the Claude Code that is installed here, which its owner pays for: does it understand which line is meant? `cargo test
-    /// --release real_words -- --ignored --nocapture`.
+    /// Tells it to the Claude Code that is installed here, which its owner pays for. There is a text along a line, and then that is
+    /// bent by hand, or another one is drawn so far below it. What the text goes along then, whether that was drawn last, and how thick
+    /// the thickest line is.
+    fn really_told(said: &str, bent: bool, below: Option<f64>) -> (Option<Led>, bool, f32) {
+        use crate::trial::Trial;
+        use denkink_core::board::{Act, Order, TextWay};
+        let mut t = Trial::with_time([Duration::from_millis(4); 2], [1600, 1000]);
+        let words = "Wir feiern, bis die Sonne aufgeht";
+        t.input(Input::Use(Tool::Text));
+        t.tap([300.0, 150.0]);
+        t.act(Act::Type(words.into(), words.len(), words.len()));
+        t.act(Act::EndTyping);
+        let curve = |t: &mut Trial, y: f64, high: f64| {
+            t.input(Input::Use(Tool::Brush));
+            let on = |i: i32| {
+                let x = f64::from(i) / 59.0;
+                [300.0 + 800.0 * x, y + high * (x * 7.0).sin()]
+            };
+            t.input(Input::Move(on(0)));
+            t.input(Input::Primary(true));
+            (1..60).for_each(|i| t.input(Input::Move(on(i))));
+            t.input(Input::Primary(false));
+        };
+        curve(&mut t, 420.0, 120.0);
+        let (room, ink) = ([0.0, 0.0, 1600.0, 1000.0], [20, 20, 40, 255]);
+        let things = t.b.things_in_view(&mut t.r).unwrap();
+        let text = things.iter().position(|x| x.written).unwrap();
+        let first = Order::Bend(vec![text], TextWay::Along(1 - text));
+        t.b.obey(&things, &[first], room, ink, &mut t.r).unwrap();
+        if let Some(by) = below {
+            curve(&mut t, 420.0 + by, -120.0);
+        }
+        if bent {
+            t.input(Input::Use(Tool::Hand));
+            let on = [900.0, 420.0 + 120.0 * (0.75_f64 * 7.0).sin()];
+            t.input(Input::Move(on));
+            t.frame();
+            t.drag(&[on, [on[0], on[1] + 130.0]]);
+            t.input(Input::Use(Tool::Brush));
+        }
+        while !t.frame() {}
+        let px = t.r.read_pixels().unwrap();
+        let things = t.b.things_in_view(&mut t.r).unwrap();
+        let told = format!(
+            "{} The person tells you: “{said}”\n{}\n",
+            begin_words(),
+            listed(&things, &[], 1.0)
+        );
+        let mut a = Along::new(Arc::new(|| {}));
+        let paint = Box::new(move || Ok(([1600, 1000], px)));
+        a.ask(By::Claude, Task::Order, paint, told.clone()).unwrap();
+        let begun = Instant::now();
+        loop {
+            assert!(begun.elapsed().as_secs() < 90, "no answer");
+            std::thread::sleep(Duration::from_millis(50));
+            for n in a.hear() {
+                let News::Orders(orders, _, say) = n else {
+                    println!("{n:?}");
+                    continue;
+                };
+                t.b.obey(&things, &orders, room, ink, &mut t.r).unwrap();
+                let short: String = format!("{orders:?}").chars().take(200).collect();
+                println!(
+                    "{told}\n-> {short} {say:?}\n{} s\n",
+                    begun.elapsed().as_secs()
+                );
+                let now = t.b.things_in_view(&mut t.r).unwrap();
+                let text = now.iter().find(|x| x.looks.form.is_some()).unwrap();
+                let line = text.along.map(|l| (&now[l.thing], l.part));
+                let line = line.map(|(t, k)| k.map_or(t, |k| &t.parts[k]));
+                let all = t.r.document();
+                let own = all.iter().filter(|d| d.stroke().extra().text.is_none());
+                let wide = own.map(|d| d.stroke().width).fold(0.0, f32::max);
+                return (text.along, line.is_some_and(|l| l.newest), wide);
+            }
+        }
+    }
+
+    /// `cargo test --release real_words -- --ignored --nocapture`.
     #[test]
     #[ignore = "asks Claude Code"]
     fn real_words_go_along_the_new_line() {
-        use crate::trial::Trial;
-        use denkink_core::board::{Act, Order, TextWay};
-        let asks = [
-            "Pass den Text nochmal an die Linie an",
-            "Jetzt an die neue Linie anpassen",
-        ];
-        let run = |said: &'static str, up: f64| {
-            let mut t = Trial::with_time([Duration::from_millis(4); 2], [1600, 1000]);
-            let words = "Wir feiern, bis die Sonne aufgeht";
-            t.input(Input::Use(Tool::Text));
-            t.tap([300.0, 150.0]);
-            t.act(Act::Type(words.into(), words.len(), words.len()));
-            t.act(Act::EndTyping);
-            let curve = |t: &mut Trial, y: f64, high: f64| {
-                t.input(Input::Use(Tool::Brush));
-                let on = |i: i32| {
-                    let x = f64::from(i) / 59.0;
-                    [300.0 + 800.0 * x, y + high * (x * 7.0).sin()]
-                };
-                t.input(Input::Move(on(0)));
-                t.input(Input::Primary(true));
-                (1..60).for_each(|i| t.input(Input::Move(on(i))));
-                t.input(Input::Primary(false));
-            };
-            curve(&mut t, 420.0, 120.0);
-            let room = [0.0, 0.0, 1600.0, 1000.0];
-            let things = t.b.things_in_view(&mut t.r).unwrap();
-            let text = things.iter().position(|x| x.written).unwrap();
-            let first = Order::Bend(vec![text], TextWay::Along(1 - text));
-            let ink = [20, 20, 40, 255];
-            t.b.obey(&things, &[first], room, ink, &mut t.r).unwrap();
-            curve(&mut t, 420.0 + up, -120.0);
-            while !t.frame() {}
-            let px = t.r.read_pixels().unwrap();
-            let things = t.b.things_in_view(&mut t.r).unwrap();
-            let told = format!(
-                "{} The person tells you: “{said}”\n{}\n",
-                begin_words(),
-                listed(&things, &[], 1.0)
-            );
-            let mut a = Along::new(Arc::new(|| {}));
-            let paint = Box::new(move || Ok(([1600, 1000], px)));
-            a.ask(By::Claude, Task::Order, paint, told.clone()).unwrap();
-            let begun = Instant::now();
-            loop {
-                assert!(begun.elapsed().as_secs() < 90, "no answer");
-                std::thread::sleep(Duration::from_millis(50));
-                for n in a.hear() {
-                    if let News::Orders(orders, _, say) = n {
-                        t.b.obey(&things, &orders, room, ink, &mut t.r).unwrap();
-                        let now = t.b.things_in_view(&mut t.r).unwrap();
-                        let text = now.iter().find(|x| x.looks.form.is_some()).unwrap();
-                        let (i, k) = text.along.expect("it goes along a line");
-                        let line = k.map_or(&now[i], |k| &now[i].parts[k]);
-                        println!(
-                            "{told}\n-> {orders:?} {say:?}\n{} s\n",
-                            begun.elapsed().as_secs()
-                        );
-                        assert!(line.newest);
-                        return;
-                    }
-                    println!("{n:?}");
-                }
-            }
-        };
-        run(asks[0], 50.0);
-        run(asks[1], 300.0);
+        for (said, below) in [
+            ("Pass den Text nochmal an die Linie an", 50.0),
+            ("Jetzt an die neue Linie anpassen", 300.0),
+        ] {
+            assert!(really_told(said, false, Some(below)).1, "{said}");
+        }
+    }
+
+    #[test]
+    #[ignore = "asks Claude Code"]
+    fn real_words_follow_a_changed_line() {
+        for (said, bent) in [
+            ("Pass den Text an den neuen Linienverlauf an", true),
+            (
+                "Zeichne die Linie neu, mit mehr Wellen, und lass den Text daran entlanglaufen",
+                false,
+            ),
+            ("Halbiere die Linie und pass den Text an", false),
+        ] {
+            let (led, _, wide) = really_told(said, bent, None);
+            println!("{led:?}, {wide} thick");
+            assert!(led.is_some_and(|l| !l.changed), "{said}");
+            assert!(wide > 5.0, "{said}: it became thin, {wide}");
+        }
     }
 
     fn block(name: &str) -> Block {
@@ -4028,7 +4069,11 @@ mod tests {
         let all = listed(&bent, &[], 0.5);
         let says = "\n1: words “Garten” along a line that is not drawn, “Gar” in #ff0010 at 5";
         assert!(all.contains(says), "{all}");
-        bent[0].along = Some((2, Some(0)));
+        bent[0].along = Some(denkink_core::board::Led {
+            thing: 2,
+            part: Some(0),
+            changed: false,
+        });
         let mut line = bent[0].clone();
         (line.what, line.newest, line.written) = ("line", true, false);
         (line.words, line.looks) = (String::new(), Default::default());

@@ -199,7 +199,8 @@ move down.
 - **Texts can have another look:** `text_style` puts a text on an arc, a wave, in a circle, in a spiral, along something that is drawn or along a
   line that the agent only names, and gives some of its words a color, also on cards. It goes to where there is room if it would lie on something. `table_look`
   tells as `form`, `along` and `colored` what a text has. If somebody draws another line and wants it again, the text goes along the newest one that
-  it does not go along yet: "Denk it!" hears which line that is. "Denk it!" does the same with `FORM` and `PAINT`. Cards stay straight, and no agent pulls single dots.
+  it does not go along yet: "Denk it!" hears which line that is. If the line itself was bent or drawn anew, they hear that, too, as
+  `line_has_changed`. A line that is made shorter or drawn anew stays one line, and as thick as it was. "Denk it!" does the same with `FORM` and `PAINT`. Cards stay straight, and no agent pulls single dots.
 - **Other words keep the look:** whoever changes a text, an agent as well, leaves its form and the colors of the words that stay.
 - **Arrows can be bent:** with the hand (`D`), in the middle of the line. Pulled near one end and then near the other, it becomes
   an S, and pulled back it snaps straight. The bend stays when what the arrow holds on to is moved. With shift the hand moves

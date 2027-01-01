@@ -119,12 +119,13 @@ Words that stand for themselves go on an arc, or with one of these in its place:
 ones), straight (takes a form away). FORM 3 | along 5 lets them go along the line of 5. FORM 3 | path lets them go along one SVG path of yours from \
 left to right, of which only counts how it is bent. The list says which line words go along now. If they have drawn another one, or want it \
 again, they mean one that the words do not go along yet, usually the one that was drawn last: give FORM again with \
-the number of that one, such as FORM 2 | along 1.2, also if the old line is still there. Not for words on cards or beside arrows. Only if they want something like that, or \
+the number of that one, such as FORM 2 | along 1.2, also if the old line is still there. Words do not follow by themselves when their line is \
+changed or drawn anew, by them or by you: then give FORM for the same line once more. Not for words on cards or beside arrows. Only if they want something like that, or \
 for one heading if it shall look good or playful.
 SIZE 1 2 | 1.5
-So many times as large as now, all of it together.
+So many times as large as now, all of it together. A single line becomes shorter or longer, and stays as thick.
 REDRAW 3 | path
-A better or another drawing in the place of the one that is there, as large and in the same color. Its words and arrows stay.
+A better or another drawing in the place of the one that is there, as large, as thick and in the same color. Its words and arrows stay.
 THICK 3 | 2
 So many times as thick as now: its lines, or words that are meant alone.
 FILL 3 | #rrggbb

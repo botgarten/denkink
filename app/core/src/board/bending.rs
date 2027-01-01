@@ -639,18 +639,30 @@ impl Board {
 }
 
 /// A line for a text, as points in this world, and half its width.
-pub(super) fn line_of(line: &Drawn, to: &Place) -> Option<(Vec<P>, f64)> {
+fn line_of(line: &Drawn, to: &Place) -> Option<(Vec<P>, f64)> {
+    let (all, half) = points_of(line, to)?;
+    Some((upright(all), half))
+}
+
+/// The same as it was drawn.
+pub(super) fn points_of(line: &Drawn, to: &Place) -> Option<(Vec<P>, f64)> {
     let map = line.place.to(to);
     let all = body::flat(line.stroke());
     let mut all: Vec<P> = all.into_iter().map(|p| map.at(p)).collect();
     all.dedup();
-    let (a, b) = (*all.first()?, *all.last()?);
-    // However it was drawn, the letters do not stand on their heads.
-    if b[0] < a[0] && (a[0] - b[0]) > (a[1] - b[1]).abs() {
-        all.reverse();
-    }
     let half = f64::from(line.stroke().width) / 2.0 * map.scale;
     (all.len() > 1).then_some((all, half))
+}
+
+/// However it was drawn, the letters do not stand on their heads.
+pub(super) fn upright(mut all: Vec<P>) -> Vec<P> {
+    if let (Some(a), Some(b)) = (all.first(), all.last())
+        && b[0] < a[0]
+        && (a[0] - b[0]) > (a[1] - b[1]).abs()
+    {
+        all.reverse();
+    }
+    all
 }
 
 #[cfg(test)]

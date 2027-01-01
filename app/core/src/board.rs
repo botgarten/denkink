@@ -50,7 +50,7 @@ pub use beside::{
     Beside, LETTERS as SMALL_LETTERS, SHADOW, SHADOW_COLOR, SIDE as SMALL_SIDE, Small, Window,
 };
 pub use forms::Form;
-pub use orders::{Link, NEW, Order, Thing, part};
+pub use orders::{Led, Link, NEW, Order, Thing, part};
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
 pub use styling::{Looks, Way as TextWay, shape_named};
 pub use table::{

@@ -3890,7 +3890,7 @@ fn whatever_agents_do_with_texts() {
 /// takes the old one again.
 #[test]
 fn a_text_goes_along_the_new_line() {
-    use crate::board::{Order, TextWay};
+    use crate::board::{Led, Order, TextWay};
     const WORDS: &str = "Wir feiern, bis die Sonne aufgeht";
     for (wide, up, gone) in [
         (900.0, 60.0, false),
@@ -3954,7 +3954,14 @@ fn a_text_goes_along_the_new_line() {
         obey(&mut t, i, k);
         let near = away(&mut t, old);
         let i = text(&mut t);
-        assert_eq!(things(&mut t)[i].along, Some((1 - i, None)), "{what}");
+        let led = |thing: usize, part: Option<usize>| {
+            Some(Led {
+                thing,
+                part,
+                changed: false,
+            })
+        };
+        assert_eq!(things(&mut t)[i].along, led(1 - i, None), "{what}");
         if gone {
             let d = t.b.find_shown(old, &t.r).unwrap();
             t.input(Input::Use(Tool::Select));
@@ -3972,10 +3979,10 @@ fn a_text_goes_along_the_new_line() {
             let k = 1 - i;
             let parts = &there[k].parts;
             let last = parts.iter().position(|p| p.newest).expect("the new one");
-            assert_eq!(there[i].along, Some((k, Some(1 - last))), "{what}");
+            assert_eq!(there[i].along, led(k, Some(1 - last)), "{what}");
         } else {
             let last = there.iter().position(|x| x.newest).expect("the new one");
-            assert!(there[i].along.is_some_and(|a| a.0 != last), "{what}");
+            assert!(there[i].along.is_some_and(|a| a.thing != last), "{what}");
         }
         // Even if only the whole drawing is named.
         let k = match there.iter().position(|x| x.newest) {
@@ -3987,9 +3994,108 @@ fn a_text_goes_along_the_new_line() {
         assert!(now < 1.6 * near, "{what}: {now} {near}");
         let i = text(&mut t);
         let along = things(&mut t)[i].along.expect("it goes along the new one");
-        let on = &things(&mut t)[along.0];
-        let on = along.1.map_or(on, |k| &on.parts[k]);
+        let on = &things(&mut t)[along.thing];
+        let on = along.part.map_or(on, |k| &on.parts[k]);
         assert!(gone || on.newest, "{what}");
         t.check();
+    }
+}
+
+/// A line with a text along it is changed: by hand, drawn anew or made shorter by who thinks along. It stays one line and as thick as it
+/// was, everybody hears that it is not the same any more, and the text goes along all of it again.
+#[test]
+fn a_line_that_has_changed_is_still_a_line() {
+    use crate::board::{Order, TextWay};
+    let wave = |high: f64| -> Vec<P> {
+        let on = |i: u32| {
+            let x = f64::from(i) / 29.0;
+            [4.0 + 92.0 * x, 50.0 - high * (x * 12.0).sin()]
+        };
+        (0..30).map(on).collect()
+    };
+    for how in ["hand", "redraw", "shorter", "both at once"] {
+        let mut t = Trial::large();
+        say(&mut t, [500.0, 300.0], "Wir feiern, bis die Sonne aufgeht");
+        t.input(Input::Use(Tool::Brush));
+        let on = |i: i32| {
+            let x = f64::from(i) / 59.0;
+            [500.0 + 900.0 * x, 800.0 + 150.0 * (x * 7.0).sin()]
+        };
+        t.input(Input::Move(on(0)));
+        t.input(Input::Primary(true));
+        (1..60).for_each(|i| t.input(Input::Move(on(i))));
+        t.input(Input::Primary(false));
+        let line = |t: &mut Trial| -> Drawn {
+            let mut all = t.r.document();
+            all.retain(|d| d.stroke().extra().text.is_none());
+            assert_eq!(all.len(), 1, "{how}: it is one stroke");
+            all.remove(0)
+        };
+        let things = |t: &mut Trial| t.b.things_in_view(&mut t.r).unwrap();
+        let at = |t: &mut Trial| -> (usize, usize) {
+            let text = things(t).iter().position(|x| x.written).unwrap();
+            (text, 1 - text)
+        };
+        let obey = |t: &mut Trial, all: &[Order]| {
+            let there = things(t);
+            let room = [0.0, 0.0, 2560.0, 1600.0];
+            t.b.obey(&there, all, room, [9, 9, 9, 255], &mut t.r)
+                .unwrap();
+            t.enter(t.b.doc.me, false);
+            wait(t, 0.5);
+        };
+        let along = |i: usize, k: usize| Order::Bend(vec![i], TextWay::Along(k));
+        let (i, k) = at(&mut t);
+        obey(&mut t, &[along(i, k)]);
+        let (before, was) = (line(&mut t), t.all());
+        let (i, k) = at(&mut t);
+        assert!(!things(&mut t)[i].along.unwrap().changed, "{how}");
+        match how {
+            "hand" => {
+                t.input(Input::Use(Tool::Hand));
+                t.input(Input::Move(on(45)));
+                t.frame();
+                t.drag(&[on(45), [on(45)[0], on(45)[1] + 150.0]]);
+                wait(&mut t, 0.5);
+            }
+            "redraw" => obey(&mut t, &[Order::Redraw(vec![k], vec![wave(14.0)])]),
+            "shorter" => obey(&mut t, &[Order::Size(vec![k], 0.5)]),
+            _ => obey(
+                &mut t,
+                &[along(i, k), Order::Redraw(vec![k], vec![wave(14.0)])],
+            ),
+        }
+        let now = line(&mut t);
+        assert_eq!(now.id(), before.id(), "{how}");
+        assert_ne!(now.stroke().points, before.stroke().points, "{how}");
+        let (a, b) = (now.stroke().width, before.stroke().width);
+        assert!((a - b).abs() < 0.01 * b, "{how}: {a} and not {b}");
+        let wide = |d: &Drawn| {
+            let b = bench_core::cull::bbox(d.stroke());
+            f64::from(b[2] - b[0])
+        };
+        let by = if how == "shorter" { 0.5 } else { 1.0 };
+        assert!((wide(&now) / wide(&before) - by).abs() < 0.03, "{how}");
+        let (i, k) = at(&mut t);
+        if how != "both at once" {
+            assert!(things(&mut t)[i].along.unwrap().changed, "{how}");
+            obey(&mut t, &[along(i, k)]);
+        }
+        let (i, k) = at(&mut t);
+        let led = things(&mut t)[i].along.unwrap();
+        assert!(led.thing == k && !led.changed, "{how}");
+        // The first letter is where the line begins.
+        let all = t.r.document();
+        let first = all.iter().find(|d| d.stroke().extra().text.is_some());
+        let first = first.unwrap().stroke().points[0].map(f64::from);
+        let begin = line(&mut t).stroke().points[0].map(f64::from);
+        let far = (first[0] - begin[0]).hypot(first[1] - begin[1]) * t.b.cam.zoom;
+        assert!(far < 90.0, "{how}: {far}");
+        t.check();
+        t.check_file();
+        if how == "both at once" {
+            t.input(Input::Undo);
+            assert_eq!(t.all(), was);
+        }
     }
 }

@@ -1159,16 +1159,20 @@ impl Board {
             if let Some(form) = looks.form {
                 v.push(("form".into(), form.into()));
                 let led = styling::texts_in(&thing.strokes);
-                let goes = |o: &&Thing| {
-                    let lines = o
-                        .strokes
-                        .iter()
-                        .filter(|d| d.stroke().extra().text.is_none());
-                    let mut all = lines.flat_map(|l| led.iter().map(move |t| (t, l)));
-                    all.any(|(t, l)| styling::follows(t, l))
+                let goes = |o: &Thing| {
+                    let of = |t: &Vec<Drawn>| {
+                        let lines = styling::courses(&o.strokes, &t[0].place);
+                        let how = lines.iter().filter_map(|l| styling::follows(t, l));
+                        how.max()
+                    };
+                    led.iter().filter_map(of).max().map(|same| (same, o.id))
                 };
-                if let Some(line) = things.iter().find(goes) {
-                    v.push(("along".into(), id(line.id).into()));
+                if let Some((same, line)) = things.iter().filter_map(goes).max() {
+                    v.push(("along".into(), id(line).into()));
+                    if !same {
+                        // Then it may have to be put there again.
+                        v.push(("line_has_changed".into(), true.into()));
+                    }
                 }
             }
             if !looks.colored.is_empty() {

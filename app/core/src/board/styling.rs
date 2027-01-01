@@ -187,7 +187,6 @@ impl Board {
         own: &[Drawn],
         way: &Way<(Vec<P>, f64)>,
     ) -> Vec<Drawn> {
-        const EVERYWHERE: [f64; 4] = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
         let Some(d) = own.first() else {
             return Vec::new();
         };
@@ -223,44 +222,97 @@ impl Board {
     }
 }
 
+/// A line as one sees it. What is drawn for somebody can be made of several strokes that go on from each other.
+pub(super) struct Course {
+    /// Of the last one that was drawn.
+    pub key: u64,
+    pub points: Vec<P>,
+    /// Half its width.
+    pub half: f64,
+}
+
+impl Course {
+    /// It does not go around anything.
+    pub fn is_open(&self) -> bool {
+        let (Some(a), Some(b)) = (self.points.first(), self.points.last()) else {
+            return false;
+        };
+        (a[0] - b[0]).hypot(a[1] - b[1]) > 0.2 * long(&self.points)
+    }
+
+    /// From left to right, so that letters do not stand on their heads.
+    fn for_text(&self) -> (Vec<P>, f64) {
+        (bending::upright(self.points.clone()), self.half)
+    }
+}
+
+/// The lines among these strokes, in this world.
+pub(super) fn courses(all: &[Drawn], to: &Place) -> Vec<Course> {
+    let mut out: Vec<(Id, Course)> = Vec::new();
+    for d in all.iter().filter(|d| is_line(d)) {
+        let Some((points, half)) = bending::points_of(d, to) else {
+            continue;
+        };
+        let group = d.stroke().extra().group;
+        let meets = |o: &&mut (Id, Course)| {
+            let end = o.1.points[o.1.points.len() - 1];
+            let far = (end[0] - points[0][0]).hypot(end[1] - points[0][1]);
+            group.is_some() && o.0 == group && o.1.half == half && far < half
+        };
+        match out.last_mut().filter(meets) {
+            Some((_, o)) => {
+                o.points.extend(&points[1..]);
+                o.key = o.key.max(d.key);
+            }
+            None => out.push((
+                group,
+                Course {
+                    key: d.key,
+                    points,
+                    half,
+                },
+            )),
+        }
+    }
+    out.into_iter().map(|o| o.1).collect()
+}
+
+/// These are one line and nothing else, besides its shadow.
+pub(super) fn one_course(all: &[Drawn], to: &Place) -> Option<Course> {
+    let shadow = |d: &Drawn| select::is_shadow(d.stroke());
+    if !all.iter().all(|d| shadow(d) || is_line(d)) {
+        return None;
+    }
+    let mut lines = courses(all, to);
+    lines.pop().filter(|_| lines.is_empty())
+}
+
 /// The line among these that a text can go along, in the world of its first letter, with half its width: the longest one. If it goes
 /// along one of them already, somebody means another one, and the newest of them.
 pub(super) fn line_among(all: &[Drawn], text: &[Drawn]) -> Option<(Vec<P>, f64)> {
     /// What is so much shorter than the longest one is a detail.
     const SHORT: f64 = 0.4;
-    let to = &text.first()?.place;
-    let lines = all.iter().filter(|d| is_line(d));
-    let mut lines: Vec<(u64, bool, (Vec<P>, f64))> = lines
-        .filter_map(|d| Some((d.key, follows(text, d), bending::line_of(d, to)?)))
-        .collect();
-    let most = lines.iter().map(|l| long(&l.2.0)).fold(0.0, f64::max);
-    lines.retain(|l| long(&l.2.0) >= SHORT * most);
-    let again = lines.iter().any(|l| l.1) && lines.iter().any(|l| !l.1);
-    let best = if again {
-        lines.into_iter().filter(|l| !l.1).max_by_key(|l| l.0)
+    let mut lines = courses(all, &text.first()?.place);
+    let most = lines.iter().map(|l| long(&l.points)).fold(0.0, f64::max);
+    lines.retain(|l| long(&l.points) >= SHORT * most);
+    let (old, others): (Vec<_>, Vec<_>) = lines
+        .into_iter()
+        .partition(|l| follows(text, l) == Some(true));
+    let best = if old.is_empty() {
+        let by = |a: &Course, b: &Course| long(&a.points).total_cmp(&long(&b.points));
+        others.into_iter().max_by(by)
     } else {
-        let by = |a: &(u64, bool, (Vec<P>, f64)), b: &(u64, bool, (Vec<P>, f64))| {
-            long(&a.2.0).total_cmp(&long(&b.2.0))
-        };
-        lines.into_iter().max_by(by)
+        let newest = others.into_iter().max_by_key(|l| l.key);
+        newest.or(old.into_iter().next())
     };
-    best.map(|l| l.2)
+    best.map(|l| l.for_text())
 }
 
 /// A text can go along it.
-pub(super) fn is_line(d: &Drawn) -> bool {
+fn is_line(d: &Drawn) -> bool {
     let s = d.stroke();
     let plain = s.extra().text.is_none() && s.image().is_none();
     plain && s.points.len() > 1 && !select::is_shadow(s) && !select::only_fill(s)
-}
-
-/// A line that does not go around anything.
-pub(super) fn is_open(d: &Drawn) -> bool {
-    let all: Vec<P> = d.stroke().points.iter().map(|p| p.map(f64::from)).collect();
-    let (Some(a), Some(b)) = (all.first(), all.last()) else {
-        return false;
-    };
-    is_line(d) && (a[0] - b[0]).hypot(a[1] - b[1]) > 0.2 * long(&all)
 }
 
 /// These are letters that go along some line.
@@ -270,26 +322,23 @@ pub(super) fn is_led(d: &Drawn) -> bool {
     matches!(form, Some(TextForm::Line(_)))
 }
 
-/// A text goes along this very line, as `formed` has put it there.
-pub(super) fn follows(text: &[Drawn], line: &Drawn) -> bool {
+/// Whether a text goes along this line, in the world of its first letter. False: it is close to that, but the line or the text has
+/// changed since `formed` has put it there.
+pub(super) fn follows(text: &[Drawn], line: &Course) -> Option<bool> {
     /// So many places are looked at.
     const PLACES: usize = 24;
-    let Some(d) = text.first().filter(|d| is_led(d) && is_line(line)) else {
-        return false;
-    };
-    let Some(t) = &d.stroke().extra().text else {
-        return false;
-    };
-    let Some((way, half)) = bending::line_of(line, &d.place) else {
-        return false;
-    };
-    let b = Block::of(t, INK);
-    let Some(bent) = b.bent() else { return false };
+    let d = text.first().filter(|d| is_led(d))?;
+    let b = Block::of(d.stroke().extra().text.as_ref()?, INK);
     let high = b.em[0].hypot(b.em[1]);
+    let places = |b: &Block| -> Option<Vec<P>> {
+        let bent = b.bent()?;
+        let at = |i: usize| b.layout.size[0] * i as f64 / (PLACES - 1) as f64;
+        Some((0..PLACES).map(|i| b.put(bent.at([at(i), 0.0]))).collect())
+    };
+    let now = places(&b)?;
+    let (way, half) = line.for_text();
     let (mut count, mut off) = (0, 0.0);
-    for i in 0..PLACES {
-        let x = b.layout.size[0] * i as f64 / (PLACES - 1) as f64;
-        let p = b.put(bent.at([x, 0.0]));
+    for p in &now {
         // How far it is from there, and whether that is beyond an end: the text may be longer.
         let parts = way.windows(2).enumerate().map(|(k, w)| {
             let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
@@ -305,9 +354,22 @@ pub(super) fn follows(text: &[Drawn], line: &Drawn) -> bool {
             off += (far - (half + 0.22 * high)).abs();
         }
     }
-    // Corners are rounder than the line, so it is not the same everywhere.
-    count * 3 > PLACES && off / f64::from(count as u32) < 0.3 * high
+    if count * 3 <= PLACES || off / f64::from(count as u32) > high {
+        return None;
+    }
+    let mut anew = b.clone();
+    let line = beside(&way, half + 0.22 * high);
+    anew.bend_into(Shape::Along, Some(&line), EVERYWHERE);
+    let far = |(a, b): (&P, &P)| (a[0] - b[0]).hypot(a[1] - b[1]);
+    Some(
+        now.iter()
+            .zip(&places(&anew)?)
+            .all(|p| far(p) < 0.15 * high),
+    )
 }
+
+/// A text that somebody else bends stays where it is, whether one sees that or not.
+const EVERYWHERE: [f64; 4] = [f64::MIN, f64::MIN, f64::MAX, f64::MAX];
 
 fn long(line: &[P]) -> f64 {
     let all = line.windows(2);
