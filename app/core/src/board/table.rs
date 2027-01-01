@@ -1158,6 +1158,18 @@ impl Board {
             let looks = Looks::of(&thing.strokes);
             if let Some(form) = looks.form {
                 v.push(("form".into(), form.into()));
+                let led = styling::texts_in(&thing.strokes);
+                let goes = |o: &&Thing| {
+                    let lines = o
+                        .strokes
+                        .iter()
+                        .filter(|d| d.stroke().extra().text.is_none());
+                    let mut all = lines.flat_map(|l| led.iter().map(move |t| (t, l)));
+                    all.any(|(t, l)| styling::follows(t, l))
+                };
+                if let Some(line) = things.iter().find(goes) {
+                    v.push(("along".into(), id(line.id).into()));
+                }
             }
             if !looks.colored.is_empty() {
                 let one = |(words, [r, g, b]): &(String, [u8; 3])| json!({ "words": (words.as_str()), "color": (format!("#{r:02x}{g:02x}{b:02x}")) });

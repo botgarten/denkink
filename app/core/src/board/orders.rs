@@ -2,7 +2,9 @@
 //! of it, and here it is worked out where everything goes. All of it is one step for undoing.
 
 use super::forms::{self, Form, Placed};
-use super::styling::{Looks, Way, painted, texts_in};
+use super::styling::{
+    Looks, Way, follows, is_led, is_line, is_open, line_among, painted, texts_in,
+};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -22,6 +24,10 @@ pub struct Thing {
     pub what: &'static str,
     /// How its words look.
     pub looks: Looks,
+    /// The words go along this one: its place in the list, and that of a part of it.
+    pub along: Option<(usize, Option<usize>)>,
+    /// Of several lines, the one that was drawn last.
+    pub newest: bool,
     /// What it is made of, if that can be told apart: lines that touch each other, and what is in a group.
     pub parts: Vec<Thing>,
     /// Of a part: the other part that it belongs to, by its place among them.
@@ -287,7 +293,10 @@ impl Board {
             for (b, inner) in areas.iter().enumerate().filter(|(b, _)| *b != a) {
                 let inside =
                     |i: &[f64; 4]| o[0] <= i[0] && o[1] <= i[1] && i[2] <= o[2] && i[3] <= o[3];
-                if inner.as_ref().is_some_and(inside) {
+                // A text along a line lies beside lines, and not in them.
+                let led = lists[b].iter().all(|i| is_led(&all[*i]))
+                    && lists[a].iter().all(|i| is_open(&all[*i]));
+                if !led && inner.as_ref().is_some_and(inside) {
                     joined.join(lists[a][0], lists[b][0]);
                 }
             }
@@ -306,6 +315,8 @@ impl Board {
                 link: None,
                 what: what(&own),
                 looks: Looks::of(&own),
+                along: None,
+                newest: false,
                 parts: Vec::new(),
                 within: None,
             })
@@ -395,6 +406,8 @@ impl Board {
                 }),
                 what: "arrow",
                 looks: Looks::of(own),
+                along: None,
+                newest: false,
                 parts: Vec::new(),
                 within: None,
             })
@@ -402,7 +415,55 @@ impl Board {
         let mut arrows: Vec<Thing> = arrows.iter().filter_map(arrow).collect();
         arrows.sort_by(reads);
         things.extend(arrows);
+        self.tell_lines(&mut things, r);
         Some(things)
+    }
+
+    /// Which line each text goes along, and which one was drawn last: whoever hears "the line" has to know which one is meant.
+    fn tell_lines(&self, things: &mut [Thing], r: &TileRenderer) {
+        type At = (usize, Option<usize>);
+        let all = |things: &[Thing]| -> Vec<(At, Vec<u64>)> {
+            let one = |(i, t): (usize, &Thing)| {
+                let parts = t.parts.iter().enumerate();
+                let parts: Vec<(At, Vec<u64>)> =
+                    parts.map(|(k, p)| ((i, Some(k)), p.keys.clone())).collect();
+                [((i, None), t.keys.clone())].into_iter().chain(parts)
+            };
+            things.iter().enumerate().flat_map(one).collect()
+        };
+        let all: Vec<(At, Vec<Drawn>)> = all(things)
+            .into_iter()
+            .map(|(at, keys)| (at, keys.iter().filter_map(|k| r.drawn(*k)).collect()))
+            .collect();
+        let line = |own: &[Drawn]| -> Option<Drawn> {
+            let mut lines = own.iter().filter(|d| !select::is_shadow(d.stroke()));
+            let one = lines.next().filter(|d| is_line(d))?;
+            lines.next().is_none().then(|| one.clone())
+        };
+        let lines: Vec<(At, Drawn)> = all
+            .iter()
+            .filter_map(|(at, own)| Some((*at, line(own)?)))
+            .collect();
+        fn of(things: &mut [Thing], (i, k): (usize, Option<usize>)) -> &mut Thing {
+            match k {
+                Some(k) => &mut things[i].parts[k],
+                None => &mut things[i],
+            }
+        }
+        for (at, own) in &all {
+            if own.iter().all(is_led) && !own.is_empty() {
+                let mut own = own.clone();
+                own.sort_by_key(|d| d.key);
+                let found = lines.iter().find(|l| follows(&own, &l.1));
+                of(things, *at).along = found.map(|l| l.0);
+            }
+        }
+        let open = || lines.iter().filter(|l| is_open(&l.1) && !is_link(&l.1));
+        if open().count() > 1
+            && let Some(last) = open().max_by_key(|l| l.1.key)
+        {
+            of(things, last.0).newest = true;
+        }
     }
 
     /// Where something is that the person has locked, in pixels: nobody else may change it. At most eight.
@@ -488,6 +549,8 @@ impl Board {
                         link: None,
                         what: "drawing",
                         looks: Looks::default(),
+                        along: None,
+                        newest: false,
                         parts: Vec::new(),
                         within: None,
                     };
@@ -575,7 +638,7 @@ impl Board {
                         Way::Along(i) => drawn_of(&all, &[*i], r),
                         _ => Vec::new(),
                     };
-                    for i in list.iter().filter(|i| *way != Way::Along(**i)) {
+                    for i in list {
                         let moves = !used.contains(i);
                         for own in texts_in(&drawn_of(&all, &[*i], r)) {
                             let other = self.bend(&all, &own, way, &line, moves, &mut step, r)?;
@@ -734,7 +797,7 @@ impl Board {
         let way = match way {
             Way::Shape(s) => Way::Shape(*s),
             Way::Path(p) => Way::Path(p.clone()),
-            Way::Along(_) => match self.line_among(line, &own[0].place) {
+            Way::Along(_) => match line_among(line, own) {
                 Some(l) => Way::Along(l),
                 None => return Ok(Instead::default()),
             },

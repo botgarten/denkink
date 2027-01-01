@@ -221,18 +221,92 @@ impl Board {
         let names = own.iter().map(|d| (d.key, d.id())).chain(more);
         named(laid.into_iter(), names, &said)
     }
+}
 
-    /// The longest line among these, if a text can go along it: in this world, with half its width.
-    pub(super) fn line_among(&self, all: &[Drawn], to: &Place) -> Option<(Vec<P>, f64)> {
-        let lines = all.iter().filter(|d| {
-            let s = d.stroke();
-            let plain = s.extra().text.is_none() && s.image().is_none();
-            plain && s.points.len() > 1 && !select::is_shadow(s) && !select::only_fill(s)
+/// The line among these that a text can go along, in the world of its first letter, with half its width: the longest one. If it goes
+/// along one of them already, somebody means another one, and the newest of them.
+pub(super) fn line_among(all: &[Drawn], text: &[Drawn]) -> Option<(Vec<P>, f64)> {
+    /// What is so much shorter than the longest one is a detail.
+    const SHORT: f64 = 0.4;
+    let to = &text.first()?.place;
+    let lines = all.iter().filter(|d| is_line(d));
+    let mut lines: Vec<(u64, bool, (Vec<P>, f64))> = lines
+        .filter_map(|d| Some((d.key, follows(text, d), bending::line_of(d, to)?)))
+        .collect();
+    let most = lines.iter().map(|l| long(&l.2.0)).fold(0.0, f64::max);
+    lines.retain(|l| long(&l.2.0) >= SHORT * most);
+    let again = lines.iter().any(|l| l.1) && lines.iter().any(|l| !l.1);
+    let best = if again {
+        lines.into_iter().filter(|l| !l.1).max_by_key(|l| l.0)
+    } else {
+        let by = |a: &(u64, bool, (Vec<P>, f64)), b: &(u64, bool, (Vec<P>, f64))| {
+            long(&a.2.0).total_cmp(&long(&b.2.0))
+        };
+        lines.into_iter().max_by(by)
+    };
+    best.map(|l| l.2)
+}
+
+/// A text can go along it.
+pub(super) fn is_line(d: &Drawn) -> bool {
+    let s = d.stroke();
+    let plain = s.extra().text.is_none() && s.image().is_none();
+    plain && s.points.len() > 1 && !select::is_shadow(s) && !select::only_fill(s)
+}
+
+/// A line that does not go around anything.
+pub(super) fn is_open(d: &Drawn) -> bool {
+    let all: Vec<P> = d.stroke().points.iter().map(|p| p.map(f64::from)).collect();
+    let (Some(a), Some(b)) = (all.first(), all.last()) else {
+        return false;
+    };
+    is_line(d) && (a[0] - b[0]).hypot(a[1] - b[1]) > 0.2 * long(&all)
+}
+
+/// These are letters that go along some line.
+pub(super) fn is_led(d: &Drawn) -> bool {
+    let text = d.stroke().extra().text.as_ref();
+    let form = text.and_then(|t| t.form.as_deref());
+    matches!(form, Some(TextForm::Line(_)))
+}
+
+/// A text goes along this very line, as `formed` has put it there.
+pub(super) fn follows(text: &[Drawn], line: &Drawn) -> bool {
+    /// So many places are looked at.
+    const PLACES: usize = 24;
+    let Some(d) = text.first().filter(|d| is_led(d) && is_line(line)) else {
+        return false;
+    };
+    let Some(t) = &d.stroke().extra().text else {
+        return false;
+    };
+    let Some((way, half)) = bending::line_of(line, &d.place) else {
+        return false;
+    };
+    let b = Block::of(t, INK);
+    let Some(bent) = b.bent() else { return false };
+    let high = b.em[0].hypot(b.em[1]);
+    let (mut count, mut off) = (0, 0.0);
+    for i in 0..PLACES {
+        let x = b.layout.size[0] * i as f64 / (PLACES - 1) as f64;
+        let p = b.put(bent.at([x, 0.0]));
+        // How far it is from there, and whether that is beyond an end: the text may be longer.
+        let parts = way.windows(2).enumerate().map(|(k, w)| {
+            let d = [w[1][0] - w[0][0], w[1][1] - w[0][1]];
+            let to = [p[0] - w[0][0], p[1] - w[0][1]];
+            let part = (to[0] * d[0] + to[1] * d[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-18);
+            let beyond = k == 0 && part < 0.0 || k + 2 == way.len() && part > 1.0;
+            let part = part.clamp(0.0, 1.0);
+            ((to[0] - d[0] * part).hypot(to[1] - d[1] * part), beyond)
         });
-        let lines = lines.filter_map(|d| bending::line_of(d, to));
-        let long = |l: &(Vec<P>, f64)| long(&l.0);
-        lines.max_by(|a, b| long(a).total_cmp(&long(b)))
+        let near = parts.min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((far, false)) = near {
+            count += 1;
+            off += (far - (half + 0.22 * high)).abs();
+        }
     }
+    // Corners are rounder than the line, so it is not the same everywhere.
+    count * 3 > PLACES && off / f64::from(count as u32) < 0.3 * high
 }
 
 fn long(line: &[P]) -> f64 {

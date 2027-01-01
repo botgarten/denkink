@@ -3885,3 +3885,111 @@ fn whatever_agents_do_with_texts() {
         t.check_file();
     }
 }
+
+/// A text goes along a line, and then somebody draws another one: whoever is told to do it again knows which one is new, and never
+/// takes the old one again.
+#[test]
+fn a_text_goes_along_the_new_line() {
+    use crate::board::{Order, TextWay};
+    const WORDS: &str = "Wir feiern, bis die Sonne aufgeht";
+    for (wide, up, gone) in [
+        (900.0, 60.0, false),
+        (1300.0, 60.0, false),
+        (900.0, 420.0, false),
+        (900.0, 60.0, true),
+        (1300.0, 420.0, true),
+    ] {
+        let what = format!("{wide} wide, {up} below, the old one is gone: {gone}");
+        let mut t = Trial::large();
+        say(&mut t, [500.0, 300.0], WORDS);
+        // The new one is a little shorter than the old one.
+        let curve = |t: &mut Trial, y: f64, high: f64, wide: f64| -> Id {
+            t.input(Input::Use(Tool::Brush));
+            let way: Vec<P> = (0..60)
+                .map(|i| {
+                    let x = f64::from(i) / 59.0;
+                    [500.0 + wide * x, y + high * (x * 7.0).sin()]
+                })
+                .collect();
+            t.input(Input::Move(way[0]));
+            t.input(Input::Primary(true));
+            way.iter().for_each(|p| t.input(Input::Move(*p)));
+            t.input(Input::Primary(false));
+            t.now += Duration::from_secs(2);
+            t.frame();
+            t.r.document().last().unwrap().id()
+        };
+        // So far the letters are from a line, and how high they are, in pixels.
+        let away = |t: &mut Trial, line: Id| -> f64 {
+            let all = t.r.document();
+            let way = all.iter().find(|d| d.id() == line).unwrap();
+            let way = crate::body::flat(way.stroke());
+            let letters = all.iter().filter(|d| d.stroke().extra().text.is_some());
+            let feet = letters.map(|d| {
+                let p = d.stroke().points.iter().map(|p| p.map(f64::from));
+                let far = |p: P| {
+                    let all = way.iter().map(|w| (w[0] - p[0]).hypot(w[1] - p[1]));
+                    all.fold(f64::MAX, f64::min)
+                };
+                p.map(far).fold(f64::MAX, f64::min)
+            });
+            feet.fold(0.0, f64::max)
+        };
+        let things = |t: &mut Trial| t.b.things_in_view(&mut t.r).unwrap();
+        let text = |t: &mut Trial| things(t).iter().position(|x| x.written).unwrap();
+        let obey = |t: &mut Trial, i: usize, k: usize| {
+            let there = things(t);
+            let order = [Order::Bend(vec![i], TextWay::Along(k))];
+            let room = [0.0, 0.0, 2560.0, 1600.0];
+            t.b.obey(&there, &order, room, [9, 9, 9, 255], &mut t.r)
+                .unwrap();
+            wait(t, 0.5);
+        };
+        let old = curve(&mut t, 800.0, 150.0, wide);
+        assert!(
+            things(&mut t).iter().all(|x| !x.newest),
+            "there is only one"
+        );
+        let (i, k) = (text(&mut t), 1 - text(&mut t));
+        obey(&mut t, i, k);
+        let near = away(&mut t, old);
+        let i = text(&mut t);
+        assert_eq!(things(&mut t)[i].along, Some((1 - i, None)), "{what}");
+        if gone {
+            let d = t.b.find_shown(old, &t.r).unwrap();
+            t.input(Input::Use(Tool::Select));
+            t.b.select.set(vec![d.key], &t.r);
+            t.input(Input::Delete);
+        }
+        let new = curve(&mut t, 800.0 + up, -150.0, 0.9 * wide);
+        let i = text(&mut t);
+        let there = things(&mut t);
+        // Both lines cross each other, so they are one thing with two parts.
+        let crossed = !gone && up < 100.0;
+        if gone {
+            assert_eq!(there[i].along, None, "{what}");
+        } else if crossed {
+            let k = 1 - i;
+            let parts = &there[k].parts;
+            let last = parts.iter().position(|p| p.newest).expect("the new one");
+            assert_eq!(there[i].along, Some((k, Some(1 - last))), "{what}");
+        } else {
+            let last = there.iter().position(|x| x.newest).expect("the new one");
+            assert!(there[i].along.is_some_and(|a| a.0 != last), "{what}");
+        }
+        // Even if only the whole drawing is named.
+        let k = match there.iter().position(|x| x.newest) {
+            Some(k) => k,
+            None => (0..there.len()).find(|k| *k != i).unwrap(),
+        };
+        obey(&mut t, i, k);
+        let now = away(&mut t, new);
+        assert!(now < 1.6 * near, "{what}: {now} {near}");
+        let i = text(&mut t);
+        let along = things(&mut t)[i].along.expect("it goes along the new one");
+        let on = &things(&mut t)[along.0];
+        let on = along.1.map_or(on, |k| &on.parts[k]);
+        assert!(gone || on.newest, "{what}");
+        t.check();
+    }
+}

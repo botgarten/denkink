@@ -246,12 +246,12 @@ pub fn tools(hired: bool) -> Value {
         },
         {
             "name": "text_style",
-            "description": "Gives a text that is there another look, whoever wrote it: a form, or a color for some of its words, or both at once. Its words stay. Any text that is no card can have a form; words on cards can only have a color. If the form needs more room, the text goes to the closest place that is free. What table_look tells as form and colored is what a text has now.",
+            "description": "Gives a text that is there another look, whoever wrote it: a form, or a color for some of its words, or both at once. Its words stay. Any text that is no card can have a form; words on cards can only have a color. If the form needs more room, the text goes to the closest place that is free. What table_look tells as form, along and colored is what a text has now.",
             "inputSchema": (object(
                 json!({
                     "id": (id("Id of the text or the card")),
                     "form": (one_of(json!(["straight", "arc", "wave", "circle", "spiral"]), "For short words that shall stand out, such as a heading: arc or wave. A whole sentence: circle. Very long ones: spiral. straight takes a form away")),
-                    "along": (id("Instead of a form: id of a drawing or an arrow. The text goes along its longest line")),
+                    "along": (id("Instead of a form: id of a drawing or an arrow. The text goes along its longest line, or along its newest one if it goes along another line of it already")),
                     "line": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "Instead of a form: a line of your own that the text goes along, [[x, y], ...], smoothly through all points, from left to right, y down. Only how it is bent counts: it becomes as long as the text and stays where that is" },
                     "colors": {
                         "type": "array",

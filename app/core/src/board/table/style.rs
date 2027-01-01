@@ -1,7 +1,7 @@
 //! Another form for a text, and other colors for its words, whoever has written it.
 
 use super::*;
-use crate::board::styling::{Way, painted, texts_in};
+use crate::board::styling::{Way, line_among, painted, texts_in};
 
 /// What a text shall look like.
 #[derive(Debug)]
@@ -110,7 +110,7 @@ impl Board {
             Way::Path(p) => Way::Path(p.clone()),
             Way::Along(line) => {
                 let other = known(things, *line)?;
-                let found = self.line_among(&other.strokes, &text[0].place);
+                let found = line_among(&other.strokes, text);
                 let found = found.filter(|_| other.id != id && other.card().is_none());
                 Way::Along(
                     found
