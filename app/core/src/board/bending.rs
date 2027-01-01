@@ -18,8 +18,9 @@ const LEAVE_PT: f64 = 26.0;
 const APART_PT: f64 = 48.0;
 
 /// All that a press makes of a text: a key, a name and a sign for the button.
-pub const FORMS: [(&str, &str, &rune::Icon, Shape); 6] = [
+pub const FORMS: [(&str, &str, &rune::Icon, Shape); 7] = [
     ("straight", "Straight text", &icons::STRAIGHT, Shape::Plain),
+    ("free", "Bend it by its dots", &icons::FREE, Shape::Free),
     ("arc", "Text on an arc", &icons::ARC, Shape::Arc),
     ("wave", "Text on a wave", &icons::WAVE, Shape::Wave),
     ("circle", "Text in a circle", &icons::CIRCLE, Shape::Circle),
@@ -33,11 +34,15 @@ pub(super) struct Framed {
     text: Text,
     place: Place,
     block: Block,
+    /// It shows that also before the hand has been there.
+    waits: bool,
 }
 
 /// A text that is being bent. It is opened as if somebody typed in it.
 pub(super) struct Bending {
     knob: Knob,
+    /// The same one since it was pulled.
+    now: Knob,
     /// Where it was taken, in heights of its letters.
     from: P,
     form: TextForm,
@@ -170,8 +175,20 @@ fn form_of(b: &Block) -> TextForm {
 }
 
 fn lines_of(b: &Block, now: Option<Knob>, pt: f64) -> Vec<Lines> {
-    let all = knobs_of(b, pt);
-    let held = now.and_then(|n| all.iter().position(|k| k.0 == n));
+    let mut all = knobs_of(b, pt);
+    let mut held = now.and_then(|n| all.iter().position(|k| k.0 == n));
+    if let (None, Some(Knob::On(x, apart))) = (held, now) {
+        // The dots are even again when it is let go. Until then, the nearest one is at the pointer.
+        let far = |k: &Knob| match k {
+            Knob::On(y, _) => (x - y).abs(),
+            _ => f64::MAX,
+        };
+        let near = (0..all.len()).min_by(|i, k| far(&all[*i].0).total_cmp(&far(&all[*k].0)));
+        if let (Some(i), Some(by)) = (near, b.bent()) {
+            all[i] = (Knob::On(x, apart), by.at([x, 0.0]));
+            held = near;
+        }
+    }
     let dots: Vec<P> = all.iter().map(|k| b.put(k.1)).collect();
     // The edge of what goes along a line would only be in the way.
     let edge = match b.form.as_deref() {
@@ -302,6 +319,7 @@ impl Board {
             text: t,
             place: r.place().clone(),
             block,
+            waits: false,
         })
     }
 
@@ -329,13 +347,20 @@ impl Board {
             let now = now.filter(|d| d.stroke().extra().text.as_ref() == Some(&f.text));
             let f = match now {
                 // It may have been turned, moved, or seen from elsewhere.
-                Some(d) if f.place != *r.place() => self.framed(&d, r),
+                Some(d) if f.place != *r.place() => {
+                    let waits = f.waits;
+                    self.framed(&d, r).map(|f| Framed { waits, ..f })
+                }
                 Some(_) => Some(f),
                 None => None,
             };
-            self.framed = f.filter(|f| f.is_near(p, pt));
+            self.framed = f.and_then(|mut f| {
+                let near = f.is_near(p, pt);
+                f.waits &= !near;
+                (near || f.waits).then_some(f)
+            });
         }
-        if self.framed.is_none()
+        if self.framed.as_ref().is_none_or(|f| f.waits)
             && let Some((d, ..)) = self.found(r)
             && d.stroke().extra().text.is_some()
             && self.can_be_bent(&d, r)
@@ -343,8 +368,17 @@ impl Board {
             // Too small to be held anywhere.
             let f = self.framed(&d, r);
             let high = |f: &Framed| f.block.em[0].hypot(f.block.em[1]) > 6.0 * pt;
-            self.framed = f.filter(high);
+            self.framed = f.filter(high).or(self.framed.take());
         }
+    }
+
+    /// Takes the hand, and shows where this text can be held.
+    fn offer_bends(&mut self, id: Id, r: &mut TileRenderer) -> anyhow::Result<()> {
+        self.use_tool(Tool::Hand, r)?;
+        let d = self.find_shown(id, r).filter(|d| self.can_be_bent(d, r));
+        let f = d.and_then(|d| self.framed(&d, r));
+        self.framed = f.map(|f| Framed { waits: true, ..f });
+        Ok(())
     }
 
     /// Takes a text where it can be bent. False: there is nothing like that.
@@ -374,6 +408,7 @@ impl Board {
         }
         let mut bending = Bending {
             knob,
+            now: knob,
             from,
             form,
             to: None,
@@ -412,7 +447,8 @@ impl Board {
         let Some(to) = b.to else { return Ok(()) };
         let block = &mut t.blocks[0];
         let (size, back) = (block.layout.size, block.layout.back);
-        let new = bent::pulled(&b.form, b.knob, b.from, to, size, back);
+        let new;
+        (new, b.now) = bent::pulled(&b.form, b.knob, b.from, to, size, back);
         if block.form.as_deref() == Some(&new) {
             return Ok(());
         }
@@ -484,7 +520,7 @@ impl Board {
     pub(super) fn bend_lines(&self) -> Option<Vec<Lines>> {
         let pt = self.pt();
         if let (Some(b), Some(t)) = (&self.bending, &self.typing) {
-            return Some(lines_of(&t.blocks[0], Some(b.knob), pt));
+            return Some(lines_of(&t.blocks[0], Some(b.now), pt));
         }
         let f = self.framed.as_ref()?;
         Some(f.lines(f.knob(self.world(self.pointer), pt, self.reach()), pt))
@@ -513,7 +549,14 @@ impl Board {
             let text = t.text.clone();
             t.blocks[0].text = text;
             t.blocks[0].bend_into(shape, None, view);
-            return self.lay(true, r);
+            self.lay(true, r)?;
+            // Dots are for the hand. Without a word there are none yet.
+            let t = self
+                .typing
+                .as_ref()
+                .filter(|t| shape == Shape::Free && !t.is_empty());
+            let first = t.and_then(|t| t.first());
+            return first.map_or(Ok(()), |id| self.offer_bends(id, r));
         }
         let chosen: Vec<Drawn> = self
             .select
@@ -552,12 +595,16 @@ impl Board {
         let others = chosen.iter().map(|d| d.key);
         let others = others.filter(|k| !gone.contains(k));
         let keys: Vec<u64> = others.chain(keys_of(&after)).collect();
+        let first = after.first().map(Drawn::id);
         let mut step = Step::default();
         self.put(&mut step, before, after, r)?;
         self.pull_along(self.doc.me, &mut step, r)?;
         self.note(step, r);
         self.select.set(keys, r);
-        Ok(())
+        match first {
+            Some(id) if shape == Shape::Free => self.offer_bends(id, r),
+            _ => Ok(()),
+        }
     }
 
     /// Not in a card, and no word on an arrow.

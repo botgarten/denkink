@@ -894,8 +894,12 @@ fn chosen(look: Look, cell: f32, skin: Skin) -> (f32, El) {
                     .on_press(move |s: &mut State| act(s, Act::Bend(shape)))
             };
         let all = FORMS.into_iter();
-        let all = all.filter(|f| look.along || f.3 != TextShape::Along);
-        row().children(all.map(form))
+        let all: Vec<_> = all
+            .filter(|f| look.along || f.3 != TextShape::Along)
+            .collect();
+        // Not wider than the colors, also if there is one more of them.
+        let wide = CELL.min(cell * (COLORS + 1) as f32 / all.len() as f32);
+        row().children(all.into_iter().map(|f| form(f).w(wide)))
     });
     let more = usize::from(inside.is_some()) + usize::from(forms.is_some());
     (

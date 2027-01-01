@@ -23,6 +23,8 @@ it, or more than 6 % of the strokes are beside it. The worst is the Arabic ڴ wi
 
 ## Writing
 
+- Two clicks on a text put the caret there, with the hand, the selection, the arrow and the brush. The dots that the brush has drawn with that are gone again. Who
+  pulls after the first click moves the text. Only the eraser erases.
 - Right to left the right edge stays where it is, and the text grows to the left. On cards such texts are at the right.
 - The caret, and lines below what is marked, follow letters of both directions in one line, and bent texts as well.
 - Words that an input method is still at are shown on the canvas.
@@ -31,11 +33,14 @@ it, or more than 6 % of the strokes are beside it. The worst is the Arabic ڴ wi
 
 - **With the hand:** over a text it shows its corners and the middles of its edges. A corner moves alone, the middle of an edge bends it, and the
   rest of an edge moves all of it. Inside, the hand moves the text as before. The letters fill what is there.
+- **Freely by its dots:** one press puts the text on a straight line, or keeps the line that it has, and gives one the hand. Each dot goes wherever it
+  is pulled, and what was bent before stays as it is. Nearer to the text there are more dots. Two clicks, and one writes again.
 - **With one press** while one writes, and one goes on writing: on an arc, on a wave, in a circle, in a spiral, straight again. On the phone these buttons are there when a
   text is chosen. If one line is chosen with a text, it goes along that. Each of these has dots for the hand afterwards. What is given a form while the middle of its text is
   out of sight comes to the middle of the screen.
-- **The dots on a line are on the text,** wherever the points of the line are, and evenly. The letter that is pulled stays at the pointer, those beside it follow, and the ends
-  come along the line, so it never becomes longer than its text. What is left of a drawn line is for what is still written. Corners become as round as letters need it.
+- **The dots on a line are on the text,** wherever the points of the line are, and evenly. What is pulled stays at the pointer, and what is near it follows. The
+  text begins where it did, and its end comes along the line as far as it takes, so no dot is ever beside the text. Only when there are no letters left to reach the pointer
+  does all of it come along. What is left of a drawn line is for what is still written. Corners become as round as letters need it.
 - **It stays a text.** It can be found, and whoever writes in it writes in its form. A block that is only stretched or askew grows with its text.
 - Lines do not become thicker where a text is stretched.
 

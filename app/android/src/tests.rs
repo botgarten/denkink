@@ -1466,6 +1466,33 @@ fn a_finger_bends_a_text() {
     assert!(form(&p));
     p.press("straight");
     assert!(!form(&p));
+    // Every button is on the screen, also beside a line.
+    p.press("nothing");
+    p.press("brush");
+    p.draw(&[[60.0, 500.0], [300.0, 520.0]]);
+    p.press("select");
+    push(&p.rt.state, Input::All);
+    p.frames(3);
+    let at = denkink_core::board::FORMS.map(|f| p.rt.find(f.0).expect("a button").0);
+    assert!(at[0] > 16.0 && at[at.len() - 1] < p.size.0 - 16.0, "{at:?}");
+    assert!(at.windows(2).all(|w| w[1] - w[0] > 36.0), "{at:?}");
+    // By its dots: then the finger has the hand.
+    p.press("nothing");
+    p.press("select");
+    let all = p.strokes();
+    let letter = all.iter().find(|d| d.stroke().extra().text.is_some());
+    let on = letter.expect("a text").stroke().points[0].map(f64::from);
+    let on = p.canvas().borrow().board.pixel(on).map(|v| v / *TEST_SCALE);
+    p.tap(on);
+    p.press("free");
+    p.frames(2);
+    assert!(form(&p) && p.look().tool == Tool::Hand);
+    let dots = p.canvas().borrow().board.knobs_seen();
+    assert!(dots.len() > 1);
+    // Two taps, and one writes in it.
+    p.tap(on);
+    p.tap(on);
+    assert!(p.look().typing);
     std::fs::remove_dir_all(folder).ok();
 }
 

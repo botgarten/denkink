@@ -286,6 +286,9 @@ impl Block {
     /// Gives it a form around the place where its middle is. `line`: on the canvas. `view`: what is seen of that. A long text
     /// has its middle far below, and nobody would find the spiral there.
     pub fn bend_into(&mut self, shape: bent::Shape, line: Option<&[P]>, view: [f64; 4]) {
+        if shape == bent::Shape::Free && matches!(self.form.as_deref(), Some(TextForm::Line(_))) {
+            return;
+        }
         let edge: Vec<P> = self.edge().into_iter().map(|p| self.taken(p)).collect();
         let middle = match self.form.as_deref() {
             Some(TextForm::Spiral(_)) => [0.0; 2],
@@ -769,7 +772,12 @@ impl Typing {
         self.card.is_some()
     }
 
-    fn is_empty(&self) -> bool {
+    /// The id of its first stroke.
+    pub(super) fn first(&self) -> Option<Id> {
+        self.now.first().map(|n| n.stroke.id)
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.card.as_ref().is_none_or(|c| c.image.is_none())
     }
 }
@@ -839,7 +847,12 @@ fn joined(texts: &[(Text, P, P)]) -> String {
 impl Board {
     /// The text at a place: one of its strokes.
     pub(super) fn text_at(&self, at: P, r: &mut TileRenderer) -> Option<Drawn> {
-        let near = 40.0 * self.pt();
+        self.text_near(at, 40.0, r)
+    }
+
+    /// The same for a text that has a letter so many points from there.
+    pub(super) fn text_near(&self, at: P, pt: f64, r: &mut TileRenderer) -> Option<Drawn> {
+        let near = pt * self.pt();
         let view = [at[0] - near, at[1] - near, at[0] + near, at[1] + near];
         let keys: Vec<u64> = r.look(&view).into_iter().map(|l| l.0).collect();
         let mut seen = HashSet::new();

@@ -332,10 +332,11 @@ pub fn near_edge(form: &Form, p: P) -> Option<(usize, f64)> {
     (0..4).map(away).min_by(|a, b| a.1.total_cmp(&b.1))
 }
 
-/// The form after one of its knobs was pulled from `from` to `to`.
-pub fn pulled(form: &Form, knob: Knob, from: P, to: P, size: P, back: bool) -> Form {
+/// The form after one of its knobs was pulled from `from` to `to`, and that knob as it is now: on a line, other letters can be there.
+pub fn pulled(form: &Form, knob: Knob, from: P, to: P, size: P, back: bool) -> (Form, Knob) {
     let d = sub(to, from);
-    match (form, knob) {
+    let mut now = knob;
+    let form = match (form, knob) {
         (Form::Block(c), _) => {
             let mut c = c.map(|p| p.map(f64::from));
             // A straight edge stays straight if one of its ends goes.
@@ -365,7 +366,9 @@ pub fn pulled(form: &Form, knob: Knob, from: P, to: P, size: P, back: bool) -> F
         }
         (Form::Line(points), Knob::On(x, apart)) => {
             let p: Vec<P> = points.iter().map(|p| p.map(f64::from)).collect();
-            Form::Line(dragged(&p, size[0].max(LEAST), x, apart, d))
+            let (line, x) = dragged(&p, size[0].max(LEAST), x, apart, d, back);
+            now = Knob::On(x, apart);
+            Form::Line(line)
         }
         (Form::Spiral(s), Knob::Start | Knob::Turn) => {
             let [a, b] = Turning::new(s, size[0], back).knobs();
@@ -382,13 +385,15 @@ pub fn pulled(form: &Form, knob: Knob, from: P, to: P, size: P, back: bool) -> F
             Form::Spiral(s)
         }
         _ => form.clone(),
-    }
+    };
+    (form, now)
 }
 
-/// A line after the place `x` of its text, which is `long`, was pulled by `d`. The letter there stays at the pointer. The
-/// others follow, the less the farther away they are, and the ends of the text come along the line, so that it never
-/// becomes longer or shorter than its text.
-fn dragged(points: &[P], long: f64, x: f64, apart: f64, d: P) -> Vec<[f32; 2]> {
+/// A line after the place `x` of its text, which is `long`, was pulled by `d`. What is near there follows, and the rest of
+/// the line stays as somebody has bent it. So does the beginning of the text, and its end comes along the line, as far as it
+/// takes. Only if the text would no longer get to the pointer, all of it comes along. Also says how far along the text the
+/// pointer is then. `back`: it begins at the other end.
+fn dragged(points: &[P], long: f64, x: f64, apart: f64, d: P, back: bool) -> (Vec<[f32; 2]>, f64) {
     let closed = points.len() > 3 && len(sub(points[0], points[points.len() - 1])) < 1e-3;
     let mut way = walk(points);
     let end = way[way.len() - 1].1;
@@ -401,8 +406,10 @@ fn dragged(points: &[P], long: f64, x: f64, apart: f64, d: P) -> Vec<[f32; 2]> {
         let more: Vec<_> = (1..=n as u32).map(on).collect();
         way.extend(more);
     }
-    // Pulled far, more of it comes along. Otherwise it would go there and back in a sharp bend.
-    let reach = (1.5 * apart).max(1.7 * len(d)).max(2.0 * NEXT);
+    // Pulled far, more of it comes along. Otherwise it would go there and back in a sharp bend, above all if it is pulled along
+    // itself.
+    let along = dot(d, on_line(&way, x).1).abs();
+    let reach = apart.max(0.75 * len(d)).max(1.7 * along).max(1.3 * NEXT);
     let by = |at: f64| {
         let mut far = (at - x).abs();
         if closed {
@@ -412,45 +419,60 @@ fn dragged(points: &[P], long: f64, x: f64, apart: f64, d: P) -> Vec<[f32; 2]> {
         (1.0 - t * t).powi(2)
     };
     let mut new: Vec<(P, f64)> = Vec::with_capacity(way.len());
-    // How far along the new line the letter in the hand is.
-    let mut held = 0.0;
+    // How far along the new line the place in the hand is, and the end of the text.
+    let (mut held, mut last_letter) = (0.0, 0.0);
     let mut last: Option<(f64, f64)> = None;
     for (p, at) in way {
         let q = add(p, d, by(at));
         let gone = new.last().map_or(0.0, |n| n.1 + len(sub(q, n.0)));
-        match last {
-            Some((a, g)) if a < x && at >= x => held = g + (gone - g) * (x - a) / (at - a),
-            _ => {}
+        if let Some((a, g)) = last {
+            for (x, there) in [(x, &mut held), (long, &mut last_letter)] {
+                if a < x && at >= x {
+                    *there = g + (gone - g) * (x - a) / (at - a);
+                }
+            }
         }
         last = Some((at, gone));
         if new.last().is_none_or(|n| gone - n.1 > 1e-9) {
             new.push((q, gone));
         }
     }
-    // Wider bends are shorter, so it only counts afterwards how far along the letter in the hand is.
+    // Wider bends are shorter, so it only counts afterwards how far along that is.
     let all = new[new.len() - 1].1;
     let n = (all / STEP).ceil().max(2.0);
     let mut even = eased(evenly(&new, 0.0, all, n as u32));
     let nth = (held / all.max(1e-9) * n).clamp(0.0, n);
-    let (k, part) = ((nth as usize).min(even.len() - 2), nth - nth.floor());
-    let part = if nth >= n { 1.0 } else { part };
+    let nth_of = |nth: f64| {
+        let k = (nth as usize).min(even.len() - 2);
+        (k, nth - k as f64)
+    };
+    let (k, part) = nth_of(nth);
+    let end = nth_of((last_letter / all.max(1e-9) * n).clamp(0.0, n));
     // The bend in the hand became wider, too, and comes back to the pointer.
-    let back = sub(
+    let home = sub(
         on_line(&new, held).0,
         add(even[k], sub(even[k + 1], even[k]), part),
     );
     for (i, p) in even.iter_mut().enumerate() {
         let t = ((i as f64 - nth).abs() * all / n / reach).min(1.0);
-        *p = add(*p, back, (1.0 - t * t).powi(2));
+        *p = add(*p, home, (1.0 - t * t).powi(2));
     }
-    let last = measured(&even[..=k]).last().map_or(0.0, |l| l.1);
-    let held = last + len(sub(even[k + 1], even[k])) * part;
+    let upto = |(k, part): (usize, f64)| {
+        let last = measured(&even[..=k]).last().map_or(0.0, |l| l.1);
+        last + len(sub(even[k + 1], even[k])) * part
+    };
+    let (held, end) = (upto((k, part)), upto(end));
     let new = measured(&even);
-    let (from, all) = (held - x, new[new.len() - 1].1);
+    let all = new[new.len() - 1].1;
+    let from = if back {
+        (end - long).min(held)
+    } else {
+        (held - long).max(0.0)
+    };
     // What is left of a drawn line stays there, for what is still written.
     let to = (from + long).max(all);
     let n = ((to - from) / STEP).ceil().max(2.0);
-    thinned(&evenly(&new, from, to, n as u32))
+    (thinned(&evenly(&new, from, to, n as u32)), held - from)
 }
 
 /// Places along a line that are as far from each other, in so many steps. It goes on straight beyond its ends.
@@ -622,6 +644,8 @@ fn walk(p: &[P]) -> Vec<(P, f64)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
     Plain,
+    /// On a line whose dots are for the hand: the one that it has, or a straight one.
+    Free,
     Arc,
     Wave,
     Circle,
@@ -643,6 +667,13 @@ pub fn shaped(shape: Shape, size: P, middle: P, back: bool) -> Option<Form> {
     let up = -TAU / 4.0;
     Some(match shape {
         Shape::Plain | Shape::Along => return None,
+        Shape::Free => {
+            // Where it is without a form, so that nothing moves yet.
+            let [x0, y0, x1, y1] = around(size);
+            let from = [middle[0] - (x0 + x1) / 2.0, middle[1] - (y0 + y1) / 2.0];
+            let to = [from[0] + wide, from[1]];
+            Form::Line([from, to].map(|p| p.map(|v| v as f32)).to_vec())
+        }
         Shape::Arc => {
             let by = (wide / (deep + 1.0)).min(2.2);
             Form::Line(fitted(&arc(up - by / 2.0, by, 4), wide, middle))
@@ -958,26 +989,32 @@ mod tests {
                 }
             })
             .collect();
-        for (line, long) in [
+        let all = [
             (along(&drawn), 33.0),
             (along(&drawn), 200.0),
             (
                 fitted(&[[0.0, 0.0], [1.0, 0.4], [2.0, 0.0]], 20.0, [0.0; 2]),
                 20.0,
             ),
-        ] {
+            (vec![[0.0, 0.0], [30.0, 0.0]], 30.0),
+        ];
+        let both = all.iter().flat_map(|a| [(a, false), (a, true)]);
+        for ((line, long), back) in both {
+            let long = *long;
             let size = [long, 0.0];
-            let mut form = Form::Line(line);
+            let mut form = Form::Line(line.clone());
             for round in 0..40 {
-                let all = knobs(&form, size, false, 4.0);
+                let all = knobs(&form, size, back, 4.0);
                 let (knob, from) = all[round * 7 % all.len()];
                 let angle = round as f64 * 2.1;
                 let far = [1.0, 6.0, 30.0][round % 3];
                 let to = add(from, [angle.cos(), angle.sin()], far);
-                form = pulled(&form, knob, from, to, size, false);
-                let by = Bent::new(&form, size, false);
-                let now = knobs(&form, size, false, 4.0);
-                let Knob::On(x, _) = knob else { panic!() };
+                let held;
+                (form, held) = pulled(&form, knob, from, to, size, back);
+                let by = Bent::new(&form, size, back);
+                let now = knobs(&form, size, back, 4.0);
+                let Knob::On(x, _) = held else { panic!() };
+                assert!(x > -1e-9 && x < long + 1e-9, "{round}: no letter at {x}");
                 let there = by.at([x, 0.0]);
                 assert!(near(there, to, 0.6), "{round}: {there:?} is not at {to:?}");
                 let Form::Line(points) = &form else { panic!() };

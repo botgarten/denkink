@@ -681,3 +681,116 @@ fn what_is_let_go_is_there_however_it_is_made() {
         }
     }
 }
+
+/// Two clicks on a text put the caret into it, whatever one holds, and nothing else is left of them.
+#[test]
+fn two_clicks_open_a_text_with_every_tool() {
+    let words = "Zweimal klicken, dann schreiben";
+    for shape in [None, Some(TextShape::Arc), Some(TextShape::Free)] {
+        for tool in [Tool::Hand, Tool::Select, Tool::Arrow, Tool::Brush] {
+            let mut t = Trial::large();
+            write(&mut t, [700.0, 700.0], words);
+            if let Some(s) = shape {
+                choose_all(&mut t);
+                t.act(Act::Bend(s));
+                t.picture();
+            }
+            let before = t.all();
+            let d = t.r.document();
+            let on = t.b.pixel(d[d.len() / 2].stroke().points[0].map(f64::from));
+            t.input(Input::Use(tool));
+            t.tap(on);
+            assert!(!t.b.look.typing, "{shape:?} {tool:?}");
+            t.drag(&[on, on]);
+            assert!(t.b.look.typing, "{shape:?} {tool:?}");
+            assert_eq!(t.b.look.tool, Tool::Text);
+            let (_, caret) = t.b.opened.take().expect("a caret");
+            assert!(caret > 4 && caret < words.len() - 4, "{caret}");
+            t.input(Input::Leave);
+            t.picture();
+            assert_eq!(t.all(), before, "{shape:?} {tool:?}");
+            t.input(Input::Redo);
+            assert_eq!(t.all(), before, "{shape:?} {tool:?}");
+            // A hand that trembles has clicked, too.
+            t.input(Input::Use(tool));
+            t.tap(on);
+            if tool != Tool::Brush {
+                t.drag(&[on, [on[0] + 5.0, on[1] + 4.0]]);
+                assert!(t.b.look.typing, "{shape:?} {tool:?}");
+                t.input(Input::Leave);
+                t.picture();
+                assert_eq!(t.all(), before, "{shape:?} {tool:?}");
+            }
+            if matches!(tool, Tool::Hand | Tool::Select) {
+                // Whoever pulls after the first click moves it.
+                t.input(Input::Use(tool));
+                t.tap(on);
+                t.drag(&[on, [on[0] + 90.0, on[1] + 60.0]]);
+                assert!(!t.b.look.typing, "{shape:?} {tool:?}");
+                assert_ne!(t.all(), before, "{shape:?} {tool:?}");
+                t.input(Input::Undo);
+            }
+            if tool == Tool::Brush {
+                t.input(Input::Undo);
+            }
+            assert_eq!(t.all(), before, "{shape:?} {tool:?}");
+            // Beside it, two clicks are two clicks.
+            t.input(Input::Use(tool));
+            let beside = [1500.0, 1200.0];
+            t.tap(beside);
+            t.drag(&[beside, beside]);
+            assert!(!t.b.look.typing);
+            let dots = if tool == Tool::Brush { 2 } else { 0 };
+            assert_eq!(t.all().len(), before.len() + dots);
+            t.check();
+        }
+    }
+}
+
+/// Who wants to bend a text by its dots gets the hand and sees them. The text has not moved yet, and where one does not
+/// pull, its line stays.
+#[test]
+fn a_text_is_bent_freely_by_its_dots() {
+    let mut t = Trial::large();
+    t.input(Input::Use(Tool::Text));
+    t.tap([400.0, 700.0]);
+    typed(&mut t, "Diese Zeile biegt man ganz frei, Punkt für Punkt");
+    let plain = seen(&mut t);
+    t.act(Act::Bend(TextShape::Free));
+    t.frame();
+    assert!(!t.b.look.typing && t.b.look.tool == Tool::Hand);
+    let now = seen(&mut t);
+    (0..4).for_each(|i| assert!((now[i] - plain[i]).abs() < 1.0, "{now:?} {plain:?}"));
+    save(&mut t, "free_0");
+    let all = t.b.knobs_seen();
+    assert!(all.len() > 5, "{}", all.len());
+    let mut bent: Vec<P> = Vec::new();
+    for (k, (i, by)) in [(1, -130.0), (3, 150.0), (6, -150.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let all = t.b.knobs_seen();
+        let from = all[i];
+        pull(&mut t, from, [from[0], from[1] + by]);
+        t.input(Input::Move([from[0], from[1] + by]));
+        t.frame();
+        save(&mut t, &format!("free_{}", k + 1));
+        t.check();
+        // What was bent before is still there.
+        bent.push([from[0], from[1] + by]);
+        let all = t.r.document();
+        let all = all.iter().flat_map(|d| d.stroke().points.clone());
+        let all: Vec<P> = all.map(|p| t.b.pixel(p.map(f64::from))).collect();
+        for p in &bent {
+            let near = all.iter().map(|q| (p[0] - q[0]).hypot(p[1] - q[1]));
+            let near = near.fold(f64::MAX, f64::min);
+            assert!(near < 30.0, "after {k}: {near} px from {p:?}");
+        }
+    }
+    // Pressed again, it keeps its line.
+    let form = text_of(&mut t).form;
+    choose_all(&mut t);
+    t.act(Act::Bend(TextShape::Free));
+    assert_eq!(text_of(&mut t).form, form);
+    assert!(t.b.look.tool == Tool::Hand && !t.b.knobs_seen().is_empty());
+}

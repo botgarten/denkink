@@ -68,6 +68,11 @@ pub static STRAIGHT: Icon = Icon::svg(
     "denkink-straight",
     r#"<svg viewBox="0 0 20 20"><path d="M3 13.500H17M8 5.500H12M10 5.500V10.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
+/// By the dots on its line.
+pub static FREE: Icon = Icon::svg(
+    "denkink-free",
+    r#"<svg viewBox="0 0 20 20"><path d="M3 14C5 7 8 7 10 11S15 14 17 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="3" cy="14" r="2" fill="currentColor"/><circle cx="10" cy="11" r="2" fill="currentColor"/><circle cx="17" cy="7" r="2" fill="currentColor"/></svg>"#,
+);
 /// Along an arc, and so on.
 pub static ARC: Icon = Icon::svg(
     "denkink-arc",

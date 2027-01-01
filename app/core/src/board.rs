@@ -233,7 +233,9 @@ pub struct Board {
     pasting: bool,
     /// What is typed is sent with the end of it.
     sends: bool,
+    /// The last press, unless it became more than a tap, and if it is the second one at the same place.
     last_tap: Option<(Instant, P)>,
+    again: bool,
     /// The tool before the pipette.
     before: Tool,
 }
@@ -810,6 +812,7 @@ impl Board {
             pasting: false,
             sends: false,
             last_tap: None,
+            again: false,
             before: Tool::Brush,
             blank: None,
         }
@@ -1608,6 +1611,8 @@ impl Board {
 
     fn use_tool(&mut self, tool: Tool, r: &mut TileRenderer) -> anyhow::Result<()> {
         self.land_change(r)?;
+        // Taps with two tools do not belong together.
+        (self.last_tap, self.again) = (None, false);
         self.let_go_table(true, r)?;
         self.end_typing(r)?;
         self.end_erasing(true, r)?;
@@ -1644,8 +1649,7 @@ impl Board {
     }
 
     /// The other way round.
-    #[cfg(any(test, feature = "trial"))]
-    pub(crate) fn pixel(&self, p: P) -> P {
+    pub fn pixel(&self, p: P) -> P {
         [0, 1].map(|i| (p[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0)
     }
 
@@ -3028,6 +3032,7 @@ impl Board {
                 }
             }
             Input::Cancel => {
+                self.again = false;
                 self.let_go_table(false, r)?;
                 self.end_erasing(false, r)?;
                 self.let_go(false, r)?;
@@ -3092,6 +3097,12 @@ impl Board {
         if (still[0] - p[0]).hypot(still[1] - p[1]) > self.steady * self.scale {
             self.still = (at, p);
         }
+        if let Some((_, q)) = self.last_tap
+            && (q[0] - p[0]).hypot(q[1] - p[1]) > 8.0 * self.scale
+        {
+            // Whoever pulls does not tap.
+            self.last_tap = None;
+        }
         if self.panning {
             self.pan_by([p[0] - from[0], p[1] - from[1]]);
         }
@@ -3148,6 +3159,8 @@ impl Board {
             return Ok(());
         }
         self.travel(r);
+        self.again = self.taps_again(at, r);
+        self.last_tap = Some((at, self.pointer));
         match self.look.tool {
             Tool::Select => {
                 self.select.cancel(r);
@@ -3223,6 +3236,9 @@ impl Board {
         if self.holds_table() {
             return self.let_go_table(true, r);
         }
+        if self.opens_text(at, r)? {
+            return Ok(());
+        }
         if self.erasing.is_some() {
             return self.end_erasing(true, r);
         }
@@ -3256,8 +3272,7 @@ impl Board {
                     let after = self.after_motion(&keys, &m, r);
                     self.edit_held(r, Some(m.rotation), true, before, |_, _| after)?;
                 }
-                Done::Tap => return self.tapped(at, r),
-                Done::Nothing => {}
+                Done::Tap | Done::Nothing => {}
             }
             return Ok(());
         }
@@ -3276,20 +3291,59 @@ impl Board {
         self.finish(r)
     }
 
-    /// Twice on a text opens it.
-    fn tapped(&mut self, at: Instant, r: &mut TileRenderer) -> anyhow::Result<()> {
-        let p = self.pointer;
-        let twice = self.last_tap.take().is_some_and(|(t, q)| {
-            let near = (p[0] - q[0]).hypot(p[1] - q[1]) < 8.0 * self.scale;
-            near && at.saturating_duration_since(t) < DOUBLE
-        });
-        if !twice {
-            self.last_tap = Some((at, p));
-        } else if self.text_at(self.world(p), r).is_some() {
-            self.use_tool(Tool::Text, r)?;
-            self.begin_typing(r)?;
+    /// A press on a text, at the same place as the one before and soon after it. Only the eraser erases, and where one press
+    /// is enough there is no second one.
+    fn taps_again(&self, at: Instant, r: &mut TileRenderer) -> bool {
+        let (p, tool) = (self.pointer, self.look.tool);
+        if !matches!(tool, Tool::Hand | Tool::Select | Tool::Arrow | Tool::Brush) {
+            return false;
         }
-        Ok(())
+        let brush = tool == Tool::Brush;
+        // Two dots beside each other may be meant.
+        let (most, near) = if brush { (4.0, 12.0) } else { (8.0, 40.0) };
+        let twice = self.last_tap.is_some_and(|(t, q)| {
+            let far = (p[0] - q[0]).hypot(p[1] - q[1]);
+            far < most * self.scale && at.saturating_duration_since(t) < DOUBLE
+        });
+        twice && self.text_near(self.world(p), near, r).is_some() && (!brush || self.was_dot(r))
+    }
+
+    /// Two taps on a text open it, whatever one holds. Whoever pulls after the first one moves it.
+    fn opens_text(&mut self, at: Instant, r: &mut TileRenderer) -> anyhow::Result<bool> {
+        let quick = |(t, _): &(Instant, P)| at.saturating_duration_since(*t) < DOUBLE;
+        let taps = self.last_tap.as_ref().is_some_and(quick);
+        if !std::mem::take(&mut self.again) || !taps {
+            return Ok(false);
+        }
+        let brush = self.look.tool == Tool::Brush;
+        // Nothing is left of both: the hand may have trembled, and the brush has drawn dots.
+        self.handle(at, Input::Cancel, r)?;
+        if brush {
+            self.undo(self.doc.me, r)?;
+            self.history.pop(self.doc.me, 1);
+        }
+        self.last_tap = None;
+        self.use_tool(Tool::Text, r)?;
+        self.begin_typing(r)?;
+        Ok(true)
+    }
+
+    /// The last thing that was done here is a dot at the pointer.
+    fn was_dot(&self, r: &TileRenderer) -> bool {
+        let last = self.history.of(self.doc.me, 0).last();
+        let Some([piece]) = last.map(|s| &s.pieces[..]) else {
+            return false;
+        };
+        let [None, Some(d)] = &piece.was else {
+            return false;
+        };
+        let (s, map) = (d.stroke(), d.place.to(r.place()));
+        let near = |q: &[f32; 2]| {
+            let q = self.pixel(map.at(q.map(f64::from)));
+            (q[0] - self.pointer[0]).hypot(q[1] - self.pointer[1]) < 8.0 * self.scale
+        };
+        let drawn = s.extra().text.is_none() && s.extra().arrow.is_none() && s.image().is_none();
+        drawn && s.points.iter().all(near)
     }
 
     /// What needs no pointer and does not happen while something is being drawn.

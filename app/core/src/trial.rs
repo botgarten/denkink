@@ -488,7 +488,29 @@ fn anything(t: &mut Trial, d: &mut Dice) {
         return in_between(t, d);
     }
     let (a, b, c) = (d.place(), d.place(), d.place());
-    match d.next(70) {
+    match d.next(72) {
+        70..=71 => {
+            // Two clicks on a letter, with any tool.
+            let all = t.r.document();
+            let letters = all.iter().filter(|d| d.stroke().extra().text.is_some());
+            let letters: Vec<&Drawn> = letters.collect();
+            if letters.is_empty() {
+                return;
+            }
+            let one = letters[d.next(letters.len() as u64) as usize];
+            let map = one.place.to(t.r.place());
+            let on = t.b.pixel(map.at(one.stroke().points[0].map(f64::from)));
+            if !on.iter().all(|v| (0.0..1500.0).contains(v)) {
+                return;
+            }
+            let tools = [Tool::Hand, Tool::Select, Tool::Arrow, Tool::Brush];
+            t.input(Input::Use(tools[d.next(4) as usize]));
+            t.tap(on);
+            t.drag(&[on, on]);
+            if t.b.look.typing && d.next(3) == 0 {
+                typed(t, "zweimal");
+            }
+        }
         66..=67 => {
             // A text gets a form, or another one.
             if d.next(2) == 0 {
