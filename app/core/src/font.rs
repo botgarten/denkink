@@ -182,35 +182,49 @@ $|m 41 56 v 23 66 h 4 52 v 22 36 h 43 19 v 23 5 h 2 16 m 23 78 l 23 -8
 ı|m 2 50 l 2 0
 б|o 22 24 20 24 m 2 24 c 2 56 12 62 38 70
 в|m 2 0 l 2 50 l 20 50 h 33 38 v 20 27 l 2 27 m 20 27 h 37 13 v 20 0 l 2 0
-г|m 2 0 l 2 50 l 28 50
-д|m 0 -13 l 0 0 l 44 0 l 44 -13 m 7 0 l 14 50 l 37 50 l 37 0
+г|m 2 0 l 2 50 l 27 50
+ґ|m 2 0 l 2 50 l 27 50 l 27 62
+д|m 0 -13 l 0 0 l 44 0 l 44 -13 m 6 0 c 11 9 13 26 14 50 l 37 50 l 37 0
 ж|m 29 50 l 29 0 m 2 50 l 25 25 l 0 0 m 56 50 l 33 25 l 58 0 m 25 25 l 33 25
 з|m 2 41 v 17 50 h 31 38 v 17 27 l 11 27 m 17 27 h 34 13 v 17 0 h 1 10
 и|m 2 50 l 2 0 l 37 50 l 37 0
 к|m 2 50 l 2 0 m 32 50 l 6 25 l 35 0 m 2 25 l 6 25
-л|m 0 0 v 10 14 l 14 50 l 37 50 l 37 0
-м|m 2 0 l 2 50 l 24 14 l 46 50 l 46 0
+л|m 0 0 c 9 1 11 14 12 50 l 37 50 l 37 0
+м|m 2 0 l 2 50 l 22 11 l 42 50 l 42 0
 н|m 2 50 l 2 0 m 37 50 l 37 0 m 2 26 l 37 26
 п|m 2 0 l 2 50 l 37 50 l 37 0
 т|m 0 50 l 36 50 m 18 50 l 18 0
 ф|o 28 25 26 25 m 28 72 l 28 -21
 ц|m 2 50 l 2 0 l 42 0 l 42 -13 m 36 50 l 36 0
-ч|m 2 50 l 2 34 v 16 20 l 35 23 m 35 50 l 35 0
+ч|m 2 50 l 2 37 c 2 25 8 20 18 20 c 25 20 30 22 35 25 m 35 50 l 35 0
 ш|m 2 50 l 2 0 l 56 0 l 56 50 m 29 50 l 29 0
 щ|m 2 50 l 2 0 l 62 0 l 62 -13 m 29 50 l 29 0 m 56 50 l 56 0
 ъ|m 0 50 l 11 50 l 11 0 l 28 0 h 44 15 v 28 30 l 11 30
 ы|m 2 50 l 2 0 l 18 0 h 34 15 v 18 30 l 2 30 m 50 50 l 50 0
 ь|m 2 50 l 2 0 l 19 0 h 36 15 v 19 30 l 2 30
 э|m 2 41 v 17 50 h 37 25 v 17 0 h 1 11 m 14 26 l 37 26
+є|m 38 39 v 22 50 h 2 25 v 22 0 h 38 11 m 2 26 l 26 26
+ђ|m 2 72 l 2 0 m 0 61 l 24 61 m 2 28 v 20 50 h 37 30 l 37 -6 v 24 -20 l 20 -20
+ћ|m 2 72 l 2 0 m 0 61 l 24 61 m 2 28 v 20 50 h 37 30 l 37 0
+љ|m 0 0 c 9 1 11 14 12 50 l 34 50 l 34 0 l 47 0 h 62 15 v 47 30 l 34 30
+њ|m 2 50 l 2 0 m 2 28 l 33 28 m 33 50 l 33 0 l 47 0 h 62 14 v 47 28 l 33 28
+џ|m 2 50 l 2 0 l 37 0 l 37 50 m 20 0 l 20 -13
 ю|m 2 50 l 2 0 m 2 26 l 15 26 o 36 25 20 25
 я|m 36 0 l 36 50 l 18 50 h 3 36 v 18 22 l 36 22 m 18 22 l 1 0
 Б|m 40 70 l 3 70 l 3 0 l 25 0 h 46 20 v 25 40 l 3 40
 Г|m 3 0 l 3 70 l 38 70
-Д|m 0 -15 l 0 0 l 58 0 l 58 -15 m 8 0 l 18 70 l 50 70 l 50 0
+Ґ|m 3 0 l 3 70 l 38 70 l 38 84
+Є|m 54 57 v 33 71 h 2 35 v 33 -1 h 55 15 m 2 36 l 36 36
+Ђ|m 0 70 l 46 70 m 17 70 l 17 0 m 17 36 v 36 44 h 54 24 v 38 0
+Ћ|m 0 70 l 46 70 m 17 70 l 17 0 m 17 36 v 36 44 h 54 26 l 54 0
+Љ|m 0 0 c 11 1 14 18 16 70 l 44 70 l 44 0 l 62 0 h 82 20 v 62 40 l 44 40
+Њ|m 3 70 l 3 0 m 3 38 l 44 38 m 44 70 l 44 0 l 62 0 h 82 19 v 62 38 l 44 38
+Џ|m 3 70 l 3 0 l 50 0 l 50 70 m 27 0 l 27 -15
+Д|m 0 -15 l 0 0 l 58 0 l 58 -15 m 7 0 c 14 12 17 36 18 70 l 50 70 l 50 0
 Ж|m 40 70 l 40 0 m 3 70 l 34 36 l 0 0 m 77 70 l 46 36 l 80 0 m 34 36 l 46 36
 З|m 3 58 v 22 71 h 40 54 v 21 38 l 14 38 m 21 38 h 44 19 v 22 -1 h 1 13
 И|m 3 70 l 3 0 l 50 70 l 50 0
-Л|m 0 0 v 14 20 l 19 70 l 50 70 l 50 0
+Л|m 0 0 c 11 1 14 18 16 70 l 50 70 l 50 0
 П|m 3 0 l 3 70 l 50 70 l 50 0
 У|m 0 70 l 25 24 m 48 70 l 20 9 v 5 0
 Ф|o 37 36 35 25 m 37 74 l 37 -4
@@ -265,6 +279,8 @@ pub struct Line {
     pub handles: Vec<[f64; 4]>,
     /// Not a line but a picture with the points as its corners, from the upper left one on around.
     pub emoji: Option<Box<str>>,
+    /// For letters of height 1.
+    pub thick: f64,
 }
 
 impl Line {
@@ -311,6 +327,7 @@ fn read(path: &str, at: P) -> Vec<Line> {
                 points: vec![p],
                 handles: vec![[0.0; 4]],
                 emoji: None,
+                thick: WIDTH,
             }),
             ("o", _) => {
                 let r = raw();
@@ -318,6 +335,7 @@ fn read(path: &str, at: P) -> Vec<Line> {
                     points: vec![[p[0], p[1] + r[1]]],
                     handles: vec![[0.0; 4]],
                     emoji: None,
+                    thick: WIDTH,
                 };
                 l.quarter([p[0] - r[0], p[1]], true);
                 l.quarter([p[0], p[1] - r[1]], false);
@@ -409,7 +427,7 @@ const EMOJI: f64 = 1.12;
 const BELOW: f64 = 0.2;
 
 /// What the system draws as a colored picture. `g` is what one sees as one letter.
-fn is_emoji(g: &str) -> bool {
+pub(crate) fn is_emoji(g: &str) -> bool {
     let mut chars = g.chars();
     let Some(first) = chars.next() else {
         return false;
@@ -431,11 +449,16 @@ fn width_of(g: &str) -> f64 {
     }
 }
 
-fn width(c: char) -> f64 {
+/// Cannot be seen and takes no room.
+fn is_nothing(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{fe0f}' | '\u{200d}')
+}
+
+pub(crate) fn width(c: char) -> f64 {
     match c {
         ' ' | '\u{a0}' => SPACE,
         '\t' => SPACE * 4.0,
-        c if c.is_control() || c == '\u{fe0f}' || c == '\u{200d}' => 0.0,
+        c if is_nothing(c) => 0.0,
         c => {
             let g = glyphs().get(&c).unwrap_or(missing());
             g.to - g.from + WIDTH + 2.0 * BESIDE
@@ -443,27 +466,218 @@ fn width(c: char) -> f64 {
     }
 }
 
+/// All letters that are drawn by us.
+pub(crate) fn own_letters() -> impl Iterator<Item = char> {
+    glyphs().keys().copied()
+}
+
+/// Whether we have all of it ourselves.
+fn is_own(text: &str) -> bool {
+    let own =
+        |c: char| c.is_ascii() || c.is_whitespace() || is_nothing(c) || glyphs().contains_key(&c);
+    text.is_ascii()
+        || text.chars().all(own)
+        || text
+            .graphemes(true)
+            .all(|g| is_emoji(g) || g.chars().all(own))
+}
+
+/// Letters that came later. In older versions each of them is an empty box, which is one stroke.
+const LATER: &str = "ґҐєЄђЂћЋљЉњЊџЏ";
+
+/// A letter that stands at a place.
+pub(crate) fn letter(c: char, [x, y]: P) -> Vec<Line> {
+    if c.is_whitespace() || is_nothing(c) {
+        return Vec::new();
+    }
+    let g = glyphs().get(&c).unwrap_or(missing());
+    put(g, [x + BESIDE + WIDTH / 2.0 - g.from, y])
+}
+
+pub(crate) fn missing_at([x, y]: P) -> Vec<Line> {
+    let g = missing();
+    put(g, [x + BESIDE + WIDTH / 2.0 - g.from, y])
+}
+
+fn put(g: &Glyph, [left, y]: P) -> Vec<Line> {
+    let one = |l: &Line| Line {
+        points: l.points.iter().map(|p| [p[0] + left, y - p[1]]).collect(),
+        handles: l
+            .handles
+            .iter()
+            .map(|h| [h[0], -h[1], h[2], -h[3]])
+            .collect(),
+        ..l.clone()
+    };
+    g.lines.iter().map(one).collect()
+}
+
+/// A picture with its middle at `x`, beside letters that stand on `y`.
+pub(crate) fn emoji(g: &str, x: f64, y: f64) -> Line {
+    let (l, r) = (x - EMOJI / 2.0, x + EMOJI / 2.0);
+    let (t, b) = (y + BELOW - EMOJI, y + BELOW);
+    Line {
+        points: vec![[l, t], [r, t], [r, b], [l, b]],
+        handles: Vec::new(),
+        emoji: Some(g.into()),
+        thick: 0.0,
+    }
+}
+
+// --- Between two letters ---
+
+/// So much nearer than usual two letters come at the most.
+const CLOSER: f64 = 0.11;
+
+/// How much nearer to each other two letters stand than others, as below 0: where the space between them is larger than
+/// between two straight lines, as in "To" and "AV".
+pub(crate) fn kern(a: char, b: char) -> f64 {
+    static ALL: OnceLock<HashMap<(char, char), f64>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        // An accent changes nothing, and digits stay below each other.
+        let latin = ('a'..='z').chain('A'..='Z').chain(".,:;-–'\"!?)]".chars());
+        let cyrillic = ('а'..='я')
+            .chain('А'..='Я')
+            .chain("ґҐєЄђЂћЋљЉњЊџЏ.,:;-–!?)]".chars());
+        let mut out = HashMap::new();
+        for set in [latin.collect::<Vec<_>>(), cyrillic.collect()] {
+            let ink: Vec<_> = set.iter().map(|c| (*c, ink(*c))).collect();
+            for (a, left) in &ink {
+                for (b, right) in &ink {
+                    let by = nearer(left, right);
+                    if by < -0.012 {
+                        out.insert((*a, *b), by);
+                    }
+                }
+            }
+        }
+        out
+    });
+    all.get(&(bare(a), bare(b))).copied().unwrap_or(0.0)
+}
+
+/// Without its accent.
+fn bare(c: char) -> char {
+    static ALL: OnceLock<HashMap<char, char>> = OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        let mut out = HashMap::new();
+        for (_, letters) in ACCENTS {
+            let c: Vec<char> = letters.chars().collect();
+            out.extend(c.as_chunks::<2>().0.iter().map(|[c, base]| (*c, *base)));
+        }
+        out
+    });
+    // One that is easy to see beside others, such as į, keeps its own room.
+    all.get(&c).copied().unwrap_or(c)
+}
+
+/// Points along its lines, from where its room begins, and how much room it has.
+fn ink(c: char) -> (Vec<P>, f64) {
+    let mut out = Vec::new();
+    for l in letter(c, [0.0; 2]) {
+        for i in 1..l.points.len() {
+            let (a, b) = (l.points[i - 1], l.points[i]);
+            let (h0, h1) = (l.handles[i - 1], l.handles[i]);
+            let z = [
+                a,
+                [a[0] + h0[2], a[1] + h0[3]],
+                [b[0] + h1[0], b[1] + h1[1]],
+                b,
+            ];
+            out.extend((0..=12).map(|k| crate::middle::on(&z, f64::from(k) / 12.0)));
+        }
+    }
+    (out, width(c))
+}
+
+fn nearer((a, wide): &(Vec<P>, f64), (b, _): &(Vec<P>, f64)) -> f64 {
+    // What is at the same height counts, and a little above and below it.
+    let usual = WIDTH + 2.0 * BESIDE;
+    let gap = a.iter().flat_map(|p| {
+        b.iter().map(|q| {
+            let (x, y) = (q[0] + wide - p[0], (q[1] - p[1]) * 1.1);
+            x.hypot(y) + if x < 0.0 { x } else { 0.0 }
+        })
+    });
+    let gap = gap.fold(f64::MAX, f64::min);
+    -((gap - usual) * 0.8).clamp(0.0, CLOSER)
+}
+
+// --- Texts ---
+
+/// Where some letters stand that belong together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cell {
+    /// Bytes.
+    pub from: usize,
+    pub to: usize,
+    /// Left and right edge, and the line that they stand on.
+    pub x: [f64; 2],
+    pub y: f64,
+    /// It is read from right to left.
+    pub back: bool,
+}
+
 /// A text for letters of height 1. y goes down, and the first line stands on 0.
 #[derive(Clone)]
 pub struct Layout {
     pub lines: Vec<Line>,
-    /// Where each character begins and where it stands, by its byte, and where the text ends.
+    pub cells: Vec<Cell>,
+    /// Where a caret stands before each byte that has one, in the order of the bytes.
     carets: Vec<(usize, P)>,
     /// Right end, and the line that the last row stands on.
     pub size: P,
+    /// It begins at the right.
+    pub back: bool,
+    /// Other computers, or older versions, may make another number of strokes of it.
+    pub differs: bool,
 }
 
 impl Layout {
     pub fn new(text: &str, wrap: f64) -> Self {
+        if is_own(text) {
+            return Self::own(text, wrap);
+        }
+        crate::letters::layout(text, wrap).unwrap_or_else(|| Self::own(text, wrap))
+    }
+
+    /// `ends`: the byte after the last one of each row that is not broken, and where a caret stands there.
+    pub(crate) fn of(
+        lines: Vec<Line>,
+        cells: Vec<Cell>,
+        ends: Vec<(usize, P)>,
+        size: P,
+        back: bool,
+    ) -> Self {
+        let begin = |c: &Cell| (c.from, [c.x[usize::from(c.back)], c.y]);
+        let mut carets: Vec<(usize, P)> = cells.iter().map(begin).chain(ends).collect();
+        carets.sort_by_key(|c| c.0);
+        carets.dedup_by_key(|c| c.0);
+        Self {
+            lines,
+            cells,
+            carets,
+            size,
+            back,
+            differs: true,
+        }
+    }
+
+    /// With our own letters only.
+    fn own(text: &str, wrap: f64) -> Self {
         let mut out = Self {
             lines: Vec::new(),
+            cells: Vec::new(),
             carets: Vec::new(),
             size: [0.0; 2],
+            back: false,
+            differs: text.contains(|c| LATER.contains(c)),
         };
         let wrap = if wrap > 0.0 { wrap } else { f64::MAX };
         let (mut at, mut y) = (0, 0.0);
         for row in text.split('\n') {
             let mut x = 0.0;
+            let mut last = None;
             // Words with the spaces after them.
             let mut rest = row;
             while !rest.is_empty() {
@@ -477,35 +691,34 @@ impl Layout {
                     word + e + space.unwrap_or(after.len())
                 });
                 let (part, more) = rest.split_at(end);
-                let long: f64 = part.trim_end().graphemes(true).map(width_of).sum();
+                let long = long(part.trim_end());
                 if x > 0.0 && x + long > wrap {
-                    (x, y) = (0.0, y + LINE);
+                    (x, y, last) = (0.0, y + LINE, None);
                 }
                 for g in part.graphemes(true) {
                     let w = width_of(g);
+                    let first = g.chars().next();
+                    x += last.zip(first).map_or(0.0, |(a, b)| kern(a, b));
                     // A word that is longer than a line.
                     if x > 0.0 && x + w > wrap && !g.starts_with(char::is_whitespace) {
                         (x, y) = (0.0, y + LINE);
                     }
                     if is_emoji(g) {
-                        out.carets.push((at, [x, y]));
-                        let (l, r) = (x + BESIDE / 2.0, x + BESIDE / 2.0 + EMOJI);
-                        let (t, b) = (y + BELOW - EMOJI, y + BELOW);
-                        out.lines.push(Line {
-                            points: vec![[l, t], [r, t], [r, b], [l, b]],
-                            handles: Vec::new(),
-                            emoji: Some(g.into()),
-                        });
-                        x += w;
+                        out.lines.push(emoji(g, x + w / 2.0, y));
+                        out.cell((at, at + g.len()), [x, x + w], y);
+                        last = None;
                         at += g.len();
                     } else {
+                        let mut x = x;
                         for c in g.chars() {
-                            out.carets.push((at, [x, y]));
-                            out.letter(c, [x, y]);
+                            out.lines.extend(letter(c, [x, y]));
+                            out.cell((at, at + c.len_utf8()), [x, x + width(c)], y);
                             x += width(c);
                             at += c.len_utf8();
                         }
+                        last = first;
                     }
+                    x += w;
                     out.size[0] = out.size[0].max(x);
                 }
                 rest = more;
@@ -518,23 +731,15 @@ impl Layout {
         out
     }
 
-    fn letter(&mut self, c: char, [x, y]: P) {
-        if c.is_whitespace() || width(c) == 0.0 {
-            return;
-        }
-        let g = glyphs().get(&c).unwrap_or(missing());
-        let left = x + BESIDE + WIDTH / 2.0 - g.from;
-        self.lines.extend(g.lines.iter().map(|l| {
-            Line {
-                points: l.points.iter().map(|p| [p[0] + left, y - p[1]]).collect(),
-                handles: l
-                    .handles
-                    .iter()
-                    .map(|h| [h[0], -h[1], h[2], -h[3]])
-                    .collect(),
-                emoji: None,
-            }
-        }));
+    fn cell(&mut self, (from, to): (usize, usize), x: [f64; 2], y: f64) {
+        self.carets.push((from, [x[0], y]));
+        self.cells.push(Cell {
+            from,
+            to,
+            x,
+            y,
+            back: false,
+        });
     }
 
     /// Where the caret stands before a byte.
@@ -558,6 +763,51 @@ impl Layout {
             .min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)));
         best.map_or(0, |c| c.0)
     }
+
+    /// Where the letters between two bytes are: left and right end, and the line that they stand on. In a row that goes both
+    /// ways it can be several parts.
+    pub fn marked(&self, from: usize, to: usize) -> Vec<([f64; 2], f64)> {
+        let own = self.cells.iter().filter(|c| c.from < to && c.to > from);
+        let mut all: Vec<([f64; 2], f64)> = own.map(|c| (c.x, c.y)).collect();
+        all.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0[0].total_cmp(&b.0[0])));
+        let mut out: Vec<([f64; 2], f64)> = Vec::new();
+        for (x, y) in all {
+            match out.last_mut() {
+                Some(l) if l.1 == y && x[0] < l.0[1] + 0.12 => l.0[1] = l.0[1].max(x[1]),
+                _ => out.push((x, y)),
+            }
+        }
+        out
+    }
+
+    /// Rows that are read from right to left end at the right edge of something so wide.
+    pub fn to_edge(&mut self, wide: f64) {
+        if !self.back || wide <= self.size[0] {
+            return;
+        }
+        let by = wide - self.size[0];
+        self.lines
+            .iter_mut()
+            .flat_map(|l| &mut l.points)
+            .for_each(|p| p[0] += by);
+        self.cells
+            .iter_mut()
+            .for_each(|c| c.x = c.x.map(|v| v + by));
+        self.carets.iter_mut().for_each(|c| c.1[0] += by);
+        self.size[0] = wide;
+    }
+}
+
+/// How long a word is.
+fn long(word: &str) -> f64 {
+    let mut last = None;
+    let mut sum = 0.0;
+    for g in word.graphemes(true) {
+        let first = g.chars().next().filter(|_| !is_emoji(g));
+        sum += width_of(g) + last.zip(first).map_or(0.0, |(a, b)| kern(a, b));
+        last = first;
+    }
+    sum
 }
 
 #[cfg(test)]

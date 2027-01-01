@@ -541,6 +541,7 @@ dependencies = [
  "rune",
  "rune-audio",
  "rune-base64",
+ "rune-font",
  "rune-gpu",
  "rune-json",
  "rune-objc",

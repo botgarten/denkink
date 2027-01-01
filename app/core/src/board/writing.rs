@@ -135,7 +135,7 @@ impl Block {
                 .iter()
                 .map(|p| self.place(*p).map(|v| v as f32))
                 .collect(),
-            width: (font::WIDTH * self.em[0].hypot(self.em[1])) as f32,
+            width: (l.thick * self.em[0].hypot(self.em[1])) as f32,
             color: self.color,
             pressure: Vec::new(),
             curve: true,

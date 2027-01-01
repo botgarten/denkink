@@ -28,6 +28,7 @@ pub mod gallery;
 pub mod icons;
 pub mod input;
 pub mod kept;
+mod letters;
 pub mod library;
 pub mod link;
 pub mod logo;
@@ -36,6 +37,7 @@ pub mod mcp;
 #[cfg(target_os = "android")]
 mod media;
 pub mod merge;
+mod middle;
 pub mod opens;
 pub mod people;
 pub mod photo;
