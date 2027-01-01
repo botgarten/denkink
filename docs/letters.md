@@ -34,25 +34,31 @@ it, or more than 6 % of the strokes are beside it. The worst is the Arabic ڴ wi
 - **With one press** while one writes, and one goes on writing: on an arc, on a wave, in a circle, in a spiral, straight again. On the phone these buttons are there when a
   text is chosen. If one line is chosen with a text, it goes along that. Each of these has dots for the hand afterwards. What is given a form while the middle of its text is
   out of sight comes to the middle of the screen.
+- **The dots on a line are on the text,** wherever the points of the line are, and evenly. The letter that is pulled stays at the pointer, those beside it follow, and the ends
+  come along the line, so it never becomes longer than its text. What is left of a drawn line is for what is still written. Corners become as round as letters need it.
 - **It stays a text.** It can be found, and whoever writes in it writes in its form. A block that is only stretched or askew grows with its text.
 - Lines do not become thicker where a text is stretched.
 
 [bent.rs](../app/core/src/bent.rs) says where each place of a plain text goes, and [bending.rs](../app/core/src/board/bending.rs) is what the hand does.
 
-While the hand is at it, the text is drawn from short straight lines that are made anew for every frame, and its strokes wait, unseen. They are made once, when one lets go,
-and that is also when others in a shared drawing see it. Texts with emojis are laid out in every frame as before. Milliseconds for a frame on an M1 Max at 3456 × 2234,
+While the hand is at it, the text is drawn from short straight lines that are made anew for every frame, and its strokes wait, unseen. They are made once, when one lets go.
+Others in a shared drawing see how it bends, up to eight times a second, and less often if it is long. Texts with emojis are laid out in every frame as before. Milliseconds for a frame on an M1 Max at 3456 × 2234,
 the slowest of 120:
 
 | Letters | 1,000 | 4,000 | 12,000 |
 |---|---|---|---|
-| Looking around | 0.6 | 1.3 | 1.3 |
-| Bending a corner | 1.3 | 3.3 | 4.0 |
-| Moving it | 3.2 | 1.7 | 2.7 |
-| Pulling a dot of a wave | 1.4 | 3.0 | 6.3 |
-| Pulling a dot of a spiral | 1.0 | 2.1 | 1.4 |
-| Writing at its end | 1.7 | 4.0 | 11.8 |
-| Letting go of a corner, once | 3.3 | 9.8 | 29 |
-| Letting go of a spiral, once | 3.9 | 48 | 75 |
+| Looking around | 0.5 | 1.2 | 1.3 |
+| Bending a corner | 1.4 | 2.3 | 3.3 |
+| Moving it | 1.1 | 1.3 | 2.8 |
+| Pulling a dot of a wave | 1.7 | 2.6 | 7.1 |
+| Pulling a dot of a spiral | 1.4 | 1.5 | 1.6 |
+| Writing at its end | 1.2 | 1.1 | 1.9 |
+| Letting go of a corner, once | 2.7 | 8.3 | 22 |
+| Letting go of a wave, once | 3.9 | 13 | 42 |
+| Letting go of a spiral, once | 3.1 | 20 | 39 |
+
+Whoever writes only has laid out anew what comes after the change, from the last word before it on. That holds for our own letters, in plain texts and on lines. In a block that is
+bent, in a spiral and in other scripts, all of it is laid out anew.
 
 [fluid.rs](../app/core/src/trial/fluid.rs) measures that: `cargo test --release -p denkink-core --lib how_fluid -- --ignored --nocapture`.
 

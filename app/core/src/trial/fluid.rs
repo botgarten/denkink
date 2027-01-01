@@ -239,8 +239,33 @@ fn again_and_again() {
     let on = t.b.pixel(first.stroke().points[0].map(f64::from));
     let begin = Instant::now();
     let mut times: Vec<f64> = Vec::new();
+    if what == "write" {
+        t.input(Input::Use(Tool::Text));
+        t.tap([on[0], on[1]]);
+        let mut text = t.r.document()[0]
+            .stroke()
+            .extra()
+            .text
+            .as_ref()
+            .unwrap()
+            .content
+            .to_string();
+        while begin.elapsed().as_secs_f64() < 5.0 {
+            text.push('a');
+            let start = Instant::now();
+            typed(&mut t, &text);
+            times.push(start.elapsed().as_secs_f64() * 1e3);
+            if text.ends_with("aaaaaa") {
+                text.truncate(text.len() - 6);
+                text.push(' ');
+            }
+        }
+    }
     while begin.elapsed().as_secs_f64() < 5.0 {
         t.input(Input::Use(Tool::Hand));
+        let first = t.r.document()[0].clone();
+        let map = first.place.to(t.r.place());
+        let on = t.b.pixel(map.at(first.stroke().points[0].map(f64::from)));
         t.input(Input::Move(on));
         t.frame();
         let from = if what == "bend" {
@@ -250,7 +275,11 @@ fn again_and_again() {
         };
         t.input(Input::Move(from));
         step(&mut t, [Input::Primary(true)]);
-        step(&mut t, [Input::Move([from[0] - 50.0, from[1] + 40.0])]);
+        let far = 1.0 + (times.len() % 40) as f64;
+        step(
+            &mut t,
+            [Input::Move([from[0] - 50.0 - far, from[1] + 40.0])],
+        );
         if what == "shape" {
             t.input(Input::Cancel);
             t.input(Input::Use(Tool::Select));
@@ -261,13 +290,18 @@ fn again_and_again() {
         } else {
             times.push(step(&mut t, [Input::Primary(false)]).whole);
         }
-        t.input(Input::Undo);
+        // Without it, every form is a new one.
+        if std::env::var("KEEP").is_err() {
+            t.input(Input::Undo);
+        }
         t.said.clear();
     }
     times.sort_by(f64::total_cmp);
     println!(
-        "{what}: {} times, p50 {:.2}",
+        "{what}: {} times, p50 {:.2}, most {:.2}, {} worlds",
         times.len(),
-        times[times.len() / 2]
+        times[times.len() / 2],
+        times[times.len() - 1],
+        t.r.world_count()
     );
 }

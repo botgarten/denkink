@@ -13,6 +13,9 @@ const INSIDE_PT: f64 = 3.0;
 /// So far from it, a text shows no longer where it can be held.
 const LEAVE_PT: f64 = 26.0;
 
+/// Dots on a line leave so much of the letters free.
+const APART_PT: f64 = 48.0;
+
 /// All that a press makes of a text: a key, a name and a sign for the button.
 pub const FORMS: [(&str, &str, &rune::Icon, Shape); 6] = [
     ("straight", "Straight text", &icons::STRAIGHT, Shape::Plain),
@@ -46,6 +49,15 @@ pub(super) struct Bending {
 }
 
 impl Bending {
+    /// Its real letters wait until it is let go.
+    pub(super) fn is_apart(&self) -> bool {
+        self.flat.is_some()
+    }
+
+    pub(super) fn has_moved(&self) -> bool {
+        self.to.is_some()
+    }
+
     fn show(&mut self, block: &Block, view: [f64; 4], pt: f64) {
         /// Smaller letters are not seen as such, and a spiral has very many of them.
         const LEAST_PT: f64 = 0.6;
@@ -132,7 +144,8 @@ impl Framed {
 /// The dots that are shown, in heights of the letters. In the middle of a short edge, one would lie on the letters.
 fn knobs_of(b: &Block, pt: f64) -> Vec<(Knob, P)> {
     const SHORT_PT: f64 = 48.0;
-    let mut all = bent::knobs(&form_of(b), b.layout.size, b.layout.back);
+    let apart = APART_PT * pt / b.em[0].hypot(b.em[1]);
+    let mut all = bent::knobs(&form_of(b), b.layout.size, b.layout.back, apart);
     let corners: Vec<P> = all
         .iter()
         .filter(|k| matches!(k.0, Knob::Corner(_)))
@@ -442,6 +455,11 @@ impl Board {
         Ok(())
     }
 
+    /// A text is being bent whose real letters wait until it is let go.
+    pub(super) fn bends_apart(&self) -> bool {
+        self.bending.as_ref().is_some_and(Bending::is_apart)
+    }
+
     /// The letters of the text that is being bent.
     pub(super) fn bent_letters(&self, r: &TileRenderer) -> &[Lines] {
         let b = self.bending.as_ref().filter(|_| r.selection_shown());
@@ -465,7 +483,8 @@ impl Board {
             return Vec::new();
         };
         let b = &f.block;
-        let all = bent::knobs(&form_of(b), b.layout.size, b.layout.back);
+        let apart = APART_PT * self.pt() / b.em[0].hypot(b.em[1]);
+        let all = bent::knobs(&form_of(b), b.layout.size, b.layout.back, apart);
         all.iter().map(|k| self.pixel(b.put(k.1))).collect()
     }
 

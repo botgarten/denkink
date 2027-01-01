@@ -450,3 +450,120 @@ fn one_gets_to_the_end_of_every_spiral() {
         t.check();
     }
 }
+
+/// A line with a corner that is longer than its text: wherever one pulls, the dots stay at the letters.
+#[test]
+fn dots_stay_at_the_letters_on_a_slanted_line() {
+    let mut t = Trial::large();
+    t.input(Input::Use(Tool::Brush));
+    let way = |i: u32| {
+        let i = f64::from(i);
+        match i {
+            _ if i < 60.0 => [300.0 + i * 20.0, 600.0 + i * 6.0],
+            _ => [1500.0 + (i - 60.0) * 2.0, 960.0 - (i - 60.0) * 18.0],
+        }
+    };
+    t.input(Input::Move(way(0)));
+    t.input(Input::Primary(true));
+    (1..100).for_each(|i| t.input(Input::Move(way(i))));
+    t.input(Input::Primary(false));
+    write(&mut t, [800.0, 300.0], &"erfdgdfgdfg dfgsdfgsvd,".repeat(4));
+    choose_all(&mut t);
+    t.act(Act::Bend(TextShape::Along));
+    t.input(Input::Leave);
+    t.input(Input::Use(Tool::Hand));
+    let letters = |t: &mut Trial| -> Vec<P> {
+        let all = t.r.document().into_iter();
+        let all = all.filter(|d| d.stroke().extra().text.is_some());
+        let all: Vec<_> = all.flat_map(|d| d.stroke().points.clone()).collect();
+        all.into_iter()
+            .map(|p| t.b.pixel(p.map(f64::from)))
+            .collect()
+    };
+    for (k, by) in [
+        [300.0, -200.0],
+        [-150.0, 260.0],
+        [400.0, 300.0],
+        [0.0, -350.0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let on = letters(&mut t)[0];
+        t.input(Input::Move(on));
+        t.frame();
+        let knobs = t.b.knobs_seen();
+        let all = letters(&mut t);
+        for p in &knobs {
+            let far = all.iter().map(|q| (p[0] - q[0]).hypot(p[1] - q[1]));
+            let far = far.fold(f64::MAX, f64::min);
+            assert!(far < 40.0, "after {k}: {far} px from the next letter");
+        }
+        save(&mut t, &format!("slanted_{k}"));
+        let from = knobs[[1, 3, knobs.len() - 1, 2][k] % knobs.len()];
+        pull(&mut t, from, [from[0] + by[0], from[1] + by[1]]);
+        t.check();
+    }
+}
+
+/// Whoever writes, in the middle or at the end, sees what the text would look like if it was laid out anew.
+#[test]
+fn only_what_changes_is_laid_out_anew() {
+    let parts = [
+        "wer ",
+        "sagt",
+        " das? ",
+        "\n",
+        "Иван ",
+        "😀 ",
+        "AV ",
+        "langeswortohneende",
+        "é",
+        "漢字 ",
+    ];
+    for shape in [
+        None,
+        Some(TextShape::Wave),
+        Some(TextShape::Arc),
+        Some(TextShape::Spiral),
+    ] {
+        let mut t = Trial::new();
+        let mut d = Dice(5);
+        t.input(Input::Use(Tool::Text));
+        t.tap([300.0, 300.0]);
+        let mut text = String::from("Ein Anfang, ");
+        typed(&mut t, &text);
+        if let Some(s) = shape {
+            t.act(Act::Bend(s));
+            t.b.typed_is_right(&t.r);
+        }
+        for i in 0..120 {
+            let ends: Vec<usize> = text
+                .char_indices()
+                .map(|c| c.0)
+                .chain([text.len()])
+                .collect();
+            let near = if i % 4 == 0 {
+                ends.len()
+            } else {
+                ends.len().min(5)
+            };
+            let at = ends[ends.len() - 1 - d.next(near as u64) as usize];
+            match d.next(5) {
+                0 => text.truncate(at),
+                _ => text.insert_str(at, parts[d.next(parts.len() as u64) as usize]),
+            }
+            typed(&mut t, &text);
+            t.b.typed_is_right(&t.r);
+            match d.next(25) {
+                0 => t.input(Input::Width(true)),
+                1 => t.input(Input::Width(false)),
+                2 => t.input(Input::Color(d.next(6) as u8)),
+                _ => continue,
+            }
+            t.b.typed_is_right(&t.r);
+        }
+        t.input(Input::Leave);
+        t.check();
+    }
+}

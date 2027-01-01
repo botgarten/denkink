@@ -69,6 +69,8 @@ pub struct Turning {
     less: f64,
     /// Where a text begins that is read from right to left: its first letter is the largest one as well.
     from: Option<f64>,
+    /// How much of the first turn the text goes around, for the dot at the end of that.
+    part: f64,
 }
 
 /// The turns do not lie on each other.
@@ -92,12 +94,14 @@ impl Turning {
         }
         let less = shrink.ln() / TAU;
         let way = if s.left { -1.0 } else { 1.0 };
+        let turn = way / (radius * less.hypot(1.0));
         Self {
             from: back.then_some(end),
             radius,
             angle: s.angle.into(),
-            turn: way / (radius * less.hypot(1.0)),
+            turn,
             less,
+            part: (end * turn.abs() / TAU).clamp(0.15, 1.0),
         }
     }
 
@@ -112,11 +116,9 @@ impl Turning {
         self.from.map_or(x, |end| end - x)
     }
 
-    /// The first letter, and the one a turn later, as seen from the middle.
+    /// The first letter, and the one a turn later or the last one, as seen from the middle.
     pub fn knobs(&self) -> [P; 2] {
-        let (sin, cos) = self.angle.sin_cos();
-        let inner = self.radius * (self.less * TAU).exp();
-        [self.radius, inner].map(|r| [cos * r, sin * r])
+        [0.0, self.part * self.round()].map(|x| self.at([self.along(x), 0.0]))
     }
 
     /// Where something is as seen from the middle, for letters that are as large as the first one.
@@ -264,14 +266,18 @@ pub enum Knob {
     Side(usize),
     /// All of an edge.
     Edge(usize),
-    Point(usize),
+    /// So far along the text that follows a line, and how far the next one is from there.
+    On(f64, f64),
     /// The first letter of a spiral, and the one after a turn.
     Start,
     Turn,
 }
 
-/// All that are shown as dots, and where they are.
-pub fn knobs(form: &Form, size: P, back: bool) -> Vec<(Knob, P)> {
+/// So near to each other dots on a line may be, in heights of the letters.
+const NEXT: f64 = 3.0;
+
+/// All that are shown as dots, and where they are. `apart`: dots on a line are not nearer to each other than that.
+pub fn knobs(form: &Form, size: P, back: bool, apart: f64) -> Vec<(Knob, P)> {
     match form {
         Form::Block(c) => {
             let c = c.map(|p| p.map(f64::from));
@@ -279,22 +285,28 @@ pub fn knobs(form: &Form, size: P, back: bool) -> Vec<(Knob, P)> {
             let side = |i: usize| (Knob::Side(i), edge_at(&c, i, 0.5));
             (0..4).map(corner).chain((0..4).map(side)).collect()
         }
-        Form::Line(p) => {
-            let n = p.len();
-            let closed = n > 3 && far32(p[0], p[n - 1]) < 1e-3;
-            let all = p.iter().take(n - usize::from(closed)).enumerate();
-            all.map(|(i, p)| (Knob::Point(i), p.map(f64::from)))
-                .collect()
+        Form::Line(_) => {
+            // On the text, wherever the points of the line are: that can be longer than the text.
+            let by = Bent::new(form, size, back);
+            let long = size[0].max(LEAST);
+            let n = (long / apart.max(NEXT)).round().clamp(1.0, 200.0);
+            let on = |i: u32| {
+                let x = long * f64::from(i) / n;
+                (Knob::On(x, long / n), by.at([x, 0.0]))
+            };
+            let mut all: Vec<_> = (0..=n as u32).map(on).collect();
+            // In a circle the last letter is beside the first one, and so would be their dots.
+            let ends = len(sub(all[all.len() - 1].1, all[0].1));
+            if all.len() > 3 && ends < 0.5 * long / n {
+                all.pop();
+            }
+            all
         }
         Form::Spiral(s) => {
             let [a, b] = Turning::new(s, size[0], back).knobs();
             vec![(Knob::Start, a), (Knob::Turn, b)]
         }
     }
-}
-
-fn far32(a: [f32; 2], b: [f32; 2]) -> f64 {
-    len(sub(a.map(f64::from), b.map(f64::from)))
 }
 
 fn edge_at(c: &[P; 12], i: usize, t: f64) -> P {
@@ -351,25 +363,9 @@ pub fn pulled(form: &Form, knob: Knob, from: P, to: P, size: P, back: bool) -> F
             }
             Form::Block(c.map(|p| p.map(|v| v as f32)))
         }
-        (Form::Line(points), Knob::Point(i)) => {
-            let n = points.len();
-            let closed = n > 3 && far32(points[0], points[n - 1]) < 1e-3;
-            // The rest gives way: the less, the farther it is along the line.
-            let mut way = vec![0.0];
-            for w in points.windows(2) {
-                way.push(way[way.len() - 1] + far32(w[0], w[1]));
-            }
-            let all = way[n - 1].max(1e-9);
-            let one = |(k, p): (usize, &[f32; 2])| {
-                let mut far = (way[k] - way[i.min(n - 1)]).abs();
-                if closed {
-                    far = far.min(all - far);
-                }
-                let t = (far / (all * 0.3)).min(1.0);
-                let by = (1.0 - t * t).powi(2);
-                [0, 1].map(|a| (f64::from(p[a]) + d[a] * by) as f32)
-            };
-            Form::Line(points.iter().enumerate().map(one).collect())
+        (Form::Line(points), Knob::On(x, apart)) => {
+            let p: Vec<P> = points.iter().map(|p| p.map(f64::from)).collect();
+            Form::Line(dragged(&p, size[0].max(LEAST), x, apart, d))
         }
         (Form::Spiral(s), Knob::Start | Knob::Turn) => {
             let [a, b] = Turning::new(s, size[0], back).knobs();
@@ -379,13 +375,160 @@ pub fn pulled(form: &Form, knob: Knob, from: P, to: P, size: P, back: bool) -> F
                 (s.radius, s.angle) = (len(now) as f32, now[1].atan2(now[0]) as f32);
             } else {
                 // Only how far it is from the middle counts.
-                let on = dot(add(b, d, 1.0), a) / dot(a, a);
-                s.shrink = on.clamp(0.2, 0.98) as f32;
+                let part = Turning::new(&s, size[0], back).part;
+                let on = dot(add(b, d, 1.0), b) / len(b) / len(a);
+                s.shrink = on.max(1e-3).powf(1.0 / part).clamp(0.2, 0.98) as f32;
             }
             Form::Spiral(s)
         }
         _ => form.clone(),
     }
+}
+
+/// A line after the place `x` of its text, which is `long`, was pulled by `d`. The letter there stays at the pointer. The
+/// others follow, the less the farther away they are, and the ends of the text come along the line, so that it never
+/// becomes longer or shorter than its text.
+fn dragged(points: &[P], long: f64, x: f64, apart: f64, d: P) -> Vec<[f32; 2]> {
+    let closed = points.len() > 3 && len(sub(points[0], points[points.len() - 1])) < 1e-3;
+    let mut way = walk(points);
+    let end = way[way.len() - 1].1;
+    if end < long {
+        let n = ((long - end) / STEP).ceil();
+        let on = |i: u32| {
+            let x = end + (long - end) * f64::from(i) / n;
+            (on_line(&way, x).0, x)
+        };
+        let more: Vec<_> = (1..=n as u32).map(on).collect();
+        way.extend(more);
+    }
+    // Pulled far, more of it comes along. Otherwise it would go there and back in a sharp bend.
+    let reach = (1.5 * apart).max(1.7 * len(d)).max(2.0 * NEXT);
+    let by = |at: f64| {
+        let mut far = (at - x).abs();
+        if closed {
+            far = far.min(end - far).max(0.0);
+        }
+        let t = (far / reach).min(1.0);
+        (1.0 - t * t).powi(2)
+    };
+    let mut new: Vec<(P, f64)> = Vec::with_capacity(way.len());
+    // How far along the new line the letter in the hand is.
+    let mut held = 0.0;
+    let mut last: Option<(f64, f64)> = None;
+    for (p, at) in way {
+        let q = add(p, d, by(at));
+        let gone = new.last().map_or(0.0, |n| n.1 + len(sub(q, n.0)));
+        match last {
+            Some((a, g)) if a < x && at >= x => held = g + (gone - g) * (x - a) / (at - a),
+            _ => {}
+        }
+        last = Some((at, gone));
+        if new.last().is_none_or(|n| gone - n.1 > 1e-9) {
+            new.push((q, gone));
+        }
+    }
+    // Wider bends are shorter, so it only counts afterwards how far along the letter in the hand is.
+    let all = new[new.len() - 1].1;
+    let n = (all / STEP).ceil().max(2.0);
+    let mut even = eased(evenly(&new, 0.0, all, n as u32));
+    let nth = (held / all.max(1e-9) * n).clamp(0.0, n);
+    let (k, part) = ((nth as usize).min(even.len() - 2), nth - nth.floor());
+    let part = if nth >= n { 1.0 } else { part };
+    // The bend in the hand became wider, too, and comes back to the pointer.
+    let back = sub(
+        on_line(&new, held).0,
+        add(even[k], sub(even[k + 1], even[k]), part),
+    );
+    for (i, p) in even.iter_mut().enumerate() {
+        let t = ((i as f64 - nth).abs() * all / n / reach).min(1.0);
+        *p = add(*p, back, (1.0 - t * t).powi(2));
+    }
+    let last = measured(&even[..=k]).last().map_or(0.0, |l| l.1);
+    let held = last + len(sub(even[k + 1], even[k])) * part;
+    let new = measured(&even);
+    let (from, all) = (held - x, new[new.len() - 1].1);
+    // What is left of a drawn line stays there, for what is still written.
+    let to = (from + long).max(all);
+    let n = ((to - from) / STEP).ceil().max(2.0);
+    thinned(&evenly(&new, from, to, n as u32))
+}
+
+/// Places along a line that are as far from each other, in so many steps. It goes on straight beyond its ends.
+fn evenly(way: &[(P, f64)], from: f64, to: f64, n: u32) -> Vec<P> {
+    let mut k = 1;
+    let on = |i: u32| {
+        let x = from + (to - from) * f64::from(i) / f64::from(n);
+        while k + 1 < way.len() && way[k].1 < x {
+            k += 1;
+        }
+        let (a, b) = (way[k - 1], way[k]);
+        add(a.0, sub(b.0, a.0), (x - a.1) / (b.1 - a.1).max(1e-12))
+    };
+    (0..=n).map(on).collect()
+}
+
+/// How long it is up to each of these points.
+fn measured(p: &[P]) -> Vec<(P, f64)> {
+    let mut out: Vec<(P, f64)> = Vec::with_capacity(p.len());
+    for q in p {
+        let gone = out.last().map_or(0.0, |o| o.1 + len(sub(*q, o.0)));
+        if out.last().is_none_or(|o| gone - o.1 > 1e-9) {
+            out.push((*q, gone));
+        }
+    }
+    out
+}
+
+/// So long are the parts of a line while it is changed.
+const STEP: f64 = 0.5;
+/// In a narrower bend than that, letters would lie on each other.
+const NARROW: f64 = 1.5;
+
+/// Makes bends wider that are too narrow for letters, and leaves the rest as it is. The points are `STEP` apart.
+fn eased(mut p: Vec<P>) -> Vec<P> {
+    let sharp = |a: P, b: P, c: P| {
+        let (d, e) = (sub(b, a), sub(c, b));
+        // The angles are small, or it is too sharp anyway.
+        let (along, turned) = (dot(d, e), d[0] * e[1] - d[1] * e[0]);
+        along <= 0.0 || turned.abs() > along * along.sqrt() / NARROW
+    };
+    for _ in 0..200 {
+        let bad = |i: &usize| sharp(p[i - 1], p[*i], p[i + 1]);
+        let bad: Vec<usize> = (1..p.len().saturating_sub(1)).filter(bad).collect();
+        if bad.is_empty() {
+            break;
+        }
+        // Those beside it give way, too.
+        let mut all: Vec<usize> = bad
+            .iter()
+            .flat_map(|&i| i.saturating_sub(2).max(1)..(i + 3).min(p.len() - 1))
+            .collect();
+        all.dedup();
+        all.sort_unstable();
+        all.dedup();
+        let new: Vec<P> = all
+            .iter()
+            .map(|&i| {
+                let mid = add(p[i - 1], sub(p[i + 1], p[i - 1]), 0.5);
+                add(p[i], sub(mid, p[i]), 0.6)
+            })
+            .collect();
+        for (i, q) in all.into_iter().zip(new) {
+            p[i] = q;
+        }
+    }
+    p
+}
+
+/// So many of them that a smooth line through them looks the same.
+fn thinned(p: &[P]) -> Vec<[f32; 2]> {
+    let n = p.len() - 1;
+    let every = (n as f64 / 1200.0).ceil().max(2.0) as usize;
+    let mut all: Vec<P> = p.iter().step_by(every).copied().collect();
+    if n % every != 0 {
+        all.push(p[n]);
+    }
+    all.into_iter().map(|p| p.map(|v| v as f32)).collect()
 }
 
 /// What makes a block of another size look the same, if it is only stretched or askew: then letters keep their size, and it
@@ -458,7 +601,8 @@ fn walk(p: &[P]) -> Vec<(P, f64)> {
             add(b, way(a, after), -1.0),
             b,
         ];
-        let parts = (l * 4.0).clamp(4.0, 64.0) as u32;
+        // Points that are far from each other are those of a long line, of which not much is seen at once.
+        let parts = (l * 4.0).clamp(4.0, if n > 400 { 12.0 } else { 64.0 }) as u32;
         for k in 1..=parts {
             let q = crate::middle::on(&z, f64::from(k) / f64::from(parts));
             let (last, gone) = out[out.len() - 1];
@@ -551,14 +695,23 @@ pub fn along(line: &[P]) -> Vec<[f32; 2]> {
         way.push(way[way.len() - 1] + len(sub(w[1], w[0])));
     }
     let all = way[way.len() - 1];
-    let n = (all / 2.0).ceil().clamp(2.0, 400.0) as usize;
-    let at = |i: usize| {
-        let x = all * i as f64 / n as f64;
-        let k = way.partition_point(|w| *w < x).clamp(1, way.len() - 1);
-        let t = (x - way[k - 1]) / (way[k] - way[k - 1]).max(1e-12);
-        add(line[k - 1], sub(line[k], line[k - 1]), t).map(|v| v as f32)
+    let even = |n: usize| -> Vec<P> {
+        let at = |i: usize| {
+            let x = all * i as f64 / n as f64;
+            let k = way.partition_point(|w| *w < x).clamp(1, way.len() - 1);
+            let t = (x - way[k - 1]) / (way[k] - way[k - 1]).max(1e-12);
+            add(line[k - 1], sub(line[k], line[k - 1]), t)
+        };
+        (0..=n).map(at).collect()
     };
-    (0..=n).map(at).collect()
+    // Smaller than a letter, it is only how somebody's hand has trembled.
+    let rough = even((all / 2.0).ceil().clamp(2.0, 1200.0) as usize);
+    let smooth = walk(&rough);
+    let n = (smooth[smooth.len() - 1].1 / STEP)
+        .ceil()
+        .clamp(2.0, 20_000.0) as u32;
+    let end = smooth[smooth.len() - 1].1;
+    thinned(&eased(evenly(&smooth, 0.0, end, n)))
 }
 
 /// The place so far along a line, and the direction there. It goes on straight beyond its ends.
@@ -681,6 +834,9 @@ pub fn line(l: &Line, at: impl Fn(P) -> P) -> Line {
     };
     let mut thick = 0.0;
     let mut count = 0.0;
+    // What becomes of steps where the line is, and how much thinner it is there. Each place is asked for only once.
+    let mut way = ways(*first);
+    let mut thin = smaller(way);
     for i in 1..l.points.len() {
         let (a, b) = (l.points[i - 1], l.points[i]);
         let (h, k) = (l.handles[i - 1], l.handles[i]);
@@ -700,29 +856,23 @@ pub fn line(l: &Line, at: impl Fn(P) -> P) -> Line {
                 (u * u * d(0) + 2.0 * u * t * d(1) + t * t * d(2)) / n
             })
         };
-        let led = |p: P, d: P| {
-            let [x, y] = ways(p);
-            [x[0] * d[0] + y[0] * d[1], x[1] * d[0] + y[1] * d[1]]
-        };
+        let led = |[x, y]: [P; 2], d: P| [x[0] * d[0] + y[0] * d[1], x[1] * d[0] + y[1] * d[1]];
         for m in 0..n as u32 {
             let (s, t) = (f64::from(m) / n, f64::from(m + 1) / n);
-            let (p, q) = (crate::middle::on(&z, s), crate::middle::on(&z, t));
-            let leaves = led(p, speed(s));
-            let comes = led(q, speed(t));
+            let q = crate::middle::on(&z, t);
+            let leaves = led(way, speed(s));
+            way = ways(q);
+            let comes = led(way, speed(t));
             let last = out.handles.len() - 1;
             (out.handles[last][2], out.handles[last][3]) = (leaves[0], leaves[1]);
             out.points.push(at(q));
             out.handles.push([-comes[0], -comes[1], 0.0, 0.0]);
-            thick += smaller(ways(add(p, sub(q, p), 0.5)));
+            let before = std::mem::replace(&mut thin, smaller(way));
+            thick += (before + thin) / 2.0;
             count += 1.0;
         }
     }
-    out.thick = l.thick
-        * if count > 0.0 {
-            thick / count
-        } else {
-            smaller(ways(*first))
-        };
+    out.thick = l.thick * if count > 0.0 { thick / count } else { thin };
     out
 }
 
@@ -790,6 +940,58 @@ mod tests {
         for p in [[2490.0, 0.0], [500.0, -0.4]] {
             let q = b.back(b.at(p));
             assert!(near(q, p, 1e-6 * p[0] + 0.03), "{p:?} {q:?}");
+        }
+    }
+
+    /// Whatever is pulled, and how far: every dot is on the text, the one in the hand is at the pointer, and the letters
+    /// have room in every bend.
+    #[test]
+    fn dots_stay_on_the_text() {
+        // Much longer than the text, with a corner.
+        let drawn: Vec<P> = (0..=80)
+            .map(|i| f64::from(i))
+            .map(|i| {
+                if i < 40.0 {
+                    [i, i * 0.3]
+                } else {
+                    [40.0, 12.0 - (i - 40.0)]
+                }
+            })
+            .collect();
+        for (line, long) in [
+            (along(&drawn), 33.0),
+            (along(&drawn), 200.0),
+            (
+                fitted(&[[0.0, 0.0], [1.0, 0.4], [2.0, 0.0]], 20.0, [0.0; 2]),
+                20.0,
+            ),
+        ] {
+            let size = [long, 0.0];
+            let mut form = Form::Line(line);
+            for round in 0..40 {
+                let all = knobs(&form, size, false, 4.0);
+                let (knob, from) = all[round * 7 % all.len()];
+                let angle = round as f64 * 2.1;
+                let far = [1.0, 6.0, 30.0][round % 3];
+                let to = add(from, [angle.cos(), angle.sin()], far);
+                form = pulled(&form, knob, from, to, size, false);
+                let by = Bent::new(&form, size, false);
+                let now = knobs(&form, size, false, 4.0);
+                let Knob::On(x, _) = knob else { panic!() };
+                let there = by.at([x, 0.0]);
+                assert!(near(there, to, 0.6), "{round}: {there:?} is not at {to:?}");
+                let Form::Line(points) = &form else { panic!() };
+                let first = points[0].map(f64::from);
+                assert!(near(now[0].1, first, 1e-3));
+                // As far from each other as the letters between them are.
+                let dense = (0..=400).map(|i| by.at([long * f64::from(i) / 400.0, 0.0]));
+                let dense: Vec<P> = dense.collect();
+                let real: f64 = dense.windows(2).map(|w| len(sub(w[1], w[0]))).sum();
+                assert!(
+                    (real - long).abs() < 0.02 * long,
+                    "{round}: {real} and not {long}"
+                );
+            }
         }
     }
 

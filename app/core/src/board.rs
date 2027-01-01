@@ -891,7 +891,11 @@ impl Board {
                 let held = self.landed.clone().into_iter().chain(held).next();
                 self.hidden.iter().cloned().chain(held).collect()
             },
-            typing: self.typing.as_ref().map(Typing::texts).unwrap_or_default(),
+            // The strokes of a text that is being bent are still as they were, and say that.
+            typing: match &self.typing {
+                Some(t) if !self.bends_apart() => t.texts(),
+                _ => Vec::new(),
+            },
         }
     }
 

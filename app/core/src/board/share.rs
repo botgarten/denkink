@@ -288,7 +288,7 @@ impl Board {
             before.extend(&e.gone);
         }
         if let Some(t) = self.typing.as_ref().filter(|t| t.holds_pen()) {
-            there.extend(t.as_drawn(r));
+            there.extend(self.being_bent(r).unwrap_or_else(|| t.as_drawn(r)));
             before.extend(t.before());
         }
         let ids: HashSet<Id> = there.iter().map(Drawn::id).collect();

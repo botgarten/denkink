@@ -462,7 +462,7 @@ impl Board {
             wrap,
             color,
             text: text.into(),
-            layout: Layout::new(text, wrap),
+            layout: Layout::new(text, wrap).into(),
             form: None,
         };
         self.lettered((who, group), place, &block)
@@ -486,7 +486,7 @@ impl Board {
             wrap,
             color,
             text: text.into(),
-            layout: Layout::new(text, wrap),
+            layout: Layout::new(text, wrap).into(),
             form: was.form.clone(),
         };
         let block = block.as_form();

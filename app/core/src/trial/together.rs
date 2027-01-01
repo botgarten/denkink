@@ -463,6 +463,57 @@ fn others_see_how_one_draws() {
     assert_eq!(count(&mut m), [before[0] + 1; 2]);
 }
 
+/// Others see how a text is bent while it is in the hand, and that it is as before if that is taken back.
+#[test]
+fn others_see_how_a_text_is_bent() {
+    let mut t = Trial::new();
+    t.input(Input::Use(Tool::Text));
+    t.tap([500.0, 400.0]);
+    let words = "Gebogen wird es hier";
+    t.act(Act::Type(words.into(), words.len(), words.len()));
+    t.input(Input::Leave);
+    let first = |t: &mut Trial| {
+        let all = t.r.document().into_iter();
+        let mut all = all.filter(|d| d.stroke().extra().text.is_some());
+        all.next().expect("a letter")
+    };
+    let on = first(&mut t).stroke().points[0].map(f64::from);
+    let mut m = Meeting::new(t, "Mia");
+    m.come("Ben", 7);
+    m.let_in("Ben");
+    m.until("the same", |m| m.same());
+    let form = |m: &mut Meeting, i: usize| {
+        let d = first(&mut m.all[i].0);
+        d.stroke()
+            .extra()
+            .text
+            .as_ref()
+            .and_then(|t| t.form.clone())
+    };
+    for keep in [false, true] {
+        {
+            let t = &mut m.all[0].0;
+            t.input(Input::Use(Tool::Hand));
+            let on = t.b.pixel(on);
+            t.input(Input::Move(on));
+            t.frame();
+            let knob = t.b.knobs_seen()[1];
+            t.input(Input::Move(knob));
+            t.input(Input::Primary(true));
+            t.input(Input::Move([knob[0] + 40.0, knob[1] - 90.0]));
+        }
+        m.until("it bends", |m| form(m, 1).is_some());
+        // It is not done here, and not there.
+        assert!(form(&mut m, 0).is_none());
+        m.all[0].0.input(if keep {
+            Input::Primary(false)
+        } else {
+            Input::Cancel
+        });
+        m.until("it is let go", |m| m.same() && form(m, 1).is_some() == keep);
+    }
+}
+
 /// Others see how one writes, erases, moves and bends something, and nothing flickers when it is let go.
 #[test]
 fn others_see_what_one_does() {

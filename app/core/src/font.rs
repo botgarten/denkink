@@ -6,7 +6,7 @@
 //! c: a Bezier curve, o: a whole ellipse (middle and radii).
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 type P = [f64; 2];
@@ -619,7 +619,7 @@ pub struct Cell {
 }
 
 /// A text for letters of height 1. y goes down, and the first line stands on 0.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct Layout {
     pub lines: Vec<Line>,
     pub cells: Vec<Cell>,
@@ -631,14 +631,76 @@ pub struct Layout {
     pub back: bool,
     /// Other computers, or older versions, may make another number of strokes of it.
     pub differs: bool,
+    /// What it was made of.
+    text: String,
+    wrap: f64,
+    /// With our own letters: how many lines there are before each cell. Otherwise it is empty.
+    before: Vec<u32>,
 }
 
 impl Layout {
     pub fn new(text: &str, wrap: f64) -> Self {
-        if is_own(text) {
-            return Self::own(text, wrap);
+        let mut out = match is_own(text) {
+            true => Self::own(text, wrap),
+            false => crate::letters::layout(text, wrap).unwrap_or_else(|| Self::own(text, wrap)),
+        };
+        (out.text, out.wrap) = (text.into(), wrap);
+        out
+    }
+
+    /// The same for a text that somebody has changed: what is before that stays as it is. With how many of the first lines
+    /// are still the same ones.
+    pub fn next(mut old: Arc<Self>, text: &str, wrap: f64) -> (Arc<Self>, usize) {
+        let same_edge = old.wrap.to_bits() == wrap.to_bits();
+        if same_edge && old.text == text {
+            let all = old.lines.len();
+            return (old, all);
         }
-        crate::letters::layout(text, wrap).unwrap_or_else(|| Self::own(text, wrap))
+        let from = old
+            .cut(text)
+            .filter(|_| same_edge && !old.before.is_empty());
+        let Some(from) = from.filter(|&f| is_own(&text[f..])) else {
+            return (Arc::new(Self::new(text, wrap)), 0);
+        };
+        let l = Arc::make_mut(&mut old);
+        let n = l.cells.partition_point(|c| c.from < from);
+        let kept = l.before.get(n).map_or(l.lines.len(), |b| *b as usize);
+        l.lines.truncate(kept);
+        l.cells.truncate(n);
+        l.before.truncate(n);
+        l.carets.truncate(l.carets.partition_point(|c| c.0 < from));
+        l.size[0] = l.cells.iter().map(|c| c.x[1]).fold(0.0, f64::max);
+        let at = l.cells.last().map_or([0.0; 2], |c| [c.x[1], c.y]);
+        l.go_on(text, from, at);
+        l.text.clear();
+        l.text.push_str(text);
+        l.differs = text.contains(|c| LATER.contains(c));
+        (old, kept)
+    }
+
+    /// Whether it was made of this. In a spiral, a new line is a space.
+    pub fn is_of(&self, text: &str, wrap: f64) -> bool {
+        let same = |(a, b): (u8, u8)| a == b || a == b' ' && b == b'\n';
+        self.wrap.to_bits() == wrap.to_bits()
+            && self.text.len() == text.len()
+            && self.text.bytes().zip(text.bytes()).all(same)
+    }
+
+    /// Where a word begins up to which a text is the same, and after which nothing depends on what was before.
+    fn cut(&self, text: &str) -> Option<usize> {
+        let same = text.bytes().zip(self.text.bytes());
+        let same = same.take_while(|(a, b)| a == b).count();
+        let b = text.as_bytes();
+        // A space that is one byte, and after it something that no sign can belong to.
+        (1..same)
+            .rev()
+            .find(|&i| {
+                b[i - 1] == b' '
+                    && (b[i].is_ascii_graphic()
+                        || b[i] >= 0xc3 && b[i] < 0xcc
+                        || b[i] >= 0xd0 && b[i] < 0xd4)
+            })
+            .filter(|&i| text.is_char_boundary(i))
     }
 
     /// `ends`: the byte after the last one of each row that is not broken, and where a caret stands there.
@@ -660,23 +722,26 @@ impl Layout {
             size,
             back,
             differs: true,
+            ..Self::default()
         }
     }
 
     /// With our own letters only.
     fn own(text: &str, wrap: f64) -> Self {
         let mut out = Self {
-            lines: Vec::new(),
-            cells: Vec::new(),
-            carets: Vec::new(),
-            size: [0.0; 2],
-            back: false,
             differs: text.contains(|c| LATER.contains(c)),
+            wrap,
+            ..Self::default()
         };
-        let wrap = if wrap > 0.0 { wrap } else { f64::MAX };
-        let (mut at, mut y) = (0, 0.0);
-        for row in text.split('\n') {
-            let mut x = 0.0;
+        out.go_on(text, 0, [0.0; 2]);
+        out
+    }
+
+    /// Lays out the text from a byte on, which comes at `x` in a row that stands on `y`.
+    fn go_on(&mut self, text: &str, mut at: usize, [mut x, mut y]: P) {
+        let out = self;
+        let wrap = if out.wrap > 0.0 { out.wrap } else { f64::MAX };
+        for row in text[at..].split('\n') {
             let mut last = None;
             // Words with the spaces after them.
             let mut rest = row;
@@ -704,6 +769,7 @@ impl Layout {
                         (x, y) = (0.0, y + LINE);
                     }
                     if is_emoji(g) {
+                        out.before.push(out.lines.len() as u32);
                         out.lines.push(emoji(g, x + w / 2.0, y));
                         out.cell((at, at + g.len()), [x, x + w], y);
                         last = None;
@@ -711,6 +777,7 @@ impl Layout {
                     } else {
                         let mut x = x;
                         for c in g.chars() {
+                            out.before.push(out.lines.len() as u32);
                             out.lines.extend(letter(c, [x, y]));
                             out.cell((at, at + c.len_utf8()), [x, x + width(c)], y);
                             x += width(c);
@@ -726,9 +793,8 @@ impl Layout {
             out.carets.push((at, [x, y]));
             out.size[1] = y;
             at += 1;
-            y += LINE;
+            (x, y) = (0.0, y + LINE);
         }
-        out
     }
 
     fn cell(&mut self, (from, to): (usize, usize), x: [f64; 2], y: f64) {
@@ -825,6 +891,78 @@ mod tests {
                 assert!(l.points.iter().all(inside), "{c}");
             }
         }
+    }
+
+    /// However a text is changed, it is the same as if all of it was laid out anew.
+    #[test]
+    fn what_was_before_a_change_stays() {
+        let parts = [
+            "one ",
+            "two\n",
+            " ",
+            "дом, ",
+            "Ґанок ",
+            "😀 ",
+            "e\u{301} ",
+            "ß",
+            "wwwwwwwwwwwwwwww ",
+            "\n\n",
+            "AVATo ",
+            "é ",
+            "漢字 ",
+            "  x",
+        ];
+        let mut n = 7u64;
+        let mut next = |below: usize| {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (n >> 33) as usize % below
+        };
+        let mut kept_any = 0;
+        for wrap in [0.0, 6.0] {
+            let mut text = String::new();
+            let mut l = Arc::new(Layout::new("", wrap));
+            for round in 0..600 {
+                let ends: Vec<usize> = text
+                    .char_indices()
+                    .map(|c| c.0)
+                    .chain([text.len()])
+                    .collect();
+                // Mostly near the end, as when somebody writes.
+                let i = ends.len() - 1 - next(ends.len().min(if round % 5 == 0 { 400 } else { 6 }));
+                match next(4) {
+                    0 => text.truncate(ends[i]),
+                    _ => text.insert_str(ends[i], parts[next(parts.len())]),
+                }
+                if let Some(at) = text.find('漢').filter(|_| round % 3 == 0) {
+                    // Scripts that are not our own have no beginning that stays.
+                    text.truncate(at);
+                }
+                let before = l.lines.clone();
+                let kept;
+                (l, kept) = Layout::next(l, &text, wrap);
+                let new = Layout::new(&text, wrap);
+                let same = |a: &Line, b: &Line| {
+                    a.points == b.points && a.handles == b.handles && a.emoji == b.emoji
+                };
+                assert!(
+                    l.lines.len() == new.lines.len()
+                        && l.lines.iter().zip(&new.lines).all(|(a, b)| same(a, b)),
+                    "{text:?}"
+                );
+                assert!(before[..kept].iter().zip(&l.lines).all(|(a, b)| same(a, b)));
+                assert_eq!(
+                    (&l.cells, &l.carets, l.back, l.differs),
+                    (&new.cells, &new.carets, new.back, new.differs),
+                    "{text:?}"
+                );
+                assert!(
+                    (0..2).all(|i| (l.size[i] - new.size[i]).abs() < 1e-9),
+                    "{text:?}"
+                );
+                kept_any += usize::from(kept > 0);
+            }
+        }
+        assert!(kept_any > 300, "{kept_any}");
     }
 
     #[test]

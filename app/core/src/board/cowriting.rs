@@ -73,6 +73,10 @@ impl Board {
 
     /// Others can hear what is written here, so what is being typed can be written together.
     pub fn write_together(&mut self) {
+        // Nobody writes in a text that is bent. It only is as if it was open.
+        if self.bending.is_some() {
+            return;
+        }
         let Some(t) = &mut self.typing else { return };
         if t.shared.is_some() || t.question || self.shared.is_none() {
             return;

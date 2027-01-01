@@ -339,6 +339,7 @@ impl Trial {
     /// The tiles must show what the strokes show when they are all drawn directly, and that is what
     /// a renderer shows that knows nothing of what happened before.
     pub fn check(&mut self) {
+        self.b.typed_is_right(&self.r);
         // Drawn directly, dots would be seen through a marker. They have a test of their own.
         let paper = PaperLook {
             pattern: Pattern::None,

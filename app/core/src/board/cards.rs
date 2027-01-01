@@ -135,7 +135,7 @@ impl Sizes {
                 },
                 color,
                 text: text.into(),
-                layout,
+                layout: layout.into(),
                 form: None,
             });
             y += down + BETWEEN;

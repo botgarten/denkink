@@ -15,8 +15,9 @@ use crate::shapes;
 use backend_capsule::{Drawn, Lines, TileRenderer, in_parallel};
 use bench_core::{
     Card, Fill, Form as TextForm, Id, Image, ImageData, Stroke, Text,
-    deep::{BITS, Map, Place},
+    deep::{BITS, CELL, Map, Place},
 };
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -36,7 +37,7 @@ pub struct Block {
     pub wrap: f64,
     pub color: [u8; 4],
     pub text: String,
-    pub layout: Layout,
+    pub layout: Arc<Layout>,
     /// How it is bent, as in `Text`.
     pub form: Option<Arc<TextForm>>,
 }
@@ -56,6 +57,9 @@ pub struct Typing {
     /// Its strokes before, and now.
     pub(super) old: Vec<Drawn>,
     now: Vec<Now>,
+    /// How the letters in `now` were laid out, and how many of the first ones are still right.
+    how: Option<How>,
+    keep: usize,
     /// What it was, to see whether it is something else.
     was: (String, Style),
     /// Others may write in it, too, see `cowriting`.
@@ -78,6 +82,37 @@ struct Now {
 type Laid = (usize, Stroke, Place);
 
 type Style = (P, [u8; 4], Option<Arc<TextForm>>);
+
+/// Everything that the place and the look of a letter depends on, besides the letters before it.
+#[derive(PartialEq)]
+struct How {
+    at: P,
+    em: P,
+    color: [u8; 4],
+    line: Option<Arc<TextForm>>,
+    here: Place,
+    layer: Id,
+}
+
+/// Strokes of a text with their keys and ids.
+fn named(
+    laid: impl Iterator<Item = (Stroke, Place)>,
+    names: impl Iterator<Item = (u64, Id)>,
+    said: &Said,
+) -> Vec<Drawn> {
+    // Nearly all are in the same world as the one before.
+    let mut last: Option<(Place, Text)> = None;
+    let one = |((mut stroke, place), (key, id)): ((Stroke, Place), (u64, Id))| {
+        stroke.id = id;
+        if last.as_ref().is_none_or(|l| l.0 != place) {
+            last = Some((place.clone(), said.of(&place)));
+        }
+        let text = last.as_ref().map(|l| l.1.clone());
+        stroke.set_extra(|e| e.text = text);
+        Drawn::new(place, stroke).with_key(key)
+    };
+    laid.zip(names).map(one).collect()
+}
 
 /// Which strokes are one text, and which one.
 #[derive(Clone)]
@@ -168,17 +203,44 @@ pub fn words(t: &Text) -> Vec<Word> {
 }
 
 /// As it is written, before it is bent.
-pub(crate) fn laid_out(t: &Text) -> Layout {
-    layout_in(&t.content, t.wrap.into(), t.form.as_deref())
+pub(crate) fn laid_out(t: &Text) -> Arc<Layout> {
+    /// The last ones. Whoever points at a text, takes it and lets it go needs the same one again and again.
+    const KEPT: usize = 4;
+    thread_local!(static LAST: RefCell<Vec<Arc<Layout>>> = const { RefCell::new(Vec::new()) });
+    LAST.with_borrow_mut(|all| {
+        let made = |l: &Arc<Layout>| l.is_of(&t.content, edge_of(t.wrap.into(), t.form.as_deref()));
+        let old = match all.iter().position(made) {
+            Some(i) => all.remove(i),
+            None => layout_in(Arc::default(), &t.content, t.wrap.into(), t.form.as_deref()).0,
+        };
+        all.truncate(KEPT - 1);
+        all.insert(0, old.clone());
+        old
+    })
 }
 
-fn layout_in(text: &str, wrap: f64, form: Option<&TextForm>) -> Layout {
+/// What has a form other than a block has no edge that the text could run into.
+fn edge_of(wrap: f64, form: Option<&TextForm>) -> f64 {
+    match form {
+        Some(TextForm::Spiral(_) | TextForm::Line(_)) => 0.0,
+        _ => wrap,
+    }
+}
+
+/// `old`: what it was before. With how many of its first lines stay as they are.
+fn layout_in(
+    old: Arc<Layout>,
+    text: &str,
+    wrap: f64,
+    form: Option<&TextForm>,
+) -> (Arc<Layout>, usize) {
+    let wrap = edge_of(wrap, form);
     match form {
         // All in one line.
-        Some(TextForm::Spiral(_)) => Layout::new(&text.replace('\n', " "), 0.0),
-        // A line has no edge that the text could run into.
-        Some(TextForm::Line(_)) => Layout::new(text, 0.0),
-        _ => Layout::new(text, wrap),
+        Some(TextForm::Spiral(_)) if text.contains('\n') => {
+            Layout::next(old, &text.replace('\n', " "), wrap)
+        }
+        _ => Layout::next(old, text, wrap),
     }
 }
 
@@ -239,7 +301,8 @@ impl Block {
             _ => Some(TextForm::Line(Vec::new())),
         };
         // Without an edge to run into, it has another size.
-        self.layout = layout_in(&self.text, self.wrap, long.as_ref());
+        let old = std::mem::take(&mut self.layout);
+        self.layout = layout_in(old, &self.text, self.wrap, long.as_ref()).0;
         let size = self.layout.size;
         let form = match (shape, line) {
             (bent::Shape::Along, Some(line)) => {
@@ -295,7 +358,8 @@ impl Block {
 
     /// Laid out as its form needs it: what is bent along a line has no edge to run into.
     pub fn as_form(mut self) -> Self {
-        self.layout = layout_in(&self.text, self.wrap, self.form.as_deref());
+        let old = std::mem::take(&mut self.layout);
+        self.layout = layout_in(old, &self.text, self.wrap, self.form.as_deref()).0;
         self
     }
 
@@ -339,8 +403,19 @@ impl Block {
 
     /// Its strokes, and the world of each. They do not know yet that they are one text.
     pub fn strokes(&self, here: &Place, group: Id, layer: Id) -> Vec<(Stroke, Place)> {
+        self.strokes_from(0, here, group, layer)
+    }
+
+    /// Without so many of the first ones. A spiral always has all.
+    fn strokes_from(
+        &self,
+        first: usize,
+        here: &Place,
+        group: Id,
+        layer: Id,
+    ) -> Vec<(Stroke, Place)> {
         let bent = self.bent();
-        let lines: Vec<&font::Line> = self.layout.lines.iter().collect();
+        let lines: Vec<&font::Line> = self.layout.lines[first..].iter().collect();
         let named = |mut s: Stroke| {
             s.set_extra(|e| (e.group, e.layer) = (group, layer));
             s
@@ -395,10 +470,16 @@ impl Block {
                 wrap: self.wrap,
                 color: self.color,
                 text: String::new(),
-                layout: Layout::new("", 0.0),
+                layout: Arc::default(),
                 form: None,
             };
-            let own = place.beside(there.put(l.points[0]));
+            // A world shows what is around it, too. One more for a few letters that lie a little beside it would have to be
+            // filled with all that is there.
+            let on = there.put(l.points[0]);
+            let own = match on.iter().all(|v| v.abs() < CELL) {
+                true => place.clone(),
+                false => place.beside(on),
+            };
             there.at = place.to(&own).at(there.at);
             (named(there.letter(&l)), own)
         };
@@ -510,6 +591,14 @@ impl Typing {
     /// Lays the text out again and returns all strokes, with their parts. `open`: it is still being typed, so also an
     /// empty line has its place.
     fn laid(&mut self, here: &Place, layer: Id, open: bool) -> Vec<Laid> {
+        self.how = None;
+        self.laid_on(here, layer, open)
+    }
+
+    /// The same without the first `keep` ones, which are in `now` as they should be.
+    fn laid_on(&mut self, here: &Place, layer: Id, open: bool) -> Vec<Laid> {
+        let how = self.how.take();
+        self.keep = 0;
         self.place = here.clone();
         let mut all: Vec<Laid> = Vec::new();
         if let Some(c) = &self.card {
@@ -533,7 +622,14 @@ impl Typing {
         } else {
             let b = &mut self.blocks[0];
             let before = b.layout.size;
-            b.layout = layout_in(&self.text, b.wrap, b.form.as_deref());
+            let (layout, same);
+            (layout, same) = layout_in(
+                std::mem::take(&mut b.layout),
+                &self.text,
+                b.wrap,
+                b.form.as_deref(),
+            );
+            b.layout = layout;
             let now = b.layout.size;
             match b.form.as_deref() {
                 // What is read from right to left grows to the left.
@@ -548,9 +644,26 @@ impl Typing {
                 _ => {}
             }
             b.text.clone_from(&self.text);
+            // In a block or a spiral, all letters go elsewhere when there are more of them.
+            if matches!(b.form.as_deref(), None | Some(TextForm::Line(_))) {
+                let now = How {
+                    at: b.at,
+                    em: b.em,
+                    color: b.color,
+                    line: b.form.clone(),
+                    here: here.clone(),
+                    layer,
+                };
+                if how.as_ref() == Some(&now) {
+                    self.keep = same.min(self.now.len());
+                }
+                self.how = Some(now);
+            }
         }
         for b in &self.blocks {
-            let own = b.strokes(here, self.group, layer).into_iter();
+            let own = b
+                .strokes_from(self.keep, here, self.group, layer)
+                .into_iter();
             all.extend(own.map(|(s, place)| (b.part, s, place)));
         }
         all
@@ -740,11 +853,17 @@ impl Board {
 
     /// The strokes of a group from the bottom up, and how each lies on the canvas.
     pub(super) fn of_group(&self, group: Id, r: &mut TileRenderer) -> Vec<(Drawn, Map)> {
-        let keys = select::members(&HashSet::from([group]), r);
-        let mut all: Vec<Drawn> = keys.into_iter().filter_map(|k| r.drawn(k)).collect();
+        let mut all = r.document();
+        all.retain(|d| d.stroke().extra().group == group);
         all.sort_by_key(|d| d.key);
+        // Nearly all are in the same world as the one before.
+        let mut last: Option<(Place, Map)> = None;
         let map = |d: Drawn| {
-            let map = d.place.to(r.place());
+            let map = match &last {
+                Some((place, map)) if *place == d.place => *map,
+                _ => d.place.to(r.place()),
+            };
+            last = Some((d.place.clone(), map));
             (d, map)
         };
         all.into_iter().map(map).collect()
@@ -863,6 +982,8 @@ impl Board {
             shared: None,
             spots: [None, None],
             base: None,
+            how: None,
+            keep: 0,
             card: Some(on),
             question: false,
             old,
@@ -912,6 +1033,8 @@ impl Board {
             shared: None,
             spots: [None, None],
             base: None,
+            how: None,
+            keep: 0,
             card: None,
             question: self.is_question(e.group),
             now: old.iter().map(one).collect(),
@@ -933,7 +1056,7 @@ impl Board {
             wrap: ((left + right - at[0]) / em).clamp(8.0, 40.0),
             color: pen.color,
             text: String::new(),
-            layout: Layout::new("", 0.0),
+            layout: Arc::new(Layout::new("", 0.0)),
             form: None,
         };
         Typing {
@@ -947,6 +1070,8 @@ impl Board {
             shared: None,
             spots: [None, None],
             base: None,
+            how: None,
+            keep: 0,
             card: None,
             question: false,
             old: Vec::new(),
@@ -975,6 +1100,8 @@ impl Board {
             shared: None,
             spots: [None, None],
             base: None,
+            how: None,
+            keep: 0,
             card: Some(card),
             question: false,
             old: Vec::new(),
@@ -1069,13 +1196,13 @@ impl Board {
         };
         let layer = t.old.first().map_or(layer, |d| d.stroke().extra().layer);
         let here = r.place().clone();
-        let new = t.laid(&here, layer, open);
+        let new = t.laid_on(&here, layer, open);
         let same = |a: &Stroke, b: &Stroke| {
             let shape = a.points == b.points && a.handles == b.handles;
             shape && a.color == b.color && a.image() == b.image()
         };
         let mut before: HashMap<usize, VecDeque<Now>> = HashMap::new();
-        for n in t.now.drain(..) {
+        for n in t.now.drain(t.keep..) {
             before.entry(n.part).or_default().push_back(n);
         }
         let (mut gone, mut add) = (Vec::new(), Vec::new());
@@ -1123,10 +1250,42 @@ impl Board {
         Ok(())
     }
 
+    /// What is typed looks as if all of it was laid out anew.
+    #[cfg(any(test, feature = "trial"))]
+    pub fn typed_is_right(&self, r: &TileRenderer) {
+        let Some(t) = self.typing.as_ref().filter(|t| t.how.is_some()) else {
+            return;
+        };
+        let b = &t.blocks[0];
+        let new = Layout::new(&t.text, edge_of(b.wrap, b.form.as_deref()));
+        let new = Block {
+            layout: Arc::new(new),
+            ..Block::of(&b.said(r.place(), HashSet::new()).of(r.place()), b.color)
+        };
+        let new = Block {
+            at: b.at,
+            em: b.em,
+            wrap: b.wrap,
+            form: b.form.clone(),
+            ..new
+        };
+        let all = new.strokes(&t.place, t.group, Id::NONE);
+        assert_eq!(all.len(), t.now.len(), "{:?}", t.text);
+        for ((s, _), n) in all.iter().zip(&t.now) {
+            let same = s.points == n.stroke.points && s.handles == n.stroke.handles;
+            assert!(same && s.color == n.stroke.color, "{:?}", t.text);
+            let there = r.drawn(n.key).expect("a letter");
+            assert_eq!(there.stroke().points, s.points, "{:?}", t.text);
+        }
+    }
+
     /// Makes one step of everything that was typed.
     pub fn end_typing(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
         if self.typing.is_none() {
             return Ok(());
+        }
+        if self.bends_apart() {
+            return self.end_bend(true, r);
         }
         r.overlay(None);
         (self.opened, self.cowriting.retyped) = (None, None);
@@ -1251,22 +1410,24 @@ impl Board {
         let more = laid.len().saturating_sub(t.old.len());
         let mut keys = r.keys_at_end(more, self.doc.rank(layer), true).into_iter();
         let said = t.blocks[0].said(r.place(), HashSet::new());
-        let mut old = t.old.iter();
-        // Nearly all are in the same world as the one before.
-        let mut last: Option<(Place, Text)> = None;
-        let one = |(_, mut stroke, place): Laid| {
-            let was = old.next().map(|d| (d.key, d.id()));
-            let was = was.or_else(|| Some((keys.next()?, self.doc.new_id())));
-            let (key, id) = was?;
-            stroke.id = id;
-            if last.as_ref().is_none_or(|l| l.0 != place) {
-                last = Some((place.clone(), said.of(&place)));
-            }
-            let text = last.as_ref().map(|l| l.1.clone());
-            stroke.set_extra(|e| e.text = text);
-            Some(Drawn::new(place, stroke).with_key(key))
-        };
-        laid.into_iter().filter_map(one).collect()
+        let more = (0..more).map(|_| (keys.next().unwrap_or(0), self.doc.new_id()));
+        let names = t.old.iter().map(|d| (d.key, d.id())).chain(more);
+        let laid = laid.into_iter().map(|(_, s, p)| (s, p));
+        named(laid, names, &said)
+    }
+
+    /// The text that is being bent as it is now, for the others. None: nobody bends any, or not yet.
+    pub(super) fn being_bent(&self, r: &TileRenderer) -> Option<Vec<Drawn>> {
+        let b = self.bending.as_ref().filter(|b| b.is_apart())?;
+        let t = self.typing.as_ref().filter(|_| b.has_moved())?;
+        let layer = t.old.first()?.stroke().extra().layer;
+        let laid = t.blocks[0].strokes(r.place(), t.group, layer);
+        if laid.len() != t.old.len() {
+            return None;
+        }
+        let said = t.blocks[0].said(r.place(), HashSet::new());
+        let names = t.old.iter().map(|d| (d.key, d.id()));
+        Some(named(laid.into_iter(), names, &said))
     }
 
     /// The cards that this one has grown into, or that would be pushed into by those: their strokes, and how far
