@@ -39,6 +39,9 @@ pub struct View {
     at: Vec<Option<Spot>>,
 }
 
+/// Where whoever begins to write is among their places: there is as much room before it as after it.
+const MIDDLE: usize = 127 * 255 * 255;
+
 impl Spot {
     /// One after the other. None ends with a zero, or nothing would come before it.
     fn after(begin: &[u8], n: usize) -> Self {
@@ -46,12 +49,16 @@ impl Spot {
         Self([begin, &digits.map(|d| d as u8 + 1)].concat().into())
     }
 
-    /// The next one of the same person, who goes on writing.
-    fn next(&self) -> Option<Self> {
-        let cut = self.0.len().checked_sub(3)?;
-        let (begin, digits) = self.0.split_at(cut);
+    /// The next one of the same person, who goes on writing, or the one before, for whoever writes ever farther up.
+    /// None: it is the place of somebody else.
+    fn beside(&self, own: &[u8], on: bool) -> Option<Self> {
+        let (begin, digits) = self.0.split_at(self.0.len().checked_sub(3)?);
+        if begin.len() <= own.len() || !begin.ends_with(own) {
+            return None;
+        }
         let n = digits.iter().fold(0, |n, d| n * 255 + usize::from(*d) - 1);
-        (n + 1 < 255 * 255 * 255).then(|| Self::after(begin, n + 1))
+        let n = if on { n + 1 } else { n.checked_sub(1)? };
+        (n < 255 * 255 * 255).then(|| Self::after(begin, n))
     }
 }
 
@@ -173,8 +180,10 @@ impl Script {
         new
     }
 
-    /// A free place right behind this letter. Whoever goes on writing gets places that follow each other, so what two
-    /// write at the same place is not mixed up letter by letter.
+    /// A free place right behind this letter. Whoever writes beside their own letters gets places that begin like those, before
+    /// as well as after them. Nobody else has such places. So what two write at the same place is never mixed up, in whatever
+    /// order each of them does it. That it matters before as well is from "The Art of the Fugue" by Weidner and Kleppmann,
+    /// <https://arxiv.org/abs/2305.00583>.
     fn place(&self, left: Option<&Spot>, who: u64) -> Spot {
         static RUNS: AtomicU16 = AtomicU16::new(0);
         let next = match left {
@@ -183,12 +192,13 @@ impl Script {
         };
         let next = next.map(|n| n.0);
         let own = tag(who);
-        if let Some(l) = left
-            && l.0.len() > 3 + 4
-            && l.0[..l.0.len() - 3].ends_with(&own[2..])
-            && let Some(at) = l.next()
-            && next.is_none_or(|n| at < *n && !n.0.starts_with(&at.0))
-        {
+        let on = left.and_then(|l| l.beside(&own[2..], true));
+        if let Some(at) = on.filter(|at| next.is_none_or(|n| at < n && !n.0.starts_with(&at.0))) {
+            return at;
+        }
+        // What was deleted keeps its place, so the one before it may be taken.
+        let up = next.and_then(|n| n.beside(&own[2..], false));
+        if let Some(at) = up.filter(|at| left.is_none_or(|l| l < at)) {
             return at;
         }
         let n = RUNS.fetch_add(1, Ordering::Relaxed);
@@ -198,7 +208,7 @@ impl Script {
             left.map_or(&[][..], |l| &l.0),
             next.map_or(&[255][..], |n| &n.0),
         );
-        Spot::after(&between(a, b, &tail), 0)
+        Spot::after(&between(a, b, &tail), MIDDLE)
     }
 }
 
@@ -681,6 +691,111 @@ mod tests {
         b.take(&of_a);
         assert_eq!(a.text(), b.text());
         assert!(a.text().ends_with("brown "), "{}", a.text());
+    }
+
+    /// Puts letters into a text one by one, as somebody does who types them there.
+    fn type_at(s: &mut Script, v: &mut View, at: usize, words: &str, who: u64) -> Vec<Letter> {
+        let mut out = Vec::new();
+        for (i, c) in words.char_indices() {
+            let mut text = v.text.clone();
+            text.insert(at + i, c);
+            out.extend(s.edit(v, &text, at + i + c.len_utf8(), who));
+        }
+        out
+    }
+
+    /// Two who do not see each other write at the same place. `f` writes the words of one of them.
+    fn both(f: impl Fn(&mut Script, &mut View, &str, u64) -> Vec<Letter>) -> Vec<String> {
+        let one = |seed: u64| {
+            let (mut a, mut b) = (Script::new("[]"), Script::new("[]"));
+            let (mut from_a, mut from_b) = (a.view(), b.view());
+            let of_a = f(&mut a, &mut from_a, "tea", seed * 77 + 5);
+            let of_b = f(&mut b, &mut from_b, "NUT", seed * 991 + 123_456);
+            a.take(&of_b);
+            b.take(&of_a);
+            assert_eq!(a.text(), b.text());
+            a.text()
+        };
+        (0..300).map(one).collect()
+    }
+
+    #[test]
+    fn it_does_not_matter_in_which_order_each_of_them_writes() {
+        let forward = both(|s, v, words, who| type_at(s, v, 1, words, who));
+        assert!(forward.iter().all(|t| t == "[teaNUT]" || t == "[NUTtea]"));
+        // Each letter before the last one.
+        let back = both(|s, v, words, who| {
+            let all = words.chars().rev();
+            all.flat_map(|c| type_at(s, v, 1, &c.to_string(), who))
+                .collect()
+        });
+        assert!(back.iter().all(|t| t == "[teaNUT]" || t == "[NUTtea]"));
+        // A list, and whatever is new comes at its top.
+        let list = both(|s, v, words, who| {
+            let all = (1..=3).rev();
+            all.flat_map(|n| type_at(s, v, 1, &format!("{words}{n} "), who))
+                .collect()
+        });
+        let either = [
+            "[tea1 tea2 tea3 NUT1 NUT2 NUT3 ]",
+            "[NUT1 NUT2 NUT3 tea1 tea2 tea3 ]",
+        ];
+        assert!(list.iter().all(|t| either.contains(&&t[..])), "{}", list[0]);
+    }
+
+    /// Whatever they do to their own words, also delete all of them and begin anew.
+    #[test]
+    fn nobody_gets_into_the_words_of_somebody_else() {
+        for seed in 0..2000u64 {
+            let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+            let base = ["", "[]", "ab"][d.next(3)];
+            let at = base.len() / 2;
+            let mut told = Vec::new();
+            let mut ends = Vec::new();
+            for (who, sign) in [
+                (seed + 3, 'x'),
+                (seed * 31 + 1000, 'Y'),
+                (seed * 7 + 90_000, '7'),
+            ] {
+                let mut s = Script::new(base);
+                let mut v = s.view();
+                let mut own = 0;
+                let mut all = Vec::new();
+                for _ in 0..d.next(40) {
+                    let mut text = v.text.clone();
+                    let i = at + d.next(own + 1);
+                    let caret = if d.next(4) == 0 && own > 0 {
+                        let (i, n) = (i.min(at + own - 1), 1 + d.next(3));
+                        let n = n.min(at + own - i);
+                        text.replace_range(i..i + n, "");
+                        own -= n;
+                        i
+                    } else {
+                        let n = 1 + d.next(3);
+                        text.insert_str(i, &sign.to_string().repeat(n));
+                        own += n;
+                        i + n
+                    };
+                    all.extend(s.edit(&mut v, &text, caret, who));
+                }
+                told.push(all);
+                ends.push(s);
+            }
+            for s in &mut ends {
+                told.iter().for_each(|all| {
+                    s.take(all);
+                });
+            }
+            let text = ends[0].text();
+            assert!(ends.iter().all(|s| s.text() == text));
+            let mut signs: Vec<char> = text[at..text.len() - (base.len() - at)].chars().collect();
+            signs.dedup();
+            assert!(signs.len() <= 3, "{text}");
+            let mut once = signs.clone();
+            once.sort_unstable();
+            once.dedup();
+            assert_eq!(once.len(), signs.len(), "{text}");
+        }
     }
 
     /// Three write at random, everything comes late and in turns that nobody knows, and one of them ends and begins

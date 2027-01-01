@@ -91,6 +91,10 @@ for three seconds after they have written something; later they would only hide 
 - Every letter has a place between two others that stays the same for all ([script.rs](../app/core/src/script.rs)). So
   it does not matter in which order letters arrive, and nothing that somebody writes takes away what somebody else
   writes.
+- What two write at the same place without seeing each other, such as while the line is broken, stays apart: first all of one,
+  then all of the other. That also holds if they write upwards, as in a list where whatever is new comes at its top. Letters beside one's own
+  get places that begin like those, before as well as after them. That it matters in both directions is from
+  [The Art of the Fugue](https://arxiv.org/abs/2305.00583). An older version may still mix up such lists, but all have the same text.
 - The host knows who writes in which text. One of the writers holds the pen: only their strokes go into the drawing,
   and they say what the whole text looks like. When they end, the pen goes to the next one.
 - If the line breaks, each goes on alone, and what both have written comes together when it is back. If whoever holds the
