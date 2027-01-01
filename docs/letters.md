@@ -80,6 +80,10 @@ bent, in a spiral and in other scripts, all of it is laid out anew.
 
 [fluid.rs](../app/core/src/trial/fluid.rs) measures that: `cargo test --release -p denkink-core --lib how_fluid -- --ignored --nocapture`.
 
+## Agents
+
+Those who think along and those at the table can do that, too, see [styling.rs](../app/core/src/board/styling.rs) and [agents.md](agents.md).
+
 ## Spirals without an end
 
 Letters become smaller with each turn. They would soon be smaller than the numbers of one depth can tell, so each letter lies at the depth of its own size, like something

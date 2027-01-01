@@ -203,7 +203,7 @@ fn lines_of(b: &Block, now: Option<Knob>, pt: f64) -> Vec<Lines> {
 }
 
 /// A line so far above another one.
-fn beside(line: &[P], by: f64) -> Vec<P> {
+pub(super) fn beside(line: &[P], by: f64) -> Vec<P> {
     let n = line.len();
     let one = |i: usize| {
         let (a, b) = (line[i.saturating_sub(1)], line[(i + 1).min(n - 1)]);
@@ -613,7 +613,7 @@ impl Board {
     }
 
     /// Not in a card, and no word on an arrow.
-    fn stands_alone(&self, d: &Drawn, r: &mut TileRenderer) -> bool {
+    pub(super) fn stands_alone(&self, d: &Drawn, r: &mut TileRenderer) -> bool {
         let e = d.stroke().extra();
         if e.group.is_none() || e.locked || self.is_question(e.group) {
             return false;
@@ -634,18 +634,23 @@ impl Board {
         let (line, None) = (lines.next()?, lines.next()) else {
             return None;
         };
-        let map = line.place.to(r.place());
-        let all = body::flat(line.stroke());
-        let mut all: Vec<P> = all.into_iter().map(|p| map.at(p)).collect();
-        all.dedup();
-        let (a, b) = (*all.first()?, *all.last()?);
-        // However it was drawn, the letters do not stand on their heads.
-        if b[0] < a[0] && (a[0] - b[0]) > (a[1] - b[1]).abs() {
-            all.reverse();
-        }
-        let half = f64::from(line.stroke().width) / 2.0 * map.scale;
-        (all.len() > 1).then_some((all, half))
+        line_of(line, r.place())
     }
+}
+
+/// A line for a text, as points in this world, and half its width.
+pub(super) fn line_of(line: &Drawn, to: &Place) -> Option<(Vec<P>, f64)> {
+    let map = line.place.to(to);
+    let all = body::flat(line.stroke());
+    let mut all: Vec<P> = all.into_iter().map(|p| map.at(p)).collect();
+    all.dedup();
+    let (a, b) = (*all.first()?, *all.last()?);
+    // However it was drawn, the letters do not stand on their heads.
+    if b[0] < a[0] && (a[0] - b[0]) > (a[1] - b[1]).abs() {
+        all.reverse();
+    }
+    let half = f64::from(line.stroke().width) / 2.0 * map.scale;
+    (all.len() > 1).then_some((all, half))
 }
 
 #[cfg(test)]

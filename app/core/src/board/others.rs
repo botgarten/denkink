@@ -7,12 +7,14 @@
 use super::growing::Grows;
 use super::hands::{Holds, Top};
 use super::writing::{Block, Typing};
-use super::{Board, P, Question, ROOM_PT, Tab, groups_of, keys_of, picture, with};
+use super::{
+    Board, P, Question, ROOM_PT, Tab, groups_of, keys_of, picture, styling, with, writing,
+};
 use crate::change::{SHAPE, Step};
 use crate::font::Layout;
 use backend_capsule::{Drawn, Motion, Shot, TileRenderer, around};
 use bench_core::{
-    Arrow, Id, ImageData, Text,
+    Arrow, Form as TextForm, Id, ImageData,
     camera::Camera,
     deep::{Map, Place},
 };
@@ -469,30 +471,48 @@ impl Board {
         self.lettered((who, group), place, &block)
     }
 
-    /// Other words in the place of `was`, turned and bent like those.
+    /// Other words in the place of a text, turned and bent like that, and with its colors. `old`: all of its strokes. `color`: for all of it.
     pub(super) fn letters_as(
         &mut self,
-        was: &Text,
-        whose: (u16, Id),
-        place: &Place,
-        (at, _, wrap): (P, f64, f64),
+        old: &[Drawn],
+        who: u16,
+        wrap: f64,
         text: &str,
-        color: [u8; 4],
+        color: Option<[u8; 4]>,
     ) -> Vec<Drawn> {
+        let Some(first) = old.first() else {
+            return Vec::new();
+        };
+        let (place, e) = (&first.place, first.stroke().extra());
+        let Some(was) = &e.text else {
+            return Vec::new();
+        };
+        let (base, mut inks) = styling::inks_of(old, None);
+        match color {
+            Some(_) => inks = Default::default(),
+            None => inks.follow_words(&was.content, text),
+        }
         let block = Block {
             part: 0,
             start: 0,
-            at,
+            at: was.at.map(f64::from),
             em: was.em.map(f64::from),
             wrap,
-            color,
-            inks: Default::default(),
+            color: color.unwrap_or(base),
+            inks,
             text: text.into(),
             layout: Layout::new(text, wrap).into(),
             form: was.form.clone(),
         };
-        let block = block.as_form();
-        self.lettered(whose, place, &block)
+        let mut block = block.as_form();
+        if let Some(TextForm::Block(c)) = block.form.as_deref() {
+            // Longer words are not squeezed into it, if its edges are straight.
+            let (before, now) = (writing::laid_out(was).size, block.layout.size);
+            if let Some(c) = crate::bent::grown(c, before, now) {
+                block.form = Some(Arc::new(TextForm::Block(c)));
+            }
+        }
+        self.lettered((who, e.group), place, &block)
     }
 
     pub(super) fn lettered(

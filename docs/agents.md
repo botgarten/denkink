@@ -176,6 +176,7 @@ is what one sees.
 | `table_look` | What lies on the table with author, place and links, who sits there and what each does. With a picture if wanted, or only what is around one card |
 | `table_wait` | Waits for something new. For agents that Denkink has not started |
 | `card_add`, `card_change`, `card_remove` | Cards, and text and color of everything else |
+| `text_style` | A form for a text, and colors for some of its words, also on cards |
 | `card_connect` | An arrow between two things, with a word and a bend |
 | `card_order` | Columns with headings, whoever wrote the cards |
 | `move` | Puts things somewhere else together, also larger or smaller |
@@ -195,6 +196,10 @@ move down.
   and letters of any size, with pen, marker or glow, color, fill and hatching. They draw on a sheet of their own, and
   Denkink finds the place for it. `mark` puts a circle, a line, a highlight, a cross, light or a frame with a word on
   what lies there already, also on what others wrote, without changing it. Cards can have a color.
+- **Texts can have another look:** `text_style` puts a text on an arc, a wave, in a circle, in a spiral, along something that is drawn or along a
+  line that the agent only names, and gives some of its words a color, also on cards. It goes to where there is room if it would lie on something. `table_look`
+  tells as `form` and `colored` what a text has. "Denk it!" does the same with `FORM` and `PAINT`. Cards stay straight, and no agent pulls single dots.
+- **Other words keep the look:** whoever changes a text, an agent as well, leaves its form and the colors of the words that stay.
 - **Arrows can be bent:** with the hand (`D`), in the middle of the line. Pulled near one end and then near the other, it becomes
   an S, and pulled back it snaps straight. The bend stays when what the arrow holds on to is moved. With shift the hand moves
   the whole arrow. Agents have `bend` in `card_connect`.

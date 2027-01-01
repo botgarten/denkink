@@ -852,6 +852,7 @@ fn doing(tool: &str, input: &Value) -> String {
         "sketch_add" => "draws".into(),
         "sketch_change" => "changes a drawing".into(),
         "mark" => "marks something".into(),
+        "text_style" => "gives a text another look".into(),
         "move" => "moves something".into(),
         "card_order" => "puts cards in order".into(),
         "card_remove" => "takes cards away".into(),

@@ -173,29 +173,10 @@ impl Board {
                 "{id} is more than one text. sketch_change draws another one in its place."
             ));
         }
-        let (s, e) = (first.stroke(), first.stroke().extra());
-        let t = e.text.as_ref().expect("it has one");
-        let (at, em) = (t.at.map(f64::from), t.em.map(f64::from));
-        let line = (at, em[0].hypot(em[1]), f64::from(t.wrap));
-        let new = self.letters(
-            (who, e.group),
-            &first.place,
-            line,
-            text,
-            color.unwrap_or(s.color),
-        );
-        // As slanted as it was.
-        let m = Motion {
-            pivot: at,
-            rotation: em[1].atan2(em[0]),
-            scale: 1.0,
-            shift: [0.0; 2],
-        };
-        let mut new = if m.rotation == 0.0 {
-            new
-        } else {
-            TileRenderer::after(&new, &m, &first.place)
-        };
+        let e = first.stroke().extra();
+        let wrap = e.text.as_ref().map_or(0.0, |t| f64::from(t.wrap));
+        let own: Vec<Drawn> = old.iter().map(|d| (*d).clone()).collect();
+        let mut new = self.letters_as(&own, who, wrap, text, color);
         for d in &mut new {
             *d = with(d, |x| x.layer = e.layer);
         }

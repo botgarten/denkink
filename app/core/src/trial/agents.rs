@@ -3502,3 +3502,386 @@ fn the_table_is_handed_over() {
             && m.all[0].1.seen().table_asked.is_empty()
     });
 }
+
+/// The colors of a text, one letter for each stroke: `.` is the one that most of them have.
+fn inked(t: &mut Trial, says: &str) -> String {
+    let mut all = t.r.document();
+    all.retain(|d| {
+        let text = d.stroke().extra().text.as_ref();
+        text.is_some_and(|x| *x.content == *says)
+    });
+    assert!(!all.is_empty(), "nobody says {says}");
+    let count = |c: [u8; 4]| all.iter().filter(|d| d.stroke().color == c).count();
+    let most = all
+        .iter()
+        .map(|d| d.stroke().color)
+        .max_by_key(|c| count(*c));
+    let one = |d: &Drawn| {
+        if Some(d.stroke().color) == most {
+            '.'
+        } else {
+            'x'
+        }
+    };
+    all.iter().map(one).collect()
+}
+
+fn form_of(t: &mut Trial, says: &str) -> Option<bench_core::Form> {
+    let all = t.r.document();
+    let mut all = all.iter().filter_map(|d| d.stroke().extra().text.as_ref());
+    let text = all.find(|x| *x.content == *says).expect("nobody says that");
+    text.form.as_deref().cloned()
+}
+
+/// Agents at the table give texts a form and words a color, whoever wrote them, and see both. Whoever changes the words of something
+/// like that leaves it as it looks.
+#[test]
+fn agents_give_texts_another_look() {
+    use bench_core::Form;
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    say(&mut t, [600.0, 500.0], "so cos soc");
+    wait(&mut t, 0.1);
+    let id = |t: &mut Trial, says: &str| -> Id {
+        let all = t.r.document();
+        let is = |d: &&Drawn| {
+            let text = d.stroke().extra().text.as_ref();
+            text.is_some_and(|x| *x.content == *says)
+        };
+        all.iter().find(is).expect("it is there").id()
+    };
+    let text = id(&mut t, "so cos soc");
+    let before = t.all();
+    let look = |t: &mut Trial| asks(t, "scout", "table_look", "{}").unwrap().to_string();
+    assert!(!look(&mut t).contains("colored") && !look(&mut t).contains("\"form\""));
+    // Both at once. What it does not say is told.
+    let v = format!(
+        r#"{{"id":"{text}","form":"wave","colors":[{{"words":"cos","color":"red"}},{{"words":"tan","color":"blue"}}]}}"#
+    );
+    let done = asks(&mut t, "scout", "text_style", &v).unwrap().to_string();
+    assert!(done.contains("\"does_not_say\":[\"tan\"]"), "{done}");
+    wait(&mut t, 2.0);
+    assert_eq!(inked(&mut t, "so cos soc"), "..xxx...");
+    assert!(matches!(form_of(&mut t, "so cos soc"), Some(Form::Line(_))));
+    let told = look(&mut t);
+    assert!(told.contains("\"form\":\"line\""), "{told}");
+    assert!(told.contains("\"words\":\"cos\""), "{told}");
+    save(&mut t, "agent_wave");
+    t.check();
+    t.check_file();
+    // Other words: both stay. That was lost before.
+    let v = format!(r#"{{"id":"{text}","text":"so cos ococ"}}"#);
+    asks(&mut t, "scout", "card_change", &v).unwrap();
+    wait(&mut t, 2.0);
+    assert_eq!(inked(&mut t, "so cos ococ"), "..xxx....");
+    assert!(matches!(
+        form_of(&mut t, "so cos ococ"),
+        Some(Form::Line(_))
+    ));
+    // Along something that is drawn, along a line of its own, and straight again.
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[500.0, 800.0], [800.0, 700.0], [1100.0, 800.0]]);
+    wait(&mut t, 0.1);
+    let drawn = t.r.document().last().unwrap().id();
+    let text = id(&mut t, "so cos ococ");
+    for (way, line) in [
+        (format!(r#""along":"{drawn}""#), true),
+        (r#""line":[[0,0],[50,-20],[100,0],[150,30]]"#.into(), true),
+        (r#""form":"spiral""#.into(), false),
+        (r#""form":"straight""#.into(), false),
+    ] {
+        let v = format!(r#"{{"id":"{text}",{way}}}"#);
+        asks(&mut t, "scout", "text_style", &v).unwrap();
+        wait(&mut t, 2.0);
+        let form = form_of(&mut t, "so cos ococ");
+        assert_eq!(matches!(form, Some(Form::Line(_))), line, "{way}: {form:?}");
+        assert_eq!(form.is_none(), way.contains("straight"));
+        assert_eq!(inked(&mut t, "so cos ococ"), "..xxx....", "{way}");
+        assert_eq!(id(&mut t, "so cos ococ"), text, "{way}");
+        if line {
+            save(
+                &mut t,
+                if way.contains("along") {
+                    "agent_along"
+                } else {
+                    "agent_line"
+                },
+            );
+        }
+        t.check();
+    }
+    // What it may not, and what makes no sense.
+    let v = asks(
+        &mut t,
+        "scout",
+        "card_add",
+        r#"{"title":"cos soc","text":"so cos"}"#,
+    )
+    .unwrap();
+    let card = id_of(&v);
+    wait(&mut t, 2.0);
+    for (v, why) in [
+        (format!(r#"{{"id":"{card}","form":"arc"}}"#), "is a card"),
+        (format!(r#"{{"id":"{drawn}","form":"arc"}}"#), "no text"),
+        (format!(r#"{{"id":"{text}","form":"heart"}}"#), "no form"),
+        (format!(r#"{{"id":"{text}"}}"#), "nothing to change"),
+        (format!(r#"{{"id":"{text}","along":"{text}"}}"#), "no line"),
+        (format!(r#"{{"id":"{text}","along":"{card}"}}"#), "no line"),
+        (
+            format!(r#"{{"id":"{text}","form":"arc","along":"{drawn}"}}"#),
+            "Only one",
+        ),
+        (format!(r#"{{"id":"{text}","line":[[1,2]]}}"#), "points"),
+        (
+            format!(r#"{{"id":"{text}","colors":[{{"words":"tan","color":"red"}}]}}"#),
+            "does not say",
+        ),
+        (
+            format!(r#"{{"id":"{text}","colors":[{{"color":"red"}}]}}"#),
+            "has words",
+        ),
+    ] {
+        let e = asks(&mut t, "scout", "text_style", &v).unwrap_err();
+        assert!(e.contains(why), "{v}: {e}");
+    }
+    // Words on a card, and then another title, and another color of its frame.
+    let v = format!(r##"{{"id":"{card}","colors":[{{"words":"cos","color":"#c81e28"}}]}}"##);
+    asks(&mut t, "scout", "text_style", &v).unwrap();
+    assert_eq!(inked(&mut t, "cos soc"), "xxx...");
+    // Here most letters have it, and it is still only for these.
+    assert_eq!(inked(&mut t, "so cos"), "xx...");
+    assert!(look(&mut t).contains(r##"{"words":"cos","color":"#c81e28"}"##));
+    for more in [
+        r#""title":"so cos soc oc""#,
+        r#""color":"green""#,
+        r#""text":"so cos ooo""#,
+    ] {
+        asks(
+            &mut t,
+            "scout",
+            "card_change",
+            &format!(r#"{{"id":"{card}",{more}}}"#),
+        )
+        .unwrap();
+        wait(&mut t, 2.0);
+    }
+    assert_eq!(inked(&mut t, "so cos soc oc"), "..xxx.....");
+    assert_eq!(inked(&mut t, "so cos ooo"), "..xxx...");
+    t.check();
+    t.check_file();
+    // All of that can be taken back with the button for it.
+    for _ in 0..30 {
+        t.act(Act::TakeBack);
+    }
+    let now = t.all();
+    assert!(
+        before.iter().all(|b| now.contains(b)),
+        "{} {}",
+        before.len(),
+        now.len()
+    );
+    t.check();
+}
+
+/// A form that needs more room does not lie on what is there.
+#[test]
+fn a_form_finds_its_room() {
+    let mut t = Trial::large();
+    t.act(Act::OpenTable);
+    t.b.hire("scout");
+    let words = "Einmal rund herum und wieder zum Anfang";
+    say(&mut t, [700.0, 700.0], words);
+    say(&mut t, [760.0, 790.0], "Gleich darunter");
+    wait(&mut t, 0.1);
+    let edge = |t: &mut Trial, says: &str| -> [f64; 4] {
+        let all = t.r.document();
+        let own = all.iter().filter(|d| {
+            let text = d.stroke().extra().text.as_ref();
+            text.is_some_and(|x| *x.content == *says)
+        });
+        let keys: Vec<u64> = own.map(|d| d.key).collect();
+        t.r.bounds(&keys).unwrap()
+    };
+    let id = t.r.document()[0].id();
+    let v = format!(r#"{{"id":"{id}","form":"circle"}}"#);
+    asks(&mut t, "scout", "text_style", &v).unwrap();
+    wait(&mut t, 2.0);
+    let (a, b) = (edge(&mut t, words), edge(&mut t, "Gleich darunter"));
+    save(&mut t, "agent_circle");
+    let apart = a[2] <= b[0] || a[0] >= b[2] || a[3] <= b[1] || a[1] >= b[3];
+    assert!(apart, "{a:?} {b:?}");
+}
+
+/// Whoever thinks along does the same for the person, in one step.
+#[test]
+fn who_thinks_along_gives_texts_another_look() {
+    use crate::board::{Order, TextShape, TextWay};
+    use bench_core::Form;
+    let mut t = Trial::large();
+    say(&mut t, [500.0, 300.0], "so cos soc");
+    say(&mut t, [540.0, 360.0], "ooo");
+    t.input(Input::Use(Tool::Card));
+    t.tap([900.0, 800.0]);
+    typed(&mut t, "cos\nso cos");
+    t.act(Act::EndTyping);
+    t.input(Input::Use(Tool::Brush));
+    t.drag(&[[400.0, 1100.0], [700.0, 1000.0], [1000.0, 1100.0]]);
+    let before = t.all();
+    let things = |t: &mut Trial| t.b.things_in_view(&mut t.r).unwrap();
+    let of = |t: &mut Trial, says: &str| -> usize {
+        things(t)
+            .iter()
+            .position(|x| x.words.starts_with(says))
+            .unwrap()
+    };
+    let line = |t: &mut Trial| things(t).iter().position(|x| x.what == "line").unwrap();
+    let obey = |t: &mut Trial, all: &[Order]| {
+        let there = things(t);
+        let room = [0.0, 0.0, 2560.0, 1600.0];
+        t.b.obey(&there, all, room, [9, 9, 9, 255], &mut t.r)
+            .unwrap();
+        t.enter(t.b.doc.me, false);
+        wait(t, 0.5);
+    };
+    let red = [200, 30, 40];
+    let (text, card) = (of(&mut t, "so cos soc"), of(&mut t, "cos"));
+    obey(
+        &mut t,
+        &[
+            Order::Paint(
+                vec![text, card],
+                red,
+                vec!["cos".into(), "nichts davon".into()],
+            ),
+            Order::Bend(vec![text, card], TextWay::Shape(TextShape::Circle)),
+        ],
+    );
+    assert_eq!(inked(&mut t, "so cos soc"), "..xxx...");
+    assert_eq!(inked(&mut t, "so cos").len(), 5);
+    assert!(matches!(form_of(&mut t, "so cos soc"), Some(Form::Line(_))));
+    assert!(form_of(&mut t, "so cos").is_none(), "a card stays straight");
+    let text = of(&mut t, "so cos soc");
+    let looks = things(&mut t)[text].looks.clone();
+    assert_eq!(
+        (looks.form, looks.colored),
+        (Some("line"), vec![("cos".into(), red)])
+    );
+    save(&mut t, "along_circle");
+    t.check();
+    t.check_file();
+    t.input(Input::Undo);
+    assert_eq!(t.all(), before, "that was one step");
+    t.input(Input::Redo);
+    // Other words keep both, and then it goes along what is drawn.
+    let (text, drawn) = (of(&mut t, "so cos soc"), line(&mut t));
+    obey(
+        &mut t,
+        &[
+            Order::Bend(vec![text], TextWay::Along(drawn)),
+            Order::Words(vec![text], "so so cos ococ".into()),
+        ],
+    );
+    assert_eq!(inked(&mut t, "so so cos ococ"), "....xxx....");
+    assert!(matches!(
+        form_of(&mut t, "so so cos ococ"),
+        Some(Form::Line(_))
+    ));
+    save(&mut t, "along_line");
+    t.check();
+    // Something new with a form at once, and a whole color after all.
+    let text = of(&mut t, "so so cos ococ");
+    obey(
+        &mut t,
+        &[
+            Order::New(crate::board::NEW, Vec::new(), "Unser Fest".into()),
+            Order::Bend(vec![crate::board::NEW], TextWay::Shape(TextShape::Arc)),
+            Order::Bend(vec![text], TextWay::Shape(TextShape::Plain)),
+            Order::Color(vec![text], [1, 2, 3]),
+        ],
+    );
+    assert!(matches!(form_of(&mut t, "Unser Fest"), Some(Form::Line(_))));
+    assert!(form_of(&mut t, "so so cos ococ").is_none());
+    assert_eq!(inked(&mut t, "so so cos ococ"), "...........");
+    t.check();
+    t.check_file();
+}
+
+/// Whatever agents ask for about the looks of texts, the drawing stays whole, and all of it can be taken back.
+#[test]
+fn whatever_agents_do_with_texts() {
+    let first = number("TRIAL_SEED", 1);
+    for seed in first..first + number("TRIALS", 3) {
+        let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut t = Trial::large();
+        t.act(Act::OpenTable);
+        t.b.hire("scout");
+        for (i, says) in [
+            "Ein Fest im Garten",
+            "漢字かな交じり文",
+            "שלום עולם",
+            "12 € pro Person\nund mehr",
+        ]
+        .iter()
+        .enumerate()
+        {
+            say(
+                &mut t,
+                [
+                    500.0 + 420.0 * (i % 2) as f64,
+                    400.0 + 260.0 * (i / 2) as f64,
+                ],
+                says,
+            );
+        }
+        asks(
+            &mut t,
+            "scout",
+            "card_add",
+            r#"{"title":"Ein Preis","text":"12 € pro Person, im Garten"}"#,
+        )
+        .unwrap();
+        t.input(Input::Use(Tool::Brush));
+        t.drag(&[[500.0, 1000.0], [900.0, 950.0], [1200.0, 1050.0]]);
+        wait(&mut t, 1.0);
+        let (mut done, mut not) = (0, 0);
+        for _ in 0..number("TRIAL_STEPS", 30) {
+            let all = t.r.document();
+            let [a, b] = [0, 1].map(|_| all[d.next(all.len() as u64) as usize].id());
+            let way = match d.next(9) {
+                i @ 0..=4 => {
+                    let form = ["arc", "wave", "circle", "spiral", "straight"][i as usize];
+                    format!(r#","form":"{form}""#)
+                }
+                5 => format!(r#","along":"{b}""#),
+                6 => r#","line":[[0,0],[9,4],[20,-3]]"#.into(),
+                _ => String::new(),
+            };
+            let word = ["Garten", "12 €", "かな", "עולם", "Person"][d.next(5) as usize];
+            let color = ["red", "blue", "#10a040"][d.next(3) as usize];
+            let paint = format!(r#","colors":[{{"words":"{word}","color":"{color}"}}]"#);
+            let paint = if d.next(2) == 0 { paint } else { String::new() };
+            let (tool, v) = match d.next(5) {
+                0 => {
+                    let more =
+                        ["Im Garten für 12 €", "Ein Fest im Garten", "x"][d.next(3) as usize];
+                    ("card_change", format!(r#"{{"id":"{a}","text":"{more}"}}"#))
+                }
+                _ => ("text_style", format!(r#"{{"id":"{a}"{way}{paint}}}"#)),
+            };
+            match asks(&mut t, "scout", tool, &v) {
+                Ok(_) => done += 1,
+                Err(_) => not += 1,
+            }
+            if d.next(3) == 0 {
+                wait(&mut t, 0.5);
+                t.check();
+            }
+        }
+        println!("{seed}: {done} done, {not} refused");
+        assert!(done > 3, "{done} of {not}");
+        wait(&mut t, 2.0);
+        t.check();
+        t.check_file();
+    }
+}

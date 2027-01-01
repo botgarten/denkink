@@ -488,7 +488,47 @@ fn anything(t: &mut Trial, d: &mut Dice) {
         return in_between(t, d);
     }
     let (a, b, c) = (d.place(), d.place(), d.place());
-    match d.next(72) {
+    match d.next(74) {
+        72..=73 => {
+            // Somebody who thinks along is told to do something with texts.
+            use crate::board::{Order, TextShape, TextWay};
+            if t.b.look.typing {
+                t.act(Act::EndTyping);
+            }
+            let Some(things) = t.b.things_in_view(&mut t.r).filter(|t| !t.is_empty()) else {
+                return;
+            };
+            let mut orders = Vec::new();
+            for _ in 0..=d.next(3) {
+                let [i, k] = [0, 1].map(|_| d.next(things.len() as u64) as usize);
+                let mut words = things[i].words.split_whitespace().map(String::from);
+                orders.push(match d.next(5) {
+                    0 | 1 => {
+                        let way = match d.next(7) {
+                            0 => TextWay::Shape(TextShape::Arc),
+                            1 => TextWay::Shape(TextShape::Circle),
+                            2 => TextWay::Shape(TextShape::Spiral),
+                            3 => TextWay::Shape(TextShape::Plain),
+                            4 => TextWay::Path(vec![[0.0, 0.0], [50.0, 30.0], [100.0, 0.0]]),
+                            _ => TextWay::Along(k),
+                        };
+                        Order::Bend(vec![i, k], way)
+                    }
+                    2 | 3 => {
+                        let word = words.nth(d.next(3) as usize).unwrap_or("nichts".into());
+                        Order::Paint(vec![i], [d.next(255) as u8, 30, 90], vec![word])
+                    }
+                    _ => Order::Words(vec![i], format!("Anders: {}", things[i].words)),
+                });
+            }
+            let size = t.b.size;
+            let room = [0.0, 0.0, size[0], size[1]];
+            t.said.push(format!("{orders:?}"));
+            t.b.obey(&things, &orders, room, [200, 30, 90, 255], &mut t.r)
+                .unwrap();
+            t.enter(t.b.doc.me, false);
+            t.frame();
+        }
         70..=71 => {
             // Two clicks on a letter, with any tool.
             let all = t.r.document();

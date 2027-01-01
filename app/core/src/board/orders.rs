@@ -2,6 +2,7 @@
 //! of it, and here it is worked out where everything goes. All of it is one step for undoing.
 
 use super::forms::{self, Form, Placed};
+use super::styling::{Looks, Way, painted, texts_in};
 use super::*;
 use std::collections::BTreeMap;
 
@@ -19,6 +20,8 @@ pub struct Thing {
     pub link: Option<Link>,
     /// What it is, in a word for whoever cannot see it.
     pub what: &'static str,
+    /// How its words look.
+    pub looks: Looks,
     /// What it is made of, if that can be told apart: lines that touch each other, and what is in a group.
     pub parts: Vec<Thing>,
     /// Of a part: the other part that it belongs to, by its place among them.
@@ -72,6 +75,10 @@ pub enum Order {
     /// Lines, words, and where the middle goes.
     Draw(Vec<Vec<P>>, String, P),
     Write(String, P),
+    /// Texts in another form, or along something that has a line.
+    Bend(Vec<usize>, Way<usize>),
+    /// Some of the words in another color.
+    Paint(Vec<usize>, [u8; 3], Vec<String>),
     /// Something from the internet, on a card.
     Card(Found),
 }
@@ -82,10 +89,13 @@ impl Order {
         match self {
             Self::New(..) => 0,
             Self::Words(..) | Self::Redraw(..) => 1,
+            // What goes along a line waits until that is where it stays.
+            Self::Bend(_, Way::Along(_)) | Self::Paint(..) => 5,
+            Self::Bend(..) => 1,
             Self::Remove(_) | Self::Size(..) => 2,
             Self::Arrange(..) => 3,
             // What it leads to has to be where it stays.
-            Self::Arrow(..) => 5,
+            Self::Arrow(..) => 6,
             _ => 4,
         }
     }
@@ -295,6 +305,7 @@ impl Board {
                 area: self.to_pixels(area(l)?),
                 link: None,
                 what: what(&own),
+                looks: Looks::of(&own),
                 parts: Vec::new(),
                 within: None,
             })
@@ -383,6 +394,7 @@ impl Board {
                     way,
                 }),
                 what: "arrow",
+                looks: Looks::of(own),
                 parts: Vec::new(),
                 within: None,
             })
@@ -475,6 +487,7 @@ impl Board {
                         area: [0.0; 4],
                         link: None,
                         what: "drawing",
+                        looks: Looks::default(),
                         parts: Vec::new(),
                         within: None,
                     };
@@ -543,6 +556,32 @@ impl Board {
                     touched.extend(keys_of(&after));
                     if !before.is_empty() {
                         self.put(&mut step, before, after, r)?;
+                    }
+                }
+                Order::Paint(list, color, words) => {
+                    for w in words {
+                        let there = drawn_of(&all, list, r);
+                        let Some((before, after)) = painted(&there, w, *color) else {
+                            continue;
+                        };
+                        touched.extend(keys_of(&after));
+                        if !before.is_empty() {
+                            self.put(&mut step, before, after, r)?;
+                        }
+                    }
+                }
+                Order::Bend(list, way) => {
+                    let line = match way {
+                        Way::Along(i) => drawn_of(&all, &[*i], r),
+                        _ => Vec::new(),
+                    };
+                    for i in list.iter().filter(|i| *way != Way::Along(**i)) {
+                        let moves = !used.contains(i);
+                        for own in texts_in(&drawn_of(&all, &[*i], r)) {
+                            let other = self.bend(&all, &own, way, &line, moves, &mut step, r)?;
+                            touched.extend(&other.1);
+                            come_instead(&mut all, &other);
+                        }
                     }
                 }
                 Order::Size(list, by) => {
@@ -675,6 +714,63 @@ impl Board {
         touched.retain(|k| r.drawn(*k).is_some());
         let area = self.extent_of(&touched, r);
         Ok(Some(area.map_or(room, |b| self.to_pixels(b))))
+    }
+
+    /// Gives a text another form, if it stands for itself. `moves`: to where there is room, if it would lie on something then.
+    #[allow(clippy::too_many_arguments)]
+    fn bend(
+        &mut self,
+        all: &BTreeMap<usize, Thing>,
+        own: &[Drawn],
+        way: &Way<usize>,
+        line: &[Drawn],
+        moves: bool,
+        step: &mut Step,
+        r: &mut TileRenderer,
+    ) -> anyhow::Result<Instead> {
+        if !self.stands_alone(&own[0], r) {
+            return Ok(Instead::default());
+        }
+        let way = match way {
+            Way::Shape(s) => Way::Shape(*s),
+            Way::Path(p) => Way::Path(p.clone()),
+            Way::Along(_) => match self.line_among(line, &own[0].place) {
+                Some(l) => Way::Along(l),
+                None => return Ok(Instead::default()),
+            },
+        };
+        let mut new = self.formed(self.doc.me, own, &way);
+        let more = new.iter().filter(|d| d.key == 0).count();
+        let layer = own[0].stroke().extra().layer;
+        let mut keys = r.keys_at_end(more, self.doc.rank(layer), true).into_iter();
+        for d in new.iter_mut().filter(|d| d.key == 0) {
+            *d = d.clone().with_key(keys.next().unwrap_or_default());
+        }
+        let gone = keys_of(own);
+        let before = extent(own, CLOSE * self.pt(), r);
+        self.put(step, own.to_vec(), new.clone(), r)?;
+        let mut there = keys_of(&new);
+        let now = extent(&new, CLOSE * self.pt(), r);
+        if let (Some(before), Some(now)) = (before, now)
+            && moves
+            && !matches!(way, Way::Along(_))
+        {
+            let others = things_of(all).filter(|(_, t)| !t.keys.iter().any(|k| gone.contains(k)));
+            let others: Vec<[f64; 4]> = others
+                .filter_map(|(_, t)| self.extent_of(&t.keys, r))
+                .collect();
+            let lies = |o: &[f64; 4]| overlap(o, &now) && !overlap(o, &before);
+            if others.iter().any(lies) {
+                let taken: Vec<[f64; 4]> = others.iter().map(|o| self.to_pixels(*o)).collect();
+                let [x, y, right, foot] = self.to_pixels(now);
+                let size = [right - x, foot - y];
+                if let Some(free) = self.room_beside([x, y], size, &taken, r) {
+                    let by = [free[0] - x, free[1] - y].map(|v| v / self.cam.zoom);
+                    there = self.bring(&new, 1.0, by, step, r)?;
+                }
+            }
+        }
+        Ok((gone, there))
     }
 
     /// Moves strokes, and makes them larger from their upper left corner on. The keys that they have then.
@@ -838,19 +934,18 @@ impl Board {
             }
             return Ok(nothing);
         };
-        let (e, color) = (first.stroke().extra().clone(), first.stroke().color);
+        let e = first.stroke().extra().clone();
         let Some(was) = &e.text else {
             return Ok(nothing);
         };
-        let em = f64::from(was.em[0]).hypot(f64::from(was.em[1]));
         // A line that was short enough to have no end may get a long one now.
         let wrap = match f64::from(was.wrap) {
             0.0 if words.chars().count() > 28 => 16.0,
             wrap => wrap,
         };
-        let line = (was.at.map(f64::from), em, wrap);
-        let group = (self.doc.me, e.group);
-        let new = self.letters_as(was, group, &first.place, line, words, color);
+        let same = |d: &&Drawn| d.stroke().extra().text == e.text;
+        let own: Vec<Drawn> = old.iter().filter(same).cloned().collect();
+        let new = self.letters_as(&own, self.doc.me, wrap, words, None);
         let keys = r.keys_at_end(new.len(), self.doc.rank(e.layer), true);
         let new = new.iter().zip(keys);
         let new: Vec<Drawn> = new

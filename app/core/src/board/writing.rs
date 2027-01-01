@@ -111,7 +111,7 @@ struct How {
 }
 
 /// Strokes of a text with their keys and ids.
-fn named(
+pub(super) fn named(
     laid: impl Iterator<Item = (Stroke, Place)>,
     names: impl Iterator<Item = (u64, Id)>,
     said: &Said,
@@ -144,7 +144,7 @@ pub struct Said {
 impl Said {
     /// The same words as in strokes that were there before are not there twice. Then nobody has to compare them letter by letter,
     /// for every letter.
-    fn as_in(mut self, old: &[Drawn]) -> Self {
+    pub(super) fn as_in(mut self, old: &[Drawn]) -> Self {
         let was = old.first().and_then(|d| d.stroke().extra().text.as_ref());
         if let Some(t) = was.filter(|t| t.content == self.text.content) {
             self.text.content = t.content.clone();
@@ -1599,6 +1599,8 @@ impl Board {
             _ => return Some(None),
         };
         t.text = tidied(&new);
+        t.inks.follow_words(&t.inked, &t.text);
+        t.inked.clone_from(&t.text);
         let mut there: HashMap<usize, VecDeque<(u64, Id)>> = HashMap::new();
         for n in &t.now {
             let one = (n.key, n.stroke.id);

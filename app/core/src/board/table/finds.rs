@@ -55,6 +55,7 @@ impl Board {
                 },
                 title: &f.title,
                 text: &f.text,
+                inks: Default::default(),
                 image: f.image.clone().map(|i| (self.id_for(who), i)),
                 color: Some(color),
             })

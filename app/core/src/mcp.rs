@@ -59,7 +59,8 @@ fn about(hired: bool) -> String {
          at the table. Say nothing if you have nothing to add. At most five cards, unless the person asks for more. {after} \
          You can also draw: shapes, lines, light, marker, letters of any size and color, with sketch_add. Draw whenever a picture \
          says it better than a sentence: a flow, a comparison, a scale, a plan, a small scene, a large word over a part of \
-         the table. Use color with a meaning, few at once, and mark what counts with mark. Look at what you have drawn with \
+         the table. Use color with a meaning, few at once, and mark what counts with mark. With text_style a text goes on an arc, a wave, \
+         in a circle, in a spiral or along a line, and some of its words get a color: a heading or what counts, not everything. Look at what you have drawn with \
          table_look and around, and correct it with sketch_change if letters or lines are in each other's way. \
          Others work at the same time as you. agents_at_the_table tells who is there, what for, what the person has asked them \
          and what they do right now. Look at that before you begin, and leave their part to them. If also_said_to stands beside \
@@ -241,6 +242,30 @@ pub fn tools(hired: bool) -> Value {
                     "word": { "type": "string", "description": "Only for a frame: what these have in common" }
                 }),
                 json!(["ids", "how"]),
+            ))
+        },
+        {
+            "name": "text_style",
+            "description": "Gives a text that is there another look, whoever wrote it: a form, or a color for some of its words, or both at once. Its words stay. Any text that is no card can have a form; words on cards can only have a color. If the form needs more room, the text goes to the closest place that is free. What table_look tells as form and colored is what a text has now.",
+            "inputSchema": (object(
+                json!({
+                    "id": (id("Id of the text or the card")),
+                    "form": (one_of(json!(["straight", "arc", "wave", "circle", "spiral"]), "For short words that shall stand out, such as a heading: arc or wave. A whole sentence: circle. Very long ones: spiral. straight takes a form away")),
+                    "along": (id("Instead of a form: id of a drawing or an arrow. The text goes along its longest line")),
+                    "line": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "Instead of a form: a line of your own that the text goes along, [[x, y], ...], smoothly through all points, from left to right, y down. Only how it is bent counts: it becomes as long as the text and stays where that is" },
+                    "colors": {
+                        "type": "array",
+                        "items": (object(
+                            json!({
+                                "words": { "type": "string", "description": "Exactly as they stand there. Every place that says this" },
+                                "color": (color("Of these words"))
+                            }),
+                            json!(["words", "color"]),
+                        )),
+                        "description": "For some words only. For all of it there is card_change"
+                    }
+                }),
+                json!(["id"]),
             ))
         },
         {
@@ -482,7 +507,7 @@ mod tests {
         let v = say(r#"{"jsonrpc":"2.0","id":"a","method":"tools/list"}"#).unwrap();
         assert_eq!(of(&v, "/id"), "a");
         let tools = of(&v, "/result/tools");
-        assert_eq!(tools.as_array().unwrap().len(), 12);
+        assert_eq!(tools.as_array().unwrap().len(), 13);
         // One that is called does not wait.
         let v = reply("scout", true, nowhere, r#"{"id":1,"method":"tools/list"}"#);
         assert!(!v.unwrap().to_string().contains("table_wait"));

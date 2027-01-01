@@ -51,9 +51,17 @@ impl Inks {
         }
     }
 
-    /// Somebody has made another text of it. What is written there gets the color of what it takes the place of, or else of the letter
-    /// before it.
+    /// Somebody writes in it. What is written there gets the color of what it takes the place of, or else of the letter before it.
     pub fn follow(&mut self, old: &str, new: &str) {
+        self.follow_as(old, new, false);
+    }
+
+    /// The same if somebody has said what shall stand there: words that are put beside a colored one are not a part of that.
+    pub fn follow_words(&mut self, old: &str, new: &str) {
+        self.follow_as(old, new, true);
+    }
+
+    fn follow_as(&mut self, old: &str, new: &str, words: bool) {
         if self.0.is_empty() || old == new {
             return;
         }
@@ -70,18 +78,22 @@ impl Inks {
         let last = (0..=last).rev().find(whole).unwrap_or(0);
         let (gone, come) = (a.len() - last, b.len() - last);
         // From the last one on, so that those before it are still where they were.
-        for (x, y, long) in edits(&old[first..gone], &new[first..come])
-            .into_iter()
-            .rev()
-        {
-            self.replace(first + x, first + y, long);
+        let all = edits(&old[first..gone], &new[first..come]);
+        for (x, to, is) in all.into_iter().rev() {
+            let (x, to) = (first + x, first + to);
+            let beside = match x {
+                0 => is.ends_with(char::is_whitespace),
+                _ => is.starts_with(char::is_whitespace),
+            };
+            self.replace(x, to, is.len(), words && x == to && beside);
         }
     }
 
-    /// So many bytes are now where others were.
-    fn replace(&mut self, first: usize, gone: usize, long: usize) {
+    /// So many bytes are now where others were. `apart`: they have a color only if it is the same before and after them.
+    fn replace(&mut self, first: usize, gone: usize, long: usize, apart: bool) {
         let come = first + long;
         let color = match gone > first {
+            _ if apart && (first == 0 || self.of(first) != self.of(first - 1)) => None,
             // Of several colors, none is meant for all that comes.
             true => self
                 .of(first)
@@ -163,8 +175,8 @@ impl Inks {
     }
 }
 
-/// Which bytes were replaced, and by how many. Somebody can have changed several words at once, or several people one each.
-fn edits(old: &str, new: &str) -> Vec<(usize, usize, usize)> {
+/// Which bytes were replaced, and by what. Somebody can have changed several words at once, or several people one each.
+fn edits<'a>(old: &str, new: &'a str) -> Vec<(usize, usize, &'a str)> {
     /// More than that is another text.
     const MOST: usize = 400;
     let words = |s: &'_ str| -> Vec<(usize, usize)> {
@@ -173,7 +185,7 @@ fn edits(old: &str, new: &str) -> Vec<(usize, usize, usize)> {
             .take(MOST + 1)
             .collect()
     };
-    let all = vec![(0, old.len(), new.len())];
+    let all = vec![(0, old.len(), new)];
     if old.is_empty() || new.is_empty() {
         return all;
     }
@@ -199,7 +211,7 @@ fn edits(old: &str, new: &str) -> Vec<(usize, usize, usize)> {
     let (mut x, mut y) = (0, 0);
     let mut gap = |x: usize, to: usize, y: usize, up: usize| {
         if to > x || up > y {
-            out.push((x, to, up - y));
+            out.push((x, to, &new[y..up]));
         }
     };
     while i < a.len() && k < b.len() {
@@ -281,6 +293,29 @@ mod tests {
                     .all(|r| new.is_char_boundary(r.0) && new.is_char_boundary(r.1))
             );
         }
+    }
+
+    #[test]
+    fn words_beside_a_colored_one_are_apart() {
+        for (new, typed, said) in [
+            ("so rot", "rrrrrr", "...rrr"),
+            ("hochrot", "rrrrrrr", "rrrrrrr"),
+            ("rot und so", "rrrrrrrrrr", "rrr......."),
+            ("rotes", "rrrrr", "rrrrr"),
+            ("so rot und", "rrrrrrrrrr", "...rrr...."),
+        ] {
+            let mut i = Inks::default();
+            i.paint(0, 3, RED, INK);
+            let mut k = i.clone();
+            i.follow("rot", new);
+            k.follow_words("rot", new);
+            assert_eq!([seen(&i, new), seen(&k, new)], [typed, said], "{new}");
+        }
+        // Between two of the same color it is one of them.
+        let mut i = Inks::default();
+        i.paint(0, 7, RED, INK);
+        i.follow_words("rot rot", "rot und rot");
+        assert_eq!(seen(&i, "rot und rot"), "rrrrrrrrrrr");
     }
 
     /// Whatever the letters are made of, each part is found again in their colors.

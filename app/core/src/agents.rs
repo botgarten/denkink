@@ -3,7 +3,8 @@
 //! one that changes the drawing: a question waits here until a frame, or a wake-up of the window, takes it.
 
 use crate::board::{
-    Answer, Board, Call, Marked, New, Shift, Sketch, Times, check_name, color_named,
+    Answer, Board, Call, Marked, New, Shift, Sketch, Style, TextWay, Times, check_name,
+    color_named, shape_named,
 };
 use crate::photo;
 use crate::settings::Nib;
@@ -321,8 +322,59 @@ pub fn read(tool: &str, v: &Value) -> Result<Call, String> {
                 },
             })
         }
+        "text_style" => Call::Style(style(must("id")?, one("along")?, v)?),
         "card_remove" => Call::Remove(ids(v.get("ids"))?),
         _ => return Err(format!("There is no tool {tool}.")),
+    })
+}
+
+/// The form of a text, and the colors of its words.
+fn style(id: Id, along: Option<Id>, v: &Value) -> Result<Style, String> {
+    const POINTS: usize = 400;
+    const PARTS: usize = 40;
+    let list = |key: &str| v.get(key).and_then(Value::as_array);
+    let mut ways = Vec::new();
+    if let Some(name) = v.get("form").filter(|v| !v.is_null()) {
+        let name = name.as_str().unwrap_or("");
+        let shape = shape_named(name);
+        ways.push(TextWay::Shape(shape.ok_or_else(|| {
+            format!("There is no form \"{name}\". It is straight, arc, wave, circle or spiral.")
+        })?));
+    }
+    ways.extend(along.map(TextWay::Along));
+    if let Some(points) = list("line") {
+        let point = |p: &Value| match p.as_array()? {
+            [x, y] => Some([x.as_f64()?, y.as_f64()?]),
+            _ => None,
+        };
+        let points: Option<Vec<[f64; 2]>> = points.iter().map(point).collect();
+        let good = points.filter(|p| {
+            let fits = p.iter().flatten().all(|v| v.abs() < 1e5);
+            fits && (2..=POINTS).contains(&p.len())
+        });
+        let good =
+            good.ok_or_else(|| format!("\"line\" is [[x, y], ...], with 2 to {POINTS} points."))?;
+        ways.push(TextWay::Path(good));
+    }
+    if ways.len() > 1 {
+        return Err("Only one of form, along and line.".into());
+    }
+    let part = |p: &Value| -> Result<(String, [u8; 4]), String> {
+        let text = |key: &str| p.get(key).and_then(Value::as_str).unwrap_or("").trim();
+        if text("words").is_empty() {
+            return Err("Each part of \"colors\" has words and a color.".into());
+        }
+        Ok((text("words").into(), color_named(text("color"), Nib::Pen)?))
+    };
+    let parts = list("colors").unwrap_or_default();
+    if parts.len() > PARTS {
+        return Err(format!("At most {PARTS} parts at once."));
+    }
+    let paint: Result<_, String> = parts.iter().map(part).collect();
+    Ok(Style {
+        id,
+        way: ways.pop(),
+        paint: paint?,
     })
 }
 

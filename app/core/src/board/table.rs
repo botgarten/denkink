@@ -7,7 +7,9 @@
 //! everything else.
 
 use super::cards::{Form, LARGE, SMALL, Sizes, WIDE, high, shown_source};
+use super::inks::Inks;
 use super::others::{Deed, Word};
+use super::styling::{self, Looks};
 use super::{Board, P, Typed, groups_of, with, writing};
 use crate::body::Body;
 use crate::brand::PENS;
@@ -32,6 +34,7 @@ mod finds;
 mod handover;
 mod shift;
 mod sketch;
+mod style;
 mod together;
 mod watch;
 pub use clock::{Keep, Plan as Times, span, step};
@@ -42,6 +45,7 @@ pub use finds::{FINDS, Found};
 pub use handover::{Colleague, Handed};
 pub use shift::Shift;
 pub use sketch::{Mark, Sketch, color};
+pub use style::Style;
 pub use together::{Doing, Is};
 
 type Edges = [f64; 4];
@@ -165,6 +169,7 @@ pub enum Call {
     Redraw(Id, Sketch),
     Mark(Mark),
     Shift(Shift),
+    Style(Style),
     Connect {
         from: Id,
         to: Id,
@@ -242,24 +247,44 @@ impl Thing {
 
     /// What is written on it, the largest letters first, without the line that says where it is from.
     fn texts(&self) -> Vec<String> {
-        let mut all: Vec<(f32, f32, &Arc<str>)> = Vec::new();
-        for t in self
-            .strokes
-            .iter()
-            .filter_map(|d| d.stroke().extra().text.as_ref())
-        {
+        self.written().into_iter().map(|w| w.0).collect()
+    }
+
+    /// The same with its strokes.
+    fn written(&self) -> Vec<(String, Vec<Drawn>)> {
+        type One<'a> = (f32, f32, &'a Arc<str>, Vec<Drawn>);
+        let mut all: Vec<One> = Vec::new();
+        for d in &self.strokes {
+            let Some(t) = d.stroke().extra().text.as_ref() else {
+                continue;
+            };
             let em = t.em[0].hypot(t.em[1]);
-            if all
-                .iter()
-                .all(|a| (a.0, a.1, a.2) != (em, t.at[1], &t.content))
-            {
-                all.push((em, t.at[1], &t.content));
+            let same = |a: &&mut One| (a.0, a.1, a.2) == (em, t.at[1], &t.content);
+            match all.iter_mut().find(same) {
+                Some(a) => a.3.push(d.clone()),
+                None => all.push((em, t.at[1], &t.content, vec![d.clone()])),
             }
         }
         all.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
         let source = self.card().map(|c| shown_source(&c.source));
-        let texts = all.into_iter().map(|a| a.2.to_string());
-        texts.filter(|t| Some(t) != source.as_ref()).collect()
+        let texts = all.into_iter().map(|a| (a.2.to_string(), a.3));
+        texts.filter(|t| Some(&t.0) != source.as_ref()).collect()
+    }
+
+    /// The colors that parts of its title and of its text have.
+    fn inks(&self) -> [Inks; 2] {
+        let mut out = [Inks::default(), Inks::default()];
+        let mut at = 0;
+        for (i, (text, own)) in self.written().into_iter().enumerate() {
+            let inks = styling::inks_of(&own, Some(super::cards::INK)).1;
+            if i == 0 {
+                out[0] = inks;
+            } else {
+                out[1].add(at, &inks);
+                at += text.len() + 1;
+            }
+        }
+        out
     }
 
     /// What somebody has done to the frame of a card, if it is not as it was made.
@@ -404,6 +429,8 @@ struct Plan<'a> {
     card: Card,
     title: &'a str,
     text: &'a str,
+    /// Parts of both that have a color of their own.
+    inks: [Inks; 2],
     image: Option<(Id, Arc<ImageData>)>,
     color: Option<[u8; 4]>,
 }
@@ -726,6 +753,7 @@ impl Board {
             | Call::Order(_)
             | Call::Sketch(_)
             | Call::Shift(_)
+            | Call::Style(_)
             | Call::Redraw(..) => loop {
                 let done = match call {
                     Call::Add(new) => self.add_card(agent, who, new, r)?,
@@ -741,6 +769,7 @@ impl Board {
                     }
                     Call::Sketch(new) => self.add_sketch(agent, who, new, r)?,
                     Call::Shift(s) => self.shift(who, s, r)?,
+                    Call::Style(s) => self.style(who, s, r)?,
                     Call::Redraw(id, new) => self.change_sketch(who, *id, new, r)?,
                     Call::Order(groups) => self.order(agent, who, groups, r)?,
                     _ => None,
@@ -1124,6 +1153,16 @@ impl Board {
                 };
                 let by = by.unwrap_or_else(|| "the person".into());
                 v.push(("author".into(), by.into()));
+            }
+            // What its words do not say.
+            let looks = Looks::of(&thing.strokes);
+            if let Some(form) = looks.form {
+                v.push(("form".into(), form.into()));
+            }
+            if !looks.colored.is_empty() {
+                let one = |(words, [r, g, b]): &(String, [u8; 3])| json!({ "words": (words.as_str()), "color": (format!("#{r:02x}{g:02x}{b:02x}")) });
+                let all = looks.colored.iter().map(one).collect();
+                v.push(("colored".into(), Value::Array(all)));
             }
             if thing.locked() {
                 v.push(("locked".into(), true.into()));
@@ -1604,6 +1643,7 @@ impl Board {
             },
             title: &new.title,
             text: &new.text,
+            inks: Default::default(),
             image: new.image.clone().map(|i| (self.id_for(who), i)),
             color: new.color,
         };
@@ -1722,7 +1762,13 @@ impl Board {
         }
         let all = all.into_iter().map(|s| Drawn::new(place.clone(), s));
         let mut all: Vec<Drawn> = all.collect();
-        for b in s.blocks(form, [plan.title, plan.text], [0; 2]) {
+        let [title, text] = plan.inks;
+        for mut b in s.blocks(form, [plan.title, plan.text], [0; 2]) {
+            match b.part {
+                super::cards::TITLE => b.inks.clone_from(&title),
+                super::cards::TEXT => b.inks.clone_from(&text),
+                _ => {}
+            }
             all.extend(self.lettered((plan.who, plan.group), place, &b));
         }
         all
@@ -1749,6 +1795,9 @@ impl Board {
         // The person can write as much as they like.
         check(title.unwrap_or(""), text.unwrap_or(""))?;
         let (title, text) = (title.unwrap_or(&was.0), text.unwrap_or(&was.1));
+        let mut inks = thing.inks();
+        inks[0].follow_words(&was.0, title);
+        inks[1].follow_words(&was.1, text);
         let frame = thing.frame().expect("it is a card");
         let mut card = thing.card().expect("it is a card").clone();
         if let Some(s) = source {
@@ -1761,6 +1810,7 @@ impl Board {
             card,
             title,
             text,
+            inks,
             image: thing
                 .image()
                 .and_then(|d| Some((d.id(), d.stroke().image()?.data.clone()))),

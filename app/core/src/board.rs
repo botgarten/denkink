@@ -40,6 +40,7 @@ mod orders;
 mod others;
 mod settling;
 mod share;
+mod styling;
 mod table;
 mod touched;
 mod writing;
@@ -51,10 +52,11 @@ pub use beside::{
 pub use forms::Form;
 pub use orders::{Link, NEW, Order, Thing, part};
 pub use others::{Deed, Others, Scene, Seat, Sign, Tag, Way, Word};
+pub use styling::{Looks, Way as TextWay, shape_named};
 pub use table::{
     Answer, Call, Colleague, Doing, FINDS, Found, Grip, Handed, Is, Keep, Mark as Marked, New,
-    Shift, Sketch, TEXT, TITLE, Tab, Table, Times, check_name, color as color_named, handles,
-    is_told, says, signed, signed_again, span, step,
+    Shift, Sketch, Style, TEXT, TITLE, Tab, Table, Times, check_name, color as color_named,
+    handles, is_told, says, signed, signed_again, span, step,
 };
 use writing::Typing;
 #[cfg(test)]

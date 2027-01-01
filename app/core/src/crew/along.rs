@@ -8,7 +8,7 @@
 //! waits for it.
 
 use super::{alone, find, opencode, short, traces};
-use crate::board::{FINDS, Form, Found, NEW, Order, part};
+use crate::board::{FINDS, Form, Found, NEW, Order, TextWay, part, shape_named};
 use crate::settings::By;
 use crate::thinking::{BLOCKS, Block, Drawing, FIELD, How, Thought};
 use crate::web;
@@ -112,6 +112,13 @@ REMOVE 5 6 3.1
 TEXT 3 | other words for it
 For an arrow: the word beside it. For a card, 3 would be all of its words, so take the number of its title or of its text.
 COLOR 1 2 | #rrggbb
+PAINT 3 | #rrggbb | words | more words
+Only these words of it get the color, everywhere where it says them: exactly as they stand there. Also on cards.
+FORM 3 | arc
+Words that stand for themselves go on an arc, or with one of these in its place: wave, circle (all around, for a sentence), spiral (for very long \
+ones), straight (takes a form away). FORM 3 | along 5 lets them go along the line of 5. FORM 3 | path lets them go along one SVG path of yours from \
+left to right, of which only counts how it is bent. Not for words on cards or beside arrows. Only if they want something like that, or \
+for one heading if it shall look good or playful.
 SIZE 1 2 | 1.5
 So many times as large as now, all of it together.
 REDRAW 3 | path
@@ -911,6 +918,27 @@ fn orders<'a>(lines: impl Iterator<Item = &'a str>) -> Option<News> {
             "TEXT" => plain(second, 200).map(|words| Order::Words(list(first), words)),
             "MOVE" => point(second).map(|p| Order::Move(list(first), p)),
             "COLOR" => color(second).map(|c| Order::Color(list(first), c)),
+            "PAINT" => second.split_once('|').and_then(|(c, words)| {
+                let words = words.split('|').filter_map(|w| plain(w, 200));
+                let words: Vec<String> = words.take(20).collect();
+                let c = color(c).filter(|_| !words.is_empty())?;
+                Some(Order::Paint(list(first), c, words))
+            }),
+            "FORM" => {
+                let how = second.trim();
+                let way = match how.split_once(' ') {
+                    Some((a, line)) if a.eq_ignore_ascii_case("along") => {
+                        list(line).first().map(|i| TextWay::Along(*i))
+                    }
+                    _ => shape_named(how).map(TextWay::Shape).or_else(|| {
+                        // Only one line, the longest one.
+                        let all = drawing(how)?.into_iter();
+                        let line = all.max_by_key(Vec::len).filter(|l| l.len() > 1)?;
+                        Some(TextWay::Path(line))
+                    }),
+                };
+                way.map(|w| Order::Bend(list(first), w))
+            }
             "REMOVE" => Some(Order::Remove(list(rest))),
             "SIZE" => {
                 let by = second.trim().trim_end_matches(['x', '×']).parse::<f64>();
@@ -1310,6 +1338,27 @@ mod tests {
         assert!(matches!(&all[5], Order::Draw(_, w, _) if w.is_empty()));
         assert_eq!(all[6], Order::Write("Zuerst: Grill".into(), [5.0, 6.0]));
         assert_eq!(all.len(), 7);
+        // Of texts: a form, a line, and colors for some of the words.
+        let said = "FORM 1 | arc\nFORM 2 a | Spiral\nFORM 3 | along 5\nFORM 3 | M0 50 C30 0 70 100 100 50\nFORM 3 | schön\nFORM 3\n\
+            PAINT 4 | #ff0000 | 12 € | gratis\nPAINT 4 | #ff0000\nPAINT 4 | rot | gratis\nPAINT 4.2 | #00ff00 | ja";
+        let News::Orders(all, _, None) = read(Task::Order, said) else {
+            panic!()
+        };
+        use crate::board::TextShape;
+        let shape = |list: Vec<usize>, s| Order::Bend(list, TextWay::Shape(s));
+        assert_eq!(all[0], shape(vec![0], TextShape::Arc));
+        assert_eq!(all[1], shape(vec![1, NEW], TextShape::Spiral));
+        assert_eq!(all[2], Order::Bend(vec![2], TextWay::Along(4)));
+        assert!(matches!(&all[3], Order::Bend(l, TextWay::Path(p)) if l == &[2] && p.len() > 8));
+        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            all[4],
+            Order::Paint(vec![3], [255, 0, 0], words(&["12 €", "gratis"]))
+        );
+        assert_eq!(
+            all[5..],
+            [Order::Paint(vec![part(3, 1)], [0, 255, 0], words(&["ja"]))]
+        );
         for nothing in ["SILENT", "Das ist kein Auftrag.", "ROW", "MOVE 1"] {
             assert_eq!(
                 read(Task::Order, nothing),

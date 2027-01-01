@@ -1934,10 +1934,23 @@ fn listed(things: &[Thing], locked: &[[f64; 4]], by: f64) -> String {
         let [x, y, right, foot] = area.map(|v| v * by);
         format!("{x:.0},{y:.0},{:.0},{:.0}", right - x, foot - y)
     };
+    // What one sees of the words, and they do not say.
+    let looks = |t: &Thing| {
+        let mut out = match t.looks.form {
+            Some("line") => String::from(" along a line"),
+            Some("spiral") => String::from(" in a spiral"),
+            Some(_) => String::from(", bent"),
+            None => String::new(),
+        };
+        for (words, [r, g, b]) in &t.looks.colored {
+            let _ = write!(out, ", “{words}” in #{r:02x}{g:02x}{b:02x}");
+        }
+        out
+    };
     let one = |t: &Thing| {
         let short: String = t.words.chars().take(120).collect();
         let mut what = match &t.link {
-            _ if t.written => return format!("words “{short}” at {}", place(t.area)),
+            _ if t.written => return format!("words “{short}”{} at {}", looks(t), place(t.area)),
             None => t.what.to_string(),
             Some(l) if l.ends == [None; 2] => "line or arrow".into(),
             Some(l) => {
@@ -1948,7 +1961,7 @@ fn listed(things: &[Thing], locked: &[[f64; 4]], by: f64) -> String {
             }
         };
         if !short.is_empty() {
-            let _ = write!(what, " with “{short}”");
+            let _ = write!(what, " with “{short}”{}", looks(t));
         }
         format!("{what} at {}", place(t.area))
     };
@@ -3927,6 +3940,15 @@ mod tests {
         b.put_pieces(&[small], FIELD, pink(), &mut r).unwrap();
         let all = listed(&b.things_in_view(&mut r).unwrap(), &[], 0.5);
         assert!(all.contains("\n1: words “Garten” at 5"), "{all}");
+        // What one sees of them is told as well.
+        let mut bent = b.things_in_view(&mut r).unwrap();
+        bent[0].looks = denkink_core::board::Looks {
+            form: Some("line"),
+            colored: vec![("Gar".into(), [255, 0, 16])],
+        };
+        let all = listed(&bent, &[], 0.5);
+        let says = "\n1: words “Garten” along a line, “Gar” in #ff0010 at 5";
+        assert!(all.contains(says), "{all}");
         // Somewhere on it, or close to it, it is meant.
         let things = b.things_in_view(&mut r).unwrap();
         let [x, y, right, foot] = things[0].area;
