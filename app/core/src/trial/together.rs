@@ -17,6 +17,9 @@ fn all_copies_become_the_same() {
         (0..6).for_each(|_| anything(&mut t, &mut d));
         t.settle();
         let mut g = Together::new(t, 3);
+        if seed % 2 == 0 {
+            g.all.iter_mut().for_each(|t| t.b.many = 1);
+        }
         g.check(seed);
         for step in 0..number("TRIAL_STEPS", 25) {
             let i = d.next(3) as usize;

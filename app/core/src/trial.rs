@@ -318,8 +318,13 @@ impl Trial {
             let i = s.image().map(|i| (i.data.width, i.data.height, i.uv));
             let (n, first) = (s.points.len(), &s.points[0]);
             let last = s.points[n - 1];
+            let words = e.text.as_ref().map(|t| {
+                let mut hash = std::hash::DefaultHasher::new();
+                t.content.hash(&mut hash);
+                hash.finish()
+            });
             format!(
-                "{} {} {:?} {n} {first:?} {last:?} {} {:?} {i:?} {} {} {:?} {}",
+                "{} {} {:?} {n} {first:?} {last:?} {} {:?} {i:?} {} {} {:?} {} {words:?}",
                 d.id(),
                 d.key,
                 d.place,
@@ -437,8 +442,51 @@ impl Dice {
     }
 }
 
+/// Moves everything there is, or turns it, and does something else before it has arrived. See `settling`.
+fn in_between(t: &mut Trial, d: &mut Dice) {
+    t.said.push("-- in between".into());
+    t.input(Input::Use(Tool::Select));
+    t.input(Input::All);
+    let all = t.r.document();
+    if all.is_empty() {
+        return;
+    }
+    let one = &all[d.next(all.len() as u64) as usize];
+    let map = one.place.to(t.r.place());
+    let on = t.b.pixel(map.at(one.stroke().points[0].map(f64::from)));
+    t.input(Input::Move(on));
+    t.input(Input::Primary(true));
+    let by = [0, 1].map(|_| d.next(300) as f64 - 150.0);
+    t.input(Input::Move([on[0] + by[0], on[1] + by[1]]));
+    // A frame comes with each of them, and one without is as likely.
+    t.b.handle(t.now, Input::Primary(false), &mut t.r).unwrap();
+    (0..d.next(4)).for_each(|_| {
+        t.frame();
+    });
+    match d.next(9) {
+        0 => t.input(Input::Undo),
+        1 => t.input(Input::Scroll([30.0, -20.0])),
+        2 => t.input(Input::Wheel(3.0 - d.next(7) as f64)),
+        3 => t.input(Input::Delete),
+        4 => t.input(Input::Cancel),
+        5 => t.input(Input::Color(d.next(6) as u8)),
+        6 => t.input(Input::Move([on[0] - by[1], on[1] + by[0]])),
+        7 => {
+            t.input(Input::Use(Tool::Brush));
+            t.drag(&[on, [on[0] + 50.0, on[1] + 20.0]]);
+        }
+        _ => {
+            t.frame();
+        }
+    }
+    t.enter(t.b.doc.me, false);
+}
+
 #[cfg(test)]
 fn anything(t: &mut Trial, d: &mut Dice) {
+    if t.b.many == 1 && d.next(4) == 0 {
+        return in_between(t, d);
+    }
     let (a, b, c) = (d.place(), d.place(), d.place());
     match d.next(70) {
         66..=67 => {

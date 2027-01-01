@@ -41,7 +41,9 @@ it, or more than 6 % of the strokes are beside it. The worst is the Arabic ڴ wi
 
 [bent.rs](../app/core/src/bent.rs) says where each place of a plain text goes, and [bending.rs](../app/core/src/board/bending.rs) is what the hand does.
 
-While the hand is at it, the text is drawn from short straight lines that are made anew for every frame, and its strokes wait, unseen. They are made once, when one lets go.
+While the hand is at it, the text is drawn from short straight lines that are made anew for every frame, and its strokes wait, unseen. They are made once, when one lets go,
+beside the frames. Until they are there, everything is as if the text was still in the hand, and it is seen where it was let go. See
+[settling.rs](../app/core/src/board/settling.rs). That is so for everything of more than 1,200 strokes that is moved.
 Others in a shared drawing see how it bends, up to eight times a second, and less often if it is long. Texts with emojis are laid out in every frame as before. Milliseconds for a frame on an M1 Max at 3456 × 2234,
 the slowest of 120:
 
@@ -53,9 +55,12 @@ the slowest of 120:
 | Pulling a dot of a wave | 1.7 | 2.6 | 7.1 |
 | Pulling a dot of a spiral | 1.4 | 1.5 | 1.6 |
 | Writing at its end | 1.2 | 1.1 | 1.9 |
-| Letting go of a corner, once | 2.7 | 8.3 | 22 |
-| Letting go of a wave, once | 3.9 | 13 | 42 |
-| Letting go of a spiral, once | 3.1 | 20 | 39 |
+| After letting go of a corner | 2.1 | 4.6 | 8.2 |
+| After moving it | 2.3 | 4.2 | 8.3 |
+| After letting go of a wave | 1.8 | 4.2 | 8.0 |
+| After letting go of a spiral | 2.8 | 4.5 | 9.1 |
+| Taking a corner back | 2.8 | 5.6 | 9.0 |
+| Taking a spiral back | 1.8 | 4.4 | 13 |
 
 Whoever writes only has laid out anew what comes after the change, from the last word before it on. That holds for our own letters, in plain texts and on lines. In a block that is
 bent, in a spiral and in other scripts, all of it is laid out anew.

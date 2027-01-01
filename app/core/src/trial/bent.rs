@@ -567,3 +567,117 @@ fn only_what_changes_is_laid_out_anew() {
         t.check();
     }
 }
+
+/// Very many strokes that are let go are made beside the frames. It looks and is the same as if they were there at once, and
+/// whoever does something in the meantime, or saves, has them.
+#[test]
+fn what_is_let_go_is_there_however_it_is_made() {
+    let forms = [None, Some(TextShape::Wave), Some(TextShape::Spiral)];
+    for (i, shape) in forms.into_iter().enumerate() {
+        for bends in [true, false] {
+            let run = |many: usize, then: usize| {
+                let mut t = Trial::large();
+                t.b.many = many;
+                write(
+                    &mut t,
+                    [500.0, 300.0],
+                    "Viele Buchstaben, und noch mehr. ".repeat(6).trim(),
+                );
+                if let Some(s) = shape {
+                    choose_all(&mut t);
+                    t.act(Act::Bend(s));
+                }
+                t.input(Input::Use(Tool::Hand));
+                let first = t.r.document()[0].clone();
+                let map = first.place.to(t.r.place());
+                let on = t.b.pixel(map.at(first.stroke().points[0].map(f64::from)));
+                t.input(Input::Move(on));
+                t.frame();
+                let from = if bends { t.b.knobs_seen()[0] } else { on };
+                t.input(Input::Move(from));
+                t.input(Input::Primary(true));
+                t.input(Input::Move([from[0] + 90.0, from[1] + 50.0]));
+                t.frame();
+                let words = text_of(&mut t).content;
+                let before = t.all();
+                t.b.handle(t.now, Input::Primary(false), &mut t.r).unwrap();
+                let waits = t.b.pressed();
+                assert_eq!(waits, many == 1, "{shape:?} {bends}");
+                match then {
+                    // It comes by itself.
+                    0 => {
+                        let start = Instant::now();
+                        while t.b.pressed() {
+                            t.frame();
+                            assert!(start.elapsed().as_secs() < 20);
+                        }
+                    }
+                    // Somebody saves, or does something else.
+                    1 => {
+                        let p = t.b.rest().picture(&mut t.r);
+                        let saved: Vec<_> = p
+                            .strokes
+                            .iter()
+                            .map(|d| d.stroke().points.clone())
+                            .collect();
+                        t.input(Input::Use(Tool::Brush));
+                        let now: Vec<_> =
+                            t.r.document()
+                                .iter()
+                                .map(|d| d.stroke().points.clone())
+                                .collect();
+                        assert_eq!(saved, now);
+                    }
+                    _ => t.input(Input::Use(Tool::Brush)),
+                }
+                t.input(Input::Use(Tool::Hand));
+                assert!(!t.b.pressed());
+                let after = t.all();
+                assert_ne!(after, before);
+                // And all of them say what they belong to.
+                let now = text_of(&mut t);
+                let all = t.r.document();
+                assert!(all.iter().all(|d| {
+                    let text = d.stroke().extra().text.as_ref();
+                    text.is_some_and(|t| t.content == words && t.form == now.form)
+                }));
+                t.check();
+                t.check_file();
+                // It can be taken again at once.
+                let first = t.r.document()[0].clone();
+                let map = first.place.to(t.r.place());
+                t.input(Input::Move(
+                    t.b.pixel(map.at(first.stroke().points[0].map(f64::from))),
+                ));
+                t.frame();
+                assert!(
+                    !t.b.knobs_seen().is_empty(),
+                    "{shape:?} {bends} {many} {then}"
+                );
+                let twice = |t: &mut Trial| {
+                    let from = t.b.knobs_seen()[0];
+                    pull(t, from, [from[0] - 30.0, from[1] - 60.0]);
+                    while t.b.pressed() {
+                        t.frame();
+                    }
+                };
+                twice(&mut t);
+                assert_eq!(t.r.document().len(), after.len());
+                assert_eq!(text_of(&mut t).content, words);
+                t.check();
+                t.input(Input::Undo);
+                assert_eq!(t.all(), after);
+                t.input(Input::Undo);
+                assert_eq!(t.all(), before);
+                t.check();
+                t.input(Input::Redo);
+                assert_eq!(t.all(), after);
+                after
+            };
+            let right = run(usize::MAX, 2);
+            for then in 0..3 {
+                assert!(run(1, then) == right, "{i} {bends} {then}");
+            }
+        }
+    }
+}

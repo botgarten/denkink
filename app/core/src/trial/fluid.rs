@@ -65,11 +65,15 @@ fn say(what: &str, all: &[Took]) -> f64 {
     whole[1]
 }
 
-/// Frames until everything is there, at most.
+/// Frames until everything is there and nothing is in the hand, at most. As often as on a screen, because something may be
+/// made beside them.
 fn rest(t: &mut Trial) -> Vec<Took> {
     let mut all = Vec::new();
-    while all.last().is_none_or(|t: &Took| !t.sharp) && all.len() < 400 {
+    while all.last().is_none_or(|t: &Took| !t.sharp) || t.b.pressed() {
+        let start = Instant::now();
         all.push(step(t, []));
+        assert!(all.len() < 400, "it never ends");
+        std::thread::sleep(Duration::from_micros(8300).saturating_sub(start.elapsed()));
     }
     all
 }
@@ -131,14 +135,34 @@ fn pull(t: &mut Trial, what: &str, from: P, by: P) {
     say(what, &all);
     let end = step(t, [Input::Primary(false)]);
     let after = rest(t);
+    let most = after.iter().max_by(|a, b| a.whole.total_cmp(&b.whole));
+    let most = most.expect("a frame");
     println!(
-        "  {:22} press {:.2}, let go {:.2}, then {} frames until all is there, at most {:.2}",
+        "  {:22} press {:.2}, let go {:.2}, then {} frames until all is there, at most {:.2} (board {:.2}, renderer {:.2})",
         "",
         begin.whole,
         end.whole,
         after.len(),
-        after.iter().map(|t| t.whole).fold(0.0, f64::max)
+        most.whole,
+        most.board,
+        most.draw
     );
+    let back = step(t, [Input::Undo]);
+    let more = rest(t);
+    println!(
+        "  {:22} taken back {:.2}, then at most {:.2}",
+        "",
+        back.whole,
+        more.iter().map(|t| t.whole).fold(0.0, f64::max)
+    );
+    step(t, [Input::Redo]);
+    rest(t);
+    if number("SAY", 0) > 0 {
+        let all = after
+            .iter()
+            .map(|t| format!("{:.1}/{:.1}/{:.1}", t.board, t.draw, t.whole));
+        println!("    {}", all.collect::<Vec<_>>().join("  "));
+    }
 }
 
 #[test]
@@ -227,7 +251,7 @@ fn into_the_spiral(t: &mut Trial) {
 fn again_and_again() {
     let what = std::env::var("LOOP").unwrap_or("move".into());
     let mut t = Trial::large();
-    long_text(&mut t, 4000);
+    long_text(&mut t, number("LETTERS", 4000) as usize);
     if std::env::var("SPIRAL").is_ok() {
         t.input(Input::Use(Tool::Select));
         t.input(Input::All);
@@ -269,7 +293,9 @@ fn again_and_again() {
         t.input(Input::Move(on));
         t.frame();
         let from = if what == "bend" {
-            t.b.knobs_seen()[0]
+            let knobs = t.b.knobs_seen();
+            assert!(!knobs.is_empty(), "{} times, {on:?}", times.len());
+            knobs[0]
         } else {
             [on[0], on[1]]
         };
@@ -288,7 +314,9 @@ fn again_and_again() {
             t.act(Act::Bend(TextShape::Wave));
             times.push(start.elapsed().as_secs_f64() * 1e3);
         } else {
-            times.push(step(&mut t, [Input::Primary(false)]).whole);
+            let end = step(&mut t, [Input::Primary(false)]).whole;
+            let after = rest(&mut t).into_iter().map(|t| t.whole);
+            times.push(after.fold(end, f64::max));
         }
         // Without it, every form is a new one.
         if std::env::var("KEEP").is_err() {

@@ -62,12 +62,14 @@ pub struct Grid {
     there: Bits,
     /// So many were there when the cells were made.
     made_for: usize,
+    /// Nobody has asked since something changed, so the cells are made anew once somebody does.
+    stale: bool,
 }
 
 /// With fewer strokes it is not worth it to make other cells.
 const FEW: usize = 256;
 /// A stroke in more cells than that is a large one.
-const LARGE: usize = 64;
+const LARGE: usize = 24;
 
 impl Grid {
     pub fn new(strokes: &[Stroke]) -> Self {
@@ -100,6 +102,7 @@ impl Grid {
             cols,
             rows,
             made_for: there.len(),
+            stale: false,
             there,
         };
         let all: Vec<u32> = g.there.iter().collect();
@@ -137,6 +140,12 @@ impl Grid {
         self.boxes[i as usize]
     }
 
+    /// The next free index belongs to a stroke that comes later, with `insert`.
+    pub fn reserve(&mut self) {
+        self.boxes.push(EMPTY);
+        self.found.resize(self.boxes.len().div_ceil(64), 0);
+    }
+
     /// Adds stroke `i`, or moves it. A new stroke must get the next free index.
     pub fn insert(&mut self, i: u32, b: [f32; 4]) {
         if i as usize == self.boxes.len() {
@@ -150,6 +159,9 @@ impl Grid {
             return;
         }
         self.there.insert(i);
+        if self.stale {
+            return;
+        }
         if self.there.len() > FEW.max(self.made_for * 2) {
             // What was there when the cells were made says little of where the strokes are now: a new drawing was empty then,
             // and had a single one.
@@ -159,6 +171,12 @@ impl Grid {
         self.enter(i);
     }
 
+    /// Like `insert` for very many where nobody looks: they are put into their cells all at once, with the next `query`.
+    pub fn insert_later(&mut self, i: u32, b: [f32; 4]) {
+        self.stale = true;
+        self.insert(i, b);
+    }
+
     /// Hides stroke `i` from queries. Its index stays taken.
     pub fn remove(&mut self, i: u32) {
         let b = std::mem::replace(&mut self.boxes[i as usize], EMPTY);
@@ -166,6 +184,9 @@ impl Grid {
             return;
         }
         self.there.remove(i);
+        if self.stale {
+            return;
+        }
         let (x0, y0, x1, y1) = self.span(&b.map(f64::from));
         if (x1 + 1 - x0) * (y1 + 1 - y0) > LARGE {
             self.large.retain(|&j| j != i);
@@ -192,6 +213,9 @@ impl Grid {
                 continue;
             }
             self.there.remove(i);
+            if self.stale {
+                continue;
+            }
             let (x0, y0, x1, y1) = self.span(&b.map(f64::from));
             if (x1 + 1 - x0) * (y1 + 1 - y0) > LARGE {
                 large = true;
@@ -215,6 +239,9 @@ impl Grid {
     /// Fills `out` with the indices whose bounding box touches `view`, in draw order.
     pub fn query(&mut self, view: &[f64; 4], out: &mut Vec<u32>) {
         out.clear();
+        if self.stale {
+            *self = Self::of(std::mem::take(&mut self.boxes));
+        }
         let (x0, y0, x1, y1) = self.span(view);
         // Looking at every box in order is faster than collecting and sorting many of them.
         if (x1 + 1 - x0) * (y1 + 1 - y0) * 5 > self.cols * self.rows {
@@ -271,6 +298,10 @@ mod tests {
                 0 if i < all.len() => {
                     g.remove(i as u32);
                     all[i] = EMPTY;
+                }
+                1 if i < all.len() && round % 3 == 0 => {
+                    g.insert_later(i as u32, b);
+                    all[i] = b;
                 }
                 1 if i < all.len() => {
                     g.insert(i as u32, b);

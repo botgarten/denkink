@@ -18,7 +18,9 @@ pub use kit::Kit;
 pub use lod::{Keep, LodRenderer, in_parallel};
 pub use picture::{Shot, around};
 pub use resident::Resident;
-pub use tiles::{Clip, Drawn, FrameInfo, Growth, Lines, Motion, PaperLook, Pattern, TileRenderer};
+pub use tiles::{
+    Clip, Drawn, FrameInfo, Growth, Lines, Motion, Moving, PaperLook, Pattern, TileRenderer,
+};
 
 use anyhow::Context as _;
 use bench_core::{Frame, FrameStats, Mode, Renderer, Stroke};

@@ -8,7 +8,7 @@
 
 use crate::doc::Doc;
 use backend_capsule::Drawn;
-use bench_core::{Id, Stroke};
+use bench_core::{Id, Stroke, fast};
 use std::collections::{HashMap, HashSet};
 
 /// Of a key: the place in the order, without the layer.
@@ -77,7 +77,7 @@ pub fn differs(a: &Drawn, b: &Drawn) -> u8 {
     let line = || s.points == t.points && s.pressure == t.pressure && s.handles == t.handles;
     let kind = || (&e.text, &e.image, e.arrow, &e.card) == (&f.text, &f.image, f.arrow, &f.card);
     let shape = a.place == b.place
-        && (same || (s.width, s.curve) == (t.width, t.curve) && kind() && line());
+        && (same || (s.width, s.curve) == (t.width, t.curve) && line() && kind());
     u8::from(!order) << ORDER | u8::from(!look) << LOOK | u8::from(!shape) << SHAPE
 }
 
@@ -227,7 +227,7 @@ pub struct History {
     /// For each participant what they did (0), and what they took back (1).
     lists: Vec<[Vec<Step>; 2]>,
     /// Only of strokes that were changed since the drawing was opened.
-    stamps: HashMap<Id, Stamps>,
+    stamps: fast::Map<Id, Stamps>,
     time: u32,
     /// Who has done something since the drawing was opened.
     authors: HashSet<u16>,
@@ -281,6 +281,7 @@ impl History {
             time: self.time,
             who,
         };
+        self.stamps.reserve(pieces.len());
         for p in pieces {
             p.parts = p.differs();
             let old = self.stamps(p.id());

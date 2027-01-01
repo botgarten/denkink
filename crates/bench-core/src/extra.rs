@@ -124,10 +124,15 @@ pub struct Text {
 
 impl PartialEq for Text {
     fn eq(&self, o: &Self) -> bool {
+        // All letters of a text have the same form, which can be a long line. Nobody has to look at it for each of them.
+        let form = match (&self.form, &o.form) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            (a, b) => a.is_none() && b.is_none(),
+        };
         let same = self.content == o.content
             && self.wrap == o.wrap
             && self.strokes == o.strokes
-            && self.form == o.form;
+            && form;
         // The letters of a spiral are at many depths, and each has its place from there.
         let deep = matches!(self.form.as_deref(), Some(Form::Spiral(_)));
         same && (deep || self.at == o.at && self.em == o.em)

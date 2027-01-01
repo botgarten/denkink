@@ -12,6 +12,14 @@ impl Hasher for Mixer {
         b.iter().for_each(|b| self.write_u64((*b).into()));
     }
 
+    fn write_u16(&mut self, v: u16) {
+        self.write_u64(v.into());
+    }
+
+    fn write_i32(&mut self, v: i32) {
+        self.write_u64(v as u64);
+    }
+
     fn write_u32(&mut self, v: u32) {
         self.write_u64(v.into());
     }

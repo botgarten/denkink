@@ -23,6 +23,7 @@ use bench_core::{
     camera::Camera,
     cull, curve, deep,
     deep::{Map, Place, derive},
+    fast::{self, Bits},
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -570,6 +571,28 @@ impl Clip {
     /// Bottom first.
     pub fn strokes(&self) -> &[Drawn] {
         &self.strokes
+    }
+}
+
+/// Strokes that are moved, without the renderer that has them.
+pub struct Moving {
+    found: Vec<(Drawn, [f64; 2])>,
+    pub motion: Motion,
+    deepest: Option<i32>,
+}
+
+impl Moving {
+    /// As they were.
+    pub fn strokes(&self) -> impl Iterator<Item = &Drawn> {
+        self.found.iter().map(|f| &f.0)
+    }
+
+    pub fn done(self) -> Vec<Drawn> {
+        crate::lod::in_parallel(self.found, |(d, shift)| {
+            let place = d.place.clone();
+            let tidy = Some(place.depth) == self.deepest;
+            d.moved(place, &self.motion, shift, tidy)
+        })
     }
 }
 
@@ -1212,10 +1235,14 @@ impl TileRenderer {
         self.sketch.whole = None;
         self.asked.clear();
         let scales = self.scales();
-        let mut keys = HashSet::new();
+        let mut keys: fast::Set<Key> = fast::Set::default();
+        let mut last = None;
         for b in boxes {
             self.touching(b, &scales, |k| {
-                keys.insert(k);
+                // Letters beside each other are in the same tile.
+                if last.replace(k) != Some(k) {
+                    keys.insert(k);
+                }
             });
         }
         for k in keys {
@@ -1541,9 +1568,18 @@ impl TileRenderer {
                 if s.shown {
                     self.freeze(Some(&s));
                 }
-                // What was only hidden is there again.
+                // What was only hidden is there again, but for what goes now.
+                let mut gone = Bits::default();
+                old.iter().for_each(|&i| {
+                    gone.insert(i);
+                });
+                let stays = |h: &&(u32, [f32; 4])| {
+                    let source = self.worlds.hidden_source(h.0);
+                    source.is_none_or(|s| !gone.has(s))
+                };
                 let also = s.hidden.get(s.ids.len()..).unwrap_or_default();
-                self.worlds.show(also);
+                let also: Vec<_> = also.iter().filter(stays).copied().collect();
+                self.worlds.show(&also);
                 self.invalidate(&also.iter().map(|h| h.1).collect::<Vec<_>>());
             }
             // What changes together appears together.
@@ -1559,6 +1595,13 @@ impl TileRenderer {
         self.invalidate(&news.changed);
         self.bake.extend(news.added);
         Ok(())
+    }
+
+    /// Gets strokes ready that `replace` will bring soon, so that this takes less of a frame. Nothing of them is shown or in
+    /// the document before that, and if it never comes, they are as if somebody had deleted them.
+    pub fn make_ready(&mut self, new: &[Drawn]) -> anyhow::Result<()> {
+        self.finish_drop();
+        self.worlds.make_ready(new, &mut self.lod)
     }
 
     /// Frees the images of deleted strokes. Of those that somebody still has, as for an undo, they
@@ -1835,6 +1878,11 @@ impl TileRenderer {
 
     /// These strokes after a motion here, each still at its own depth.
     pub fn moved(&self, keys: &[u64], m: &Motion) -> Vec<Drawn> {
+        self.moving(keys, m).done()
+    }
+
+    /// The same, to be done somewhere else.
+    pub fn moving(&self, keys: &[u64], m: &Motion) -> Moving {
         let mut maps = HashMap::new();
         let mut found = Vec::new();
         for d in keys.iter().filter_map(|&k| self.drawn(k)) {
@@ -1850,11 +1898,11 @@ impl TileRenderer {
             found.push((d, shift));
         }
         let deepest = found.iter().map(|(d, _)| d.place.depth).max();
-        crate::lod::in_parallel(found, |(d, shift)| {
-            let place = d.place.clone();
-            let tidy = Some(place.depth) == deepest;
-            d.moved(place, m, shift, tidy)
-        })
+        Moving {
+            found,
+            motion: *m,
+            deepest,
+        }
     }
 
     /// Strokes after a shift, given in the coordinates of `at`, each still at its own depth.
@@ -1936,7 +1984,6 @@ impl TileRenderer {
             let (place, shift) = &places[&d.place];
             d.moved(place.clone(), &m, *shift, Some(d.place.depth) == deepest)
         });
-        self.worlds.homes(&new, &mut self.lod);
         // A new stroke's key is its id.
         for (d, id) in new.iter_mut().zip(self.lod.items.len() as u32..) {
             d.key = Worlds::front(id, self.rank);

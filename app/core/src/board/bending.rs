@@ -6,6 +6,7 @@ use super::*;
 pub use crate::bent::Shape;
 use crate::bent::{self, Knob};
 use crate::{body, icons};
+use backend_capsule::Moving;
 use bench_core::{Form as TextForm, Text};
 
 /// The edge of a text is held from a little farther away than its dots, but only from outside.
@@ -253,19 +254,26 @@ pub(super) fn exact(all: &mut [Drawn], depth: i32) {
     }
 }
 
+/// Strokes after a motion, seen from a depth.
+pub(super) fn moved(all: Moving, depth: i32) -> Vec<Drawn> {
+    let m = all.motion;
+    let mut all = all.done();
+    if m.rotation != 0.0 || m.scale != 1.0 {
+        exact(&mut all, depth);
+    }
+    all
+}
+
 impl Board {
     /// What was chosen after a motion.
     pub(super) fn after_motion(
-        &self,
+        &mut self,
         keys: &[u64],
         m: &Motion,
         r: &mut TileRenderer,
     ) -> Vec<Drawn> {
-        let mut all = r.moved(keys, m);
-        if m.rotation != 0.0 || m.scale != 1.0 {
-            exact(&mut all, r.place().depth);
-        }
-        all
+        let made = self.settled(keys.len());
+        made.unwrap_or_else(|| moved(r.moving(keys, m), r.place().depth))
     }
 
     /// A text that is nothing but a text: no card, no word on an arrow, and not in one group with something else.
@@ -351,7 +359,7 @@ impl Board {
         let Some(d) = r.drawn(f.key) else {
             return false;
         };
-        let Some(t) = self.open_text(&d, r) else {
+        let Some(mut t) = self.open_apart(&d, r) else {
             return false;
         };
         self.touched.held(t.old.iter().map(Drawn::id).collect());
@@ -373,6 +381,9 @@ impl Board {
             shown: Vec::new(),
         };
         bending.show(block, self.seen_box(), pt);
+        if !bending.is_apart() {
+            t.takes_over();
+        }
         self.typing = Some(t);
         self.bending = Some(bending);
         true
@@ -444,8 +455,11 @@ impl Board {
             r.overlay(None);
             return Ok(());
         }
-        let after = self.anew(&mut t, r);
+        let made = self.settled(t.old.len());
+        let after = made.unwrap_or_else(|| self.anew(&mut t, r));
         let before = std::mem::take(&mut t.old);
+        // To give back so much memory takes a while, too.
+        std::thread::spawn(move || drop((t, b)));
         let mut step = Step::default();
         // What is on the screen stays until the new letters are ready.
         self.put(&mut step, before, after, r)?;
@@ -520,7 +534,7 @@ impl Board {
                 continue;
             }
             seen.push((e.group, text.clone()));
-            let Some(mut t) = self.open_text(d, r) else {
+            let Some(mut t) = self.open_apart(d, r) else {
                 continue;
             };
             let block = &mut t.blocks[0];

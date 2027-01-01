@@ -926,6 +926,10 @@ fn whatever_somebody_does_the_picture_is_right() {
             t.open(std::path::Path::new(&f));
         }
         t.said.push(format!("seed {seed}"));
+        if seed % 2 == 0 {
+            // As if everything was very much, see `settling`.
+            t.b.many = 1;
+        }
         if std::env::var("SAY").is_ok() {
             println!("seed {seed}");
         }

@@ -23,6 +23,8 @@ against Rune's graphics layer instead of `wgpu`, see `app/renderer/`. How fast i
   two levels up they are smaller than anything visible. Coarser ones are cut to the surroundings.
 - A stroke that is very wide in a world is replaced there by narrow strokes along its edge and wide ones
   inside. So the shader never computes with large distances.
+- A world that nobody looks at hears of changes only when it is entered, and then only of how they ended. Strokes that come soon can be made
+  ready before (`make_ready`): until `replace` brings them, they are like some that were deleted.
 - The world changes at 256x going in and at 1/8x (1/64x at the top) going out.
 - All of depth 1x to 256x is one world, as before.
 

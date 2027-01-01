@@ -21,6 +21,7 @@ use bench_core::{
     Arrow, Card, Fill, Id, Image, ImageData, Stroke,
     camera::Camera,
     deep::{self, BITS, Place},
+    fast,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -36,6 +37,7 @@ pub mod growing;
 mod hands;
 mod orders;
 mod others;
+mod settling;
 mod share;
 mod table;
 mod touched;
@@ -172,6 +174,9 @@ pub struct Board {
     /// What was drawn or pulled is done, but still on its way to its place. Anything else that happens
     /// ends that at once, see `land_change`.
     landing: bool,
+    /// Many strokes that were let go and are made beside the frames, if there are so many.
+    settling: Option<settling::Settling>,
+    pub(crate) many: usize,
     /// What it will be, in case that the app ends before that.
     landed: Option<Drawn>,
     /// The picture as it was goes away softly.
@@ -205,7 +210,7 @@ pub struct Board {
     /// All arrows that there were since the drawing was opened. Some may be gone.
     arrows: HashSet<Id>,
     /// The key that every stroke has, or had before it was gone. See `know`.
-    keys: HashMap<Id, u64>,
+    keys: fast::Map<Id, u64>,
     /// Who else is at the board.
     pub others: Others,
     /// The drawing is shared with people elsewhere.
@@ -453,17 +458,22 @@ pub struct Rest {
     time: u32,
     /// The strokes of the text that is being typed do not know yet that they are one.
     typing: Vec<writing::Said>,
+    /// What was let go and is not there yet.
+    coming: Option<settling::Coming>,
 }
 
 impl Rest {
     /// There is a stroke that was let go, but does not count as a change yet.
     pub fn landed(&self) -> bool {
-        self.landed
+        self.landed || self.coming.is_some()
     }
 
     pub fn picture(self, r: &mut TileRenderer) -> crate::store::Picture {
         let mut strokes = r.document();
         writing::say(&mut strokes, &self.typing);
+        if let Some(c) = &self.coming {
+            c.put_into(&mut strokes);
+        }
         if !self.hidden.is_empty() {
             strokes.extend(self.hidden);
             strokes.sort_by_key(|d| d.key);
@@ -767,6 +777,8 @@ impl Board {
             shaped: None,
             morph: None,
             landing: false,
+            settling: None,
+            many: settling::MANY,
             landed: None,
             fade: None,
             dusk: 0.0,
@@ -786,7 +798,7 @@ impl Board {
             flight: None,
             calm: false,
             arrows: HashSet::new(),
-            keys: HashMap::new(),
+            keys: Default::default(),
             others: Others::default(),
             shared: None,
             as_number: None,
@@ -820,6 +832,7 @@ impl Board {
             settings: self.settings,
             dusk: f64::from(u8::from(self.settings.dark)),
             pad: self.pad,
+            many: self.many,
             look: Look {
                 tool: match self.look.tool {
                     Tool::Pipette => Tool::Brush,
@@ -891,6 +904,7 @@ impl Board {
                 let held = self.landed.clone().into_iter().chain(held).next();
                 self.hidden.iter().cloned().chain(held).collect()
             },
+            coming: self.coming(),
             // The strokes of a text that is being bent are still as they were, and say that.
             typing: match &self.typing {
                 Some(t) if !self.bends_apart() => t.texts(),
@@ -1252,14 +1266,29 @@ impl Board {
         turn: Option<f64>,
         f: impl FnOnce(&mut TileRenderer, &[Drawn]) -> Vec<Drawn>,
     ) -> anyhow::Result<()> {
+        self.edit_held(r, turn, true, Vec::new(), f)
+    }
+
+    /// `stays`: they are still chosen afterwards. `before`: what is chosen, if somebody has looked that up already.
+    fn edit_held(
+        &mut self,
+        r: &mut TileRenderer,
+        turn: Option<f64>,
+        stays: bool,
+        mut before: Vec<Drawn>,
+        f: impl FnOnce(&mut TileRenderer, &[Drawn]) -> Vec<Drawn>,
+    ) -> anyhow::Result<()> {
         let old = &self.select.keys;
-        let before: Vec<Drawn> = old.iter().filter_map(|&k| r.drawn(k)).collect();
+        if before.is_empty() {
+            before.extend(old.iter().filter_map(|&k| r.drawn(k)));
+        }
         if before.is_empty() {
             return Ok(());
         }
         let after = f(r, &before);
         // Those that got another place in the order.
-        if keys_of(&after) != keys_of(&before) && after.len() == before.len() {
+        let same = |(a, b): (&Drawn, &Drawn)| a.key == b.key;
+        if after.len() == before.len() && !after.iter().zip(&before).all(same) {
             self.select.keys = keys_of(&after);
         }
         let mut step = Step::default();
@@ -1271,6 +1300,9 @@ impl Board {
         let (angle, turn) = (self.select.angle, turn.unwrap_or(0.0));
         self.select.angle += turn;
         step.angles = [angle, angle + turn];
+        if !stays {
+            self.select.keys.clear();
+        }
         self.note(step, r);
         Ok(())
     }
@@ -1771,7 +1803,7 @@ impl Board {
         self.clock(now);
         self.hold(now);
         self.select.tick(self.now);
-        if self.landing && !self.on_its_way() {
+        if self.landing && !self.on_its_way() && !self.settles(r) {
             if let Err(e) = self.land_change(r) {
                 eprintln!("what was drawn: {e:#}");
             }
@@ -2022,6 +2054,9 @@ impl Board {
     pub fn land_change(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
         if !std::mem::take(&mut self.landing) {
             return Ok(());
+        }
+        if let Some(done) = self.end_settling(r) {
+            return done;
         }
         if self.held.is_some() {
             return self.let_go(true, r);
@@ -2517,8 +2552,11 @@ impl Board {
         step: &mut Step,
         r: &mut TileRenderer,
     ) -> anyhow::Result<()> {
+        if self.arrows.is_empty() {
+            return Ok(());
+        }
         let mut own: HashSet<u64> = step.strokes(1).map(|d| d.key).collect();
-        if self.arrows.is_empty() || own.is_empty() {
+        if own.is_empty() {
             return Ok(());
         }
         // One that only has another color or another word has not moved.
@@ -2959,7 +2997,9 @@ impl Board {
 
     pub fn handle(&mut self, at: Instant, e: Input, r: &mut TileRenderer) -> anyhow::Result<()> {
         // What is still on its way is there now.
-        if !matches!(e, Input::Move(_) | Input::Pressure(_) | Input::Also(_)) {
+        let looks = matches!(e, Input::Scroll(_) | Input::Wheel(_) | Input::Pinch(_));
+        let waits = self.settling.is_some() && looks;
+        if !waits && !matches!(e, Input::Move(_) | Input::Pressure(_) | Input::Also(_)) {
             self.land_change(r)?;
         }
         // Whoever moves the view takes over.
@@ -3054,6 +3094,10 @@ impl Board {
         }
         if self.panning {
             self.pan_by([p[0] - from[0], p[1] - from[1]]);
+        }
+        if self.settling.is_some() {
+            // It was let go.
+            return Ok(());
         }
         self.pull(p, r)?;
         self.pull_bend(p);
@@ -3194,6 +3238,9 @@ impl Board {
             }
             return self.end_arrow(r);
         }
+        if self.begin_settling(at, r) {
+            return Ok(());
+        }
         if self.look.tool == Tool::Hand {
             if self.begin_swing() {
                 return Ok(());
@@ -3205,8 +3252,9 @@ impl Board {
             match self.select.release(pt, r) {
                 Done::Move(m) => {
                     let keys = self.select.keys.clone();
+                    let before = self.moved_from();
                     let after = self.after_motion(&keys, &m, r);
-                    self.edit(r, Some(m.rotation), |_, _| after)?;
+                    self.edit_held(r, Some(m.rotation), true, before, |_, _| after)?;
                 }
                 Done::Tap => return self.tapped(at, r),
                 Done::Nothing => {}
@@ -3910,7 +3958,10 @@ impl Board {
                 if !keep {
                     self.select.cancel(r);
                 } else if let Done::Move(m) = self.select.finish_hold() {
-                    self.edit(r, Some(0.0), |r, old| r.moved(&keys_of(old), &m))?;
+                    let keys = self.select.keys.clone();
+                    let before = self.moved_from();
+                    let after = self.after_motion(&keys, &m, r);
+                    self.edit_held(r, Some(0.0), false, before, |_, _| after)?;
                 }
                 self.select.set(Vec::new(), r);
             }

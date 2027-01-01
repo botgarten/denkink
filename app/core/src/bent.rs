@@ -769,7 +769,7 @@ impl Flat {
             (out, l.thick)
         };
         Self {
-            strokes: lines.iter().map(one).collect(),
+            strokes: backend_capsule::in_parallel(lines.iter().collect(), one),
         }
     }
 

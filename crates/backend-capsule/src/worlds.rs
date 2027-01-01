@@ -46,7 +46,7 @@ pub(crate) struct World {
     spare: fast::Map<u32, Vec<u32>>,
     /// The stroke that nothing below can be seen through. What is below it has no copies in here.
     cover: Option<u32>,
-    /// It is gone or somewhere else now, so they are missing.
+    /// It is gone or somewhere else now, so they are missing. Or nobody has looked at this world yet.
     uncovered: bool,
     /// Changes that are in here already.
     seen: usize,
@@ -87,17 +87,32 @@ impl World {
 
     /// Adds a stroke, which must be the newest one, or moves it. True if it is above all others.
     pub fn insert(&mut self, id: u32, key: u64, b: [f32; 4]) -> bool {
+        self.insert_as(id, key, b, true)
+    }
+
+    /// `seen`: somebody looks at this world.
+    fn insert_as(&mut self, id: u32, key: u64, b: [f32; 4], seen: bool) -> bool {
         let i = self.index(id).unwrap_or_else(|| {
             self.ids.push(id);
             self.keys.push(key);
             self.ids.len() as u32 - 1
         });
         self.keys[i as usize] = key;
-        self.grid.insert(i, b);
+        match seen {
+            true => self.grid.insert(i, b),
+            false => self.grid.insert_later(i, b),
+        }
         let above = key >= self.top;
         self.mixed |= !above;
         self.top = self.top.max(key);
         above
+    }
+
+    /// A place for a stroke that is not shown yet. It must be the newest one.
+    fn reserve(&mut self, id: u32, key: u64) {
+        self.ids.push(id);
+        self.keys.push(key);
+        self.grid.reserve();
     }
 
     /// Whether the next stroke in this layer is above all others.
@@ -208,6 +223,10 @@ pub(crate) struct Worlds {
     removed: Bits,
     /// Those that were drawn and not copied, whether they are still there or not.
     drawn: Bits,
+    /// What the current world will show of those that come from others, and the way from there.
+    copies: fast::Map<u32, (Map, Vec<Stroke>)>,
+    /// So often one was removed.
+    removals: usize,
     /// Some of those that were removed. Their images can be freed.
     unused: Vec<u32>,
     /// Strokes that are not what they were when others got their copies.
@@ -259,6 +278,8 @@ impl Worlds {
                 all.insert(i);
                 all
             }),
+            copies: fast::Map::default(),
+            removals: 0,
             unused: Vec::new(),
             altered: fast::Set::default(),
             keys: fast::Map::default(),
@@ -400,27 +421,62 @@ impl Worlds {
         ids.into_iter().map(|i| i.1).collect()
     }
 
-    /// The worlds that strokes belong to, ready to get them. Everything that has to be copied for
-    /// that has its ids afterwards.
-    pub fn homes(&mut self, new: &[Drawn], lod: &mut LodRenderer) -> Vec<usize> {
+    /// The worlds that strokes belong to. Nothing else happens there until somebody looks: what has changed comes with
+    /// `update`.
+    pub fn homes(&mut self, new: &[Drawn]) -> Vec<usize> {
         let mut homes: Vec<usize> = Vec::with_capacity(new.len());
         for (i, d) in new.iter().enumerate() {
             // Most come after one of the same world.
-            if i > 0 && new[i - 1].place == d.place {
-                homes.push(homes[i - 1]);
-                continue;
-            }
-            let w = match self.at.get(&d.place) {
-                Some(&w) => w,
-                None => self.make(&d.place, lod),
+            let w = match i.checked_sub(1).filter(|&k| new[k].place == d.place) {
+                Some(k) => homes[k],
+                None => self.at.get(&d.place).copied().unwrap_or_else(|| {
+                    let w = self.all.len();
+                    let mut new = World::new(d.place.clone(), &[], 0, self.changes.len());
+                    new.uncovered = true;
+                    self.all.push(new);
+                    self.at.insert(d.place.clone(), w);
+                    w
+                }),
             };
-            // Before the strokes get their ids: copies that come now have smaller ones.
-            if w != self.here {
-                self.follow(w, lod);
-            }
             homes.push(w);
         }
         homes
+    }
+
+    /// Does most of the work for strokes that `replace` will get soon. Until then they are like some that were deleted and
+    /// can come back.
+    pub fn make_ready(&mut self, new: &[Drawn], lod: &mut LodRenderer) -> anyhow::Result<()> {
+        let homes = self.homes(new);
+        let ids = lod.add_drawn(new.iter().map(|d| d.item.clone()).collect())?;
+        // The same as in `update`, for what it takes from where the strokes are.
+        let here = self.here().place.clone();
+        let mut maps: fast::Map<u64, Option<Map>> = fast::Map::default();
+        let mut way = |w: usize| {
+            let from = &self.all[w].place;
+            let near = w != self.here && (0..=1).contains(&(from.depth - here.depth));
+            *maps
+                .entry(w as u64)
+                .or_insert_with(|| near.then(|| from.to(&here)))
+        };
+        let found = ids.clone().zip(&homes);
+        let found: Vec<(u32, Map)> = found.filter_map(|(i, &w)| Some((i, way(w)?))).collect();
+        let (items, reach) = (&lod.items, here.reach());
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let made = in_threads(&found, threads, |(id, map)| {
+            derive(&items[*id as usize].stroke, map, reach).0
+        });
+        let made = found.into_iter().zip(made);
+        self.copies
+            .extend(made.map(|((id, map), made)| (id, (map, made))));
+        for ((id, d), w) in ids.zip(new).zip(homes) {
+            debug_assert_eq!(id as usize, self.source.len());
+            self.source.push((id, w as u32));
+            self.drawn.insert(id);
+            self.removed.insert(id);
+            // What comes after them has larger ids, and a world has them in their order.
+            self.all[w].reserve(id, d.key);
+        }
+        Ok(())
     }
 
     /// Takes strokes away and adds others, which can have the same keys. Returns what that changes
@@ -435,9 +491,9 @@ impl Worlds {
             added: Vec::new(),
             changed: self.remove(old),
         };
-        let homes = self.homes(new, lod);
+        let homes = self.homes(new);
         // One that was here before is still ready to be drawn.
-        let mut back = fast::Set::default();
+        let mut back = Bits::default();
         let old: Vec<Option<u32>> = new
             .iter()
             .zip(&homes)
@@ -476,7 +532,7 @@ impl Worlds {
             self.keys.insert(id, d.key);
             self.current.insert(d.key, id);
             let b = d.bbox();
-            let above = self.all[w].insert(id, d.key, b);
+            let above = self.all[w].insert_as(id, d.key, b, w == self.here);
             if w == self.here {
                 news.add(id, b, above);
             } else {
@@ -488,6 +544,7 @@ impl Worlds {
             });
         }
         news.extend(self.update(self.here, lod));
+        self.copies.clear();
         Ok(news)
     }
 
@@ -505,7 +562,7 @@ impl Worlds {
 
     /// So many strokes were removed until now.
     pub fn removals(&self) -> usize {
-        self.removed.len()
+        self.removals
     }
 
     /// Of which stroke something hidden is a copy, or that itself. None: it was removed.
@@ -539,6 +596,7 @@ impl Worlds {
         let sources: Vec<u32> = sources.into_iter().collect();
         let boxes = self.take(self.here, &sources);
         for source in sources {
+            self.removals += 1;
             if self.removed.insert(source) {
                 self.unused.push(source);
             }
@@ -631,7 +689,9 @@ impl Worlds {
             if (0..=1).contains(&(from.place.depth - place.depth)) {
                 let map = from.place.to(place);
                 let own = from.near(&map, reach);
-                let own = own.into_iter().filter(|&i| self.source[i as usize].0 == i);
+                // It may not have heard yet that some are gone.
+                let there = |i: &u32| self.source[*i as usize].0 == *i && !self.removed.has(*i);
+                let own = own.into_iter().filter(there);
                 found.extend(own.map(|i| (i, i, map)));
             }
         }
@@ -643,7 +703,11 @@ impl Worlds {
     /// Call it when the view will probably be in this world soon. Most of the work for a new one is
     /// then done on other threads before it is entered. Returns what is new in the current one.
     pub fn expect(&mut self, place: &Place, lod: &mut LodRenderer) -> News {
-        if self.at.contains_key(place) {
+        /// So many changes are soon made up for.
+        const LATE: usize = 400;
+        let late = |w: &World| self.changes.len() - w.seen > LATE;
+        let whole = |w: &usize| !self.all[*w].uncovered && !late(&self.all[*w]);
+        if self.at.get(place).is_some_and(whole) {
             return News::default();
         }
         if let Some(a) = &self.ahead
@@ -676,24 +740,40 @@ impl Worlds {
 
     fn make(&mut self, place: &Place, lod: &mut LodRenderer) -> usize {
         let found = self.sources(place, lod);
-        let reach = place.reach();
-        let ahead = self.ahead.take_if(|a| a.place == *place);
-        // Even if it is not done yet, it has a head start.
-        let ahead: Prepared = ahead.and_then(|a| a.work.join().ok()).unwrap_or_default();
-        let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        let made = in_threads(&found, threads, |(_, id, map)| {
-            let item = &lod.items[*id as usize];
-            match ahead.get(id) {
-                Some((of, made)) if Arc::ptr_eq(of, item) => made.clone(),
-                _ => derive(&item.stroke, map, reach),
-            }
-        });
+        let ahead = self.prepared(place);
+        let made = Self::derived(place, &found, &ahead, lod);
         let w = self.all.len();
         self.all
             .push(World::new(place.clone(), &[], 0, self.changes.len()));
         self.at.insert(place.clone(), w);
         self.put_seen(w, &found, made, lod);
         w
+    }
+
+    /// What was prepared for a world, see `expect`.
+    fn prepared(&mut self, place: &Place) -> Prepared {
+        let ahead = self.ahead.take_if(|a| a.place == *place);
+        // Even if it is not done yet, it has a head start.
+        ahead.and_then(|a| a.work.join().ok()).unwrap_or_default()
+    }
+
+    /// What a world shows of strokes, and whether each covers all below it.
+    fn derived(
+        place: &Place,
+        found: &[Found],
+        ahead: &Prepared,
+        lod: &LodRenderer,
+    ) -> Vec<(Vec<Stroke>, bool)> {
+        let reach = place.reach();
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let items = &lod.items;
+        in_threads(found, threads, |(_, id, map)| {
+            let item = &items[*id as usize];
+            match ahead.get(id) {
+                Some((of, made)) if Arc::ptr_eq(of, item) => made.clone(),
+                _ => derive(&item.stroke, map, reach),
+            }
+        })
     }
 
     /// Adds copies of strokes, bottom first, without those that are covered.
@@ -716,7 +796,7 @@ impl Worlds {
     }
 
     /// Adds what was covered by a stroke that is not there any more.
-    fn uncover(&mut self, w: usize, lod: &mut LodRenderer) -> News {
+    fn uncover(&mut self, w: usize, ahead: &Prepared, lod: &mut LodRenderer) -> News {
         if !std::mem::take(&mut self.all[w].uncovered) {
             return News::default();
         }
@@ -725,11 +805,7 @@ impl Worlds {
         let mut found = self.sources(&place, lod);
         let there = &self.all[w].copies;
         found.retain(|f| self.source[f.0 as usize].1 as usize != w && !there.contains_key(&f.0));
-        let reach = place.reach();
-        let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        let made = in_threads(&found, threads, |(_, id, map)| {
-            derive(&lod.items[*id as usize].stroke, map, reach)
-        });
+        let made = Self::derived(&place, &found, ahead, lod);
         self.put_seen(w, &found, made, lod)
     }
 
@@ -744,23 +820,36 @@ impl Worlds {
             .map(|(i, s)| (i, Arc::new(Item::new(s))))
             .unzip();
         let boxes: Vec<_> = items.iter().map(|i| i.bbox).collect();
+        let seen = w == self.here;
         for ((id, source), b) in lod.add_items(items).zip(sources).zip(boxes) {
             debug_assert_eq!(id as usize, self.source.len());
             self.source.push((source, self.source[source as usize].1));
             let key = self.key(source);
             let world = &mut self.all[w];
-            news.add(id, b, world.insert(id, key, b));
+            news.add(id, b, world.insert_as(id, key, b, seen));
             world.copies.entry(source).or_default().push(id);
         }
         news
     }
 
     /// Adds copies of strokes, or of their copies in the world above.
-    fn copy(&mut self, w: usize, found: Vec<Found>, lod: &mut LodRenderer) -> News {
+    fn copy(
+        &mut self,
+        w: usize,
+        found: Vec<Found>,
+        ahead: &Prepared,
+        lod: &mut LodRenderer,
+    ) -> News {
         let reach = self.all[w].place.reach();
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let (items, ready) = (&lod.items, &self.copies);
         let made = in_threads(&found, threads, |(_, id, map)| {
-            derive(&lod.items[*id as usize].stroke, map, reach).0
+            let item = &items[*id as usize];
+            match (ready.get(id), ahead.get(id)) {
+                (Some((from, made)), _) if from == map && w == self.here => made.clone(),
+                (_, Some((of, made))) if Arc::ptr_eq(of, item) => made.0.clone(),
+                _ => derive(&item.stroke, map, reach).0,
+            }
         });
         let parts = found.iter().zip(made);
         let parts = parts.flat_map(|(f, made)| made.into_iter().map(|s| (f.0, s)));
@@ -777,35 +866,38 @@ impl Worlds {
     pub fn update(&mut self, w: usize, lod: &mut LodRenderer) -> News {
         let mut news = std::mem::take(&mut self.all[w].untold);
         let from = self.all[w].seen;
-        if from == self.changes.len() {
-            news.extend(self.uncover(w, lod));
+        if from == self.changes.len() && !self.all[w].uncovered {
             return news;
         }
         let place = self.all[w].place.clone();
+        let ahead = self.prepared(&place);
         let above = self.above(&place, lod);
         if let Some(a) = above {
             self.follow(a, lod);
         }
-        let mut gone = Vec::new();
+        // Only how it ends counts, and not what came and went in between.
+        let (mut gone, mut added) = (Vec::new(), Vec::new());
+        let (mut ends, mut went) = (Bits::default(), Bits::default());
+        for c in self.changes[from..].iter().rev() {
+            let home = self.source[c.stroke as usize].1 as usize;
+            let is_there = !self.removed.has(c.stroke);
+            let last = ends.insert(c.stroke);
+            if c.added {
+                if last && is_there && home != w {
+                    added.push(c.stroke);
+                }
+            } else if went.insert(c.stroke) && (home != w || !is_there) {
+                // One that belongs here was put back itself, should it have come back since.
+                gone.push(c.stroke);
+            }
+        }
+        // Before a stroke that has moved is added again.
+        news.changed.extend(self.take(w, &gone));
         // All at once: thousands of small uploads would take many frames.
         let mut found: Vec<Found> = Vec::new();
         let mut maps: fast::Map<u64, Map> = fast::Map::default();
-        for k in from..self.changes.len() {
-            let Change { stroke, added } = self.changes[k];
-            if !added {
-                gone.push(stroke);
-                continue;
-            }
-            // Before a stroke that has moved is added again.
-            if !gone.is_empty() {
-                news.extend(self.copy(w, std::mem::take(&mut found), lod));
-                news.changed.extend(self.take(w, &gone));
-                gone.clear();
-            }
+        for stroke in added.into_iter().rev() {
             let home = self.source[stroke as usize].1 as usize;
-            if home == w {
-                continue;
-            }
             if !self.altered.contains(&stroke)
                 && let Some(ids) = self.all[w].spare.remove(&stroke)
             {
@@ -831,10 +923,9 @@ impl Worlds {
             let map = *maps.entry(from as u64).or_insert_with(to);
             found.extend(ids.into_iter().map(|id| (stroke, id, map)));
         }
-        news.extend(self.copy(w, std::mem::take(&mut found), lod));
-        news.changed.extend(self.take(w, &gone));
+        news.extend(self.copy(w, found, &ahead, lod));
         self.all[w].seen = self.changes.len();
-        news.extend(self.uncover(w, lod));
+        news.extend(self.uncover(w, &ahead, lod));
         news
     }
 

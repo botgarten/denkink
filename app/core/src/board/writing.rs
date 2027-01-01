@@ -126,6 +126,16 @@ pub struct Said {
 }
 
 impl Said {
+    /// The same words as in strokes that were there before are not there twice. Then nobody has to compare them letter by letter,
+    /// for every letter.
+    fn as_in(mut self, old: &[Drawn]) -> Self {
+        let was = old.first().and_then(|d| d.stroke().extra().text.as_ref());
+        if let Some(t) = was.filter(|t| t.content == self.text.content) {
+            self.text.content = t.content.clone();
+        }
+        self
+    }
+
     /// As it is for strokes of this world. Those of a spiral are in many.
     pub fn of(&self, place: &Place) -> Text {
         if *place == self.place {
@@ -739,6 +749,17 @@ impl Typing {
         self.now.iter().map(|n| n.stroke.id)
     }
 
+    /// Its strokes are changed from here on.
+    pub(super) fn takes_over(&mut self) {
+        let one = |d: &Drawn| Now {
+            key: d.key,
+            part: 0,
+            stroke: Stroke::clone(d.stroke()),
+            place: d.place.clone(),
+        };
+        self.now = self.old.iter().map(one).collect();
+    }
+
     /// Its strokes as they were.
     pub fn before(&self) -> &[Drawn] {
         &self.old
@@ -994,6 +1015,13 @@ impl Board {
 
     /// Opens a text that is there.
     pub(super) fn open_text(&self, d: &Drawn, r: &mut TileRenderer) -> Option<Typing> {
+        let mut t = self.open_apart(d, r)?;
+        t.takes_over();
+        Some(t)
+    }
+
+    /// The same for somebody who does not change its strokes one by one. Of a long text, it takes a while to copy them.
+    pub(super) fn open_apart(&self, d: &Drawn, r: &mut TileRenderer) -> Option<Typing> {
         let e = d.stroke().extra();
         let t = e.text.clone()?;
         let map = d.place.to(r.place());
@@ -1004,12 +1032,6 @@ impl Board {
             // There can be several in one group.
             .filter(|d| d.stroke().extra().text.as_ref() == Some(&t))
             .collect();
-        let one = |d: &Drawn| Now {
-            key: d.key,
-            part: 0,
-            stroke: Stroke::clone(d.stroke()),
-            place: d.place.clone(),
-        };
         let block = Block {
             part: 0,
             start: 0,
@@ -1017,7 +1039,7 @@ impl Board {
             em: t.em.map(|v| f64::from(v) * map.scale),
             wrap: t.wrap.into(),
             color: d.stroke().color,
-            text: String::new(),
+            text: t.content.to_string(),
             // Where its right edge is counts, if it is read from there.
             layout: laid_out(&t),
             form: t.form.clone(),
@@ -1037,7 +1059,7 @@ impl Board {
             keep: 0,
             card: None,
             question: self.is_question(e.group),
-            now: old.iter().map(one).collect(),
+            now: Vec::new(),
             old,
         })
     }
@@ -1409,11 +1431,31 @@ impl Board {
         let laid = t.laid(r.place(), layer, false);
         let more = laid.len().saturating_sub(t.old.len());
         let mut keys = r.keys_at_end(more, self.doc.rank(layer), true).into_iter();
-        let said = t.blocks[0].said(r.place(), HashSet::new());
+        let said = t.blocks[0].said(r.place(), HashSet::new()).as_in(&t.old);
         let more = (0..more).map(|_| (keys.next().unwrap_or(0), self.doc.new_id()));
         let names = t.old.iter().map(|d| (d.key, d.id())).chain(more);
         let laid = laid.into_iter().map(|(_, s, p)| (s, p));
         named(laid, names, &said)
+    }
+
+    /// How the strokes of the text that is being bent are made anew, for another thread, and their keys.
+    pub(super) fn bent_beside(
+        &self,
+        r: &TileRenderer,
+    ) -> Option<(Vec<u64>, impl FnOnce() -> Vec<Drawn> + Send + 'static)> {
+        let t = self.typing.as_ref().filter(|t| t.is_changed())?;
+        self.bending.as_ref().filter(|b| b.has_moved())?;
+        let layer = t.old.first()?.stroke().extra().layer;
+        let names: Vec<(u64, Id)> = t.old.iter().map(|d| (d.key, d.id())).collect();
+        let keys = names.iter().map(|n| n.0).collect();
+        let (block, here, group) = (t.blocks[0].clone(), r.place().clone(), t.group);
+        let first = t.old[..1].to_vec();
+        let work = move || {
+            let laid = block.strokes(&here, group, layer);
+            let said = block.said(&here, HashSet::new()).as_in(&first);
+            named(laid.into_iter(), names.into_iter(), &said)
+        };
+        Some((keys, work))
     }
 
     /// The text that is being bent as it is now, for the others. None: nobody bends any, or not yet.
@@ -1425,7 +1467,7 @@ impl Board {
         if laid.len() != t.old.len() {
             return None;
         }
-        let said = t.blocks[0].said(r.place(), HashSet::new());
+        let said = t.blocks[0].said(r.place(), HashSet::new()).as_in(&t.old);
         let names = t.old.iter().map(|d| (d.key, d.id()));
         Some(named(laid.into_iter(), names, &said))
     }

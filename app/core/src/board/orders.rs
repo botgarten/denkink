@@ -695,7 +695,7 @@ impl Board {
             scale,
             shift,
         };
-        let after = self.after_motion(&keys_of(before), &m, r);
+        let after = bending::moved(r.moving(&keys_of(before), &m), r.place().depth);
         let keys = keys_of(&after);
         self.put(step, before.to_vec(), after, r)?;
         Ok(keys)
