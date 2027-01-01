@@ -62,6 +62,9 @@ the slowest of 120:
 | Taking a corner back | 2.8 | 5.6 | 9.0 |
 | Taking a spiral back | 1.8 | 4.4 | 13 |
 
+The last six rows are the best of four runs, because other programs used the GPU as well. In single runs with 12,000 letters, the slowest frame after letting go
+took up to 14 ms, and up to 19 ms when the same was done again and again.
+
 Whoever writes only has laid out anew what comes after the change, from the last word before it on. That holds for our own letters, in plain texts and on lines. In a block that is
 bent, in a spiral and in other scripts, all of it is laid out anew.
 
