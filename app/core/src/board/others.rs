@@ -489,6 +489,7 @@ impl Board {
             layout: Layout::new(text, wrap),
             form: was.form.clone(),
         };
+        let block = block.as_form();
         self.lettered(whose, place, &block)
     }
 
@@ -499,12 +500,14 @@ impl Board {
         block: &Block,
     ) -> Vec<Drawn> {
         let layer = self.doc.layers[0].id;
-        let one = |mut s: bench_core::Stroke| {
+        let said = block.said(place, HashSet::new());
+        let one = |(mut s, place): (bench_core::Stroke, Place)| {
             s.id = self.doc.id_of(who);
-            s.set_extra(|e| e.text = Some(block.as_text()));
-            Drawn::new(place.clone(), s)
+            s.set_extra(|e| e.text = Some(said.of(&place)));
+            Drawn::new(place, s)
         };
-        block.strokes(group, layer).map(one).collect()
+        let all = block.strokes(place, group, layer);
+        all.into_iter().map(one).collect()
     }
 
     /// An image of `who`, for `Deed::Add`. `middle` and `half`: where it is, and how far it reaches to each side.

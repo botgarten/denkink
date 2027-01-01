@@ -18,7 +18,7 @@ use crate::smooth::{Filter, Line, STEP, Smoother};
 use crate::soft::{AIM, FADE, Morph, PATIENCE, SHADE, SNAP, SWING, ease, spring, swing};
 use backend_capsule::{Clip, Drawn, Lines, Motion, PaperLook, Pattern, Shot, TileRenderer};
 use bench_core::{
-    Arrow, Card, Fill, Id, Image, ImageData, Stroke, Text,
+    Arrow, Card, Fill, Id, Image, ImageData, Stroke,
     camera::Camera,
     deep::{BITS, Place},
 };
@@ -443,7 +443,7 @@ pub struct Rest {
     /// Of what is shared, see `Merge`.
     time: u32,
     /// The strokes of the text that is being typed do not know yet that they are one.
-    typing: Vec<(HashSet<u64>, Text)>,
+    typing: Vec<writing::Said>,
 }
 
 impl Rest {

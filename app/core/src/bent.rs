@@ -11,6 +11,8 @@ type P = [f64; 2];
 /// Above the line that the first row stands on, and below the last one.
 pub const TOP: f64 = 0.86;
 pub const LOW: f64 = 0.3;
+/// No letter of a spiral is smaller than the first one divided by e to this, which is about 2^95.
+const SMALLEST: f64 = 66.0;
 /// A block has at least this size.
 const LEAST: f64 = 0.4;
 
@@ -68,9 +70,21 @@ pub struct Turning {
 }
 
 impl Turning {
-    fn new(s: &Spiral) -> Self {
-        let radius = f64::from(s.radius).max(1.0);
-        let less = f64::from(s.shrink).clamp(0.05, 0.9999).ln() / TAU;
+    /// `end`: how long the text is. A very long one shrinks more slowly, or its last letters would be smaller than any
+    /// number, and then it is farther from the middle, so that its turns do not lie on each other.
+    pub fn new(s: &Spiral, end: f64) -> Self {
+        let (mut radius, mut shrink) = (f64::from(s.radius), f64::from(s.shrink));
+        (radius, shrink) = (radius.max(1.0), shrink.clamp(0.05, 0.98));
+        for _ in 0..40 {
+            let turns = end / (TAU * radius);
+            let most = (-SMALLEST / turns.max(1e-9)).exp();
+            if shrink >= most {
+                break;
+            }
+            shrink = most.min(0.995);
+            radius = radius.max(1.45 / (1.0 - shrink));
+        }
+        let less = shrink.ln() / TAU;
         let way = if s.left { -1.0 } else { 1.0 };
         Self {
             radius,
@@ -97,10 +111,15 @@ impl Turning {
         self.from_middle(p).map(|v| v * self.size(p[0]).exp())
     }
 
+    /// How much farther along the text it is after one turn.
+    pub fn round(&self) -> f64 {
+        TAU / self.turn.abs()
+    }
+
     fn back(&self, p: P) -> P {
         let r = len(p).max(1e-300);
         let first = (p[1].atan2(p[0]) - self.angle) / self.turn;
-        let round = TAU / self.turn.abs();
+        let round = self.round();
         // The turn whose letters are nearest to there.
         let near = ((r / self.radius).ln() / self.less / self.turn.abs() - first) / round;
         let on = |k: f64| {
@@ -125,7 +144,7 @@ impl Bent {
                 let p: Vec<P> = points.iter().map(|p| p.map(f64::from)).collect();
                 Self::Line(walk(&p))
             }
-            Form::Spiral(s) => Self::Spiral(Turning::new(s)),
+            Form::Spiral(s) => Self::Spiral(Turning::new(s, size[0])),
         }
     }
 
@@ -213,6 +232,28 @@ impl Bent {
     }
 }
 
+/// What makes a block of another size look the same, if it is only stretched or askew: then letters keep their size, and it
+/// grows with them. None: its edges are curves, so the text fills what is there.
+pub fn grown(c: &[[f32; 2]; 12], before: P, now: P) -> Option<[[f32; 2]; 12]> {
+    let c = c.map(|p| p.map(f64::from));
+    let even = straight([c[0], c[3], c[6], c[9]]);
+    let size = len(sub(c[6], c[0])).max(len(sub(c[9], c[3])));
+    let flat = c
+        .iter()
+        .zip(&even)
+        .all(|(a, b)| len(sub(*a, *b)) < 0.002 * size);
+    let skew = sub(add(c[0], c[6], 1.0), add(c[3], c[9], 1.0));
+    if !flat || len(skew) > 0.004 * size {
+        return None;
+    }
+    let ([x0, y0, x1, y1], [a0, b0, a1, b1]) = (around(before), around(now));
+    let right = sub(c[3], c[0]).map(|v| v / (x1 - x0));
+    let down = sub(c[9], c[0]).map(|v| v / (y1 - y0));
+    let at = |x: f64, y: f64| add(add(c[0], right, x - x0), down, y - y0);
+    let new = straight([at(a0, b0), at(a1, b0), at(a1, b1), at(a0, b1)]);
+    Some(new.map(|p| p.map(|v| v as f32)))
+}
+
 /// A place in a block whose edges are curves. After Coons.
 fn block(c: &[P; 12], u: f64, v: f64) -> P {
     let curve = |i: usize, t: f64| {
@@ -275,6 +316,18 @@ fn walk(p: &[P]) -> Vec<(P, f64)> {
         out.push((add(*first, [1.0, 0.0], 1.0), 1.0));
     }
     out
+}
+
+/// A line of a form that is so long as the text, through these points, with its middle at `middle`.
+pub fn fitted(points: &[P], wide: f64, middle: P) -> Vec<[f32; 2]> {
+    let by = wide / walk(points).last().map_or(1.0, |w| w.1).max(1e-9);
+    let edge = |i: usize, f: fn(f64, f64) -> f64| points.iter().map(|p| p[i]).reduce(f);
+    let mid = [0, 1].map(|i| {
+        let (a, b) = (edge(i, f64::min), edge(i, f64::max));
+        (a.unwrap_or(0.0) + b.unwrap_or(0.0)) / 2.0
+    });
+    let put = |p: &P| [0, 1].map(|i| ((p[i] - mid[i]) * by + middle[i]) as f32);
+    points.iter().map(put).collect()
 }
 
 /// How long the line of a form is.
