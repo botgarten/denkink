@@ -9,6 +9,7 @@ mod dash;
 pub mod deep;
 mod extra;
 mod id;
+pub mod fast;
 pub mod lasso;
 pub mod outline;
 pub mod stats;

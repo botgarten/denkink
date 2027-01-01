@@ -590,6 +590,61 @@ fn on_line(way: &[(P, f64)], x: f64) -> (P, P) {
     (add(a.0, along, x - a.1), mixed)
 }
 
+/// The strokes of a text as straight parts, as it is before it is bent. While somebody bends it, only these points go
+/// to their new places, which takes a fraction of the time that curves take.
+pub struct Flat {
+    strokes: Vec<(Vec<P>, f64)>,
+}
+
+impl Flat {
+    /// `exact`: how long a part may be.
+    pub fn new(lines: &[Line], exact: f64) -> Self {
+        let one = |l: &Line| {
+            let mut out: Vec<P> = l.points.first().copied().into_iter().collect();
+            for i in 1..l.points.len() {
+                let (a, b) = (l.points[i - 1], l.points[i]);
+                let (h, k) = (l.handles[i - 1], l.handles[i]);
+                let z = [a, add(a, [h[2], h[3]], 1.0), add(b, [k[0], k[1]], 1.0), b];
+                let long: f64 = z.windows(2).map(|w| len(sub(w[1], w[0]))).sum();
+                let n = (long / exact).ceil().clamp(1.0, 24.0) as u32;
+                let part = |m: u32| crate::middle::on(&z, f64::from(m) / f64::from(n));
+                out.extend((1..=n).map(part));
+            }
+            if let [p] = out[..] {
+                out.push([p[0] + 1e-4, p[1]]);
+            }
+            (out, l.thick)
+        };
+        Self {
+            strokes: lines.iter().map(one).collect(),
+        }
+    }
+
+    /// Where they are once it is bent, and how much thinner each one is. Without those that are smaller than `least`.
+    pub fn bent(&self, by: &Bent, least: f64) -> Vec<(Vec<P>, f64)> {
+        let all: Vec<&(Vec<P>, f64)> = self.strokes.iter().collect();
+        let made = backend_capsule::in_parallel(all, |(points, thick)| {
+            let first = points.first()?;
+            if let Bent::Spiral(s) = by
+                && s.size(first[0]).exp() < least
+            {
+                return None;
+            }
+            let thin = smaller(by.ways(points[points.len() / 2]));
+            let points = points.iter().map(|p| by.at(*p)).collect();
+            Some((points, thick * thin))
+        });
+        made.into_iter().flatten().collect()
+    }
+}
+
+/// Lines do not become thicker in the direction in which a block is stretched.
+fn smaller([a, b]: [P; 2]) -> f64 {
+    let (sum, det) = (dot(a, a) + dot(b, b), a[0] * b[1] - a[1] * b[0]);
+    let root = (sum * sum - 4.0 * det * det).max(0.0).sqrt();
+    ((sum - root) / 2.0).max(0.0).sqrt()
+}
+
 /// A line of a letter in its new place. `at`: where places of the plain text go.
 pub fn line(l: &Line, at: impl Fn(P) -> P) -> Line {
     const H: f64 = 1e-4;
@@ -598,12 +653,6 @@ pub fn line(l: &Line, at: impl Fn(P) -> P) -> Line {
             let d = sub(at(add(p, h, 1.0)), at(add(p, h, -1.0)));
             d.map(|v| v / (2.0 * H))
         })
-    };
-    // Lines do not become thicker in the direction in which a block is stretched.
-    let smaller = |[a, b]: [P; 2]| {
-        let (sum, det) = (dot(a, a) + dot(b, b), a[0] * b[1] - a[1] * b[0]);
-        let root = (sum * sum - 4.0 * det * det).max(0.0).sqrt();
-        ((sum - root) / 2.0).max(0.0).sqrt()
     };
     let Some(first) = l.points.first() else {
         return l.clone();

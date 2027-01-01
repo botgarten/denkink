@@ -20,7 +20,7 @@ use backend_capsule::{Clip, Drawn, Lines, Motion, PaperLook, Pattern, Shot, Tile
 use bench_core::{
     Arrow, Card, Fill, Id, Image, ImageData, Stroke,
     camera::Camera,
-    deep::{BITS, Place},
+    deep::{self, BITS, Place},
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -1614,6 +1614,18 @@ impl Board {
     }
 
     /// Keeps the world point under the pointer where it is.
+    /// An open text keeps the coordinates as they are, so one could not zoom any farther. Whoever does that wants to look and
+    /// not to write.
+    fn leave_for(&mut self, factor: f64, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let zoom = self.cam.zoom * factor;
+        // Farther in, letters of other depths would be missing.
+        let (least, most) = (ZOOM_DRAWING[0], deep::DEEPER);
+        if self.typing.is_some() && !self.pressed() && !(least..=most).contains(&zoom) {
+            self.end_typing(r)?;
+        }
+        Ok(())
+    }
+
     fn zoom_by(&mut self, factor: f64) {
         let before = self.world(self.pointer);
         self.cam.zoom *= factor;
@@ -2692,7 +2704,9 @@ impl Board {
 
     pub fn act(&mut self, a: Act, r: &mut TileRenderer) -> anyhow::Result<()> {
         self.land_change(r)?;
-        if !matches!(a, Act::Type(..) | Act::Took(_) | Act::NextCard | Act::Ask) {
+        // What is being written gets a form, and one goes on writing.
+        let forms = matches!(a, Act::Bend(s) if s != TextShape::Along);
+        if !forms && !matches!(a, Act::Type(..) | Act::Took(_) | Act::NextCard | Act::Ask) {
             self.end_typing(r)?;
         }
         if self.pressed() {
@@ -3004,8 +3018,14 @@ impl Board {
             }
             Input::Pan(on) => self.panning = on,
             Input::Scroll(d) => self.pan_by(d.map(|d| d * self.scale)),
-            Input::Wheel(n) => self.zoom_by(NOTCH.powf(n)),
-            Input::Pinch(d) => self.zoom_by((1.0 + d).max(0.1)),
+            Input::Wheel(n) => {
+                self.leave_for(NOTCH.powf(n), r)?;
+                self.zoom_by(NOTCH.powf(n));
+            }
+            Input::Pinch(d) => {
+                self.leave_for((1.0 + d).max(0.1), r)?;
+                self.zoom_by((1.0 + d).max(0.1));
+            }
             Input::Delete
                 if matches!(self.look.tool, Tool::Brush | Tool::Arrow | Tool::Hand)
                     && self.typing.is_none()
@@ -3989,7 +4009,7 @@ impl Board {
             return;
         }
         if let Some(lines) = self.bend_lines() {
-            r.above(&[], &lines);
+            r.above_with(&[], &lines, self.bent_letters(r));
             return;
         }
         let Some((d, hold, at, pt)) = self.found(r).filter(|f| f.1.is_line()) else {

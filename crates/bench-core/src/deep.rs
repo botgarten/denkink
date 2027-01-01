@@ -9,6 +9,7 @@
 //! to the world's surroundings. A stroke that is very wide there is replaced by narrow ones along
 //! its edge and wide ones inside, so that no pixel is judged by its distance to something far away.
 
+use std::sync::Arc as Shared;
 use crate::{
     Extra, HALO, HALO_BESIDE, Id, Image, Part, Stroke,
     area::{self, Area},
@@ -58,7 +59,8 @@ const EVEN: f64 = 512.0;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Place {
     pub depth: i32,
-    cell: [BigInt; 2],
+    /// Shared, because every stroke has one, and they are copied often.
+    cell: Shared<[BigInt; 2]>,
 }
 
 /// Takes points of one world to another: `p * scale + offset`.
@@ -95,7 +97,7 @@ impl Place {
     pub fn root() -> Self {
         Self {
             depth: 0,
-            cell: [BigInt::ZERO, BigInt::ZERO],
+            cell: Shared::new([BigInt::ZERO, BigInt::ZERO]),
         }
     }
 
@@ -104,6 +106,7 @@ impl Place {
         if depth == 0 && cell.iter().all(near) {
             Self::root()
         } else {
+            let cell = Shared::new(cell);
             Self { depth, cell }
         }
     }

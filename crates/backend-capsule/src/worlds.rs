@@ -13,8 +13,9 @@ use bench_core::{
     Stroke,
     cull::Grid,
     deep::{Map, Place, derive},
+    fast::{self, Bits},
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -40,9 +41,9 @@ pub(crate) struct World {
     /// Some key is smaller than the one before it.
     mixed: bool,
     /// What stands for a stroke of another world.
-    copies: HashMap<u32, Vec<u32>>,
+    copies: fast::Map<u32, Vec<u32>>,
     /// The copies of strokes that are gone. They can come back, as with an undo or a layer.
-    spare: HashMap<u32, Vec<u32>>,
+    spare: fast::Map<u32, Vec<u32>>,
     /// The stroke that nothing below can be seen through. What is below it has no copies in here.
     cover: Option<u32>,
     /// It is gone or somewhere else now, so they are missing.
@@ -62,8 +63,8 @@ impl World {
             keys: (first..first + strokes.len() as u32).map(plain).collect(),
             top: plain(first + (strokes.len() as u32).saturating_sub(1)),
             mixed: false,
-            copies: HashMap::new(),
-            spare: HashMap::new(),
+            copies: fast::Map::default(),
+            spare: fast::Map::default(),
             cover: None,
             uncovered: false,
             seen,
@@ -146,7 +147,7 @@ struct Change {
 /// The stroke, and what to copy: itself or its copy in the world above.
 type Found = (u32, u32, Map);
 /// What became of an item in a world that is expected.
-type Prepared = HashMap<u32, (Arc<Item>, (Vec<Stroke>, bool))>;
+type Prepared = fast::Map<u32, (Arc<Item>, (Vec<Stroke>, bool))>;
 
 /// Threads that prepare a world while frames are drawn.
 const AHEAD_THREADS: usize = 4;
@@ -204,12 +205,16 @@ pub(crate) struct Worlds {
     /// For every id: the stroke it shows, itself or the one it is a copy of, and that one's world.
     source: Vec<(u32, u32)>,
     /// Strokes that were removed. Their own world may not have heard of it yet.
-    removed: HashSet<u32>,
+    removed: Bits,
+    /// Those that were drawn and not copied, whether they are still there or not.
+    drawn: Bits,
+    /// Some of those that were removed. Their images can be freed.
+    unused: Vec<u32>,
     /// Strokes that are not what they were when others got their copies.
-    altered: HashSet<u32>,
+    altered: fast::Set<u32>,
     /// Keys of the strokes that have another id than their key, and the other way round.
-    keys: HashMap<u32, u64>,
-    current: HashMap<u64, u32>,
+    keys: fast::Map<u32, u64>,
+    current: fast::Map<u64, u32>,
     /// The next place behind everything.
     behind: u64,
     /// How many pieces were cut off strokes, by the place of the stroke.
@@ -249,10 +254,15 @@ impl Worlds {
             here: 0,
             changes: Vec::new(),
             source: (0..strokes.len() as u32).map(|i| (i, 0)).collect(),
-            removed: HashSet::new(),
-            altered: HashSet::new(),
-            keys: HashMap::new(),
-            current: HashMap::new(),
+            removed: Bits::default(),
+            drawn: (0..strokes.len() as u32).fold(Bits::default(), |mut all, i| {
+                all.insert(i);
+                all
+            }),
+            unused: Vec::new(),
+            altered: fast::Set::default(),
+            keys: fast::Map::default(),
+            current: fast::Map::default(),
             behind: MIDDLE - 1,
             pieces: HashMap::new(),
             ahead: None,
@@ -277,6 +287,7 @@ impl Worlds {
     pub fn add(&mut self, id: u32, b: [f32; 4], rank: u8) -> bool {
         debug_assert_eq!(id as usize, self.source.len());
         self.source.push((id, self.here as u32));
+        self.drawn.insert(id);
         let key = Self::front(id, rank);
         if rank > 0 {
             self.keys.insert(id, key);
@@ -340,7 +351,7 @@ impl Worlds {
                 id
             }
         };
-        Some(id).filter(|i| !self.removed.contains(i))
+        Some(id).filter(|i| !self.removed.has(*i))
     }
 
     /// Frees the images of deleted strokes, and what is inside of them, if nobody can bring them back.
@@ -349,9 +360,14 @@ impl Worlds {
             let e = lod.items[id as usize].stroke.extra();
             e.image.is_some() || e.fill.is_some()
         };
-        let all: Vec<u32> = self.removed.iter().copied().collect();
-        for id in all {
-            if !has(lod, id) || !lod.drop_image(id) {
+        // Most strokes have none, so they are only looked at once.
+        let mut unused = std::mem::take(&mut self.unused);
+        unused.retain(|&id| self.removed.has(id) && has(lod, id));
+        unused.sort_unstable();
+        unused.dedup();
+        self.unused.clone_from(&unused);
+        for id in unused {
+            if !lod.drop_image(id) {
                 continue;
             }
             for w in &mut self.all {
@@ -375,22 +391,25 @@ impl Worlds {
 
     /// All strokes that are not copies, in draw order.
     pub fn document(&self) -> Vec<u32> {
-        let own = self.source.iter().zip(0..).filter(|((s, _), i)| s == i);
-        let mut ids: Vec<u32> = own
-            .map(|(_, i)| i)
-            .filter(|i| !self.removed.contains(i))
-            .collect();
-        if !self.keys.is_empty() {
-            ids.sort_by_key(|&i| self.key(i));
+        let ids = self.drawn.iter().filter(|i| !self.removed.has(*i));
+        if self.keys.is_empty() {
+            return ids.collect();
         }
-        ids
+        let mut ids: Vec<(u64, u32)> = ids.map(|i| (self.key(i), i)).collect();
+        ids.sort();
+        ids.into_iter().map(|i| i.1).collect()
     }
 
     /// The worlds that strokes belong to, ready to get them. Everything that has to be copied for
     /// that has its ids afterwards.
     pub fn homes(&mut self, new: &[Drawn], lod: &mut LodRenderer) -> Vec<usize> {
-        let mut homes = Vec::with_capacity(new.len());
-        for d in new {
+        let mut homes: Vec<usize> = Vec::with_capacity(new.len());
+        for (i, d) in new.iter().enumerate() {
+            // Most come after one of the same world.
+            if i > 0 && new[i - 1].place == d.place {
+                homes.push(homes[i - 1]);
+                continue;
+            }
             let w = match self.at.get(&d.place) {
                 Some(&w) => w,
                 None => self.make(&d.place, lod),
@@ -418,7 +437,7 @@ impl Worlds {
         };
         let homes = self.homes(new, lod);
         // One that was here before is still ready to be drawn.
-        let mut back = HashSet::new();
+        let mut back = fast::Set::default();
         let old: Vec<Option<u32>> = new
             .iter()
             .zip(&homes)
@@ -431,7 +450,7 @@ impl Worlds {
                 }
                 let id = lod.number_of(&d.item)?;
                 let same = self.source[id as usize] == (id, w as u32);
-                (same && self.removed.contains(&id) && back.insert(id)).then_some(id)
+                (same && self.removed.has(id) && back.insert(id)).then_some(id)
             })
             .collect();
         let fresh = new.iter().zip(&old).filter(|(_, id)| id.is_none());
@@ -439,7 +458,7 @@ impl Worlds {
         for ((d, w), old) in new.iter().zip(homes).zip(old) {
             let id = match old {
                 Some(id) => {
-                    self.removed.remove(&id);
+                    self.removed.remove(id);
                     let before = self.key(id);
                     if self.current.get(&before) == Some(&id) {
                         self.current.remove(&before);
@@ -450,6 +469,7 @@ impl Worlds {
                     let id = ids.next().expect("one for each");
                     debug_assert_eq!(id as usize, self.source.len());
                     self.source.push((id, w as u32));
+                    self.drawn.insert(id);
                     id
                 }
             };
@@ -491,13 +511,13 @@ impl Worlds {
     /// Of which stroke something hidden is a copy, or that itself. None: it was removed.
     pub fn hidden_source(&self, id: u32) -> Option<u32> {
         let source = self.source[id as usize].0;
-        (!self.removed.contains(&source)).then_some(source)
+        (!self.removed.has(source)).then_some(source)
     }
 
     /// The same, without those that were deleted or changed in the meantime. Returns where the others are.
     pub fn show_again(&mut self, hidden: &[(u32, [f32; 4])]) -> Vec<[f32; 4]> {
         let there = |h: &&(u32, [f32; 4])| {
-            let gone = self.removed.contains(&self.source[h.0 as usize].0);
+            let gone = self.removed.has(self.source[h.0 as usize].0);
             !gone && !self.here().shows(h.0)
         };
         let back: Vec<_> = hidden.iter().filter(there).copied().collect();
@@ -515,11 +535,13 @@ impl Worlds {
     /// Removes the strokes that these ids show, from this world and all others. Returns where they
     /// were in this one.
     pub fn remove(&mut self, ids: &[u32]) -> Vec<[f32; 4]> {
-        let sources: HashSet<u32> = ids.iter().map(|&i| self.source[i as usize].0).collect();
+        let sources: fast::Set<u32> = ids.iter().map(|&i| self.source[i as usize].0).collect();
         let sources: Vec<u32> = sources.into_iter().collect();
         let boxes = self.take(self.here, &sources);
         for source in sources {
-            self.removed.insert(source);
+            if self.removed.insert(source) {
+                self.unused.push(source);
+            }
             self.note(source, false);
         }
         boxes
@@ -530,7 +552,7 @@ impl Worlds {
         let key = self.key(id);
         self.here_mut().insert(id, key, b);
         self.altered.insert(id);
-        self.removed.remove(&id);
+        self.removed.remove(id);
         self.note(id, false);
         self.note(id, true);
     }
@@ -767,6 +789,7 @@ impl Worlds {
         let mut gone = Vec::new();
         // All at once: thousands of small uploads would take many frames.
         let mut found: Vec<Found> = Vec::new();
+        let mut maps: fast::Map<u64, Map> = fast::Map::default();
         for k in from..self.changes.len() {
             let Change { stroke, added } = self.changes[k];
             if !added {
@@ -804,7 +827,8 @@ impl Worlds {
                 ),
                 _ => continue,
             };
-            let map = self.all[from].place.to(&place);
+            let to = || self.all[from].place.to(&place);
+            let map = *maps.entry(from as u64).or_insert_with(to);
             found.extend(ids.into_iter().map(|id| (stroke, id, map)));
         }
         news.extend(self.copy(w, std::mem::take(&mut found), lod));

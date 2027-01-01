@@ -39,6 +39,58 @@ pub(super) struct Bending {
     form: TextForm,
     /// Where the pointer is, if it has moved.
     to: Option<P>,
+    /// Its letters as they are drawn until it is let go. The real ones are only hidden, because to change thousands of
+    /// strokes in every frame takes longer than a frame. None: it has pictures in it, which cannot be drawn like that.
+    flat: Option<bent::Flat>,
+    shown: Vec<Lines>,
+}
+
+impl Bending {
+    fn show(&mut self, block: &Block, view: [f64; 4], pt: f64) {
+        /// Smaller letters are not seen as such, and a spiral has very many of them.
+        const LEAST_PT: f64 = 0.6;
+        /// So many steps there are from one width to twice that.
+        const STEPS: f64 = 6.0;
+        let Some(flat) = &self.flat else { return };
+        let form = form_of(block);
+        let layout = &block.layout;
+        let bent = bent::Bent::new(&form, layout.size, layout.back);
+        let em = block.em[0].hypot(block.em[1]);
+        let all = flat.bent(&bent, LEAST_PT * pt / em);
+        let (at, along) = (block.at, block.em);
+        let mut widths: HashMap<i32, Vec<Vec<P>>> = HashMap::new();
+        for (mut points, thick) in all {
+            let mut edge = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+            for p in &mut points {
+                let [x, y] = *p;
+                *p = [
+                    at[0] + along[0] * x - along[1] * y,
+                    at[1] + along[1] * x + along[0] * y,
+                ];
+                edge = [
+                    edge[0].min(p[0]),
+                    edge[1].min(p[1]),
+                    edge[2].max(p[0]),
+                    edge[3].max(p[1]),
+                ];
+            }
+            let room = em * 0.1;
+            let seen = edge[0] < view[2] + room
+                && edge[2] > view[0] - room
+                && edge[1] < view[3] + room
+                && edge[3] > view[1] - room;
+            if seen {
+                let wide = (thick.max(1e-9).log2() * STEPS).round() as i32;
+                widths.entry(wide).or_default().push(points);
+            }
+        }
+        let one = |(wide, runs)| Lines {
+            runs,
+            width: em * (f64::from(wide) / STEPS).exp2(),
+            color: block.color,
+        };
+        self.shown = widths.into_iter().map(one).collect();
+    }
 }
 
 impl Framed {
@@ -290,13 +342,26 @@ impl Board {
             return false;
         };
         self.touched.held(t.old.iter().map(Drawn::id).collect());
-        self.typing = Some(t);
-        self.bending = Some(Bending {
+        let block = &t.blocks[0];
+        let plain = block.layout.lines.iter().all(|l| l.emoji.is_none());
+        // Letters that are seen small need fewer points.
+        let seen = block.em[0].hypot(block.em[1]) / pt;
+        let exact = (2.2 / seen).clamp(0.06, 0.4);
+        let flat = plain.then(|| bent::Flat::new(&block.layout.lines, exact));
+        if flat.is_some() {
+            r.pick(&[], &keys_of(&t.old), [0.0; 2]);
+        }
+        let mut bending = Bending {
             knob,
             from,
             form,
             to: None,
-        });
+            flat,
+            shown: Vec::new(),
+        };
+        bending.show(block, self.seen_box(), pt);
+        self.typing = Some(t);
+        self.bending = Some(bending);
         true
     }
 
@@ -316,7 +381,8 @@ impl Board {
 
     /// Lets the letters follow. Once for each frame.
     pub(super) fn follow_bend(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
-        let (Some(b), Some(t)) = (&self.bending, &mut self.typing) else {
+        let (view, pt) = (self.seen_box(), self.pt());
+        let (Some(b), Some(t)) = (&mut self.bending, &mut self.typing) else {
             return Ok(());
         };
         let Some(to) = b.to else { return Ok(()) };
@@ -327,7 +393,17 @@ impl Board {
             return Ok(());
         }
         block.form = Some(Arc::new(new));
+        if b.flat.is_some() {
+            b.show(block, view, pt);
+            return Ok(());
+        }
         self.lay(false, r)
+    }
+
+    /// What is seen of the canvas.
+    fn seen_box(&self) -> [f64; 4] {
+        let (a, b) = (self.world([0.0; 2]), self.world(self.size));
+        [a[0], a[1], b[0], b[1]]
     }
 
     /// `keep`: it stays as it is now.
@@ -339,10 +415,37 @@ impl Board {
             return Ok(());
         };
         self.framed = None;
-        if let Some(t) = self.typing.as_mut().filter(|_| !keep || b.to.is_none()) {
-            t.as_before();
+        let stays = !keep || b.to.is_none();
+        if b.flat.is_none() {
+            if let Some(t) = self.typing.as_mut().filter(|_| stays) {
+                t.as_before();
+            }
+            return self.end_typing(r);
         }
-        self.end_typing(r)
+        let Some(mut t) = self.typing.take() else {
+            r.unpick();
+            return Ok(());
+        };
+        if stays || !t.is_changed() {
+            r.unpick();
+            r.overlay(None);
+            return Ok(());
+        }
+        let after = self.anew(&mut t, r);
+        let before = std::mem::take(&mut t.old);
+        let mut step = Step::default();
+        // What is on the screen stays until the new letters are ready.
+        self.put(&mut step, before, after, r)?;
+        r.overlay(None);
+        self.pull_along(self.doc.me, &mut step, r)?;
+        self.note(step, r);
+        Ok(())
+    }
+
+    /// The letters of the text that is being bent.
+    pub(super) fn bent_letters(&self, r: &TileRenderer) -> &[Lines] {
+        let b = self.bending.as_ref().filter(|_| r.selection_shown());
+        b.map_or(&[], |b| &b.shown)
     }
 
     /// What shows where a text can be bent, or is.
@@ -368,6 +471,17 @@ impl Board {
 
     /// Gives all chosen texts a form.
     pub(super) fn shape_texts(&mut self, shape: Shape, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let view = self.seen_box();
+        if let Some(t) = self.typing.as_mut().filter(|_| shape != Shape::Along) {
+            // Whoever writes in it goes on with that.
+            if t.is_card() || t.question || !t.holds_pen() {
+                return Ok(());
+            }
+            let text = t.text.clone();
+            t.blocks[0].text = text;
+            t.blocks[0].bend_into(shape, None, view);
+            return self.lay(true, r);
+        }
         let chosen: Vec<Drawn> = self
             .select
             .keys
@@ -394,15 +508,16 @@ impl Board {
             block.text = t.text.clone();
             let high = block.em[0].hypot(block.em[1]);
             let line = line.as_ref().map(|(l, half)| beside(l, half + 0.22 * high));
-            block.bend_into(shape, line.as_deref());
+            block.bend_into(shape, line.as_deref(), view);
             after.extend(self.anew(&mut t, r));
             before.extend(t.old);
         }
         if before.is_empty() {
             return Ok(());
         }
+        let gone: HashSet<u64> = before.iter().map(|d| d.key).collect();
         let others = chosen.iter().map(|d| d.key);
-        let others = others.filter(|k| before.iter().all(|d| d.key != *k));
+        let others = others.filter(|k| !gone.contains(k));
         let keys: Vec<u64> = others.chain(keys_of(&after)).collect();
         let mut step = Step::default();
         self.put(&mut step, before, after, r)?;

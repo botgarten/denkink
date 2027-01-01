@@ -10,7 +10,7 @@ use crate::input::Also;
 use crate::region::{self, Wall};
 use crate::settings::{MARKER, Nib};
 use crate::smooth::Line;
-use backend_capsule::{Face, Lines, Motion, TileRenderer};
+use backend_capsule::{Drawn, Face, Lines, Motion, TileRenderer};
 use bench_core::{
     Fill, Id, Stroke, area,
     curve::{self, Tolerance},
@@ -256,9 +256,12 @@ impl Select {
 
     /// After a change of the strokes or of the units.
     pub fn update(&mut self, r: &TileRenderer) {
-        self.keys.retain(|&k| r.drawn(k).is_some());
-        let lines = self.keys.iter().filter_map(|&k| r.drawn(k));
-        let lines: Vec<_> = lines.filter(|d| d.stroke().image().is_none()).collect();
+        let all: Vec<Drawn> = self.keys.iter().filter_map(|&k| r.drawn(k)).collect();
+        if all.len() != self.keys.len() {
+            self.keys = all.iter().map(|d| d.key).collect();
+        }
+        let lines = all.iter().filter(|d| d.stroke().image().is_none());
+        let lines: Vec<&Drawn> = lines.collect();
         let is =
             |what: fn(&Stroke) -> bool| !lines.is_empty() && lines.iter().all(|d| what(d.stroke()));
         self.pen = if is(|s| s.color[3] < 255 && !only_fill(s)) {
@@ -273,10 +276,10 @@ impl Select {
         let inked = lines.iter().filter(|d| !is_shadow(d.stroke()));
         let mut colors = inked.map(|d| color_of(d.stroke()));
         self.color = colors.next().filter(|c| colors.all(|d| d[..3] == c[..3]));
-        let arrows = self.keys.iter().filter_map(|&k| r.drawn(k));
+        let arrows = all.iter();
         let gaps = arrows.filter(|d| d.stroke().extra().arrow.is_some());
         self.dashed = gaps.map(|d| d.stroke().is_dashed()).reduce(|a, b| a && b);
-        let drawn = self.keys.iter().filter_map(|&k| r.drawn(k));
+        let drawn = all.iter();
         let first = drawn.into_iter().find(|d| can_be_filled(d.stroke()));
         self.fill = first.as_ref().map(|d| d.stroke().extra().fill);
         self.seen = first.map(|d| {
@@ -290,10 +293,9 @@ impl Select {
         if self.figure && self.fill.is_none() {
             (self.fill, self.seen) = (Some(None), Some(None));
         }
-        let drawn = || self.keys.iter().filter_map(|&k| r.drawn(k));
-        let more = |d: &backend_capsule::Drawn| {
-            d.stroke().extra().card.is_some() || d.stroke().extra().arrow.is_some()
-        };
+        let drawn = || all.iter();
+        let more =
+            |d: &&Drawn| d.stroke().extra().card.is_some() || d.stroke().extra().arrow.is_some();
         let other: HashSet<Id> = drawn()
             .filter(more)
             .map(|d| d.stroke().extra().group)
@@ -302,7 +304,7 @@ impl Select {
             let e = d.stroke().extra();
             e.text.is_some() && e.group.is_some() && !other.contains(&e.group)
         });
-        let line = |d: &backend_capsule::Drawn| {
+        let line = |d: &&Drawn| {
             let s = d.stroke();
             s.extra().text.is_none() && s.image().is_none() && s.points.len() > 1
         };

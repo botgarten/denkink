@@ -12,7 +12,7 @@ use crate::script::{Say, Shared, Spot};
 use crate::select;
 use crate::settings::{CARDS, LETTERS};
 use crate::shapes;
-use backend_capsule::{Drawn, Lines, TileRenderer};
+use backend_capsule::{Drawn, Lines, TileRenderer, in_parallel};
 use bench_core::{
     Card, Fill, Form as TextForm, Id, Image, ImageData, Stroke, Text,
     deep::{BITS, Map, Place},
@@ -117,6 +117,14 @@ struct OnCard {
     looks: Option<(Option<Fill>, f64)>,
 }
 
+/// The system draws emojis, and only for the thread of the window.
+fn each<R: Send>(lines: Vec<&font::Line>, f: impl Fn(&font::Line) -> R + Sync) -> Vec<R> {
+    if lines.iter().any(|l| l.emoji.is_some()) {
+        return lines.into_iter().map(f).collect();
+    }
+    in_parallel(lines, f)
+}
+
 /// A word of a text, for what shows a picture of it and still finds it.
 pub struct Word {
     pub text: String,
@@ -203,8 +211,9 @@ impl Block {
         }
     }
 
-    /// Gives it a form around the place where its middle is. `line`: on the canvas.
-    pub fn bend_into(&mut self, shape: bent::Shape, line: Option<&[P]>) {
+    /// Gives it a form around the place where its middle is. `line`: on the canvas. `view`: what is seen of that. A long text
+    /// has its middle far below, and nobody would find the spiral there.
+    pub fn bend_into(&mut self, shape: bent::Shape, line: Option<&[P]>, view: [f64; 4]) {
         let edge: Vec<P> = self.edge().into_iter().map(|p| self.taken(p)).collect();
         let middle = match self.form.as_deref() {
             Some(TextForm::Spiral(_)) => [0.0; 2],
@@ -216,6 +225,13 @@ impl Block {
                 );
                 (a + b) / 2.0
             }),
+        };
+        let there = self.put(middle);
+        let seen = (0..2).all(|i| there[i] > view[i] && there[i] < view[i + 2]);
+        let middle = if seen || shape == bent::Shape::Plain {
+            middle
+        } else {
+            self.taken([0, 1].map(|i| (view[i] + view[i + 2]) / 2.0))
         };
         let long = match shape {
             bent::Shape::Plain => None,
@@ -324,40 +340,51 @@ impl Block {
     /// Its strokes, and the world of each. They do not know yet that they are one text.
     pub fn strokes(&self, here: &Place, group: Id, layer: Id) -> Vec<(Stroke, Place)> {
         let bent = self.bent();
-        let lines = self.layout.lines.iter();
-        let mut all: Vec<(Stroke, Place)> = match &bent {
-            None => lines.map(|l| (self.letter(l), here.clone())).collect(),
-            Some(Bent::Spiral(s)) => self.turning(s, here),
-            Some(b) => lines
-                .map(|l| (self.letter(&bent::line(l, |p| b.at(p))), here.clone()))
-                .collect(),
-        };
-        for (s, _) in &mut all {
+        let lines: Vec<&font::Line> = self.layout.lines.iter().collect();
+        let named = |mut s: Stroke| {
             s.set_extra(|e| (e.group, e.layer) = (group, layer));
+            s
+        };
+        match &bent {
+            None => each(lines, |l| (named(self.letter(l)), here.clone())),
+            Some(Bent::Spiral(s)) => self.turning(s, here, named),
+            Some(b) => each(lines, |l| {
+                let l = bent::line(l, |p| b.at(p));
+                (named(self.letter(&l)), here.clone())
+            }),
         }
-        all
     }
 
     /// The letters of a spiral become smaller than anything that fits into one world, so each is in one where it has about
     /// the size of letters that are written there.
-    fn turning(&self, turning: &bent::Turning, here: &Place) -> Vec<(Stroke, Place)> {
+    fn turning(
+        &self,
+        turning: &bent::Turning,
+        here: &Place,
+        named: impl Fn(Stroke) -> Stroke + Sync,
+    ) -> Vec<(Stroke, Place)> {
         let high = self.em[0].hypot(self.em[1]).log2();
+        let depth_of = |size: f64| {
+            let power = high + size / std::f64::consts::LN_2;
+            // Nothing that somebody can write goes deeper.
+            (-power / f64::from(BITS)).ceil().clamp(0.0, 24.0) as i32
+        };
+        let begins = |l: &font::Line| turning.size(l.points.first().map_or(0.0, |p| p[0]));
         // The middle in each of the worlds.
         let mut middles: HashMap<i32, (Place, P)> = HashMap::new();
+        for l in &self.layout.lines {
+            let deeper = depth_of(begins(l));
+            let lead = || here.lead(self.at, here.depth + deeper);
+            middles.entry(deeper).or_insert_with(lead);
+        }
         let one = |l: &font::Line| {
-            let x = l.points.first().map_or(0.0, |p| p[0]);
-            let size = turning.size(x);
+            let size = begins(l);
             let l = bent::line(l, |p| {
                 let by = (turning.size(p[0]) - size).exp();
                 turning.from_middle(p).map(|v| v * by)
             });
-            let power = high + size / std::f64::consts::LN_2;
-            // Nothing that somebody can write goes deeper.
-            let deeper = (-power / f64::from(BITS)).ceil().clamp(0.0, 24.0) as i32;
-            let depth = here.depth + deeper;
-            let (place, middle) = middles
-                .entry(depth)
-                .or_insert_with(|| here.lead(self.at, depth));
+            let deeper = depth_of(size);
+            let (place, middle) = &middles[&deeper];
             // As many doublings as the numbers there are larger.
             let by = (size + f64::from(BITS * deeper) * std::f64::consts::LN_2).exp();
             let mut there = Self {
@@ -373,9 +400,9 @@ impl Block {
             };
             let own = place.beside(there.put(l.points[0]));
             there.at = place.to(&own).at(there.at);
-            (there.letter(&l), own)
+            (named(there.letter(&l)), own)
         };
-        self.layout.lines.iter().map(one).collect()
+        each(self.layout.lines.iter().collect(), one)
     }
 
     fn letter(&self, l: &font::Line) -> Stroke {
@@ -430,6 +457,11 @@ impl Typing {
                 (b.em, b.color, b.form.clone())
             }
         }
+    }
+
+    /// Whether it says something else, or looks different.
+    pub(super) fn is_changed(&self) -> bool {
+        self.was != (self.text.clone(), self.style())
     }
 
     /// Takes back how it was bent.
@@ -1220,12 +1252,18 @@ impl Board {
         let mut keys = r.keys_at_end(more, self.doc.rank(layer), true).into_iter();
         let said = t.blocks[0].said(r.place(), HashSet::new());
         let mut old = t.old.iter();
+        // Nearly all are in the same world as the one before.
+        let mut last: Option<(Place, Text)> = None;
         let one = |(_, mut stroke, place): Laid| {
             let was = old.next().map(|d| (d.key, d.id()));
             let was = was.or_else(|| Some((keys.next()?, self.doc.new_id())));
             let (key, id) = was?;
             stroke.id = id;
-            stroke.set_extra(|e| e.text = Some(said.of(&place)));
+            if last.as_ref().is_none_or(|l| l.0 != place) {
+                last = Some((place.clone(), said.of(&place)));
+            }
+            let text = last.as_ref().map(|l| l.1.clone());
+            stroke.set_extra(|e| e.text = text);
             Some(Drawn::new(place, stroke).with_key(key))
         };
         laid.into_iter().filter_map(one).collect()

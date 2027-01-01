@@ -31,18 +31,35 @@ it, or more than 6 % of the strokes are beside it. The worst is the Arabic ڴ wi
 
 - **With the hand:** over a text it shows its corners and the middles of its edges. A corner moves alone, the middle of an edge bends it, and the
   rest of an edge moves all of it. Inside, the hand moves the text as before. The letters fill what is there.
-- **With one press** when a text is chosen: on an arc, on a wave, in a circle, in a spiral, straight again. If one line is chosen with it, the text goes along that.
-  Each of these has dots for the hand afterwards.
+- **With one press** while one writes, and one goes on writing: on an arc, on a wave, in a circle, in a spiral, straight again. On the phone these buttons are there when a
+  text is chosen. If one line is chosen with a text, it goes along that. Each of these has dots for the hand afterwards. What is given a form while the middle of its text is
+  out of sight comes to the middle of the screen.
 - **It stays a text.** It can be found, and whoever writes in it writes in its form. A block that is only stretched or askew grows with its text.
 - Lines do not become thicker where a text is stretched.
 
-[bent.rs](../app/core/src/bent.rs) says where each place of a plain text goes, and [bending.rs](../app/core/src/board/bending.rs) is what the hand does. In one
-frame, a text of 2,920 strokes takes 8 ms to follow.
+[bent.rs](../app/core/src/bent.rs) says where each place of a plain text goes, and [bending.rs](../app/core/src/board/bending.rs) is what the hand does.
+
+While the hand is at it, the text is drawn from short straight lines that are made anew for every frame, and its strokes wait, unseen. They are made once, when one lets go,
+and that is also when others in a shared drawing see it. Texts with emojis are laid out in every frame as before. Milliseconds for a frame on an M1 Max at 3456 × 2234,
+the slowest of 120:
+
+| Letters | 1,000 | 4,000 | 12,000 |
+|---|---|---|---|
+| Looking around | 0.6 | 1.3 | 1.3 |
+| Bending a corner | 1.3 | 3.3 | 4.0 |
+| Moving it | 3.2 | 1.7 | 2.7 |
+| Pulling a dot of a wave | 1.4 | 3.0 | 6.3 |
+| Pulling a dot of a spiral | 1.0 | 2.1 | 1.4 |
+| Writing at its end | 1.7 | 4.0 | 11.8 |
+| Letting go of a corner, once | 3.3 | 9.8 | 29 |
+| Letting go of a spiral, once | 3.9 | 48 | 75 |
+
+[fluid.rs](../app/core/src/trial/fluid.rs) measures that: `cargo test --release -p denkink-core --lib how_fluid -- --ignored --nocapture`.
 
 ## Spirals without an end
 
 Letters become smaller with each turn. They would soon be smaller than the numbers of one depth can tell, so each letter lies at the depth of its own size, like something
-that was drawn there. One can go in as with everything else.
+that was drawn there. One can go in as with everything else. Whoever goes in farther than an open text can follow, has ended it with that.
 
 - Around the middle no number is exact enough to turn all letters at once. So whoever turns a spiral, makes it larger or copies it, gets it laid out again around its middle.
 - A very long text shrinks more slowly, so that its last letter is at most 2^95 times smaller than the first one.

@@ -1,6 +1,6 @@
 //! Uniform grid over stroke bounding boxes.
 
-use crate::Stroke;
+use crate::{Stroke, fast::Bits};
 
 const CELL: f64 = 128.0;
 /// Overlaps nothing.
@@ -54,15 +54,31 @@ pub struct Grid {
     cols: usize,
     rows: usize,
     cells: Vec<Vec<u32>>,
+    /// Those that would be in very many cells, such as letters that are seen from far inside. They are looked at every time.
+    large: Vec<u32>,
     /// Scratch for `query`, all zero in between.
     found: Vec<u64>,
+    /// Those that were not removed.
+    there: Bits,
+    /// So many were there when the cells were made.
+    made_for: usize,
 }
+
+/// With fewer strokes it is not worth it to make other cells.
+const FEW: usize = 256;
+/// A stroke in more cells than that is a large one.
+const LARGE: usize = 64;
 
 impl Grid {
     pub fn new(strokes: &[Stroke]) -> Self {
-        let boxes: Vec<_> = strokes.iter().map(bbox).collect();
+        Self::of(strokes.iter().map(bbox).collect())
+    }
+
+    fn of(boxes: Vec<[f32; 4]>) -> Self {
+        let mut there = Bits::default();
         let mut b = [0f32, 0.0, 1.0, 1.0];
-        for x in &boxes {
+        for (i, x) in (0..).zip(&boxes).filter(|(_, x)| **x != EMPTY) {
+            there.insert(i);
             b = [
                 b[0].min(x[0]),
                 b[1].min(x[1]),
@@ -77,21 +93,32 @@ impl Grid {
         let mut g = Self {
             found: vec![0; boxes.len().div_ceil(64)],
             cells: vec![Vec::new(); cols * rows],
+            large: Vec::new(),
             boxes,
             origin,
             cell,
             cols,
             rows,
+            made_for: there.len(),
+            there,
         };
-        for i in 0..g.boxes.len() {
-            let (x0, y0, x1, y1) = g.span(&g.boxes[i].map(f64::from));
-            for y in y0..=y1 {
-                for x in x0..=x1 {
-                    g.cells[y * cols + x].push(i as u32);
-                }
+        let all: Vec<u32> = g.there.iter().collect();
+        all.into_iter().for_each(|i| g.enter(i));
+        g
+    }
+
+    /// Puts a stroke into its cells.
+    fn enter(&mut self, i: u32) {
+        let (x0, y0, x1, y1) = self.span(&self.boxes[i as usize].map(f64::from));
+        if (x1 + 1 - x0) * (y1 + 1 - y0) > LARGE {
+            self.large.push(i);
+            return;
+        }
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                self.cells[y * self.cols + x].push(i);
             }
         }
-        g
     }
 
     fn span(&self, b: &[f64; 4]) -> (usize, usize, usize, usize) {
@@ -119,12 +146,17 @@ impl Grid {
             self.remove(i);
             self.boxes[i as usize] = b;
         }
-        let (x0, y0, x1, y1) = self.span(&b.map(f64::from));
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                self.cells[y * self.cols + x].push(i);
-            }
+        if b == EMPTY {
+            return;
         }
+        self.there.insert(i);
+        if self.there.len() > FEW.max(self.made_for * 2) {
+            // What was there when the cells were made says little of where the strokes are now: a new drawing was empty then,
+            // and had a single one.
+            *self = Self::of(std::mem::take(&mut self.boxes));
+            return;
+        }
+        self.enter(i);
     }
 
     /// Hides stroke `i` from queries. Its index stays taken.
@@ -133,7 +165,12 @@ impl Grid {
         if b == EMPTY {
             return;
         }
+        self.there.remove(i);
         let (x0, y0, x1, y1) = self.span(&b.map(f64::from));
+        if (x1 + 1 - x0) * (y1 + 1 - y0) > LARGE {
+            self.large.retain(|&j| j != i);
+            return;
+        }
         for y in y0..=y1 {
             for x in x0..=x1 {
                 self.cells[y * self.cols + x].retain(|&j| j != i);
@@ -148,17 +185,30 @@ impl Grid {
 
     /// Like `remove`, but goes through each cell only once.
     pub fn remove_all(&mut self, ids: &[u32]) {
-        let mut cells = std::collections::BTreeSet::new();
+        let (mut cells, mut large) = (Bits::default(), false);
         for &i in ids {
             let b = std::mem::replace(&mut self.boxes[i as usize], EMPTY);
-            if b != EMPTY {
-                let (x0, y0, x1, y1) = self.span(&b.map(f64::from));
-                cells.extend((y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (y, x))));
+            if b == EMPTY {
+                continue;
+            }
+            self.there.remove(i);
+            let (x0, y0, x1, y1) = self.span(&b.map(f64::from));
+            if (x1 + 1 - x0) * (y1 + 1 - y0) > LARGE {
+                large = true;
+                continue;
+            }
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    cells.insert((y * self.cols + x) as u32);
+                }
             }
         }
-        for (y, x) in cells {
-            let boxes = &self.boxes;
-            self.cells[y * self.cols + x].retain(|&j| boxes[j as usize] != EMPTY);
+        let there = &self.there;
+        if large {
+            self.large.retain(|&j| there.has(j));
+        }
+        for c in cells.iter() {
+            self.cells[c as usize].retain(|&j| there.has(j));
         }
     }
 
@@ -168,9 +218,8 @@ impl Grid {
         let (x0, y0, x1, y1) = self.span(view);
         // Looking at every box in order is faster than collecting and sorting many of them.
         if (x1 + 1 - x0) * (y1 + 1 - y0) * 5 > self.cols * self.rows {
-            out.extend(
-                (0..self.boxes.len() as u32).filter(|&i| overlaps(&self.boxes[i as usize], view)),
-            );
+            let seen = |i: &u32| overlaps(&self.boxes[*i as usize], view);
+            out.extend(self.there.iter().filter(seen));
             return;
         }
         // One bit per stroke removes duplicates and sorts at the same time.
@@ -181,6 +230,9 @@ impl Grid {
             {
                 self.found[i as usize / 64] |= 1 << (i % 64);
             }
+        }
+        for &i in &self.large {
+            self.found[i as usize / 64] |= 1 << (i % 64);
         }
         for (word, bits) in (0..).zip(&mut self.found) {
             let mut b = std::mem::take(bits);
@@ -199,6 +251,52 @@ impl Grid {
 mod tests {
     use super::*;
     use crate::Id;
+
+    /// Whatever comes and goes, the same is found as if every box was looked at.
+    #[test]
+    fn what_is_found_is_what_is_there() {
+        let mut g = Grid::new(&[]);
+        let mut all: Vec<[f32; 4]> = Vec::new();
+        let mut n = 1u64;
+        let mut next = |below: u64| {
+            n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            ((n >> 33) % below) as f32
+        };
+        for round in 0..4000 {
+            let (x, y) = (next(9000) - 3000.0, next(7000) - 1000.0);
+            let size = if next(20) == 0.0 { 6000.0 } else { 40.0 };
+            let b = [x, y, x + next(900) / 900.0 * size, y + next(900) / 900.0 * size];
+            let i = next(all.len() as u64 + 1) as usize;
+            match next(5) as u32 {
+                0 if i < all.len() => {
+                    g.remove(i as u32);
+                    all[i] = EMPTY;
+                }
+                1 if i < all.len() => {
+                    g.insert(i as u32, b);
+                    all[i] = b;
+                }
+                2 if round % 50 == 0 => {
+                    let some: Vec<u32> = (0..all.len() as u32).filter(|i| i % 3 == 0).collect();
+                    g.remove_all(&some);
+                    some.iter().for_each(|&i| all[i as usize] = EMPTY);
+                }
+                _ => {
+                    g.insert(all.len() as u32, b);
+                    all.push(b);
+                }
+            }
+            if round % 7 == 0 {
+                let (x, y) = (next(9000) - 3000.0, next(7000) - 1000.0);
+                let size = [100.0, 800.0, 20_000.0][next(3) as usize];
+                let view = [x, y, x + size, y + size].map(f64::from);
+                let mut found = Vec::new();
+                g.query(&view, &mut found);
+                let right = (0..all.len() as u32).filter(|&i| overlaps(&all[i as usize], &view));
+                assert!(found.iter().copied().eq(right), "after {round}");
+            }
+        }
+    }
 
     #[test]
     fn a_stroke_far_out_costs_no_memory() {

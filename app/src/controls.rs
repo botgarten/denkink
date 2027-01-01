@@ -391,7 +391,10 @@ impl Panel {
             Self::Brush | Self::Chosen => [length(COLORS), length(3)],
             Self::Letters(choice, sizes) => [
                 length(COLORS),
-                length(1 + usize::from(choice) + usize::from(sizes)),
+                // Whoever writes a text can give it a form.
+                length(
+                    1 + usize::from(choice) + usize::from(sizes) + usize::from(sizes && !choice),
+                ),
             ],
             Self::Question => [length(3), length(1)],
             Self::Eraser => [length(5), length(1)],
@@ -1413,6 +1416,127 @@ mod tests {
         let tx = &mut rune::Tx::default();
         let key = rune::LogicalKey::Character("o".into());
         assert!(!crate::on_key(&mut state, &key, false, tx));
+    }
+
+    /// However many buttons there are, each is on its panel, and no two are at the same place.
+    #[test]
+    fn every_button_is_on_its_panel() {
+        use rune::{Env, Runtime};
+        let bare = Look {
+            tool: Tool::Select,
+            chosen: true,
+            ..Look::default()
+        };
+        let full = Look {
+            words: true,
+            along: true,
+            dashed: Some(false),
+            fill: Some(None),
+            ..bare
+        };
+        let writes = Look {
+            tool: Tool::Text,
+            typing: true,
+            ..Look::default()
+        };
+        let second = ["group", "lock", "front", "back"];
+        let forms: Vec<&str> = crate::board::FORMS.iter().map(|f| f.0).collect();
+        let (along, others) = forms.split_last().unwrap();
+        let more = [
+            "card", *along, "dashed", "fill", "copy", "delete", "thinner",
+        ];
+        let card = Look {
+            card: true,
+            ..writes
+        };
+        for (look, there, missing) in [
+            (bare, second.to_vec(), forms.clone()),
+            (full, [&second[..], &more].concat(), others.to_vec()),
+            (writes, others.to_vec(), vec![*along, "group"]),
+            (card, vec![], forms.clone()),
+        ] {
+            let shared = crate::Link::default();
+            {
+                let s = &mut *shared.borrow_mut();
+                crate::fit(s, WINDOW.map(f64::from));
+                s.look = look;
+            }
+            let state = State(shared.clone(), Fields::default());
+            let size = (WINDOW[0], WINDOW[1]);
+            let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt.frame(1.0);
+            let s = shared.borrow();
+            let panel = s.controls.panel(look, false).expect("a panel");
+            let area = panel.area(WINDOW, &s.doc);
+            let places: Vec<_> = there
+                .iter()
+                .map(|key| {
+                    let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+                    // All of it, and not only its middle.
+                    assert!(
+                        holds(area, [x, y], -CELL / 2.0),
+                        "{key} at {x}, {y} and not in {area:?}"
+                    );
+                    [x, y]
+                })
+                .collect();
+            for (i, a) in places.iter().enumerate() {
+                let near = |b: &[f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < CELL;
+                assert!(
+                    !places[..i].iter().any(near),
+                    "{} is over another",
+                    there[i]
+                );
+            }
+            missing
+                .iter()
+                .for_each(|key| assert!(rt.find(key).is_none(), "{key}"));
+        }
+    }
+
+    /// The field that nobody sees has all of the text. That must not make a long one slow.
+    #[test]
+    #[ignore = "prints times"]
+    fn how_long_the_window_takes_for_a_long_text() {
+        use rune::{Env, Runtime};
+        for letters in [200, 1000, 4000, 12_000] {
+            let shared = crate::Link::default();
+            {
+                let s = &mut *shared.borrow_mut();
+                crate::fit(s, WINDOW.map(f64::from));
+                s.look.typing = true;
+                s.caret = Some([200.0, 200.0]);
+                let text = "Immer weiter hinein ".repeat(letters / 20);
+                let end = text.len();
+                s.opened = Some((text, end));
+            }
+            let state = State(shared.clone(), Fields::default());
+            let size = (WINDOW[0], WINDOW[1]);
+            let mut rt = Runtime::new(state, crate::view, size, Env::new(true, 2.0));
+            rt.frame(0.0);
+            rt.update(|s, tx| {
+                crate::poll(s, 0.0, tx);
+            });
+            rt.frame(1.0);
+            rt.frame(2.0);
+            let mut times = Vec::new();
+            for i in 0..60 {
+                let start = Instant::now();
+                rt.key(rune::KeyEvent {
+                    key: rune::Key::Text("x".into()),
+                    mods: Default::default(),
+                });
+                rt.frame(3.0 + f64::from(i) / 60.0);
+                times.push(start.elapsed().as_secs_f64() * 1e3);
+            }
+            assert!(!shared.borrow().acts.is_empty());
+            times.sort_by(f64::total_cmp);
+            println!(
+                "{letters} letters: p50 {:.2} ms, most {:.2}",
+                times[30], times[59]
+            );
+        }
     }
 
     /// From the first look at the panel to the end of a shared drawing.

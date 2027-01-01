@@ -15,7 +15,7 @@ mod worlds;
 
 pub use images::Face;
 pub use kit::Kit;
-pub use lod::{Keep, LodRenderer};
+pub use lod::{Keep, LodRenderer, in_parallel};
 pub use picture::{Shot, around};
 pub use resident::Resident;
 pub use tiles::{Clip, Drawn, FrameInfo, Growth, Lines, Motion, PaperLook, Pattern, TileRenderer};

@@ -1281,7 +1281,7 @@ impl LodRenderer {
         faces: &[Face],
         area: Option<&Stroke>,
         halos: usize,
-        lines: &[Lines],
+        lines: &[&Lines],
     ) -> Vec<Group> {
         // A live stroke has to begin from its first point again.
         self.live[0] = Live::default();
@@ -2293,7 +2293,8 @@ impl LodRenderer {
 
 /// The curve leaves the hull of its control points by less than their spacing / 6.
 /// Applies `f` to every element, on up to 8 threads if there are many.
-pub(crate) fn in_parallel<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+/// On several threads if it is worth it.
+pub fn in_parallel<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
     let threads = (items.len() / 250).clamp(1, 8);
     if threads == 1 {
         return items.into_iter().map(f).collect();

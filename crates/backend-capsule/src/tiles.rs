@@ -1443,6 +1443,7 @@ impl TileRenderer {
         });
         let lines: Vec<Lines> = lines.collect();
         self.live.clear();
+        let lines: Vec<&Lines> = lines.iter().collect();
         self.above = self.lod.above(&[], area.as_ref(), halos, &lines);
         (self.own_above, self.live_above) = (0, true);
     }
@@ -1965,7 +1966,7 @@ impl TileRenderer {
     /// The same with lines that are a part of the drawing, and only on their way.
     pub fn above_with(&mut self, faces: &[Face], lines: &[Lines], own: &[Lines]) {
         self.live.clear();
-        let all: Vec<Lines> = lines.iter().chain(own).cloned().collect();
+        let all: Vec<&Lines> = lines.iter().chain(own).collect();
         self.above = self.lod.above(faces, None, 0, &all);
         (self.own_above, self.live_above) = (own.len().min(self.above.len()), false);
     }

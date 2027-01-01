@@ -21,6 +21,8 @@ mod alone;
 #[cfg(test)]
 mod bent;
 #[cfg(test)]
+mod fluid;
+#[cfg(test)]
 mod together;
 
 type P = [f64; 2];

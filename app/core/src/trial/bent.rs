@@ -343,3 +343,110 @@ fn how_long_bending_takes() {
         );
     }
 }
+
+/// Whoever writes gives the text a form and goes on, in a long text as well, whose middle nobody sees. And whoever
+/// zooms in while a text is open gets to its last letter.
+#[test]
+fn a_form_is_chosen_while_one_writes() {
+    let mut t = Trial::large();
+    let words = "Immer weiter hinein, und noch ein Stück, ".repeat(90);
+    t.input(Input::Use(Tool::Text));
+    t.tap([700.0, 300.0]);
+    typed(&mut t, words.trim());
+    t.act(Act::Bend(TextShape::Spiral));
+    assert!(t.b.look.typing);
+    typed(&mut t, &format!("{words}ganz"));
+    t.frame();
+    let [x0, y0, x1, y1] = seen(&mut t);
+    let size = size_of(&t).map(f64::from);
+    assert!(
+        x0 > 0.0 && y0 > 0.0 && x1 < size[0] && y1 < size[1],
+        "nobody sees it"
+    );
+    save(&mut t, "typed_spiral");
+    assert!(t.r.document().last().unwrap().place.depth > 1);
+    assert!(reaches_the_end(&mut t) && !t.b.look.typing);
+    save(&mut t, "typed_deep");
+    t.check();
+    t.input(Input::Undo);
+    assert!(t.r.document().is_empty());
+}
+
+/// Zooms to the last letter of what was written. False: it does not get as large as one could read it.
+fn reaches_the_end(t: &mut Trial) -> bool {
+    let last = t.r.document().last().unwrap().clone();
+    let all = (8 + last.place.depth.max(0) as usize * 12) * 10;
+    for _ in 0..all {
+        let map = last.place.to(t.r.place());
+        let at = t.b.pixel(map.at(last.stroke().points[0].map(f64::from)));
+        if f64::from(last.stroke().width) * map.scale * t.b.cam.zoom > 5.0 {
+            return true;
+        }
+        t.input(Input::Move(at));
+        t.input(Input::Wheel(1.0));
+        t.frame();
+    }
+    false
+}
+
+/// However long a spiral is, and whatever one has just done with it: nothing keeps one from getting to its end.
+#[test]
+fn one_gets_to_the_end_of_every_spiral() {
+    let words = "Immer weiter hinein, und noch ein Stück, ";
+    let make = |t: &mut Trial, letters: usize| {
+        t.input(Input::Use(Tool::Text));
+        t.tap([700.0, 300.0]);
+        typed(t, words.repeat(letters / words.chars().count()).trim());
+        t.act(Act::Bend(TextShape::Spiral));
+        t.frame();
+    };
+    for (letters, state) in [
+        (3600, "chosen"),
+        (3600, "moved"),
+        (3600, "bent"),
+        (12_000, "hand"),
+    ] {
+        let mut t = Trial::large();
+        make(&mut t, letters);
+        t.input(Input::Use(Tool::Hand));
+        t.frame();
+        let first = t.r.document()[0].clone();
+        let map = first.place.to(t.r.place());
+        let on = t.b.pixel(map.at(first.stroke().points[0].map(f64::from)));
+        t.input(Input::Move(on));
+        t.frame();
+        match state {
+            "chosen" => {
+                t.input(Input::Use(Tool::Select));
+                t.input(Input::All);
+            }
+            "hand" => {}
+            _ => {
+                let from = if state == "bent" {
+                    t.b.knobs_seen()[0]
+                } else {
+                    on
+                };
+                t.input(Input::Move(from));
+                t.input(Input::Primary(true));
+                t.input(Input::Move([from[0] + 60.0, from[1] + 30.0]));
+                t.frame();
+                t.input(Input::Primary(false));
+            }
+        }
+        t.frame();
+        let (_, far) = (
+            t.r.place().depth,
+            t.r.document().last().unwrap().place.depth,
+        );
+        let there = reaches_the_end(&mut t);
+        assert!(
+            there,
+            "{letters} {state}: {} of {far}, zoom {}",
+            t.r.place().depth,
+            t.b.cam.zoom
+        );
+        save(&mut t, &format!("end_{state}"));
+        t.check();
+    }
+}

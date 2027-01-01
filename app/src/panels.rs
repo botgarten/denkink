@@ -187,7 +187,8 @@ pub fn panel(p: Panel, s: &Seen, c: &Controls, skin: Skin) -> El {
             .gap(GAP)
             .children(choice.then(|| kinds(s.look, skin)))
             .child(colors(s.look, false, skin))
-            .children(sizes.then(|| widths(s.look, skin))),
+            .children(sizes.then(|| widths(s.look, skin)))
+            .children((sizes && !choice).then(|| forms(skin))),
         Panel::Question => kinds(s.look, skin),
         Panel::Eraser => eraser(s.look, skin),
         Panel::Chosen => chosen(s.look, skin),
@@ -435,6 +436,16 @@ fn fill(look: Look, skin: Skin) -> El {
         .child(cells().children(colors))
 }
 
+/// What the text that is being written goes along.
+fn forms(skin: Skin) -> El {
+    let form = |(key, name, i, shape): (&'static str, &'static str, &'static Icon, TextShape)| {
+        skin.button(key, [name, ""], false, skin.sign(i))
+            .on_press(move |s: &mut State| crate::act(s, Act::Bend(shape)))
+    };
+    let all = FORMS.into_iter().filter(|f| f.3 != TextShape::Along);
+    cells().w_full().children(all.map(form))
+}
+
 fn chosen(look: Look, skin: Skin) -> El {
     let group = if look.grouped {
         does(
@@ -509,6 +520,11 @@ fn chosen(look: Look, skin: Skin) -> El {
             skin.button("card", ["Make a card", ""], false, skin.sign(&icons::CARD))
                 .on_press(|s: &mut State| crate::act(s, Act::IntoCards))
         }))
+        .children(look.along.then(|| {
+            let (key, name, i, shape) = FORMS[FORMS.len() - 1];
+            skin.button(key, [name, ""], false, skin.sign(i))
+                .on_press(move |s: &mut State| crate::act(s, Act::Bend(shape)))
+        }))
         .children(look.dashed.map(|on| {
             let help = ["Dashed arrow", ""];
             skin.button("dashed", help, on, skin.sign_if(on, &icons::DASHED))
@@ -529,22 +545,11 @@ fn chosen(look: Look, skin: Skin) -> El {
             &icons::BACK,
             Input::Front(false),
         ));
-    let bends = look.words.then(|| {
-        let form =
-            |(key, name, i, shape): (&'static str, &'static str, &'static Icon, TextShape)| {
-                skin.button(key, [name, ""], false, skin.sign(i))
-                    .on_press(move |s: &mut State| crate::act(s, Act::Bend(shape)))
-            };
-        let all = FORMS.into_iter();
-        let all = all.filter(|f| look.along || f.3 != TextShape::Along);
-        cells().w_full().children(all.map(form))
-    });
     col()
         .gap(GAP)
         .child(colors(look, false, skin))
         .child(first)
         .child(second)
-        .children(bends)
 }
 
 type Action = fn(&mut State, &mut Tx);
