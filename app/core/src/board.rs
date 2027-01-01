@@ -1608,7 +1608,7 @@ impl Board {
     }
 
     /// The other way round.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "trial"))]
     pub(crate) fn pixel(&self, p: P) -> P {
         [0, 1].map(|i| (p[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0)
     }

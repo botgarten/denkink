@@ -1,52 +1,67 @@
 # Letters of all languages, as strokes
 
-An investigation of 1 January 2027 on an M1 Max. The trial is in the branch `letters` and is not finished code.
+Every letter in Denkink is made of strokes of a pen, like everything else that is drawn. That holds for all scripts, and it is why a text can
+be bent, wound into a spiral, and stays sharp however near one goes.
 
-**In short:** it works. Rune finds the fonts and sets the lines, and we work out the middle of each letter's lines. That gives strokes of
-a pen like all others: no new kind of thing in the renderer, and one sees them without having the font.
+## Where the strokes come from
 
-## How
+- **Latin, Cyrillic and symbols are our own** ([font.rs](../app/core/src/font.rs)). Cyrillic has all letters for Ukrainian and Serbian, too, and
+  pairs such as "To" and "Гд" move closer together.
+- **For all others the system has a font** ([letters.rs](../app/core/src/letters.rs)). Rune chooses it, joins and orders the letters, and breaks
+  the lines, also from right to left. What the font has is an outline, and we work out the middle of its lines
+  ([middle.rs](../app/core/src/middle.rs)):
+  1. The outline is painted on a grid of 256 cells and thinned to its middle.
+  2. Corners get their point back, ends reach as far as before, and lines that go on straight are one stroke.
+  3. The strokes become curves with few points, as thick as the font has them but never thicker than ours.
+- **Without the font one still sees everything,** because the strokes are in the drawing. Nothing changes until somebody writes in the text.
+  Then it is set anew in the font that is there, and undo brings the other one back.
 
-1. Our own letters stay: Latin, Cyrillic, symbols.
-2. For all others `rune-text` chooses a font of the system, joins and orders the letters, and breaks the lines, also from right to left.
-3. `rune-font` gives the outline of each glyph. It is painted on a grid of 256 cells, thinned to its middle, and the net that is left
-   becomes lines: corners get their point back, ends reach as far as before, and lines that go on straight are one stroke.
-4. The lines become curves with few points, as thick as the font has them but never thicker than ours.
+A new character takes 2 to 4 ms, once. 1,020 Chinese letters are 7,100 strokes and 416 kB in the file. As many Latin ones are 1,340 strokes and 27 kB.
 
-Filled outlines were the other way. They need areas with holes, which we do not have, and look like print beside our letters.
+A test goes through 2,614 Chinese characters, 1,016 Korean ones, kana and 14 more scripts. It fails where more than 12 % of a letter has no stroke near
+it, or more than 6 % of the strokes are beside it. The worst is the Arabic ڴ with 10 %. This says that strokes are where they belong, not that they look good.
 
-## What was measured
+## Writing
 
-5,095 characters of 17 scripts. Noted: more than 2 % of the glyph has no line near it, or more than 1 % of the lines are beside it.
+- Right to left the right edge stays where it is, and the text grows to the left. On cards such texts are at the right.
+- The caret, and lines below what is marked, follow letters of both directions in one line, and bent texts as well.
+- Words that an input method is still at are shown on the canvas.
 
-| | Characters | Noted | Strokes each | Points each |
-|---|---|---|---|---|
-| Chinese | 2,986 | 21, at most 4 % missing | 14.0 | 42 |
-| Korean | 1,016 | 0 | 8.0 | 25 |
-| Japanese kana | 182 | 1 | 3.4 | 13 |
-| 14 others | 911 | 18, at most 9 % missing | 1.5 to 4.3 | 7 to 20 |
+## Bending
 
-- 2 to 4 ms for a new character, once. Then it is known.
-- 1,020 Chinese letters in the app: 7,100 strokes, 416 kB in the file (Latin: 1,340 strokes, 27 kB), put in within 124 ms the first time.
-- The search finds 11 of 12 queries in eleven languages as it is. Only hiragana does not find katakana.
-- All 269 tests of the core that are not left out on purpose pass with the trial. Shell, phone, Linux and Windows were not tried.
+- **With the hand:** over a text it shows its corners and the middles of its edges. A corner moves alone, the middle of an edge bends it, and the
+  rest of an edge moves all of it. Inside, the hand moves the text as before. The letters fill what is there.
+- **With one press** when a text is chosen: on an arc, on a wave, in a circle, in a spiral, straight again. If one line is chosen with it, the text goes along that.
+  Each of these has dots for the hand afterwards.
+- **It stays a text.** It can be found, and whoever writes in it writes in its form. A block that is only stretched or askew grows with its text.
+- Lines do not become thicker where a text is stretched.
 
-The numbers say that lines are where they belong, not that they look good. Somebody who reads the language has to look at each script.
+[bent.rs](../app/core/src/bent.rs) says where each place of a plain text goes, and [bending.rs](../app/core/src/board/bending.rs) is what the hand does. In one
+frame, a text of 2,920 strokes takes 8 ms to follow.
 
-## What has to be solved
+## Spirals without an end
 
-1. **Shared drawings with older versions.** `letters_in` works out how many strokes a text has, and `Merge::leftovers` takes away what is
-   too much. With another font or an older version that is another number, so by the code letters could be deleted. Not tried. The number has to
-   be kept with the text, and devices have to say that they know it, as they do for writing together.
-2. **Writing.** `Layout` has to be made of whole lines and not of single letters, or Hebrew runs the wrong way. Cursor and marking from Rune.
-   Typing with an input method has to be tried for Chinese and Japanese.
-3. **Fonts that Rune cannot outline.** PingFang on the Mac gives nothing, Hiragino Sans GB does. Each system needs such a list, and a check
-   that falls back to another font if nothing comes.
-4. **Small faults:** slight bends near ends, and short lines that are pruned although they belong there (葱).
-5. **PDF.** The letters are lines there. An unseen text above them makes it possible to search and copy. Not tried.
-6. **Licenses.** Whether shapes that come from the fonts of Apple may be kept in drawings has to be read up. Noto is free to use.
+Letters become smaller with each turn. They would soon be smaller than the numbers of one depth can tell, so each letter lies at the depth of its own size, like something
+that was drawn there. One can go in as with everything else.
 
-## Our own letters
+- Around the middle no number is exact enough to turn all letters at once. So whoever turns a spiral, makes it larger or copies it, gets it laid out again around its middle.
+- A very long text shrinks more slowly, so that its last letter is at most 2^95 times smaller than the first one.
 
-л and Л have a kink, м is too wide, and there is no kerning. ґ, є and the letters of Serbian and Kazakh are missing; the way above
-fills them in at once.
+## Finding
+
+- The search takes hiragana for katakana, wide letters for plain ones, and leaves out the signs for vowels in Arabic and Hebrew, as most people do.
+- A PDF or SVG has the words above the strokes, unseen. So they can be found and copied. Tried with two readers for PDF, in German, Russian, Japanese, Hebrew, Arabic and Hindi.
+
+## Files and older versions
+
+- A text says how many strokes it has if others may count another number, and how it is bent. Only drawings with such texts are written as version 6, which versions up to
+  0.2.1 cannot open. All others stay as they were.
+- **In a shared drawing** older versions would take letters away that they do not count. So devices say that they know this, and the others get such texts as strokes that
+  say nothing: they see them, and can move and erase them. If they do, it is no longer a text for anybody.
+
+## What is open
+
+- Somebody who reads the language has to look at each script.
+- Fonts on Android, Linux and Windows were not looked at. Rune chooses them as on the Mac. Where a font has no outlines, as PingFang on the Mac, another one is taken.
+- Whether shapes that come from Apple's fonts may be kept in drawings has to be read up. Noto is free to use.
+- Small bends near the ends of some letters.

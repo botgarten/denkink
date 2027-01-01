@@ -10,7 +10,8 @@ What one can do in the app for computers. `?` in the app shows all keys. On Linu
 | All drawings | G. Small pictures on the paper in use. They are kept in the folder `Previews`, so they are there at once, and one that is older than its drawing is seen until the new one is ready. N changes it here as well. Other names, the trash. Every drawing can be deleted, the open one too, always after a question (Enter deletes, Escape does not). It is saved first, and the latest of the others opens |
 | All keys | A quiet word in the lower right corner. A second on it, a click or ? shows all keys and what the mouse and the trackpad do. A click, any key or a quick move closes it |
 | Names at once | A new layer or place starts with the cursor in its name, which is marked: typing replaces it, Enter or a press elsewhere keeps it |
-| Text | W. Letters are single strokes with round ends, so they are sharp at any zoom. Latin, Greek in part, Cyrillic |
+| Text | W. Letters are single strokes with round ends, so they are sharp at any zoom. Latin and Cyrillic are our own, and all other scripts come from the fonts of the system, see [letters.md](letters.md) |
+| Bent texts | With the hand at the corners and edges of a text, or with a button when it is chosen: on an arc, a wave, in a circle, in a spiral that one can zoom into, or along a line that is chosen with it. They stay texts |
 | Emojis | In texts, drawn by the system as small pictures. They move, turn and go with their text |
 | Hand | D. Corners and edges of straight shapes move alone, and a rectangle pulled at an edge stays one. Curves give way like a wire. Inside of a shape, on texts and images, on a group of several lines, or with ⇧ it moves the whole thing, on the ends of an arrow it aims anew, and beside everything it moves the canvas |
 | Inside of shapes | C colors what is chosen, or whatever lines go around at the pointer: plain, hatched, empty again. It does not matter in how many strokes that was drawn, and an opening up to about a third of its size counts as closed. If no single stroke goes around it, the color is a stroke of its own whose line cannot be seen, below the others. One can see through it, so a box around a text does not hide it. Other colors are in the panel of what is chosen, once there is something inside. The eraser rubs it out where no line is |
@@ -30,14 +31,14 @@ What one can do in the app for computers. `?` in the app shows all keys. On Linu
 | Menu at the pointer | Right click, or a tap with two fingers on the trackpad: the same menu as `…`. What is pasted from it goes there. Held and moved, the right button moves the canvas |
 | Settings of a tool, menu, paper, colors | Close when the pointer has been over the canvas for 1.5 s |
 | Layers | L |
-| Search | ⌘F, over texts, places and layers, in all drawings. Forgives wrong, missing and swapped letters, accents and capitals. ↑↓ fly from find to find, ↩ stays there, Esc goes back. 5,000 texts take 1 to 11 ms |
+| Search | ⌘F, over texts, places and layers, in all drawings. Forgives wrong, missing and swapped letters, accents and capitals, in all scripts. ↑↓ fly from find to find, ↩ stays there, Esc goes back. 5,000 texts take 1 to 11 ms |
 | Search in other drawings | A find there is shown as a picture beside the list, and ↩ opens that drawing at it. The name of a drawing narrows it down: "garden invoice". Places and layers count if somebody named them. Another thread reads the files when ⌘F is pressed, and later only those that changed: ten drawings with 20,000 strokes take 57 ms the first time and 0.2 ms after that, a picture mostly 25 to 40 ms |
 | Dashed arrows | A once more, or in the panel of the arrow, on both apps. Arrows that are chosen can be changed, too. They hold on to things, bend and are erased like others. In the file they are arrows with pressure, see [dash.rs](../crates/bench-core/src/dash.rs), so older versions show them without gaps |
 | Pictures | A button in the bar, or ⇧⌘I. In a narrow window it is only in the menu |
 | Deleting without choosing | ⌫ takes away what pen, marker or arrow have just drawn, and pressed again, what they drew before that. With the hand it is what one holds or has held last, a group as a whole. Also in the middle of a stroke or a move. Nothing goes that is out of sight, and undo brings it back |
 | Lists with keys alone | In both lists: ↑↓ choose, ⌥↑↓ sort, ↩ name, ⌫ delete, + add. Space hides a layer, ⇧↩ puts what is chosen into it, 1 to 9 fly to a place. ⇧K and ⇧L add without opening the list first. Names are kept as they are typed |
 | Dark paper, dots, lines, squares | N, and P for the pattern. Pictures always have white paper |
-| PDF and SVG | Export |
+| PDF and SVG | Export, with words that can be found and copied |
 | Smoothing | Strokes are smoothed by their shape, so the line does not lag behind the pointer |
 | Trackpad | Can be used as a drawing pad, with a finger |
 | Saving | About a second after each change, and at once when another app comes to the front |

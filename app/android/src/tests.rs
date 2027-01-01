@@ -1431,6 +1431,44 @@ fn what_is_chosen_keeps_its_own_colors() {
     std::fs::remove_dir_all(folder).ok();
 }
 
+/// A finger finds where a text can be bent: after one tap on it, its corners are there to be taken. And it gets a form
+/// with one press.
+#[test]
+fn a_finger_bends_a_text() {
+    let folder = folder("bends");
+    let mut p = Phone::new(&folder);
+    p.press("text");
+    p.tap([80.0, 300.0]);
+    write(&mut p, "Hallo Welt");
+    p.press("done");
+    let form = |p: &Phone| {
+        let all = p.strokes();
+        let text = all[0].stroke().extra().text.clone().expect("a text");
+        assert_eq!(&*text.content, "Hallo Welt");
+        text.form.is_some()
+    };
+    assert!(!form(&p));
+    let plain = p.strokes();
+    p.press("hand");
+    p.tap([84.0, 300.0]);
+    assert!(!p.look().typing);
+    let knobs = p.canvas().borrow().board.knobs_seen();
+    let corner = knobs[1].map(|v| v / *TEST_SCALE);
+    // Nobody hits it exactly.
+    let from = [corner[0] + 9.0, corner[1] - 7.0];
+    p.draw(&[from, [from[0] + 40.0, from[1] - 90.0]]);
+    assert!(form(&p) && !p.look().typing);
+    assert_eq!(p.strokes().len(), plain.len());
+    p.press("select");
+    p.tap([84.0, 300.0]);
+    assert!(p.look().words && p.rt.find("along").is_none());
+    p.press("spiral");
+    assert!(form(&p));
+    p.press("straight");
+    assert!(!form(&p));
+    std::fs::remove_dir_all(folder).ok();
+}
+
 /// The phone sleeps until something asks for another picture. So whatever comes from another thread has to ask for as many
 /// as it takes until it can be seen.
 #[test]

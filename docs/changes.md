@@ -13,6 +13,7 @@ of somebody else's hand.
   letters of a text that is typed anew. Copies and all other pieces are new.
 - **Older files** get their ids when they are read, each time the same ones. They become version 5 when something is changed
   and saved. Versions before this one cannot read them after that.
+- **Version 6** is only for drawings with texts that are bent, or in scripts that are not our own. See [letters.md](letters.md).
 - `trial.rs` looks after every step whether all ids are there, single and never given twice, whether undo and redo bring back
   the same ones, and whether they are the same after saving and reading.
 

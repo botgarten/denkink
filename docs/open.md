@@ -11,6 +11,7 @@
 - Numbers from the phone: frames, and the way from finger to line.
 - Clearing up the sessions of Claude Code after a real agent of opencode.
 - Another phone, with another graphics chip.
+- Letters of other scripts on Android, Linux and Windows, and somebody who reads them, see [letters.md](letters.md).
 - Joining a shared drawing, and deleting the one that is open, still read a large drawing without the logo, and the window waits.
 
 - **Linux and Windows on real computers:** a graphics chip, a pen, a touchpad, a touch screen and a camera. All tests have run on a
@@ -27,6 +28,7 @@
 
 ## Before others get the app
 
+- Reading up whether shapes from Apple's fonts may be kept in drawings.
 - Registering `app.denkink` with the key for signing, as Google wants it outside of its store as well.
 - For the Mac: signed with a developer account and checked by Apple, or everybody has to allow it by hand, as with the first release.
 - For Windows: signed, or SmartScreen warns everybody who starts the installer.

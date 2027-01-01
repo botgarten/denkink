@@ -477,7 +477,7 @@ fn anything(t: &mut Trial, d: &mut Dice) {
             if knobs.is_empty() {
                 return;
             }
-            let from = t.b.pixel(knobs[d.next(knobs.len() as u64) as usize]);
+            let from = knobs[d.next(knobs.len() as u64) as usize];
             t.input(Input::Move(from));
             t.input(Input::Primary(true));
             let by = [0, 1].map(|i| from[i] + (b[i] - from[i]) * 0.2);

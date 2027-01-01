@@ -61,10 +61,7 @@ fn a_text_is_bent_with_the_hand() {
     t.input(Input::Move([plain[0] + 8.0, (plain[1] + plain[3]) / 2.0]));
     t.frame();
     save(&mut t, "bent_0");
-    let knob = |t: &mut Trial, i: usize| -> P {
-        let lines = t.b.knobs_seen();
-        t.b.pixel(lines[i])
-    };
+    let knob = |t: &mut Trial, i: usize| -> P { t.b.knobs_seen()[i] };
     // A corner, and then the middle of the upper edge.
     let corner = knob(&mut t, 1);
     pull(&mut t, corner, [corner[0] + 60.0, corner[1] - 160.0]);
@@ -307,4 +304,42 @@ fn older_versions_get_what_they_can_count() {
     };
     assert_eq!(texts(true).len(), 3);
     assert_eq!(texts(false), HashSet::from(["Hallo Welt".to_string()]));
+}
+
+#[test]
+#[ignore = "prints times"]
+fn how_long_bending_takes() {
+    for n in [1, 10, 40] {
+        let mut t = Trial::large();
+        let words = "Ein Text mit einigen Worten, der sich biegen lässt. ".repeat(n);
+        write(&mut t, [300.0, 200.0], words.trim());
+        t.input(Input::Use(Tool::Hand));
+        t.input(Input::Move([304.0, 200.0]));
+        t.frame();
+        let from = t.b.knobs_seen()[1];
+        t.input(Input::Move(from));
+        t.frame();
+        t.input(Input::Primary(true));
+        let mut times: Vec<f64> = (0..40)
+            .map(|i| {
+                let by = f64::from(i);
+                let start = Instant::now();
+                t.input(Input::Move([from[0] + 5.0 * by, from[1] - 3.0 * by]));
+                start.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        t.input(Input::Primary(false));
+        times.sort_by(f64::total_cmp);
+        let form = text_of(&mut t).form;
+        assert!(matches!(form.as_deref(), Some(Form::Block(_))), "not bent");
+        let strokes = t.r.document().len();
+        choose_all(&mut t);
+        let start = Instant::now();
+        t.act(Act::Bend(TextShape::Spiral));
+        let spiral = start.elapsed().as_secs_f64() * 1000.0;
+        println!(
+            "{strokes} strokes: {:.2} ms, at most {:.2} ms, as a spiral {spiral:.1} ms",
+            times[20], times[39]
+        );
+    }
 }

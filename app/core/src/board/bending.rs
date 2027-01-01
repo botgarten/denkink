@@ -48,20 +48,20 @@ impl Framed {
     }
 
     /// What is held at a place of the canvas.
-    fn knob(&self, p: P, pt: f64) -> Option<Knob> {
+    fn knob(&self, p: P, pt: f64, reach: f64) -> Option<Knob> {
         let (b, form) = (&self.block, self.form());
         let all = knobs_of(b, pt);
         let (at, pt) = (b.taken(p), pt / b.em[0].hypot(b.em[1]));
         let far = |q: P| (q[0] - at[0]).hypot(q[1] - at[1]);
         let near = all.iter().map(|(k, q)| (*k, far(*q)));
         let near = near.min_by(|a, b| a.1.total_cmp(&b.1));
-        if let Some((k, _)) = near.filter(|n| n.1 < 1.3 * HOLD_PT * pt) {
+        if let Some((k, _)) = near.filter(|n| n.1 < 1.3 * reach * pt) {
             return Some(k);
         }
         let most = if inside(&b.edge(), p) {
             INSIDE_PT
         } else {
-            HOLD_PT
+            reach
         };
         let edge = bent::near_edge(&form, at).filter(|e| e.1 < most * pt);
         edge.map(|e| Knob::Edge(e.0))
@@ -69,7 +69,7 @@ impl Framed {
 
     fn is_near(&self, p: P, pt: f64) -> bool {
         let edge = self.block.edge();
-        inside(&edge, p) || away(&edge, p) < LEAVE_PT * pt || self.knob(p, pt).is_some()
+        inside(&edge, p) || away(&edge, p) < LEAVE_PT * pt || self.knob(p, pt, HOLD_PT).is_some()
     }
 
     fn lines(&self, now: Option<Knob>, pt: f64) -> Vec<Lines> {
@@ -232,6 +232,15 @@ impl Board {
         })
     }
 
+    /// So many points from a dot, it is taken. A finger covers what it points at.
+    fn reach(&self) -> f64 {
+        if self.steady > STILL_PT {
+            2.0 * HOLD_PT
+        } else {
+            HOLD_PT
+        }
+    }
+
     /// Finds the text that the hand is at.
     pub(super) fn look_for_bends(&mut self, r: &mut TileRenderer) {
         if self.look.tool != Tool::Hand || self.select.also == Also::Add {
@@ -270,7 +279,7 @@ impl Board {
         self.look_for_bends(r);
         let (p, pt) = (self.world(self.pointer), self.pt());
         let Some(f) = &self.framed else { return false };
-        let Some(knob) = f.knob(p, pt) else {
+        let Some(knob) = f.knob(p, pt, self.reach()) else {
             return false;
         };
         let (from, form) = (f.block.taken(p), f.form());
@@ -343,18 +352,18 @@ impl Board {
             return Some(lines_of(&t.blocks[0], Some(b.knob), pt));
         }
         let f = self.framed.as_ref()?;
-        Some(f.lines(f.knob(self.world(self.pointer), pt), pt))
+        Some(f.lines(f.knob(self.world(self.pointer), pt, self.reach()), pt))
     }
 
-    /// Where the text that the hand is at can be held, for tests.
-    #[cfg(test)]
-    pub(crate) fn knobs_seen(&self) -> Vec<P> {
+    /// Where the text that the hand is at can be held, in pixels of the window.
+    #[cfg(any(test, feature = "trial"))]
+    pub fn knobs_seen(&self) -> Vec<P> {
         let Some(f) = &self.framed else {
             return Vec::new();
         };
         let b = &f.block;
         let all = bent::knobs(&form_of(b), b.layout.size, b.layout.back);
-        all.iter().map(|k| b.put(k.1)).collect()
+        all.iter().map(|k| self.pixel(b.put(k.1))).collect()
     }
 
     /// Gives all chosen texts a form.
