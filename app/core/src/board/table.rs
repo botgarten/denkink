@@ -1776,8 +1776,12 @@ impl Board {
         let (pt, area) = (t.pt, t.area);
         let taken = self.taken(&things, &but);
         let end = [0, 1].map(|i| at[i] + sizes.size[i] * pt);
-        let hits = |b: &Edges| b[0] < end[0] && b[2] > at[0] && b[1] < end[1] && b[3] > at[1];
-        let fits = end[0] <= area[2] && end[1] <= area[3] && !taken.iter().any(hits);
+        let hits =
+            |b: &Edges, [x0, y0, x1, y1]: Edges| b[0] < x1 && b[2] > x0 && b[1] < y1 && b[3] > y0;
+        // What was across it before, such as an arrow, is no reason to go.
+        let new = |b: &&Edges| hits(b, [at[0], at[1], end[0], end[1]]) && !hits(b, thing.around);
+        let free = !taken.iter().any(|b| new(&b));
+        let fits = end[0] <= area[2] && end[1] <= area[3] && free;
         let at = if fits {
             at
         } else {

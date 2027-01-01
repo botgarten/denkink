@@ -52,6 +52,8 @@ pub use table::{
     is_told, says, signed, signed_again, span, step,
 };
 use writing::Typing;
+#[cfg(test)]
+pub(crate) use writing::letters_in;
 
 type P = [f64; 2];
 
@@ -3477,7 +3479,7 @@ impl Board {
         if self.holds_table() {
             r.above_with(&[], &[], &self.arrows_along(r));
         } else if self.typing.is_some() {
-            r.overlay(self.caret().as_ref());
+            r.above(&[], &self.caret());
         } else if self.look.tool == Tool::Select {
             let (faces, lines) = self.select.shape(self.pt());
             r.above_with(&faces, &lines, &self.arrows_along(r));

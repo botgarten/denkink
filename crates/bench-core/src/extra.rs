@@ -106,7 +106,7 @@ impl std::fmt::Debug for ImageData {
 }
 
 /// The text that a stroke is a part of. All strokes of a text have the same one, and one group.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Text {
     pub content: Arc<str>,
     /// Where its first line begins, and the way from there along the line that is as long as the
@@ -115,6 +115,48 @@ pub struct Text {
     pub em: [f32; 2],
     /// Lines are broken at this many times the height of the letters. 0: never.
     pub wrap: f32,
+    /// How many strokes all of it has, if other computers or older versions may count another number. 0: as many as
+    /// everybody counts.
+    pub strokes: u32,
+    /// How it is bent. None: not at all.
+    pub form: Option<Arc<Form>>,
+}
+
+impl PartialEq for Text {
+    fn eq(&self, o: &Self) -> bool {
+        let same = self.content == o.content
+            && self.wrap == o.wrap
+            && self.strokes == o.strokes
+            && self.form == o.form;
+        // The letters of a spiral are at many depths, and each has its place from there.
+        let deep = matches!(self.form.as_deref(), Some(Form::Spiral(_)));
+        same && (deep || self.at == o.at && self.em == o.em)
+    }
+}
+
+/// What a text is bent along. All numbers are in heights of its letters, as seen from where it begins: x goes along `em`,
+/// and y down from there.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Form {
+    /// A block, which the text fills: four curved edges. Its corners are 0, 3, 6 and 9, from the upper left one on to the
+    /// right, and between them is where the edges are led to.
+    Block([[f32; 2]; 12]),
+    /// A line that the letters stand on: a smooth one through these points.
+    Line(Vec<[f32; 2]>),
+    Spiral(Spiral),
+}
+
+/// Around the place where the text begins, which is its middle, letters become smaller with each turn. There is no end to
+/// that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spiral {
+    /// How far the first letter is from the middle, and in which direction.
+    pub radius: f32,
+    pub angle: f32,
+    /// How large a letter is one turn later. Less than 1.
+    pub shrink: f32,
+    /// It goes around to the left.
+    pub left: bool,
 }
 
 /// The groups that the ends of an arrow hold on to, if any. Its points are the start, the tip, one

@@ -165,6 +165,7 @@ fn is_unknown(i: &ImageData) -> bool {
     i.rgba.is_empty()
 }
 
+#[derive(Clone)]
 struct Record {
     id: Id,
     by: u16,
@@ -175,6 +176,7 @@ struct Record {
 }
 
 /// Changes on their way to others. Writing it down takes a while if it is much, and can be done anywhere.
+#[derive(Clone)]
 pub struct Parcel {
     people: Vec<Participant>,
     /// Up to which time everything of whom is in here or was told before.
@@ -1596,6 +1598,27 @@ fn pattern(n: u8) -> Pattern {
 //             and whether nothing more is said about it (2). The others come in the sequence of the drawing
 
 impl Parcel {
+    /// For versions that count the letters of some texts wrong, and then take away what is too much of them. They get those as
+    /// strokes that say nothing. So they see them, and can move and erase them.
+    pub fn encode_for_older(mut self) -> Vec<u8> {
+        for d in self.records.iter_mut().filter_map(|r| r.is.as_mut()) {
+            let text = d.stroke().extra().text.as_ref();
+            if text.is_some_and(|t| t.strokes > 0 || t.form.is_some()) {
+                *d = d.changed(|s| s.set_extra(|e| e.text = None));
+            }
+        }
+        self.encode()
+    }
+
+    /// `letters`: whoever gets it counts like this version.
+    pub fn encode_as(self, letters: bool) -> Vec<u8> {
+        if letters {
+            self.encode()
+        } else {
+            self.encode_for_older()
+        }
+    }
+
     pub fn encode(self) -> Vec<u8> {
         let mut stubs: HashMap<Name, Arc<ImageData>> = HashMap::new();
         let names: HashMap<usize, Name> = self.images.into_iter().collect();

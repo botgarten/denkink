@@ -12,7 +12,7 @@ use crate::change::{SHAPE, Step};
 use crate::font::Layout;
 use backend_capsule::{Drawn, Motion, Shot, TileRenderer, around};
 use bench_core::{
-    Arrow, Id, ImageData,
+    Arrow, Id, ImageData, Text,
     camera::Camera,
     deep::{Map, Place},
 };
@@ -463,8 +463,33 @@ impl Board {
             color,
             text: text.into(),
             layout: Layout::new(text, wrap),
+            form: None,
         };
         self.lettered((who, group), place, &block)
+    }
+
+    /// Other words in the place of `was`, turned and bent like those.
+    pub(super) fn letters_as(
+        &mut self,
+        was: &Text,
+        whose: (u16, Id),
+        place: &Place,
+        (at, _, wrap): (P, f64, f64),
+        text: &str,
+        color: [u8; 4],
+    ) -> Vec<Drawn> {
+        let block = Block {
+            part: 0,
+            start: 0,
+            at,
+            em: was.em.map(f64::from),
+            wrap,
+            color,
+            text: text.into(),
+            layout: Layout::new(text, wrap),
+            form: was.form.clone(),
+        };
+        self.lettered(whose, place, &block)
     }
 
     pub(super) fn lettered(

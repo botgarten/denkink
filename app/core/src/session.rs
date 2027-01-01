@@ -50,6 +50,9 @@ const CAME: u8 = 3;
 const WRITES: u8 = 1;
 /// And this: it shows somebody who thinks along, also if that is at another computer.
 const THINKS: u8 = 2;
+/// And this: it has texts in all scripts, and bent ones.
+const LETTERS: u8 = 4;
+const ALL: u8 = WRITES | THINKS | LETTERS;
 
 /// How it stands, for the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -214,6 +217,8 @@ struct Peer {
     /// Their version can write in a text together with others, and shows somebody who thinks along.
     writes: bool,
     thinks: bool,
+    /// See `LETTERS`.
+    letters: bool,
     people: Vec<Person>,
     /// The table there, signed. Empty: there is none.
     table: Vec<u8>,
@@ -233,6 +238,8 @@ struct Welcome {
     share: Option<ShareId>,
     writes: bool,
     thinks: bool,
+    /// See `LETTERS`.
+    letters: bool,
     version: Vec<(u64, u32)>,
     at: Place,
     cam: Camera,
@@ -339,7 +346,7 @@ fn hello(name: &str, number: u64, v: &[(u64, u32)], proof: Option<Vec<u8>>) -> H
     list(&mut b, name.as_bytes());
     put_version(&mut b, v);
     list(&mut b, &proof.unwrap_or_default());
-    b.push(WRITES | THINKS);
+    b.push(ALL);
     Hello(b)
 }
 
@@ -811,6 +818,7 @@ impl Session {
                     came: Way::Quiet,
                     writes,
                     thinks,
+                    letters: flags & LETTERS != 0,
                     people: Vec::new(),
                     table: Vec::new(),
                     thought: Vec::new(),
@@ -977,10 +985,12 @@ impl Session {
         // Older versions do not read this.
         list(&mut m, &proof.unwrap_or_default());
         list(&mut m, &self.share.map_or(Vec::new(), |s| s.to_vec()));
-        m.push(WRITES | THINKS);
+        m.push(ALL);
         self.link.send(&[guest], Kind::Welcome, m);
+        let letters = self.has_letters(guest);
         self.link.send_made(guest, Kind::Parcel, move || {
-            parcels.into_iter().map(Parcel::encode).collect()
+            let all = parcels.into_iter();
+            all.map(|p| p.encode_as(letters)).collect()
         });
         self.sit(b);
     }
@@ -1040,12 +1050,14 @@ impl Session {
             share: None,
             writes: false,
             thinks: false,
+            letters: false,
         };
         if let (Some(i), Ok(proof)) = (&self.invitation, m.list()) {
             w.contact = contacts::proven(proof, &i.host(), &self.link.id);
             w.share = m.list().ok().and_then(|s| s.try_into().ok());
             let flags = m.array().map_or(0, |[b]| b);
             (w.writes, w.thinks) = (flags & WRITES != 0, flags & THINKS != 0);
+            w.letters = flags & LETTERS != 0;
         }
         if let Some((key, device)) = w.contact {
             self.met.push(Event::Met(key, w.name.clone(), device));
@@ -1062,6 +1074,7 @@ impl Session {
             came: Way::Quiet,
             writes: w.writes,
             thinks: w.thinks,
+            letters: w.letters,
             people: Vec::new(),
             table: Vec::new(),
             thought: Vec::new(),
@@ -1087,8 +1100,10 @@ impl Session {
             self.state = State::Joined;
             if let Some(s) = &mut b.shared {
                 let parcels = s.merge.since(&b.doc, &w.version);
+                let letters = w.letters;
                 self.link.send_made(guest, Kind::Parcel, move || {
-                    parcels.into_iter().map(Parcel::encode).collect()
+                    let all = parcels.into_iter();
+                    all.map(|p| p.encode_as(letters)).collect()
                 });
             }
             return Ok(());
@@ -1214,18 +1229,26 @@ impl Session {
             return;
         }
         // Written down once for all, and not by the thread that draws.
-        let parcel = Mutex::new(Some(parcel));
-        let all = Arc::new((parcel, OnceLock::<Vec<u8>>::new()));
+        let all = Arc::new((
+            Mutex::new(parcel),
+            [const { OnceLock::<Vec<u8>>::new() }; 2],
+        ));
         for guest in to {
-            let all = all.clone();
+            let (all, letters) = (all.clone(), self.has_letters(guest));
             self.link.send_made(guest, Kind::Parcel, move || {
                 let make = || {
-                    let parcel = all.0.lock().expect("a parcel").take();
-                    parcel.map(Parcel::encode).unwrap_or_default()
+                    let parcel = all.0.lock().expect("a parcel").clone();
+                    parcel.encode_as(letters)
                 };
-                vec![all.1.get_or_init(make).clone()]
+                vec![all.1[usize::from(letters)].get_or_init(make).clone()]
             });
         }
+    }
+
+    /// Whether the version there has texts in all scripts.
+    fn has_letters(&self, guest: Guest) -> bool {
+        let p = self.peers.iter().find(|p| p.guest == guest);
+        p.is_some_and(|p| p.letters)
     }
 
     // --- Images ---

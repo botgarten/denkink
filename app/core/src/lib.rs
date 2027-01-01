@@ -8,6 +8,7 @@
 #[cfg(feature = "agents")]
 pub mod agents;
 pub mod around;
+pub mod bent;
 pub mod board;
 pub mod body;
 pub mod brand;

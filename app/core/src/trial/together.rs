@@ -208,9 +208,7 @@ fn fits_together(t: &mut Trial, seed: u64) {
             }
         }
         for (text, n) in &texts {
-            let all = crate::font::Layout::new(&text.content, f64::from(text.wrap))
-                .lines
-                .len();
+            let all = crate::board::letters_in(text);
             let known = || t.b.shared.as_ref().unwrap().merge.say(*g);
             assert!(
                 *n == all,
@@ -1858,11 +1856,7 @@ fn whole_texts(t: &mut Trial) -> Vec<String> {
             None => texts.push((e.group, x.clone(), 1)),
         }
     }
-    let long = |x: &bench_core::Text| {
-        crate::font::Layout::new(&x.content, f64::from(x.wrap))
-            .lines
-            .len()
-    };
+    let long = |x: &bench_core::Text| crate::board::letters_in(x);
     for (_, x, n) in &texts {
         assert_eq!(*n, long(x), "strokes of {:?}", x.content);
     }

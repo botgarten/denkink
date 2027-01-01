@@ -849,7 +849,8 @@ impl Board {
             wrap => wrap,
         };
         let line = (was.at.map(f64::from), em, wrap);
-        let new = self.letters((self.doc.me, e.group), &first.place, line, words, color);
+        let group = (self.doc.me, e.group);
+        let new = self.letters_as(was, group, &first.place, line, words, color);
         let keys = r.keys_at_end(new.len(), self.doc.rank(e.layer), true);
         let new = new.iter().zip(keys);
         let new: Vec<Drawn> = new

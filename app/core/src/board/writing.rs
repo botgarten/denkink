@@ -3,6 +3,7 @@
 
 use super::cards::{self, Form, LARGE, ROOM, SMALL, Sizes, TINY, WIDE};
 use super::{Board, P, Typed, asking::Asked, with};
+use crate::bent::{self, Bent};
 use crate::change::Step;
 use crate::cursor::{COLORS, LETTERS_PT};
 use crate::font::{self, Layout};
@@ -11,8 +12,8 @@ use crate::script::{Say, Shared, Spot};
 use crate::select;
 use crate::settings::{CARDS, LETTERS};
 use crate::shapes;
-use backend_capsule::{Drawn, TileRenderer};
-use bench_core::{Card, Fill, Id, Image, ImageData, Stroke, Text, deep::Map};
+use backend_capsule::{Drawn, Lines, TileRenderer};
+use bench_core::{Card, Fill, Form as TextForm, Id, Image, ImageData, Stroke, Text, deep::Map};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
@@ -33,6 +34,8 @@ pub struct Block {
     pub color: [u8; 4],
     pub text: String,
     pub layout: Layout,
+    /// How it is bent, as in `Text`.
+    pub form: Option<Arc<TextForm>>,
 }
 
 /// A text or a card that is being typed.
@@ -79,7 +82,10 @@ struct OnCard {
 }
 
 /// How many strokes a text has.
-pub(super) fn letters_in(t: &Text) -> usize {
+pub(crate) fn letters_in(t: &Text) -> usize {
+    if t.strokes > 0 {
+        return t.strokes as usize;
+    }
     Layout::new(&t.content, f64::from(t.wrap)).lines.len()
 }
 
@@ -89,16 +95,31 @@ impl Block {
         [-self.em[1], self.em[0]]
     }
 
-    /// From the coordinates of the layout to the canvas.
-    fn place(&self, p: P) -> P {
+    /// From heights of the letters, as its form has them, to the canvas.
+    pub fn put(&self, p: P) -> P {
         let down = self.down();
         [0, 1].map(|i| self.at[i] + self.em[i] * p[0] + down[i] * p[1])
     }
 
-    fn back(&self, p: P) -> P {
+    pub fn taken(&self, p: P) -> P {
         let (d, q) = (self.down(), [p[0] - self.at[0], p[1] - self.at[1]]);
         let long = self.em[0] * self.em[0] + self.em[1] * self.em[1];
         [self.em, d].map(|e| (q[0] * e[0] + q[1] * e[1]) / long)
+    }
+
+    pub fn bent(&self) -> Option<Bent> {
+        let form = self.form.as_ref()?;
+        Some(Bent::new(form, self.layout.size))
+    }
+
+    /// From the coordinates of the layout to the canvas.
+    fn place(&self, p: P) -> P {
+        self.put(self.bent().map_or(p, |b| b.at(p)))
+    }
+
+    fn back(&self, p: P) -> P {
+        let p = self.taken(p);
+        self.bent().map_or(p, |b| b.back(p))
     }
 
     fn holds(&self, p: P) -> bool {
@@ -107,19 +128,41 @@ impl Block {
         x > -0.5 && x < size[0].max(1.0) + 1.0 && y > -1.2 && y < size[1] + 0.6
     }
 
+    /// Around it, in the order of a hand that draws it.
+    pub fn edge(&self) -> Vec<P> {
+        let size = self.layout.size;
+        match self.bent() {
+            Some(b) => b.edge(size).into_iter().map(|p| self.put(p)).collect(),
+            None => {
+                let [x0, y0, x1, y1] = crate::bent::around(size);
+                let all = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+                all.map(|p| self.put(p)).to_vec()
+            }
+        }
+    }
+
     pub fn as_text(&self) -> Text {
         Text {
             content: self.text.trim_end().into(),
             at: self.at.map(|v| v as f32),
             em: self.em.map(|v| v as f32),
             wrap: self.wrap as f32,
+            strokes: match self.layout.differs || self.form.is_some() {
+                true => self.layout.lines.len() as u32,
+                false => 0,
+            },
+            form: self.form.clone(),
         }
     }
 
     /// Its strokes. They do not know yet that they are one text.
     pub fn strokes(&self, group: Id, layer: Id) -> impl Iterator<Item = Stroke> {
+        let bent = self.bent();
         self.layout.lines.iter().map(move |l| {
-            let mut s = self.letter(l);
+            let mut s = match &bent {
+                Some(b) => self.letter(&bent::line(l, |p| b.at(p))),
+                None => self.letter(l),
+            };
             s.set_extra(|e| (e.group, e.layer) = (group, layer));
             s
         })
@@ -133,7 +176,7 @@ impl Block {
             points: l
                 .points
                 .iter()
-                .map(|p| self.place(*p).map(|v| v as f32))
+                .map(|p| self.put(*p).map(|v| v as f32))
                 .collect(),
             width: (l.thick * self.em[0].hypot(self.em[1])) as f32,
             color: self.color,
@@ -237,7 +280,13 @@ impl Typing {
             self.blocks = blocks;
         } else {
             let b = &mut self.blocks[0];
+            let before = b.layout.size[0];
             b.layout = Layout::new(&self.text, b.wrap);
+            // What is read from right to left grows to the left.
+            if b.layout.back && b.form.is_none() {
+                let by = before - b.layout.size[0];
+                b.at = [0, 1].map(|i| b.at[i] + b.em[i] * by);
+            }
             b.text.clone_from(&self.text);
         }
         for b in &self.blocks {
@@ -578,7 +627,9 @@ impl Board {
             wrap: t.wrap.into(),
             color: d.stroke().color,
             text: String::new(),
-            layout: Layout::new("", 0.0),
+            // Where its right edge is counts, if it is read from there.
+            layout: Layout::new(&t.content, t.wrap.into()),
+            form: t.form.clone(),
         };
         let text = t.content.to_string();
         Some(Typing {
@@ -612,6 +663,7 @@ impl Board {
             color: pen.color,
             text: String::new(),
             layout: Layout::new("", 0.0),
+            form: None,
         };
         Typing {
             was: (String::new(), (block.em, block.color)),
@@ -1111,13 +1163,15 @@ impl Board {
         Ok(())
     }
 
-    /// The caret, or a line below what is marked.
-    pub(super) fn caret(&self) -> Option<Stroke> {
-        let t = self.typing.as_ref()?;
-        let mut line = Vec::new();
+    /// The caret, or lines below what is marked.
+    pub(super) fn caret(&self) -> Vec<Lines> {
+        let Some(t) = &self.typing else {
+            return Vec::new();
+        };
         let [a, b] = t.marks;
+        let mut runs = Vec::new();
         if a == b {
-            line.extend(t.caret_at(b));
+            runs.push(t.caret_at(b).to_vec());
         }
         let (first, last) = (a.min(b), a.max(b));
         for on in t.typed().filter(|_| a != b) {
@@ -1126,30 +1180,21 @@ impl Board {
             if from >= to {
                 continue;
             }
-            let [from, to] = [from, to].map(|v| on.layout.caret(v - on.start));
-            let [mut x, mut y] = from;
-            let mut add = |p: P| line.push(on.place(p));
-            while y < to[1] - 0.1 {
-                add([x, y + 0.26]);
-                add([on.layout.size[0], y + 0.26]);
-                add([0.0, y + 0.26 + font::LINE]);
-                (x, y) = (0.0, y + font::LINE);
+            let bent = on.bent();
+            for ([x0, x1], y) in on.layout.marked(from - on.start, to - on.start) {
+                let n = bent.as_ref().map_or(1, |_| 1 + ((x1 - x0) * 3.0) as usize);
+                let run = (0..=n).map(|i| {
+                    let p = [x0 + (x1 - x0) * i as f64 / n as f64, y + 0.26];
+                    on.put(bent.as_ref().map_or(p, |b| b.at(p)))
+                });
+                runs.push(run.collect());
             }
-            add([x, to[1] + 0.26]);
-            add([to[0], to[1] + 0.26]);
         }
-        let mut s = Stroke {
-            points: line.into_iter().map(|p| p.map(|v| v as f32)).collect(),
-            width: (1.6 * self.pt()) as f32,
+        vec![Lines {
+            runs,
+            width: 1.6 * self.pt(),
             color: select::COLOR,
-            pressure: Vec::new(),
-            curve: false,
-            handles: Vec::new(),
-            id: Id::NONE,
-            extra: None,
-        };
-        shapes::straighten(&mut s);
-        (s.points.len() > 1).then_some(s)
+        }]
     }
 
     /// Where the field for typing has to be, so that the system's help appears there. Points.
@@ -1169,20 +1214,18 @@ impl Board {
         let corners = match &t.card {
             Some(c) => {
                 let [w, h] = t.sizes(c, [true, t.text.contains('\n')]).size;
-                [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]].map(|[x, y]| c.form.at(x, y))
+                [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]]
+                    .map(|[x, y]| c.form.at(x, y))
+                    .to_vec()
             }
-            None => {
-                let b = &t.blocks[0];
-                let [w, h] = b.layout.size;
-                let (top, low) = (-1.0, h + 0.4);
-                [[0.0, top], [w, top], [0.0, low], [w, low]].map(|p| b.place(p))
-            }
+            None => t.blocks[0].edge(),
         };
-        let pt = corners.map(|p| {
+        let pt = corners.iter().map(|p| {
             [0, 1].map(|i| {
                 ((p[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0) / self.scale
             })
         });
+        let pt: Vec<P> = pt.collect();
         let ends = |f: fn(f64, f64) -> f64| {
             [0, 1].map(|i| pt.iter().map(|p| p[i]).reduce(f).expect("four corners"))
         };

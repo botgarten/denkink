@@ -48,7 +48,8 @@ use anyhow::{Context as _, bail, ensure};
 use backend_capsule::Drawn;
 use backend_capsule::Pattern;
 use bench_core::{
-    Arrow, Card, Extra, Fill, Id, Image, ImageData, Stroke, Text, camera::Camera, deep::Place,
+    Arrow, Card, Extra, Fill, Form, Id, Image, ImageData, Spiral, Stroke, Text, camera::Camera,
+    deep::Place,
 };
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use std::collections::{HashMap, HashSet};
@@ -57,7 +58,10 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
 const MAGIC: &[u8; 8] = b"STROKES\0";
-const VERSION: u32 = 5;
+/// For drawings with texts that older versions would count wrong, or that are bent. All others are written as `USUAL`, so that
+/// older versions read them.
+const VERSION: u32 = 6;
+const USUAL: u32 = 5;
 /// The renderer counts a stroke's points with 16 bits.
 const MAX_POINTS: usize = 65_000;
 /// Steps from the middle of a world that are counted.
@@ -166,10 +170,16 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
         out.extend(index[&m.at].to_le_bytes());
         floats(&mut out, &[m.cam.center[0], m.cam.center[1], m.cam.zoom]);
     }
+    let more = texts.all.iter().any(|t| t.strokes > 0 || t.form.is_some());
+    let version = if more { VERSION } else { USUAL };
     out.extend((texts.all.len() as u32).to_le_bytes());
     for t in &texts.all {
         list(&mut out, t.content.as_bytes());
         out.extend(t.wrap.to_le_bytes());
+        if more {
+            out.extend(t.strokes.to_le_bytes());
+            write_form(&mut out, t.form.as_deref());
+        }
     }
     out.extend((strokes.len() as u64).to_le_bytes());
     let mut last = 0;
@@ -255,7 +265,7 @@ pub fn encode_all(strokes: &[(&Place, &Stroke)], at: &Place, cam: Camera, doc: &
     let files: usize = images.all.iter().map(|i| i.file.len() + 8).sum();
     let mut file = Vec::with_capacity(out.len() / 2 + files + 64);
     file.extend(MAGIC);
-    file.extend(VERSION.to_le_bytes());
+    file.extend(version.to_le_bytes());
     file.extend((images.all.len() as u32).to_le_bytes());
     for i in images.all {
         file.extend((i.file.len() as u64).to_le_bytes());
@@ -286,6 +296,21 @@ fn grid(points: &[[f32; 2]]) -> Option<i16> {
         return Some(0);
     }
     (f64::from(largest) / f64::from(e).exp2() < FURTHEST as f64).then_some(e)
+}
+
+/// A kind, and its numbers.
+fn write_form(out: &mut Vec<u8>, form: Option<&Form>) {
+    let mut put = |kind: u8, all: &[f32]| {
+        out.push(kind);
+        out.extend((all.len() as u32).to_le_bytes());
+        all.iter().for_each(|v| out.extend(v.to_le_bytes()));
+    };
+    match form {
+        None => put(0, &[]),
+        Some(Form::Block(c)) => put(1, c.as_flattened()),
+        Some(Form::Line(p)) => put(2, p.as_flattened()),
+        Some(Form::Spiral(s)) => put(3 + u8::from(s.left), &[s.radius, s.angle, s.shrink]),
+    }
 }
 
 fn write_whole(out: &mut Vec<u8>, v: i64) {
@@ -408,13 +433,36 @@ impl<'a> Reader<'a> {
         Ok(cam)
     }
 
+    fn form(&mut self) -> anyhow::Result<Option<Arc<Form>>> {
+        let [kind] = self.array()?;
+        let count = self.u32()? as usize;
+        ensure!(count <= MAX_POINTS * 2, "a form is damaged");
+        let all = (0..count).map(|_| self.f32());
+        let all = all.collect::<anyhow::Result<Vec<f32>>>()?;
+        ensure!(all.iter().all(|v| v.is_finite()), "a form is damaged");
+        let points = all.as_chunks::<2>().0;
+        Ok(match (kind, &all[..]) {
+            (0, []) => None,
+            (1, _) => Some(Form::Block(points.try_into().context("a form is damaged")?)),
+            (2, _) if points.len() > 1 => Some(Form::Line(points.to_vec())),
+            (3 | 4, &[radius, angle, shrink]) => Some(Form::Spiral(Spiral {
+                radius,
+                angle,
+                shrink,
+                left: kind == 4,
+            })),
+            _ => bail!("a form is damaged"),
+        }
+        .map(Arc::new))
+    }
+
     /// What a stroke is besides a line.
     fn more(
         &mut self,
         e: &mut Extra,
         (ids, doc): (&mut Ids, &mut Doc),
         images: &[Arc<ImageData>],
-        texts: &[(Arc<str>, f32)],
+        texts: &[Text],
         points: usize,
     ) -> anyhow::Result<()> {
         let [kinds] = self.array()?;
@@ -433,13 +481,12 @@ impl<'a> Reader<'a> {
         }
         if kinds & 8 != 0 {
             let text = texts.get(self.u32()? as usize);
-            let (content, wrap) = text.context("a text is missing")?.clone();
+            let text = text.context("a text is missing")?.clone();
             let [x, y, dx, dy] = four(self)?;
             e.text = Some(Text {
-                content,
                 at: [x, y],
                 em: [dx, dy],
-                wrap,
+                ..text
             });
         }
         if kinds & 16 != 0 {
@@ -667,7 +714,7 @@ fn decode_with(b: &[u8], see: See) -> anyhow::Result<Document> {
     };
     let at = place(r.u32()?)?;
     let cam = r.camera()?;
-    let mut texts: Vec<(Arc<str>, f32)> = Vec::new();
+    let mut texts: Vec<Text> = Vec::new();
     if version > 2 {
         for _ in 0..r.u32()? {
             let id = ids.read(&mut r, &mut doc, 0)?;
@@ -681,7 +728,14 @@ fn decode_with(b: &[u8], see: See) -> anyhow::Result<Document> {
             });
         }
         for _ in 0..r.u32()? {
-            texts.push((names(r.list()?).into(), r.f32()?));
+            texts.push(Text {
+                content: names(r.list()?).into(),
+                wrap: r.f32()?,
+                at: [0.0; 2],
+                em: [0.0; 2],
+                strokes: if version > 5 { r.u32()? } else { 0 },
+                form: if version > 5 { r.form()? } else { None },
+            });
         }
     }
     let count = u64::from_le_bytes(r.array()?);
@@ -1129,6 +1183,8 @@ pub mod tests {
                     at: [1.5, 2.5],
                     em: [0.0, 14.0],
                     wrap: 30.0,
+                    strokes: 3,
+                    form: Some(Arc::new(Form::Line(vec![[0.0, 1.5], [4.0, -2.25]]))),
                 });
                 e.arrow = (i == 3).then_some(Arrow {
                     from: groups[0],

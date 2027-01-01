@@ -84,7 +84,11 @@ impl Sizes {
     ) -> Self {
         let inner = WIDE - 2.0 * ROOM;
         let laid = |s: &str, em: f64, open: bool| {
-            (open || !s.is_empty()).then(|| Layout::new(s, inner / em))
+            (open || !s.is_empty()).then(|| {
+                let mut l = Layout::new(s, inner / em);
+                l.to_edge(inner / em);
+                l
+            })
         };
         let (title, text) = (laid(title, LARGE, open[0]), laid(text, SMALL, open[1]));
         let source = shown_source(source);
@@ -132,6 +136,7 @@ impl Sizes {
                 color,
                 text: text.into(),
                 layout,
+                form: None,
             });
             y += down + BETWEEN;
         };
