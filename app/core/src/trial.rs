@@ -437,7 +437,60 @@ impl Dice {
 #[cfg(test)]
 fn anything(t: &mut Trial, d: &mut Dice) {
     let (a, b, c) = (d.place(), d.place(), d.place());
-    match d.next(66) {
+    match d.next(70) {
+        66..=67 => {
+            // A text gets a form, or another one.
+            if d.next(2) == 0 {
+                let say = [
+                    "Привет, друзья",
+                    "שלום עולם abc",
+                    "漢字かな交じり文",
+                    "ein Satz\nund noch einer",
+                ];
+                text(t, a, say[d.next(4) as usize]);
+            }
+            t.input(Input::Use(Tool::Select));
+            if d.next(3) == 0 {
+                t.input(Input::All);
+            }
+            let all = crate::board::FORMS;
+            t.act(Act::Bend(all[d.next(all.len() as u64) as usize].3));
+        }
+        68..=69 => {
+            // Somebody bends one with the hand.
+            let all = t.r.document();
+            let letters = all.iter().filter(|d| d.stroke().extra().text.is_some());
+            let letters: Vec<&Drawn> = letters.collect();
+            if letters.is_empty() {
+                return;
+            }
+            let one = letters[d.next(letters.len() as u64) as usize];
+            let map = one.place.to(t.r.place());
+            let on = t.b.pixel(map.at(one.stroke().points[0].map(f64::from)));
+            if !on.iter().all(|v| (0.0..1500.0).contains(v)) {
+                return;
+            }
+            t.input(Input::Use(Tool::Hand));
+            t.input(Input::Move(on));
+            t.frame();
+            let knobs = t.b.knobs_seen();
+            if knobs.is_empty() {
+                return;
+            }
+            let from = t.b.pixel(knobs[d.next(knobs.len() as u64) as usize]);
+            t.input(Input::Move(from));
+            t.input(Input::Primary(true));
+            let by = [0, 1].map(|i| from[i] + (b[i] - from[i]) * 0.2);
+            t.input(Input::Move(by));
+            t.frame();
+            match d.next(5) {
+                0 => t.input(Input::Cancel),
+                1 => t.input(Input::Use(Tool::Brush)),
+                2 => t.input(Input::Undo),
+                _ => {}
+            }
+            t.input(Input::Primary(false));
+        }
         62 => t.act(match d.next(3) {
             0 => Act::CloseTable,
             _ => Act::OpenTable,

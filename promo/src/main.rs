@@ -18,6 +18,12 @@ mod film;
 #[allow(dead_code)]
 mod font;
 mod gpu;
+#[path = "../../app/core/src/letters.rs"]
+#[allow(dead_code)]
+mod letters;
+#[path = "../../app/core/src/middle.rs"]
+#[allow(dead_code)]
+mod middle;
 mod music;
 #[path = "../../app/core/src/photo.rs"]
 #[allow(dead_code)]

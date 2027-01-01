@@ -102,6 +102,27 @@ fn simple(c: char, mut out: impl FnMut(char)) {
             'ý' | 'ÿ' => out('y'),
             'ź' | 'ż' | 'ž' => out('z'),
             'ё' => out('е'),
+            'ґ' => out('г'),
+            'ά' => out('α'),
+            'έ' => out('ε'),
+            'ή' => out('η'),
+            'ί' | 'ϊ' | 'ΐ' => out('ι'),
+            'ό' => out('ο'),
+            'ύ' | 'ϋ' | 'ΰ' => out('υ'),
+            'ώ' => out('ω'),
+            'ς' => out('σ'),
+            'أ' | 'إ' | 'آ' | 'ٱ' => out('ا'),
+            'ى' => out('ي'),
+            'ة' => out('ه'),
+            // Signs for vowels, which most people leave out, and what only makes a word longer.
+            '\u{591}'..='\u{5c7}' | '\u{64b}'..='\u{652}' | '\u{670}' | 'ـ' => {}
+            // The other one of the two alphabets for the same sounds.
+            'ァ'..='ヶ' => out(char::from_u32(u32::from(c) - 0x60).unwrap_or(c)),
+            // As wide as Chinese letters.
+            '\u{ff01}'..='\u{ff5e}' => {
+                let plain = char::from_u32(u32::from(c) - 0xfee0).unwrap_or(c);
+                plain.to_lowercase().for_each(&mut out);
+            }
             'ß' => "ss".chars().for_each(&mut out),
             'æ' => "ae".chars().for_each(&mut out),
             'œ' => "oe".chars().for_each(&mut out),
@@ -459,6 +480,27 @@ mod tests {
         let one = |n: &&str| Entry::new(Kind::Place(0), n.to_string(), false);
         s.begin(names.iter().map(one).collect());
         s
+    }
+
+    #[test]
+    fn all_scripts_are_found_as_people_type_them() {
+        let pairs = [
+            ("カタカナ", "かたかな"),
+            ("ひらがな", "ヒラガナ"),
+            ("ＡＢＣ１２", "abc12"),
+            ("Καλημέρα κόσμος", "καλημερα"),
+            ("السَّلَامُ عليكم", "السلام"),
+            ("أحمد", "احمد"),
+            ("שָׁלוֹם", "שלום"),
+            ("Ёлка", "елка"),
+            ("漢字", "漢"),
+            ("สวัสดี", "สวัส"),
+            ("한국어", "한국"),
+        ];
+        for (name, text) in pairs {
+            let mut s = with(&["etwas anderes", name]);
+            assert_eq!(found(&mut s, text), [name], "{text}");
+        }
     }
 
     fn found(s: &mut Search, text: &str) -> Vec<String> {

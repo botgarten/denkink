@@ -56,6 +56,7 @@ pub use table::{
 use writing::Typing;
 #[cfg(test)]
 pub(crate) use writing::letters_in;
+pub use writing::words;
 
 type P = [f64; 2];
 

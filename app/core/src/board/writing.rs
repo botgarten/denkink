@@ -117,6 +117,48 @@ struct OnCard {
     looks: Option<(Option<Fill>, f64)>,
 }
 
+/// A word of a text, for what shows a picture of it and still finds it.
+pub struct Word {
+    pub text: String,
+    /// It is read from right to left.
+    pub back: bool,
+    /// Where it begins and ends on the line that it stands on, in the world of the stroke.
+    pub from: P,
+    pub to: P,
+    /// The height of its letters.
+    pub high: f64,
+}
+
+pub fn words(t: &Text) -> Vec<Word> {
+    let b = Block::of(t, [0; 4]);
+    let bent = b.bent();
+    let put = |p: P| b.put(bent.as_ref().map_or(p, |f| f.at(p)));
+    let gap = |c: &font::Cell| b.text[c.from..c.to].trim().is_empty();
+    let mut out = Vec::new();
+    let cells = &b.layout.cells;
+    let same = |a: &font::Cell, c: &font::Cell| !gap(a) && a.y == c.y && a.back == c.back;
+    for own in cells.chunk_by(same) {
+        // A gap belongs to what is before it.
+        let mut own: Vec<&font::Cell> = own.iter().filter(|c| !gap(c)).collect();
+        own.sort_by_key(|c| c.from);
+        let text: String = own.iter().map(|c| &b.text[c.from..c.to]).collect();
+        own.sort_by(|a, c| a.x[0].total_cmp(&c.x[0]));
+        let (Some(first), Some(last)) = (own.first(), own.last()) else {
+            continue;
+        };
+        let (from, to) = (put([first.x[0], first.y]), put([last.x[1], last.y]));
+        let top = put([first.x[0], first.y - 1.0]);
+        out.push(Word {
+            text,
+            back: first.back,
+            from,
+            to,
+            high: (top[0] - from[0]).hypot(top[1] - from[1]),
+        });
+    }
+    out
+}
+
 /// As it is written, before it is bent.
 pub(crate) fn laid_out(t: &Text) -> Layout {
     layout_in(&t.content, t.wrap.into(), t.form.as_deref())
@@ -310,7 +352,8 @@ impl Block {
                 turning.from_middle(p).map(|v| v * by)
             });
             let power = high + size / std::f64::consts::LN_2;
-            let deeper = (-power / f64::from(BITS)).ceil().max(0.0) as i32;
+            // Nothing that somebody can write goes deeper.
+            let deeper = (-power / f64::from(BITS)).ceil().clamp(0.0, 24.0) as i32;
             let depth = here.depth + deeper;
             let (place, middle) = middles
                 .entry(depth)

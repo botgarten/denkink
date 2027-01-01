@@ -6,6 +6,7 @@
 
 use crate::font::{self, Cell, LINE, Layout, Line};
 use crate::middle::{self, Way};
+use rune_core::tok::TextStyle;
 use rune_font::{F2Dot14, FontRef, GlyphId, GlyphScratch, OutlineSink};
 use rune_text::{FontConfig, RichLayoutOptions, TextSystem};
 use std::cell::RefCell;
@@ -186,7 +187,7 @@ impl Fonts {
     /// The text, and the scripts of letters that there are no outlines of.
     fn made(&mut self, text: &str, wrap: f64) -> Option<(Layout, HashSet<[u8; 4]>)> {
         let wide = (wrap > 0.0).then_some((wrap * EM) as f32);
-        let style = rune::TextStyle::new(SIZE, 400.0);
+        let style = TextStyle::new(SIZE, 400.0);
         let options = RichLayoutOptions::new().wrap_anywhere();
         self.system.begin_frame();
         let laid = self

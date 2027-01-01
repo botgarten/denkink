@@ -24,9 +24,10 @@ png = "0.18"
 rune.workspace = true
 rune-audio.workspace = true
 rune-base64 = { workspace = true, optional = true }
+rune-core.workspace = true
+rune-font.workspace = true
 rune-json.workspace = true
 rune-text.workspace = true
-rune-font = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 unicode-segmentation = "1"
 wgpu.workspace = true

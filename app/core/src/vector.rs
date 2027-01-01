@@ -157,6 +157,44 @@ fn area(line: &[(P, f64)], half: f64) -> Vec<P> {
     out
 }
 
+/// The words of all texts on the page. Nobody sees them, but they can be found, marked and copied.
+struct Word {
+    text: String,
+    back: bool,
+    at: P,
+    /// Along the word, as long as 1.
+    along: P,
+    long: f64,
+    high: f64,
+}
+
+fn words(strokes: &[Drawn], shot: &Shot) -> Vec<Word> {
+    // Nothing shows them larger than that.
+    const SMALLEST: f64 = 0.05;
+    let mut out = Vec::new();
+    for (own, t) in crate::library::texts(strokes.iter().map(|d| d.stroke())) {
+        let way = Way::new(&strokes[own[0]], shot);
+        for w in crate::board::words(t) {
+            let (from, to) = (way.at(w.from), way.at(w.to));
+            let d = [to[0] - from[0], to[1] - from[1]];
+            let (long, high) = (d[0].hypot(d[1]), w.high * way.scale);
+            let size = shot.size.map(f64::from);
+            let on = (0..2).all(|i| from[i] > -size[i] && from[i] < 2.0 * size[i]);
+            if high > SMALLEST && long > 0.0 && on {
+                out.push(Word {
+                    text: w.text,
+                    back: w.back,
+                    at: from,
+                    along: d.map(|v| v / long),
+                    long,
+                    high,
+                });
+            }
+        }
+    }
+    out
+}
+
 fn is_seen(s: &Stroke, way: &Way) -> bool {
     s.image().is_some() || f64::from(s.width) * way.scale > THINNEST
 }
@@ -267,7 +305,35 @@ pub fn svg(strokes: &[Drawn], shot: &Shot) -> Vec<u8> {
             svg_part(&mut out, s, part, &way);
         }
     }
-    out.push_str("</g>\n</svg>\n");
+    out.push_str("</g>\n");
+    let words = words(strokes, shot);
+    if !words.is_empty() {
+        out.push_str("<g opacity=\"0\" font-family=\"sans-serif\">\n");
+    }
+    for w in &words {
+        out.push_str("<text transform=\"matrix(");
+        let [x, y] = w.along;
+        numbers(&mut out, &[[x, y], [-y, x], w.at]);
+        out.push_str(")\" font-size=\"");
+        number(&mut out, w.high);
+        out.push_str("\" textLength=\"");
+        number(&mut out, w.long);
+        out.push_str("\" lengthAdjust=\"spacingAndGlyphs\">");
+        for c in w.text.chars() {
+            match c {
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '&' => out.push_str("&amp;"),
+                c if c.is_control() => {}
+                c => out.push(c),
+            }
+        }
+        out.push_str("</text>\n");
+    }
+    if !words.is_empty() {
+        out.push_str("</g>\n");
+    }
+    out.push_str("</svg>\n");
     out.into_bytes()
 }
 
@@ -403,6 +469,13 @@ pub fn pdf(strokes: &[Drawn], shot: &Shot) -> Vec<u8> {
             }
         }
     }
+    let words = words(strokes, shot);
+    let mut fonts = String::new();
+    if !words.is_empty() {
+        let font = 5 + objects.len();
+        fonts = format!("/Font << /F {font} 0 R >> ");
+        write_words(&mut page, &mut objects, &words, font);
+    }
     let page = deflate(page.as_bytes());
     let mut names = String::new();
     images.values().for_each(|i| {
@@ -418,7 +491,7 @@ pub fn pdf(strokes: &[Drawn], shot: &Shot) -> Vec<u8> {
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         format!(
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Contents 4 0 R \
-             /Resources << /XObject << {names}>> /ExtGState << {looks}>> >> >>"
+             /Resources << {fonts}/XObject << {names}>> /ExtGState << {looks}>> >> >>"
         )
         .into_bytes(),
         stream("/Filter /FlateDecode", &page),
@@ -441,6 +514,90 @@ pub fn pdf(strokes: &[Drawn], shot: &Shot) -> Vec<u8> {
     let end = format!("trailer\n<< /Size {n} /Root 1 0 R >>\nstartxref\n{table}\n%%EOF\n");
     out.extend(end.bytes());
     out
+}
+
+/// Words that are not painted. The font has no shapes, only a number for each letter and what it means. `font`: the number
+/// of its object.
+fn write_words(page: &mut String, objects: &mut Vec<Vec<u8>>, words: &[Word], font: usize) {
+    let mut numbers_of: HashMap<char, u16> = HashMap::new();
+    let mut means: Vec<char> = Vec::new();
+    page.push_str("BT 3 Tr ");
+    for w in words {
+        let mut signs = String::new();
+        let mut count = 0;
+        // Page by page, letters are written down as they are seen: from left to right.
+        let mut seen: Vec<char> = w.text.chars().collect();
+        if w.back {
+            seen.reverse();
+        }
+        for c in seen.into_iter().chain([' ']) {
+            let n = match numbers_of.get(&c) {
+                Some(n) => *n,
+                None if means.len() < 0xfffe => {
+                    means.push(c);
+                    numbers_of.insert(c, means.len() as u16);
+                    means.len() as u16
+                }
+                None => continue,
+            };
+            let _ = write!(signs, "{n:04x}");
+            count += 1;
+        }
+        page.push_str("/F ");
+        number(page, w.high);
+        page.push_str(" Tf ");
+        // Each letter is half as wide as high. The gap comes after the word.
+        let plain = f64::from(count - 1).max(1.0) * 0.5 * w.high;
+        number(page, 100.0 * w.long / plain);
+        page.push_str(" Tz ");
+        let [x, y] = w.along;
+        for v in [x, y, y, -x] {
+            let _ = write!(page, "{v:.5} ");
+        }
+        numbers(page, &[w.at]);
+        let _ = writeln!(page, "Tm <{signs}> Tj");
+    }
+    page.push_str("ET\n");
+    let mut map = String::from(
+        "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n\
+         /CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n\
+         /CMapName /Denkink def\n/CMapType 2 def\n\
+         1 begincodespacerange\n<0000> <ffff>\nendcodespacerange\n",
+    );
+    for (i, part) in means.chunks(100).enumerate() {
+        let _ = writeln!(map, "{} beginbfchar", part.len());
+        for (k, c) in part.iter().enumerate() {
+            let _ = write!(map, "<{:04x}> <", i * 100 + k + 1);
+            for u in c.encode_utf16(&mut [0; 2]) {
+                let _ = write!(map, "{u:04x}");
+            }
+            map.push_str(">\n");
+        }
+        map.push_str("endbfchar\n");
+    }
+    map.push_str("endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n");
+    let (own, looks, means) = (font + 1, font + 2, font + 3);
+    objects.push(
+        format!(
+            "<< /Type /Font /Subtype /Type0 /BaseFont /DenkinkWords /Encoding /Identity-H \
+             /DescendantFonts [{own} 0 R] /ToUnicode {means} 0 R >>"
+        )
+        .into_bytes(),
+    );
+    objects.push(
+        format!(
+            "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /DenkinkWords \
+             /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> \
+             /FontDescriptor {looks} 0 R /DW 500 /CIDToGIDMap /Identity >>"
+        )
+        .into_bytes(),
+    );
+    objects.push(
+        b"<< /Type /FontDescriptor /FontName /DenkinkWords /Flags 4 /FontBBox [0 -250 500 850] \
+          /ItalicAngle 0 /Ascent 850 /Descent -250 /CapHeight 700 /StemV 80 >>"
+            .to_vec(),
+    );
+    objects.push(stream("/Filter /FlateDecode", &deflate(map.as_bytes())));
 }
 
 fn stream(what: &str, data: &[u8]) -> Vec<u8> {

@@ -349,7 +349,10 @@ impl Board {
     /// Where the text that the hand is at can be held, for tests.
     #[cfg(test)]
     pub(crate) fn knobs_seen(&self) -> Vec<P> {
-        let b = &self.framed.as_ref().expect("a text").block;
+        let Some(f) = &self.framed else {
+            return Vec::new();
+        };
+        let b = &f.block;
         let all = bent::knobs(&form_of(b), b.layout.size, b.layout.back);
         all.iter().map(|k| b.put(k.1)).collect()
     }

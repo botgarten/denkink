@@ -243,3 +243,68 @@ fn a_spiral_has_no_end_to_see() {
     save(&mut t, "deep_1");
     t.check();
 }
+
+/// In a file for others, all words are still words.
+#[test]
+fn exported_texts_can_be_read() {
+    let mut t = Trial::large();
+    let all = [
+        "Guten Morgen Welt",
+        "Привет, как дела",
+        "漢字かな交じり文",
+        "שלום עולם",
+        "مرحبا بالعالم",
+        "नमस्ते दुनिया",
+    ];
+    for (i, words) in all.iter().enumerate() {
+        write(&mut t, [900.0, 300.0 + 160.0 * i as f64], words);
+    }
+    write(
+        &mut t,
+        [1500.0, 500.0],
+        "Ein Satz dreht sich immer weiter nach innen <und> & dort hinein",
+    );
+    t.input(Input::Use(Tool::Select));
+    t.tap([1504.0, 500.0]);
+    t.act(Act::Bend(TextShape::Spiral));
+    let all = t.r.document();
+    let shot = backend_capsule::Shot::new(&all, None).unwrap();
+    let svg = String::from_utf8(crate::vector::svg(&all, &shot)).unwrap();
+    if let Ok(dir) = std::env::var("TRIAL_OUT") {
+        std::fs::write(format!("{dir}/words.svg"), &svg).unwrap();
+        let pdf = crate::vector::pdf(&all, &shot);
+        std::fs::write(format!("{dir}/words.pdf"), pdf).unwrap();
+    }
+    for word in ["Morgen", "Привет", "漢字", "innen", "&lt;und&gt;", "שלום"] {
+        assert!(svg.contains(word), "{word}");
+    }
+}
+
+/// Older versions would count the letters of some texts wrong and take some away. They get those as plain strokes, and all
+/// other texts as texts.
+#[test]
+fn older_versions_get_what_they_can_count() {
+    let mut t = Trial::large();
+    for (i, words) in ["Hallo Welt", "漢字", "gebogen"].iter().enumerate() {
+        write(&mut t, [900.0, 300.0 + 300.0 * i as f64], words);
+    }
+    t.input(Input::Use(Tool::Select));
+    t.tap([906.0, 900.0]);
+    t.act(Act::Bend(TextShape::Arc));
+    let p = t.b.rest().picture(&mut t.r);
+    let texts = |letters: bool| -> HashSet<String> {
+        let mut merge = crate::merge::Merge::new(&p.doc, &p.strokes);
+        let parcels = merge.since(&p.doc, &[]);
+        let all = parcels.into_iter().flat_map(|p| {
+            let b = p.encode_as(letters);
+            let long = u32::from_le_bytes(b[..4].try_into().unwrap()) as usize;
+            crate::file::decode(&b[4..4 + long]).unwrap().strokes
+        });
+        let all: Vec<_> = all.collect();
+        assert_eq!(all.len(), p.strokes.len());
+        let all = all.iter().filter_map(|s| s.1.extra().text.as_ref());
+        all.map(|t| t.content.to_string()).collect()
+    };
+    assert_eq!(texts(true).len(), 3);
+    assert_eq!(texts(false), HashSet::from(["Hallo Welt".to_string()]));
+}

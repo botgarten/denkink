@@ -1,6 +1,7 @@
 //! One person at the canvas, or several at the same one.
 
 use super::*;
+use crate::board::TextShape;
 
 /// Arrows with gaps: from far and near, moved, bent, taken back, chosen, in the file and as SVG.
 #[test]
@@ -1906,6 +1907,10 @@ fn damaged_drawings_do_no_harm() {
     t.drag(&[[100.0, 100.0], [300.0, 150.0], [200.0, 300.0]]);
     t.act(Act::Image(screenshot(60, 40), false));
     text(&mut t, [300.0, 150.0], "Hallo Welt");
+    text(&mut t, [700.0, 350.0], "Ein Text, der um sich selbst geht");
+    t.input(Input::Use(Tool::Select));
+    t.tap([705.0, 350.0]);
+    t.act(Act::Bend(TextShape::Spiral));
     (0..90).for_each(|_| t.input(Input::Wheel(1.0)));
     t.input(Input::UsePressure(true));
     t.drag(&[[100.0, 100.0], [300.0, 150.0], [200.0, 300.0]]);
@@ -1935,6 +1940,9 @@ fn damaged_drawings_do_no_harm() {
         t.input(Input::Move([600.0, 400.0]));
         t.drag(&[[600.0, 400.0], [700.0, 420.0]]);
         t.picture();
+        t.act(Act::Bend(
+            [TextShape::Arc, TextShape::Spiral][d.next(2) as usize],
+        ));
         t.input(Input::Go(View::Full));
         t.picture();
         let p = t.b.rest().picture(&mut t.r);

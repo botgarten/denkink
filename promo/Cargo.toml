@@ -14,6 +14,10 @@ bytemuck = { version = "1", features = ["derive"] }
 objc2 = "0.6"
 png = "0.18"
 pollster = "0.4"
+# For letters that the app has no strokes of its own for.
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
+rune-font = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
+rune-text = { git = "https://github.com/anomalyco/rune", rev = "d7902064d4efea95da84bd456c89e1bc6eda64a2" }
 unicode-segmentation = "1"
 wgpu = "=30.0.2"
 
