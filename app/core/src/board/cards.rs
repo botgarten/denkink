@@ -134,6 +134,7 @@ impl Sizes {
                     _ => (WIDE - 2.0 * ROOM) / em,
                 },
                 color,
+                inks: super::inks::Inks::default(),
                 text: text.into(),
                 layout: layout.into(),
                 form: None,

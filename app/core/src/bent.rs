@@ -804,10 +804,10 @@ impl Flat {
         }
     }
 
-    /// Where they are once it is bent, and how much thinner each one is. Without those that are smaller than `least`.
-    pub fn bent(&self, by: &Bent, least: f64) -> Vec<(Vec<P>, f64)> {
-        let all: Vec<&(Vec<P>, f64)> = self.strokes.iter().collect();
-        let made = backend_capsule::in_parallel(all, |(points, thick)| {
+    /// Which ones, where they are once it is bent, and how much thinner each one is. Without those that are smaller than `least`.
+    pub fn bent(&self, by: &Bent, least: f64) -> Vec<(usize, Vec<P>, f64)> {
+        let all: Vec<_> = self.strokes.iter().enumerate().collect();
+        let made = backend_capsule::in_parallel(all, |(i, (points, thick))| {
             let first = points.first()?;
             if let Bent::Spiral(s) = by
                 && s.size(first[0]).exp() < least
@@ -816,7 +816,7 @@ impl Flat {
             }
             let thin = smaller(by.ways(points[points.len() / 2]));
             let points = points.iter().map(|p| by.at(*p)).collect();
-            Some((points, thick * thin))
+            Some((i, points, thick * thin))
         });
         made.into_iter().flatten().collect()
     }

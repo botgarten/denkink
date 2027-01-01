@@ -1496,6 +1496,53 @@ fn a_finger_bends_a_text() {
     std::fs::remove_dir_all(folder).ok();
 }
 
+/// Two taps mark a word, a finger takes its end farther, and a color is only for that.
+#[test]
+fn a_finger_marks_a_part_and_colors_it() {
+    let folder = folder("marks");
+    let mut p = Phone::new(&folder);
+    p.press("text");
+    p.tap([80.0, 300.0]);
+    write(&mut p, "so cos so");
+    let center = |p: &Phone, i: usize| {
+        let d = &p.strokes()[i];
+        let s = d.stroke();
+        let at = |k: usize| {
+            s.points.iter().map(|q| f64::from(q[k])).sum::<f64>() / s.points.len() as f64
+        };
+        let px = p.canvas().borrow().board.pixel([at(0), at(1)]);
+        px.map(|v| v / *TEST_SCALE)
+    };
+    let colors = |p: &Phone| -> Vec<bool> {
+        let all = p.strokes();
+        let first = all[0].stroke().color;
+        all.iter().map(|d| d.stroke().color != first).collect()
+    };
+    let on = center(&p, 3);
+    p.tap(on);
+    p.tap(on);
+    p.press("color-1");
+    p.frames(2);
+    let (x, o) = (true, false);
+    assert_eq!(colors(&p), [o, o, x, x, x, o, o]);
+    // Its last end goes to the end of the text.
+    let ends = p.canvas().borrow().board.mark_ends().expect("it is marked");
+    let from = ends[1].map(|v| v / *TEST_SCALE);
+    let to = center(&p, 6);
+    p.draw(&[[from[0] + 6.0, from[1] + 8.0], [to[0] + 14.0, to[1] + 6.0]]);
+    assert!(p.look().typing);
+    p.press("color-3");
+    p.frames(2);
+    assert_eq!(colors(&p), [o, o, x, x, x, x, x]);
+    // Elsewhere, a finger still moves the canvas.
+    let before = center(&p, 0);
+    p.draw(&[[200.0, 420.0], [200.0, 380.0]]);
+    assert!(p.look().typing && (center(&p, 0)[1] - before[1]).abs() > 20.0);
+    p.press("done");
+    assert_eq!(colors(&p), [o, o, x, x, x, x, x]);
+    std::fs::remove_dir_all(folder).ok();
+}
+
 /// The phone sleeps until something asks for another picture. So whatever comes from another thread has to ask for as many
 /// as it takes until it can be seen.
 #[test]

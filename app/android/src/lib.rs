@@ -25,7 +25,7 @@ mod thought;
 use bench_core::Id;
 use canvas::{Canvas, Shown};
 use denkink_core::around;
-use denkink_core::board::{Act, Look, Scene};
+use denkink_core::board::{Act, GRIP_PT, Look, Scene};
 use denkink_core::contacts::Contacts;
 use denkink_core::doc::Doc;
 use denkink_core::gallery::Gallery;
@@ -98,8 +98,10 @@ struct Shared {
     /// Of the board, as the controls show it.
     look: Look,
     doc: Doc,
-    /// A text that was opened, and the byte that the caret is before.
-    opened: Option<(String, usize)>,
+    /// A text that was opened, and the bytes that what is marked ends before, the caret last.
+    opened: Option<(String, [usize; 2])>,
+    /// Where a finger finds the ends of what is marked. Points.
+    ends: Option<[[f64; 2]; 2]>,
     /// What others have written in the text that is typed here.
     retyped: Option<Retyped>,
     /// Points.
@@ -341,11 +343,11 @@ pub fn run(folder: PathBuf) {
 /// Called when a thread or the canvas has woken the window. True asks for a frame.
 fn poll(s: &mut State, _: f64, tx: &mut Tx) -> bool {
     let opened = s.link.borrow_mut().opened.take();
-    if let Some((text, at)) = opened {
+    if let Some((text, [from, at])) = opened {
         let mut edit = TextEdit::new(text.clone());
-        (edit.anchor, edit.focus) = (at, at);
+        (edit.anchor, edit.focus) = (from, at);
         s.text = edit;
-        *s.told.borrow_mut() = (text, at, at);
+        *s.told.borrow_mut() = (text, from, at);
         tx.focus_when_shown("typing", false);
     }
     {
@@ -551,6 +553,9 @@ fn finger(s: &State, (id, phase): (u64, TouchPhase), at: [f64; 2], time: f64) {
             l.look.tool,
             Tool::Text | Tool::Card | Tool::Ask | Tool::Pipette
         );
+    // An end of what is marked goes with the finger.
+    let near = |e: &[f64; 2]| (e[0] - at[0]).hypot(e[1] - at[1]) < GRIP_PT;
+    let taps = taps && !l.ends.iter().flatten().any(near);
     let now = now();
     let all = l.fingers.touch((id, phase), at, time, l.scale, taps);
     l.queue.extend(all.into_iter().map(|i| (now, i)));

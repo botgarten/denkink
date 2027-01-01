@@ -53,7 +53,7 @@ fn a_card_by_hand() {
     t.input(Input::Use(Tool::Card));
     t.tap([600.0, 500.0]);
     assert!(t.b.look.card);
-    assert_eq!(t.b.opened.take(), Some((String::new(), 0)));
+    assert_eq!(t.b.opened.take(), Some((String::new(), [0; 2])));
     // Nothing written, nothing left.
     t.act(Act::EndTyping);
     assert_eq!(t.all(), before);
@@ -99,7 +99,7 @@ fn a_card_by_hand() {
     let whole = t.all();
     t.input(Input::Use(Tool::Text));
     t.tap(at);
-    let (text, caret) = t.b.opened.take().unwrap();
+    let (text, [_, caret]) = t.b.opened.take().unwrap();
     assert_eq!(text, "Zoo\nIm Winter ist es dort leer.");
     assert!(caret >= 4 && t.b.look.card, "{caret}");
     t.act(Act::EndTyping);
@@ -2889,7 +2889,7 @@ fn a_question_is_sent_and_closed() {
     t.input(Input::Use(Tool::Ask));
     t.tap([600.0, 500.0]);
     // There is only one who could be meant.
-    assert_eq!(t.b.opened.take(), Some(("@scout ".into(), 7)));
+    assert_eq!(t.b.opened.take(), Some(("@scout ".into(), [7; 2])));
     assert!(t.b.look.asks && asked(&mut t)[0].typing);
     // Without words nothing is left of it, and nothing to take back.
     t.tap([1800.0, 1100.0]);

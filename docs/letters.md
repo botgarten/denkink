@@ -23,6 +23,11 @@ it, or more than 6 % of the strokes are beside it. The worst is the Arabic ڴ wi
 
 ## Writing
 
+- **A part of a text can have its own color.** Pull over it, or click twice for a word and three times for a line; shift extends it. Then a color is only for
+  that. Without anything marked it is for the whole text, and another size is always for all of it. On the phone two taps mark a word, and a finger takes either end of it
+  farther. It works in texts, in bent ones, and on cards, and for everybody who writes in the same text.
+- What is written in a colored part has its color, too. Nothing about it is in the file besides the letters, each of which is a stroke with a color, so older
+  versions show the same. If one of them writes in such a text, all of it becomes one color. See [inks.rs](../app/core/src/board/inks.rs).
 - Two clicks on a text put the caret there, with the hand, the selection, the arrow and the brush. The dots that the brush has drawn with that are gone again. Who
   pulls after the first click moves the text. Only the eraser erases.
 - Right to left the right edge stays where it is, and the text grows to the left. On cards such texts are at the right.

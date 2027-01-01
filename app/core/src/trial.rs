@@ -507,8 +507,30 @@ fn anything(t: &mut Trial, d: &mut Dice) {
             t.input(Input::Use(tools[d.next(4) as usize]));
             t.tap(on);
             t.drag(&[on, on]);
-            if t.b.look.typing && d.next(3) == 0 {
-                typed(t, "zweimal");
+            if !t.b.look.typing {
+                return;
+            }
+            match d.next(6) {
+                0 => typed(t, "zweimal"),
+                1 => {}
+                // A part of it is marked and gets a color.
+                n => {
+                    t.now += Duration::from_secs(1);
+                    if n < 4 {
+                        t.drag(&[on, a]);
+                    } else {
+                        t.drag(&[on, on]);
+                        t.drag(&[on, on]);
+                    }
+                    t.input(Input::Color(d.next(5) as u8));
+                    if let Some(now) = t.b.typed_text().filter(|_| n == 3) {
+                        let more = format!("vor {now} nach");
+                        typed(t, &more);
+                    }
+                    if t.b.look.typing {
+                        t.b.typed_is_right(&t.r);
+                    }
+                }
             }
         }
         66..=67 => {

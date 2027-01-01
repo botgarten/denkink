@@ -1870,7 +1870,7 @@ impl Field {
     fn open(t: &mut Trial, at: P) -> Self {
         t.input(Input::Use(Tool::Text));
         t.tap(at);
-        let (text, caret) = t.b.opened.take().expect("a text");
+        let (text, [_, caret]) = t.b.opened.take().expect("a text");
         let mut e = rune::TextEdit::new(text);
         e.set_caret(caret);
         Self(e)
@@ -1881,6 +1881,13 @@ impl Field {
             t.b.act(Act::Took(new.serial), &mut t.r).unwrap();
             new.put_into(&mut self.0);
         }
+    }
+
+    fn mark(&mut self, t: &mut Trial, a: usize, b: usize) {
+        self.take(t);
+        self.0.set_selection(a, b);
+        let text = self.0.text.clone();
+        t.b.act(Act::Type(text, a, b), &mut t.r).unwrap();
     }
 
     /// Writes at a place, or at the end, and takes letters away before it.
@@ -2047,6 +2054,67 @@ fn two_write_in_one_text() {
     is(&mut m, "Buy 2 x Milk, eggs, ham and tea Now!!");
 }
 
+/// Whoever writes along can color a part of the text, whoever holds the pen. All see it at once, also who comes later, and it is
+/// there when the one who did it is gone.
+#[test]
+fn colors_are_seen_by_all_who_write() {
+    const AT: P = [300.0, 300.0];
+    let mut m = Meeting::new(Trial::new(), "Mia");
+    for (name, number) in [("Ben", 7), ("Kim", 9)] {
+        m.come(name, number);
+        m.let_in(name);
+    }
+    // Each letter as it is on a canvas: `.` has the color of the first one.
+    let seen = |m: &mut Meeting, i: usize| -> String {
+        let all = m.all[i].0.r.document();
+        let first = all.first().map(|d| d.stroke().color);
+        let one = |d: &Drawn| match Some(d.stroke().color) == first {
+            true => '.',
+            false => 'x',
+        };
+        all.iter().map(one).collect()
+    };
+    let all_see = |m: &mut Meeting, who: &[usize], what: &str| {
+        m.until(what, |m| who.iter().all(|&i| seen(m, i) == what));
+    };
+    let mut mia = Field::open(&mut m.all[0].0, AT);
+    mia.write(&mut m.all[0].0, 0, 0, "cos soc cos");
+    // Before anybody else writes in it.
+    mia.mark(&mut m.all[0].0, 8, 9);
+    m.all[0].0.input(Input::Color(1));
+    all_see(&mut m, &[0, 1, 2], "......x..");
+    let mut ben = Field::open(&mut m.all[1].0, [330.0, 300.0]);
+    for _ in 0..20 {
+        m.frame();
+    }
+    all_see(&mut m, &[0, 1, 2], "......x..");
+    // Ben does not hold the pen.
+    ben.mark(&mut m.all[1].0, 4, 7);
+    m.all[1].0.input(Input::Color(3));
+    all_see(&mut m, &[0, 1, 2], "...xxxx..");
+    // Mia writes in front of that, and in it.
+    mia.write(&mut m.all[0].0, 0, 0, "so ");
+    all_see(&mut m, &[0, 1, 2], ".....xxxx..");
+    // Kim comes later, and sees all of it while the letters are laid out there.
+    let _kim = Field::open(&mut m.all[2].0, [330.0, 300.0]);
+    for _ in 0..20 {
+        m.frame();
+    }
+    assert!(m.all[2].0.b.typed_text().is_some());
+    all_see(&mut m, &[0, 1, 2], ".....xxxx..");
+    // Whoever had the pen goes, and then the one who has painted.
+    m.all[0].0.act(Act::EndTyping);
+    for _ in 0..20 {
+        m.frame();
+    }
+    ben.write(&mut m.all[1].0, 9, 0, "o");
+    all_see(&mut m, &[0, 1, 2], ".....xxxxx..");
+    m.all[1].0.act(Act::EndTyping);
+    m.all[2].0.act(Act::EndTyping);
+    m.until("the same", Meeting::same);
+    all_see(&mut m, &[0, 1, 2], ".....xxxxx..");
+}
+
 /// Three write in a text and on a card, end and begin again, take things back, and lines break. In the end all have the
 /// same, every letter is there once, and nobody writes any more.
 #[test]
@@ -2087,7 +2155,7 @@ fn whatever_three_write() {
                     let at = [x + 30.0 + d.next(60) as f64, y + 4.0];
                     t.input(Input::Use(Tool::Text));
                     t.tap(at);
-                    let Some((text, caret)) = t.b.opened.take() else {
+                    let Some((text, [_, caret])) = t.b.opened.take() else {
                         continue;
                     };
                     let mut e = rune::TextEdit::new(text);
@@ -2101,6 +2169,16 @@ fn whatever_three_write() {
                 (Some(_), 1) if d.next(4) == 0 => {
                     t.input(Input::Undo);
                     fields[i] = None;
+                }
+                (Some(f), 2) => {
+                    f.take(t);
+                    let all: Vec<usize> = f.0.text.char_indices().map(|c| c.0).collect();
+                    let [a, b] = [0, 1].map(|_| {
+                        let at = all.get(d.next(all.len() as u64 + 1) as usize);
+                        at.copied().unwrap_or(f.0.text.len())
+                    });
+                    f.mark(t, a, b);
+                    t.input(Input::Color(d.next(5) as u8));
                 }
                 (Some(f), _) => {
                     f.take(t);

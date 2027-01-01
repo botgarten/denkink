@@ -35,6 +35,7 @@ pub mod cowriting;
 mod forms;
 pub mod growing;
 mod hands;
+pub mod inks;
 mod orders;
 mod others;
 mod settling;
@@ -58,7 +59,7 @@ pub use table::{
 use writing::Typing;
 #[cfg(test)]
 pub(crate) use writing::letters_in;
-pub use writing::words;
+pub use writing::{GRIP_PT, words};
 
 type P = [f64; 2];
 
@@ -198,9 +199,9 @@ pub struct Board {
     pub entries: Option<Vec<Entry>>,
     /// The time of the frame, in seconds.
     now: f64,
-    /// A text was opened, which the window has to put into its field, and the byte that the caret is
-    /// before.
-    pub opened: Option<(String, usize)>,
+    /// A text was opened, which the window has to put into its field, and the bytes that both ends of what is marked are before.
+    /// The caret is the second one.
+    pub opened: Option<(String, [usize; 2])>,
     /// Texts in which several write.
     pub cowriting: cowriting::Cowriting,
     arrow: Option<Pull>,
@@ -236,6 +237,9 @@ pub struct Board {
     /// The last press, unless it became more than a tap, and if it is the second one at the same place.
     last_tap: Option<(Instant, P)>,
     again: bool,
+    /// So many taps belong together while somebody writes, and what the pointer marks began with these bytes.
+    taps: u8,
+    marking: Option<[usize; 2]>,
     /// The tool before the pipette.
     before: Tool,
 }
@@ -813,6 +817,8 @@ impl Board {
             sends: false,
             last_tap: None,
             again: false,
+            taps: 0,
+            marking: None,
             before: Tool::Brush,
             blank: None,
         }
@@ -925,6 +931,9 @@ impl Board {
         (l.nib, l.pressure, l.eraser, l.parts) = (s.nib, s.pressure, s.eraser, s.parts);
         let pen = s.pens[l.pen()];
         (l.width, l.color) = (pen.width, pen.color);
+        if let Some(c) = self.typing.as_ref().and_then(Typing::marked_color) {
+            l.color = c;
+        }
         l.chosen = !self.select.keys.is_empty() && l.tool != Tool::Hand && !held;
         l.folded = l.chosen && self.select.folded;
         l.holding = l.tool == Tool::Hand
@@ -3032,7 +3041,7 @@ impl Board {
                 }
             }
             Input::Cancel => {
-                self.again = false;
+                (self.again, self.marking) = (false, None);
                 self.let_go_table(false, r)?;
                 self.end_erasing(false, r)?;
                 self.let_go(false, r)?;
@@ -3103,6 +3112,10 @@ impl Board {
             // Whoever pulls does not tap.
             self.last_tap = None;
         }
+        if self.marking.is_some() {
+            self.mark_on();
+            return Ok(());
+        }
         if self.panning {
             self.pan_by([p[0] - from[0], p[1] - from[1]]);
         }
@@ -3152,7 +3165,7 @@ impl Board {
         }
         if self.typing.is_some() {
             // In the text, it moves the caret, elsewhere it ends the typing.
-            if self.point_caret() {
+            if self.point_caret(at) {
                 return Ok(());
             }
             self.end_typing(r)?;
@@ -3161,6 +3174,7 @@ impl Board {
         self.travel(r);
         self.again = self.taps_again(at, r);
         self.last_tap = Some((at, self.pointer));
+        self.taps = 1;
         match self.look.tool {
             Tool::Select => {
                 self.select.cancel(r);
@@ -3233,6 +3247,9 @@ impl Board {
     }
 
     fn release(&mut self, at: Instant, r: &mut TileRenderer) -> anyhow::Result<()> {
+        if self.marking.take().is_some() {
+            return Ok(());
+        }
         if self.holds_table() {
             return self.let_go_table(true, r);
         }
@@ -3291,6 +3308,15 @@ impl Board {
         self.finish(r)
     }
 
+    /// A press within so many points of the one before, and soon after it.
+    fn taps_near(&self, at: Instant, most: f64) -> bool {
+        let p = self.pointer;
+        self.last_tap.is_some_and(|(t, q)| {
+            let far = (p[0] - q[0]).hypot(p[1] - q[1]);
+            far < most * self.scale && at.saturating_duration_since(t) < DOUBLE
+        })
+    }
+
     /// A press on a text, at the same place as the one before and soon after it. Only the eraser erases, and where one press
     /// is enough there is no second one.
     fn taps_again(&self, at: Instant, r: &mut TileRenderer) -> bool {
@@ -3301,11 +3327,9 @@ impl Board {
         let brush = tool == Tool::Brush;
         // Two dots beside each other may be meant.
         let (most, near) = if brush { (4.0, 12.0) } else { (8.0, 40.0) };
-        let twice = self.last_tap.is_some_and(|(t, q)| {
-            let far = (p[0] - q[0]).hypot(p[1] - q[1]);
-            far < most * self.scale && at.saturating_duration_since(t) < DOUBLE
-        });
-        twice && self.text_near(self.world(p), near, r).is_some() && (!brush || self.was_dot(r))
+        self.taps_near(at, most)
+            && self.text_near(self.world(p), near, r).is_some()
+            && (!brush || self.was_dot(r))
     }
 
     /// Two taps on a text open it, whatever one holds. Whoever pulls after the first one moves it.
@@ -3629,7 +3653,8 @@ impl Board {
             r.above_with(&[], &[], &self.arrows_along(r));
         } else if self.typing.is_some() {
             if self.bending.is_none() {
-                r.above(&[], &self.caret());
+                let (faces, lines) = self.caret();
+                r.above(&faces, &lines);
             }
         } else if self.look.tool == Tool::Select {
             let (faces, lines) = self.select.shape(self.pt());
@@ -5068,7 +5093,7 @@ mod tests {
         let (mut b, mut r) = three_lines();
         play(&mut b, &mut r, &[Input::Use(Tool::Text)]);
         tap(&mut b, &mut r, [400.0, 400.0]);
-        assert!(b.look.typing && b.opened.take() == Some((String::new(), 0)));
+        assert!(b.look.typing && b.opened.take() == Some((String::new(), [0; 2])));
         type_text(&mut b, &mut r, "Hallo du");
         let count = r.document().len() - 3;
         assert!(count > 8, "{count}");

@@ -846,6 +846,49 @@ impl Layout {
         out
     }
 
+    /// For each line, which of the cells it is a part of.
+    pub fn cells_of_lines(&self) -> Vec<usize> {
+        if !self.before.is_empty() {
+            let mut out = Vec::with_capacity(self.lines.len());
+            for i in 0..self.cells.len() {
+                let end = self
+                    .before
+                    .get(i + 1)
+                    .map_or(self.lines.len(), |b| *b as usize);
+                out.resize(end.max(out.len()), i);
+            }
+            return out;
+        }
+        // The system joins letters as it likes, so it counts where the middle of a line is.
+        let row = |y: f64| (y / LINE).round() as i64;
+        let mut cells: Vec<(i64, f64, usize)> = self
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (row(c.y), (c.x[0] + c.x[1]) / 2.0, i))
+            .collect();
+        cells.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let one = |l: &Line| {
+            let edge = |i: usize| {
+                let all = || l.points.iter().map(|p| p[i]);
+                (all().fold(f64::MAX, f64::min) + all().fold(f64::MIN, f64::max)) / 2.0
+            };
+            let (x, y) = (edge(0), row(edge(1) + 0.35));
+            let i = cells.partition_point(|c| (c.0, c.1) < (y, x));
+            let near = [i.checked_sub(1), Some(i)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| cells.get(i));
+            let far = |c: &&(i64, f64, usize)| {
+                (c.0 - y).abs() as f64 * 1e6
+                    + ((c.1 - x).abs() - (self.cells[c.2].x[1] - self.cells[c.2].x[0]) / 2.0)
+            };
+            near.min_by(|a, b| far(a).total_cmp(&far(b)))
+                .map_or(0, |c| c.2)
+        };
+        self.lines.iter().map(one).collect()
+    }
+
     /// Rows that are read from right to left end at the right edge of something so wide.
     pub fn to_edge(&mut self, wide: f64) {
         if !self.back || wide <= self.size[0] {

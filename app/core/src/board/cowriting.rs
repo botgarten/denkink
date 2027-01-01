@@ -6,7 +6,7 @@
 
 use super::writing::Typing;
 use super::{Board, P};
-use crate::script::{Edit, Retyped, Say, Shared, TextId};
+use crate::script::{Edit, Paint, Retyped, Say, Shared, TextId};
 use crate::select;
 use backend_capsule::{Drawn, TileRenderer};
 use bench_core::Id;
@@ -140,7 +140,7 @@ impl Board {
         let edit = Edit {
             letters,
             caret: t.spots[1].clone(),
-            style: None,
+            ..Edit::default()
         };
         self.cowriting.mail.push((t.group(), Say::Edit(edit)));
     }
@@ -153,6 +153,23 @@ impl Board {
         if t.shared.as_ref().is_some_and(Shared::is_ready) {
             let edit = Edit {
                 style: Some((color, by as f32)),
+                ..Edit::default()
+            };
+            self.cowriting.mail.push((t.group(), Say::Edit(edit)));
+        }
+    }
+
+    /// For what `restyle` has painted.
+    pub(super) fn tell_paint(&mut self, [a, b]: [usize; 2], color: [u8; 4]) {
+        let Some(t) = self.typing.as_ref() else {
+            return;
+        };
+        let Some(s) = t.shared.as_ref().filter(|s| s.is_ready()) else {
+            return;
+        };
+        if let [Some(from), Some(to)] = s.spots([a.min(b), a.max(b)]) {
+            let edit = Edit {
+                paint: Some(Paint { from, to, color }),
                 ..Edit::default()
             };
             self.cowriting.mail.push((t.group(), Say::Edit(edit)));
@@ -195,7 +212,12 @@ impl Board {
                     let ids = t.before().iter().map(Drawn::id).chain(t.ids());
                     s.forget(&ids.collect());
                 }
+                let painted = t.new_inks();
                 self.tell_letters(letters, true);
+                // What was painted before anybody else could hear it.
+                for (a, b, color) in painted {
+                    self.tell_paint([a, b], color);
+                }
                 self.after_letters(r)
             }
             Say::Edit(e) if s.is_ready() => {
@@ -203,6 +225,12 @@ impl Board {
                 self.cowriting.moved.insert(from, self.now);
                 if let Some((color, by)) = e.style {
                     t.restyle(color, f64::from(by));
+                }
+                if let Some(p) = &e.paint {
+                    let s = t.shared.as_ref().expect("just seen");
+                    let marks = [&p.from, &p.to].map(|p| s.byte_of(Some(p)));
+                    t.text = s.text();
+                    t.paint(marks, p.color);
                 }
                 self.after_letters(r)
             }

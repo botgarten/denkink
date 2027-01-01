@@ -2,7 +2,8 @@
 //! below it. So a card is written like any other text, and grows with it.
 
 use super::cards::{self, Form, LARGE, ROOM, SMALL, Sizes, TINY, WIDE};
-use super::{Board, P, Typed, asking::Asked, with};
+use super::inks::{Color, Inks};
+use super::{Also, Board, P, Typed, asking::Asked, with};
 use crate::bent::{self, Bent};
 use crate::change::Step;
 use crate::cursor::{COLORS, LETTERS_PT};
@@ -12,7 +13,7 @@ use crate::script::{Say, Shared, Spot};
 use crate::select;
 use crate::settings::{CARDS, LETTERS};
 use crate::shapes;
-use backend_capsule::{Drawn, Lines, TileRenderer, in_parallel};
+use backend_capsule::{Drawn, Face, Lines, TileRenderer, in_parallel};
 use bench_core::{
     Card, Fill, Form as TextForm, Id, Image, ImageData, Stroke, Text,
     deep::{BITS, CELL, Map, Place},
@@ -20,9 +21,17 @@ use bench_core::{
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::Instant;
+use unicode_segmentation::UnicodeSegmentation as _;
 
 /// Between a card and the next one that is written below it, in its points.
 const APART: f64 = 20.0;
+
+/// What is marked is shown with so many areas at the most.
+const MOST_FACES: usize = 400;
+
+/// A finger so near to an end of what is marked takes it.
+pub const GRIP_PT: f64 = 26.0;
 
 /// A text as it stands on the canvas: all of one, or a part of a card.
 #[derive(Clone)]
@@ -36,6 +45,8 @@ pub struct Block {
     pub em: P,
     pub wrap: f64,
     pub color: [u8; 4],
+    /// Parts of it that have another one.
+    pub inks: Inks,
     pub text: String,
     pub layout: Arc<Layout>,
     /// How it is bent, as in `Text`.
@@ -49,6 +60,11 @@ pub struct Typing {
     /// The world that all places are given in.
     place: Place,
     pub text: String,
+    /// Parts with a color of their own, and the text that they are about.
+    inks: Inks,
+    inked: String,
+    /// Something was painted since it was opened.
+    painted: bool,
     /// Bytes in the text: the other end of what is marked, and the caret.
     pub marks: [usize; 2],
     card: Option<OnCard>,
@@ -81,7 +97,7 @@ struct Now {
 /// A stroke of what is laid out, with its part and the world that it is in.
 type Laid = (usize, Stroke, Place);
 
-type Style = (P, [u8; 4], Option<Arc<TextForm>>);
+type Style = (P, [u8; 4], Option<Arc<TextForm>>, Inks);
 
 /// Everything that the place and the look of a letter depends on, besides the letters before it.
 #[derive(PartialEq)]
@@ -163,8 +179,11 @@ struct OnCard {
 }
 
 /// The system draws emojis, and only for the thread of the window.
-fn each<R: Send>(lines: Vec<&font::Line>, f: impl Fn(&font::Line) -> R + Sync) -> Vec<R> {
-    if lines.iter().any(|l| l.emoji.is_some()) {
+fn each<'a, R: Send>(
+    lines: Vec<(&'a font::Line, Color)>,
+    f: impl Fn((&'a font::Line, Color)) -> R + Sync,
+) -> Vec<R> {
+    if lines.iter().any(|l| l.0.emoji.is_some()) {
         return lines.into_iter().map(f).collect();
     }
     in_parallel(lines, f)
@@ -277,6 +296,7 @@ impl Block {
             em: t.em.map(f64::from),
             wrap: t.wrap.into(),
             color,
+            inks: Inks::default(),
             text: t.content.to_string(),
             layout: laid_out(t),
             form: t.form.clone(),
@@ -428,17 +448,17 @@ impl Block {
         layer: Id,
     ) -> Vec<(Stroke, Place)> {
         let bent = self.bent();
-        let lines: Vec<&font::Line> = self.layout.lines[first..].iter().collect();
+        let lines = self.inked_lines(first);
         let named = |mut s: Stroke| {
             s.set_extra(|e| (e.group, e.layer) = (group, layer));
             s
         };
         match &bent {
-            None => each(lines, |l| (named(self.letter(l)), here.clone())),
+            None => each(lines, |(l, c)| (named(self.letter(l, c)), here.clone())),
             Some(Bent::Spiral(s)) => self.turning(s, here, named),
-            Some(b) => each(lines, |l| {
+            Some(b) => each(lines, |(l, c)| {
                 let l = bent::line(l, |p| b.at(p));
-                (named(self.letter(&l)), here.clone())
+                (named(self.letter(&l, c)), here.clone())
             }),
         }
     }
@@ -465,7 +485,7 @@ impl Block {
             let lead = || here.lead(self.at, here.depth + deeper);
             middles.entry(deeper).or_insert_with(lead);
         }
-        let one = |l: &font::Line| {
+        let one = |(l, color): (&font::Line, Color)| {
             let size = begins(l);
             let l = bent::line(l, |p| {
                 let by = (turning.size(p[0]) - size).exp();
@@ -481,7 +501,8 @@ impl Block {
                 part: self.part,
                 start: self.start,
                 wrap: self.wrap,
-                color: self.color,
+                color,
+                inks: Inks::default(),
                 text: String::new(),
                 layout: Arc::default(),
                 form: None,
@@ -494,12 +515,36 @@ impl Block {
                 false => place.beside(on),
             };
             there.at = place.to(&own).at(there.at);
-            (named(there.letter(&l)), own)
+            (named(there.letter(&l, color)), own)
         };
-        each(self.layout.lines.iter().collect(), one)
+        each(self.inked_lines(0), one)
     }
 
-    fn letter(&self, l: &font::Line) -> Stroke {
+    /// The color of each of its strokes. None: all have the same.
+    pub fn colors(&self) -> Option<Vec<Color>> {
+        if self.inks.is_empty() {
+            return None;
+        }
+        let cells = &self.layout.cells;
+        let of = |c: &font::Cell| self.inks.of(c.from).unwrap_or(self.color);
+        let of: Vec<Color> = cells.iter().map(of).collect();
+        let all = self.layout.cells_of_lines().into_iter();
+        Some(
+            all.map(|i| of.get(i).copied().unwrap_or(self.color))
+                .collect(),
+        )
+    }
+
+    /// Without so many of the first ones.
+    fn inked_lines(&self, first: usize) -> Vec<(&font::Line, Color)> {
+        let lines = self.layout.lines[first..].iter();
+        match self.colors() {
+            Some(c) => lines.zip(c.into_iter().skip(first)).collect(),
+            None => lines.map(|l| (l, self.color)).collect(),
+        }
+    }
+
+    fn letter(&self, l: &font::Line, color: Color) -> Stroke {
         let down = self.down();
         let turn = |x: f64, y: f64| [0, 1].map(|i| (self.em[i] * x + down[i] * y) as f32);
         let picture = l.emoji.as_ref().map(|e| crate::photo::emoji(e));
@@ -510,7 +555,7 @@ impl Block {
                 .map(|p| self.put(*p).map(|v| v as f32))
                 .collect(),
             width: (l.thick * self.em[0].hypot(self.em[1])) as f32,
-            color: self.color,
+            color,
             pressure: Vec::new(),
             curve: true,
             handles: l
@@ -545,10 +590,10 @@ impl Block {
 impl Typing {
     fn style(&self) -> Style {
         match &self.card {
-            Some(c) => (c.form.unit, c.color, None),
+            Some(c) => (c.form.unit, c.color, None, self.inks.clone()),
             None => {
                 let b = &self.blocks[0];
-                (b.em, b.color, b.form.clone())
+                (b.em, b.color, b.form.clone(), self.inks.clone())
             }
         }
     }
@@ -610,6 +655,7 @@ impl Typing {
 
     /// The same without the first `keep` ones, which are in `now` as they should be.
     fn laid_on(&mut self, here: &Place, layer: Id, open: bool) -> Vec<Laid> {
+        self.ink_follows();
         let how = self.how.take();
         self.keep = 0;
         self.place = here.clone();
@@ -632,8 +678,12 @@ impl Typing {
                 s.set_extra(|e| (e.group, e.layer) = (self.group, layer));
             }
             self.blocks = blocks;
+            for b in self.blocks.iter_mut().filter(|b| b.part != cards::SOURCE) {
+                b.inks = self.inks.part(b.start, b.text.len());
+            }
         } else {
             let b = &mut self.blocks[0];
+            b.inks.clone_from(&self.inks);
             let before = b.layout.size;
             let (layout, same);
             (layout, same) = layout_in(
@@ -713,6 +763,9 @@ impl Typing {
 
     /// It was opened anew, and is written on as `old` was.
     pub(super) fn go_on_from(&mut self, old: Self) {
+        if old.painted {
+            (self.inks, self.inked, self.painted) = (old.inks, old.inked, true);
+        }
         (self.text, self.marks) = (old.text, old.marks);
         (self.shared, self.spots) = (old.shared, old.spots);
     }
@@ -721,6 +774,26 @@ impl Typing {
     pub(super) fn without_strokes(mut self) -> Self {
         (self.old, self.now) = (Vec::new(), Vec::new());
         self
+    }
+
+    /// What so many taps at a byte mean: the place itself, its word, or everything up to the next lines.
+    fn unit(&self, at: usize, taps: u8) -> [usize; 2] {
+        let text = &self.text[..];
+        let begin = text[..at].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+        match taps {
+            1 => [at; 2],
+            2 => {
+                let words = text[begin..end].split_word_bound_indices();
+                let words = words.map(|(i, w)| (begin + i, begin + i + w.len(), w));
+                let near = words.filter(|w| w.0 <= at && at <= w.1);
+                // Between a word and a space, the word is meant.
+                let says = |w: &str| w.chars().any(char::is_alphanumeric);
+                let word = near.max_by_key(|w| (says(w.2), w.0));
+                word.map_or([at; 2], |w| [w.0, w.1])
+            }
+            _ => [begin, end],
+        }
     }
 
     /// The lower and the upper end of a caret before this byte.
@@ -738,7 +811,49 @@ impl Typing {
             b.em = b.em.map(|v| v * by);
             b.wrap /= by;
             b.color = color;
+            if by == 1.0 {
+                // All of it has this color now.
+                (self.inks, self.painted, self.how) = (Inks::default(), true, None);
+            }
         }
+    }
+
+    /// The colors stay at their letters, whatever was written since.
+    fn ink_follows(&mut self) {
+        if !self.inks.is_empty() && self.inked != self.text {
+            self.inks.follow(&self.inked, &self.text);
+            self.inked.clone_from(&self.text);
+        }
+    }
+
+    /// Gives a part of it a color.
+    pub(super) fn paint(&mut self, [a, b]: [usize; 2], color: Color) {
+        self.ink_follows();
+        let end = self.text.len();
+        let base = self.base();
+        self.inks.paint(a.min(b), a.max(b).min(end), color, base);
+        self.inked.clone_from(&self.text);
+        (self.painted, self.how) = (true, None);
+    }
+
+    /// What letters have without a color of their own.
+    fn base(&self) -> Color {
+        match &self.card {
+            Some(_) => cards::INK,
+            None => self.blocks[0].color,
+        }
+    }
+
+    /// The color at the beginning of what is marked. None: nothing is.
+    pub(super) fn marked_color(&self) -> Option<Color> {
+        let [a, b] = self.marks;
+        (a != b).then(|| self.inks.of(a.min(b)).unwrap_or(self.base()))
+    }
+
+    /// What was painted since it was opened, for others who did not see that.
+    pub(super) fn new_inks(&self) -> Vec<(usize, usize, Color)> {
+        let all = self.inks.runs().filter(|_| self.painted);
+        all.collect()
     }
 
     /// As it would be if it ended now.
@@ -766,6 +881,61 @@ impl Typing {
     /// Its strokes as they were.
     pub fn before(&self) -> &[Drawn] {
         &self.old
+    }
+
+    /// Without empty lines around it. Each of them goes alone, so that the colors stay at their letters.
+    fn tidy(&mut self) {
+        let end = self.text.trim_end().len();
+        self.text.truncate(end);
+        self.ink_follows();
+        self.text = self.text.trim_start().into();
+        self.ink_follows();
+        self.text = tidied(&self.text);
+        self.ink_follows();
+    }
+
+    /// The colors of what is written on a card that was just opened.
+    fn read_card(&mut self) {
+        let written = [cards::TITLE, cards::TEXT];
+        let colors = |p: usize| -> Vec<Color> {
+            let own = self.now.iter().filter(|n| n.part == p);
+            own.map(|n| n.stroke.color).collect()
+        };
+        let all = written.map(colors);
+        if all.iter().flatten().all(|c| *c == cards::INK) {
+            return;
+        }
+        let Some(c) = &self.card else { return };
+        let (parts, mut inks) = (self.parts(), Inks::default());
+        let blocks = self
+            .sizes(c, [false; 2])
+            .blocks(&c.form, parts, [0, parts[0].len() + 1]);
+        for (part, colors) in written.into_iter().zip(all) {
+            if let Some(b) = blocks.iter().find(|b| b.part == part) {
+                inks.add(b.start, &Inks::read(&b.layout, &colors, Some(cards::INK)).1);
+            }
+        }
+        self.was.1.3.clone_from(&inks);
+        self.inks = inks;
+    }
+
+    /// A new card gets its text from these, one below the other, and keeps the colors that only parts of them have.
+    fn inks_of(&mut self, texts: &[(Text, P, P)], all: &[(Drawn, Map)]) {
+        let (mut inks, mut at) = (Inks::default(), 0);
+        for (t, ..) in texts {
+            let own = all.iter().map(|a| a.0.stroke());
+            let own = own.filter(|s| s.extra().text.as_ref() == Some(t));
+            let colors: Vec<Color> = own.map(|s| s.color).collect();
+            let read = Inks::read(&laid_out(t), &colors, None).1;
+            let (from, long) = (
+                t.content.len() - t.content.trim_start().len(),
+                t.content.trim().len(),
+            );
+            inks.add(at, &read.part(from, long));
+            at += long + 1;
+        }
+        self.inks = inks;
+        self.inked.clone_from(&self.text);
     }
 
     pub fn is_card(&self) -> bool {
@@ -1006,11 +1176,15 @@ impl Board {
             looks: Some((frame.stroke().extra().fill, wide)),
         };
         let text = joined(&texts);
-        let was = (text.clone(), (on.form.unit, on.color, None));
-        Some(Typing {
+        let unit = on.form.unit;
+        let mut t = Typing {
+            was: (text.clone(), (unit, on.color, None, Inks::default())),
             blocks: Vec::new(),
             group,
             place: r.place().clone(),
+            inks: Inks::default(),
+            inked: text.clone(),
+            painted: false,
             text,
             marks: [0; 2],
             shared: None,
@@ -1022,8 +1196,9 @@ impl Board {
             question: false,
             old,
             now,
-            was,
-        })
+        };
+        t.read_card();
+        Some(t)
     }
 
     /// Opens a text that is there.
@@ -1045,24 +1220,35 @@ impl Board {
             // There can be several in one group.
             .filter(|d| d.stroke().extra().text.as_ref() == Some(&t))
             .collect();
+        let layout = laid_out(&t);
+        let colors: Vec<Color> = old.iter().map(|d| d.stroke().color).collect();
+        let (color, inks) = Inks::read(&layout, &colors, None);
+        let color = color.unwrap_or(d.stroke().color);
         let block = Block {
             part: 0,
             start: 0,
             at: map.at(t.at.map(f64::from)),
             em: t.em.map(|v| f64::from(v) * map.scale),
             wrap: t.wrap.into(),
-            color: d.stroke().color,
+            color,
+            inks: inks.clone(),
             text: t.content.to_string(),
             // Where its right edge is counts, if it is read from there.
-            layout: laid_out(&t),
+            layout,
             form: t.form.clone(),
         };
         let text = t.content.to_string();
         Some(Typing {
             group: e.group,
-            was: (text.clone(), (block.em, block.color, block.form.clone())),
+            was: (
+                text.clone(),
+                (block.em, block.color, block.form.clone(), inks.clone()),
+            ),
             blocks: vec![block],
             place: r.place().clone(),
+            inks,
+            inked: text.clone(),
+            painted: false,
             text,
             marks: [0; 2],
             shared: None,
@@ -1090,17 +1276,24 @@ impl Board {
             em: [em, 0.0],
             wrap: ((left + right - at[0]) / em).clamp(8.0, 40.0),
             color: pen.color,
+            inks: Inks::default(),
             text: String::new(),
             layout: Arc::new(Layout::new("", 0.0)),
             form: None,
         };
         Typing {
-            was: (String::new(), (block.em, block.color, None)),
+            was: (
+                String::new(),
+                (block.em, block.color, None, Inks::default()),
+            ),
             blocks: vec![block],
             group: self.doc.new_id(),
             // It is known once it is laid out.
             place: Place::root(),
             text: String::new(),
+            inks: Inks::default(),
+            inked: String::new(),
+            painted: false,
             marks: [0; 2],
             shared: None,
             spots: [None, None],
@@ -1125,12 +1318,18 @@ impl Board {
             looks: None,
         };
         Typing {
-            was: (String::new(), (form.unit, card.color, None)),
+            was: (
+                String::new(),
+                (form.unit, card.color, None, Inks::default()),
+            ),
             blocks: Vec::new(),
             group: self.doc.new_id(),
             // It is known once it is laid out.
             place: Place::root(),
             text: String::new(),
+            inks: Inks::default(),
+            inked: String::new(),
+            painted: false,
             marks: [0; 2],
             shared: None,
             spots: [None, None],
@@ -1191,7 +1390,7 @@ impl Board {
         // What is there already of a new one is for whom it is.
         let caret = if begun { t.text.len() } else { t.byte_at(at) };
         t.marks = [caret; 2];
-        self.opened = Some((t.text.clone(), caret));
+        self.opened = Some((t.text.clone(), t.marks));
         Ok(())
     }
 
@@ -1295,6 +1494,7 @@ impl Board {
         let new = Layout::new(&t.text, edge_of(b.wrap, b.form.as_deref()));
         let new = Block {
             layout: Arc::new(new),
+            inks: b.inks.clone(),
             ..Block::of(&b.said(r.place(), HashSet::new()).of(r.place()), b.color)
         };
         let new = Block {
@@ -1323,7 +1523,7 @@ impl Board {
             return self.end_bend(true, r);
         }
         r.overlay(None);
-        (self.opened, self.cowriting.retyped) = (None, None);
+        (self.opened, self.cowriting.retyped, self.marking) = (None, None, None);
         let t = self.typing.as_ref().expect("just seen");
         if let Some(s) = &t.shared {
             // What is written here is in the drawing once this is heard: the strokes go first.
@@ -1344,7 +1544,7 @@ impl Board {
         }
         let t = self.typing.as_mut().expect("just seen");
         if !same && t.is_card() {
-            t.text = tidied(&t.text);
+            t.tidy();
             self.lay(false, r)?;
         }
         let t = self.typing.take().expect("just seen");
@@ -1658,6 +1858,7 @@ impl Board {
             let mut content = texts.iter().map(|t| t.0.content.trim().to_string());
             t.text = content.next().unwrap_or_default();
             content.for_each(|c| t.text = format!("{}\n{c}", t.text));
+            t.inks_of(&texts, &all);
             t.group = g;
             let layer = old[0].stroke().extra().layer;
             let new = t.laid(r.place(), layer, false);
@@ -1688,13 +1889,14 @@ impl Board {
         Ok(())
     }
 
-    /// The caret, or lines below what is marked.
-    pub(super) fn caret(&self) -> Vec<Lines> {
+    /// The caret, or what is marked: its area, and a line below it.
+    pub(super) fn caret(&self) -> (Vec<Face>, Vec<Lines>) {
         let Some(t) = &self.typing else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let [a, b] = t.marks;
-        let mut runs = Vec::new();
+        let ([red, green, blue, _], view) = (select::COLOR, self.seen_box());
+        let (mut runs, mut faces) = (Vec::new(), Vec::new());
         if a == b {
             runs.push(t.caret_at(b).to_vec());
         }
@@ -1708,18 +1910,44 @@ impl Board {
             let bent = on.bent();
             for ([x0, x1], y) in on.layout.marked(from - on.start, to - on.start) {
                 let n = bent.as_ref().map_or(1, |_| 1 + ((x1 - x0) * 3.0) as usize);
-                let run = (0..=n).map(|i| {
-                    let p = [x0 + (x1 - x0) * i as f64 / n as f64, y + 0.26];
-                    on.put(bent.as_ref().map_or(p, |b| b.at(p)))
+                let run = |down: f64| -> Vec<P> {
+                    let at = |i: usize| {
+                        let p = [x0 + (x1 - x0) * i as f64 / n as f64, y + down];
+                        on.put(bent.as_ref().map_or(p, |b| b.at(p)))
+                    };
+                    (0..=n).map(at).collect()
+                };
+                let (top, low) = (run(-0.86), run(0.26));
+                let pieces = top.windows(2).zip(low.windows(2));
+                let seen = pieces.filter(|(a, b)| {
+                    let all = [a[0], a[1], b[0], b[1]];
+                    let within = |i: usize| {
+                        all.iter().any(|p| p[i] > view[i]) && all.iter().any(|p| p[i] < view[i + 2])
+                    };
+                    let high = (a[0][0] - b[0][0]).hypot(a[0][1] - b[0][1]);
+                    within(0) && within(1) && high > 2.0 * self.pt()
                 });
-                runs.push(run.collect());
+                faces.extend(seen.map(|(a, b)| Face {
+                    corners: [a[0], a[1], b[1], b[0]],
+                    color: [red, green, blue, 48],
+                }));
+                runs.push(low);
             }
         }
-        vec![Lines {
+        // The line says it as well, and each area takes its time.
+        if faces.len() > MOST_FACES {
+            faces.clear();
+        }
+        let mut out = vec![Lines {
             runs,
             width: 1.6 * self.pt(),
             color: select::COLOR,
-        }]
+        }];
+        if let Some(ends) = self.mark_ends() {
+            let dot = |p: P| select::dots(&[self.world(p)], self.pt());
+            out.extend(ends.into_iter().flat_map(dot));
+        }
+        (faces, out)
     }
 
     /// Where the field for typing has to be, so that the system's help appears there. Points.
@@ -1757,18 +1985,74 @@ impl Board {
         Some([ends(f64::min), ends(f64::max)])
     }
 
-    /// Moves the caret to the pointer. False: that is not in what is typed.
-    pub(super) fn point_caret(&mut self) -> bool {
+    /// Moves the caret to the pointer, or takes an end of what is marked. Twice marks a word, and three times all up to the next
+    /// line. False: that is not in what is typed.
+    pub(super) fn point_caret(&mut self, at: Instant) -> bool {
         let p = self.world(self.pointer);
+        let again = self.taps_near(at, 8.0);
+        let by_finger = self.mark_ends();
         let own = matches!(self.look.tool, Tool::Text | Tool::Card | Tool::Ask);
-        let Some(t) = self.typing.as_mut().filter(|t| own && t.holds(p)) else {
+        let Some(t) = self.typing.as_mut().filter(|_| own) else {
             return false;
         };
-        let i = t.byte_at(p);
-        t.marks = [i; 2];
-        self.opened = Some((t.text.clone(), i));
-        self.point_shared();
+        let px = self.pointer;
+        let held = by_finger.and_then(|ends| {
+            let far = |i: &usize| (ends[*i][0] - px[0]).hypot(ends[*i][1] - px[1]);
+            let near = (0..2).min_by(|a, b| far(a).total_cmp(&far(b)))?;
+            (far(&near) < GRIP_PT * self.scale).then_some(near)
+        });
+        if let Some(i) = held {
+            // The other one stays.
+            let [a, b] = t.marks;
+            let other = [a.max(b), a.min(b)][i];
+            self.taps = 1;
+            self.marking = Some([other; 2]);
+            return true;
+        }
+        if !t.holds(p) {
+            return false;
+        }
+        self.taps = if again { self.taps % 3 + 1 } else { 1 };
+        self.last_tap = Some((at, px));
+        let at = t.byte_at(p);
+        let whole = match self.select.also {
+            Also::Add => [t.marks[0], at],
+            _ => t.unit(at, self.taps),
+        };
+        self.marking = Some(match self.select.also {
+            Also::Add => [t.marks[0]; 2],
+            _ => whole,
+        });
+        self.mark_text(whole);
         true
+    }
+
+    /// The pointer moves while it marks.
+    pub(super) fn mark_on(&mut self) {
+        let p = self.world(self.pointer);
+        let (Some([from, to]), Some(t)) = (self.marking, &self.typing) else {
+            return;
+        };
+        let [a, b] = t.unit(t.byte_at(p), self.taps);
+        let new = if a < from { [to, a] } else { [from, b.max(to)] };
+        if new != t.marks {
+            self.mark_text(new);
+        }
+    }
+
+    fn mark_text(&mut self, marks: [usize; 2]) {
+        let Some(t) = &mut self.typing else { return };
+        t.marks = marks;
+        self.opened = Some((t.text.clone(), marks));
+        self.point_shared();
+    }
+
+    /// Where a finger finds the first and the last end of what is marked, in pixels. None: nothing is, or there is a mouse.
+    pub fn mark_ends(&self) -> Option<[P; 2]> {
+        let t = self.typing.as_ref()?;
+        let [a, b] = t.marks;
+        let shows = self.steady > super::STILL_PT && a != b;
+        shows.then(|| [a.min(b), a.max(b)].map(|i| self.pixel(t.caret_at(i)[0])))
     }
 
     /// Another color or size for what is typed, and for what will be.
@@ -1778,14 +2062,26 @@ impl Board {
             return Ok(());
         }
         let on_card = self.typing.as_ref().is_some_and(Typing::is_card);
+        let meant = match e {
+            Input::Color(i) => Some(COLORS[usize::from(i).min(COLORS.len() - 1)]),
+            Input::Ink(c) => {
+                let [red, green, blue, _] = c.to_be_bytes();
+                Some([red, green, blue, 255])
+            }
+            _ => None,
+        };
+        let marked = self.typing.as_mut().filter(|t| t.marks[0] != t.marks[1]);
+        if let (Some(color), Some(t)) = (meant, marked) {
+            // Only this part, and the pen stays as it is.
+            let marks = t.marks;
+            t.paint(marks, color);
+            self.tell_paint(marks, color);
+            return self.lay(true, r);
+        }
         let pen = &mut self.settings.pens[if on_card { CARDS } else { LETTERS }];
         let was = pen.width;
         match e {
-            Input::Color(i) => pen.color = COLORS[usize::from(i).min(COLORS.len() - 1)],
-            Input::Ink(c) => {
-                let [red, green, blue, _] = c.to_be_bytes();
-                pen.color = [red, green, blue, 255];
-            }
+            Input::Color(_) | Input::Ink(_) => pen.color = meant.unwrap_or(pen.color),
             Input::Width(up) if !on_card => {
                 let i = was as i32 + if up { 1 } else { -1 };
                 pen.width = i.clamp(0, LETTERS_PT.len() as i32 - 1) as usize;
@@ -1797,6 +2093,8 @@ impl Board {
         let Some(t) = &mut self.typing else {
             return Ok(());
         };
+        // Larger letters keep their colors.
+        let color = if meant.is_none() { t.style().1 } else { color };
         t.restyle(color, by);
         self.tell_style(color, by);
         self.lay(true, r)

@@ -1509,7 +1509,7 @@ mod tests {
                 s.caret = Some([200.0, 200.0]);
                 let text = "Immer weiter hinein ".repeat(letters / 20);
                 let end = text.len();
-                s.opened = Some((text, end));
+                s.opened = Some((text, [end; 2]));
             }
             let state = State(shared.clone(), Fields::default());
             let size = (WINDOW[0], WINDOW[1]);
@@ -2037,7 +2037,7 @@ mod tests {
             s.pad.window = WINDOW.map(f64::from);
             s.look.typing = true;
             s.caret = Some([200.0, 200.0]);
-            s.opened = Some(("ab".into(), 1));
+            s.opened = Some(("ab".into(), [1; 2]));
         }
         let state = State(shared.clone(), Fields::default());
         let size = (WINDOW[0], WINDOW[1]);

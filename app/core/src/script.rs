@@ -28,6 +28,8 @@ pub type TextId = (u64, u32);
 
 /// Longer ones are written alone.
 const LONGEST: usize = 20_000;
+/// The host remembers so many parts that were painted.
+const MOST_PAINTS: usize = 2_000;
 
 #[derive(Clone, Debug, Default)]
 pub struct Script(BTreeMap<Spot, (char, bool)>);
@@ -239,6 +241,16 @@ pub struct Edit {
     pub caret: Option<Spot>,
     /// Another color, and so many times as large.
     pub style: Option<([u8; 4], f32)>,
+    /// A part of it has another color. Older versions do not read that, and see it once the text is done.
+    pub paint: Option<Paint>,
+}
+
+/// The letters behind the first place, up to and with the second one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Paint {
+    pub from: Spot,
+    pub to: Spot,
+    pub color: [u8; 4],
 }
 
 pub fn encode(id: TextId, from: u64, say: &Say) -> Vec<u8> {
@@ -269,6 +281,12 @@ pub fn encode(id: TextId, from: u64, say: &Say) -> Vec<u8> {
             if let Some((color, by)) = e.style {
                 b.extend(color);
                 b.extend(by.to_le_bytes());
+            }
+            if let Some(p) = &e.paint {
+                b.push(1);
+                list(&mut b, &p.from.0);
+                list(&mut b, &p.to.0);
+                b.extend(p.color);
             }
         }
         Say::Ends(text) => {
@@ -331,10 +349,19 @@ pub fn decode(b: &[u8]) -> anyhow::Result<(TextId, u64, Say)> {
                 ensure!((0.01..100.0).contains(&by), "no size");
                 style = Some((color, by));
             }
+            let mut paint = None;
+            if !r.0.is_empty() && r.array()? == [1] {
+                let (Some(from), Some(to)) = (spot(&mut r)?, spot(&mut r)?) else {
+                    bail!("a color without a place")
+                };
+                let color = r.array()?;
+                paint = Some(Paint { from, to, color });
+            }
             Say::Edit(Edit {
                 letters,
                 caret,
                 style,
+                paint,
             })
         }
         3 => {
@@ -358,6 +385,8 @@ struct Room {
     pen: u64,
     writers: BTreeSet<u64>,
     carets: HashMap<u64, Spot>,
+    /// For those who come later.
+    paints: Vec<Paint>,
     /// What the last one who held the pen has left.
     left: Option<String>,
 }
@@ -385,6 +414,7 @@ impl Rooms {
                         pen: from,
                         writers: BTreeSet::from([from]),
                         carets: HashMap::new(),
+                        paints: Vec::new(),
                         left: None,
                     };
                     self.0.insert(id, room);
@@ -400,6 +430,14 @@ impl Rooms {
                     };
                     out.push((from, id, *who, Say::Edit(caret)));
                 }
+                // From somebody who is there, or they would see a writer who is not.
+                for p in &r.paints {
+                    let paint = Edit {
+                        paint: Some(p.clone()),
+                        ..Edit::default()
+                    };
+                    out.push((from, id, r.pen, Say::Edit(paint)));
+                }
             }
             Say::Edit(e) => {
                 let Some(r) = self.0.get_mut(&id).filter(|r| r.writers.contains(&from)) else {
@@ -408,6 +446,17 @@ impl Rooms {
                 r.script.take(&e.letters);
                 if let Some(c) = &e.caret {
                     r.carets.insert(from, c.clone());
+                }
+                if e.style.is_some_and(|s| s.1 == 1.0) {
+                    // All of it has one color.
+                    r.paints.clear();
+                }
+                if let Some(p) = &e.paint {
+                    r.paints.retain(|o| (&o.from, &o.to) != (&p.from, &p.to));
+                    r.paints.push(p.clone());
+                    // Nobody does that by hand.
+                    let many = r.paints.len().saturating_sub(MOST_PAINTS);
+                    r.paints.drain(..many);
                 }
                 let others = r.writers.iter().filter(|w| **w != from);
                 out.extend(others.map(|w| (*w, id, from, Say::Edit(e.clone()))));
@@ -961,9 +1010,26 @@ mod tests {
             caret: v.before(3),
             letters,
             style: Some(([1, 2, 3, 4], 2.0)),
+            paint: None,
         };
         let b = encode((5, 6), 7, &Say::Edit(e.clone()));
-        assert_eq!(decode(&b).unwrap(), ((5, 6), 7, Say::Edit(e)));
+        assert_eq!(decode(&b).unwrap(), ((5, 6), 7, Say::Edit(e.clone())));
+        // With a color for a part of it. Older versions read up to there, as if it ended.
+        let paint = Paint {
+            from: Spot([1].into()),
+            to: Spot([128, 2].into()),
+            color: [9, 8, 7, 255],
+        };
+        let more = Edit {
+            paint: Some(paint),
+            ..e
+        };
+        let c = encode((5, 6), 7, &Say::Edit(more.clone()));
+        assert!(c.starts_with(&b) && c.len() > b.len());
+        assert_eq!(decode(&c).unwrap(), ((5, 6), 7, Say::Edit(more)));
+        for n in b.len() + 1..c.len() {
+            assert!(decode(&c[..n]).is_err(), "{n}");
+        }
         for i in 0..b.len() {
             decode(&b[..i]).ok();
             for v in [0, 1, 127, 255] {

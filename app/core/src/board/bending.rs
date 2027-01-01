@@ -51,6 +51,8 @@ pub(super) struct Bending {
     /// Its letters as they are drawn until it is let go. The real ones are only hidden, because to change thousands of
     /// strokes in every frame takes longer than a frame. None: it has pictures in it, which cannot be drawn like that.
     flat: Option<bent::Flat>,
+    /// What they have instead of one color for all.
+    colors: Option<Vec<[u8; 4]>>,
     shown: Vec<Lines>,
 }
 
@@ -76,8 +78,8 @@ impl Bending {
         let em = block.em[0].hypot(block.em[1]);
         let all = flat.bent(&bent, LEAST_PT * pt / em);
         let (at, along) = (block.at, block.em);
-        let mut widths: HashMap<i32, Vec<Vec<P>>> = HashMap::new();
-        for (mut points, thick) in all {
+        let mut widths: HashMap<(i32, [u8; 4]), Vec<Vec<P>>> = HashMap::new();
+        for (i, mut points, thick) in all {
             let mut edge = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
             for p in &mut points {
                 let [x, y] = *p;
@@ -99,13 +101,15 @@ impl Bending {
                 && edge[3] > view[1] - room;
             if seen {
                 let wide = (thick.max(1e-9).log2() * STEPS).round() as i32;
-                widths.entry(wide).or_default().push(points);
+                let color = self.colors.as_ref().and_then(|c| c.get(i));
+                let color = *color.unwrap_or(&block.color);
+                widths.entry((wide, color)).or_default().push(points);
             }
         }
-        let one = |(wide, runs)| Lines {
+        let one = |((wide, color), runs)| Lines {
             runs,
             width: em * (f64::from(wide) / STEPS).exp2(),
-            color: block.color,
+            color,
         };
         self.shown = widths.into_iter().map(one).collect();
     }
@@ -413,6 +417,7 @@ impl Board {
             form,
             to: None,
             flat,
+            colors: block.colors(),
             shown: Vec::new(),
         };
         bending.show(block, self.seen_box(), pt);
@@ -461,7 +466,7 @@ impl Board {
     }
 
     /// What is seen of the canvas.
-    fn seen_box(&self) -> [f64; 4] {
+    pub(super) fn seen_box(&self) -> [f64; 4] {
         let (a, b) = (self.world([0.0; 2]), self.world(self.size));
         [a[0], a[1], b[0], b[1]]
     }

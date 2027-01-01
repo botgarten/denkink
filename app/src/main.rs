@@ -297,8 +297,8 @@ struct Shared {
     arrived: Arc<Mutex<Vec<Act>>>,
     /// Of the drawing, as the panels show it.
     doc: Doc,
-    /// A text that was opened, and the byte that the caret is before.
-    opened: Option<(String, usize)>,
+    /// A text that was opened, and the bytes that what is marked ends before, the caret last.
+    opened: Option<(String, [usize; 2])>,
     /// What others have written in the text that is typed here.
     retyped: Option<script::Retyped>,
     /// Where the caret is, points.
@@ -505,11 +505,11 @@ fn poll(state: &mut State, _: f64, tx: &mut Tx) -> bool {
             tx.set_cursor(Some(cursor::of(s.look)));
         }
     }
-    if let Some((text, at)) = s.opened.take() {
+    if let Some((text, [from, at])) = s.opened.take() {
         let mut edit = TextEdit::new(text.clone());
-        (edit.anchor, edit.focus) = (at, at);
+        (edit.anchor, edit.focus) = (from, at);
         state.1.text = edit;
-        *state.1.told.borrow_mut() = (text, at, at);
+        *state.1.told.borrow_mut() = (text, from, at);
         tx.focus_when_shown("typing", false);
     }
     // Only if everything from the field is there already, or it would be lost.

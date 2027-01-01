@@ -704,7 +704,7 @@ fn two_clicks_open_a_text_with_every_tool() {
             t.drag(&[on, on]);
             assert!(t.b.look.typing, "{shape:?} {tool:?}");
             assert_eq!(t.b.look.tool, Tool::Text);
-            let (_, caret) = t.b.opened.take().expect("a caret");
+            let (_, [_, caret]) = t.b.opened.take().expect("a caret");
             assert!(caret > 4 && caret < words.len() - 4, "{caret}");
             t.input(Input::Leave);
             t.picture();
@@ -793,4 +793,123 @@ fn a_text_is_bent_freely_by_its_dots() {
     t.act(Act::Bend(TextShape::Free));
     assert_eq!(text_of(&mut t).form, form);
     assert!(t.b.look.tool == Tool::Hand && !t.b.knobs_seen().is_empty());
+}
+
+/// Each letter with the color it has on the canvas, as one letter: the first one that is there is `a`, and so on.
+fn colors(t: &mut Trial) -> String {
+    let all = t.r.document();
+    let all = all.iter().filter(|d| d.stroke().extra().card.is_none());
+    let mut seen: Vec<[u8; 4]> = Vec::new();
+    let mut out = String::new();
+    for d in all {
+        let c = d.stroke().color;
+        let i = seen.iter().position(|s| *s == c).unwrap_or_else(|| {
+            seen.push(c);
+            seen.len() - 1
+        });
+        out.push((b'a' + i as u8) as char);
+    }
+    out
+}
+
+/// Where a letter stands on the screen.
+fn letter(t: &mut Trial, i: usize) -> P {
+    let d = t.r.document();
+    let s = d[i].stroke();
+    let at =
+        |k: usize| s.points.iter().map(|p| f64::from(p[k])).sum::<f64>() / s.points.len() as f64;
+    t.b.pixel([at(0), at(1)])
+}
+
+/// What is marked with the pointer gets another color, and only that. It stays like this while somebody writes around it, bends the
+/// text, makes a card of it and opens all that again.
+#[test]
+fn a_part_of_a_text_has_its_own_color() {
+    for shape in [None, Some(TextShape::Arc), Some(TextShape::Spiral)] {
+        let mut t = Trial::large();
+        // One stroke for each letter.
+        t.input(Input::Use(Tool::Text));
+        t.tap([700.0, 700.0]);
+        typed(&mut t, "cos soc scoso");
+        if let Some(s) = shape {
+            t.act(Act::Bend(s));
+        }
+        t.frame();
+        assert_eq!(colors(&mut t), "aaaaaaaaaaa", "{shape:?}");
+        // Two taps mark a word.
+        let on = letter(&mut t, 4);
+        t.tap(on);
+        t.drag(&[on, on]);
+        assert_eq!(t.b.opened.take().unwrap().1, [4, 7], "{shape:?}");
+        save(&mut t, &format!("marked_{}", shape.is_some()));
+        let pen = t.b.settings.pens[crate::settings::LETTERS].color;
+        t.input(Input::Color(1));
+        assert_eq!(colors(&mut t), "aaabbbaaaaa", "{shape:?}");
+        assert_eq!(t.b.settings.pens[crate::settings::LETTERS].color, pen);
+        assert_ne!(t.b.look.current(), Some(pen));
+        t.b.typed_is_right(&t.r);
+        // Written in front of it, and in it.
+        typed(&mut t, "so cos scoc scoso");
+        assert_eq!(colors(&mut t), "aaaaabbbbaaaaa", "{shape:?}");
+        t.b.typed_is_right(&t.r);
+        t.input(Input::Leave);
+        t.picture();
+        save(&mut t, &format!("inked_{shape:?}"));
+        t.check();
+        t.check_file();
+        // It is pulled from one letter to another.
+        t.input(Input::Use(Tool::Hand));
+        let (a, b) = (letter(&mut t, 11), letter(&mut t, 13));
+        t.tap(a);
+        t.drag(&[a, a]);
+        assert!(t.b.look.typing);
+        t.now += Duration::from_secs(1);
+        t.drag(&[a, b]);
+        let (_, [from, to]) = t.b.opened.take().unwrap();
+        assert!(from >= 13 && to > from, "{shape:?} {from} {to}");
+        t.input(Input::Color(3));
+        let now = colors(&mut t);
+        assert!(now.starts_with("aaaaabbbbaa") && now.contains('c'), "{now}");
+        t.input(Input::Leave);
+        // That was one step, and can be taken back.
+        t.input(Input::Undo);
+        assert_eq!(colors(&mut t), "aaaaabbbbaaaaa", "{shape:?}");
+        t.input(Input::Redo);
+        assert_eq!(colors(&mut t), now);
+        t.input(Input::Undo);
+        // Another form, and moved.
+        choose_all(&mut t);
+        t.act(Act::Bend(TextShape::Wave));
+        assert_eq!(colors(&mut t), "aaaaabbbbaaaaa", "{shape:?}");
+        t.input(Input::Use(Tool::Hand));
+        let on = letter(&mut t, 2);
+        t.input(Input::Move(on));
+        t.frame();
+        let dot = t.b.knobs_seen()[1];
+        pull(&mut t, dot, [dot[0] + 20.0, dot[1] - 90.0]);
+        assert_eq!(colors(&mut t), "aaaaabbbbaaaaa", "{shape:?}");
+        // Nothing marked is all of it, but larger letters keep what they have.
+        let on = letter(&mut t, 2);
+        t.tap(on);
+        t.drag(&[on, on]);
+        t.input(Input::Width(true));
+        assert_eq!(colors(&mut t), "aaaaabbbbaaaaa", "{shape:?}");
+        t.input(Input::Color(2));
+        assert_eq!(colors(&mut t), "aaaaaaaaaaaaaa", "{shape:?}");
+        t.input(Input::Undo);
+        // On a card as well.
+        choose_all(&mut t);
+        t.act(Act::IntoCards);
+        assert_eq!(colors(&mut t), "aaaaabbbbaaaaa", "{shape:?}");
+        let on = letter(&mut t, 3);
+        t.input(Input::Use(Tool::Hand));
+        t.tap(on);
+        t.drag(&[on, on]);
+        assert!(t.b.look.card);
+        typed(&mut t, "so cos scoc scoso cc\nso");
+        assert_eq!(colors(&mut t), "aaaaabbbbaaaaaaaaa", "{shape:?}");
+        t.input(Input::Leave);
+        t.check();
+        t.check_file();
+    }
 }

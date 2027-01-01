@@ -267,6 +267,11 @@ impl Canvas {
             l.wake();
         }
         let (caret, opened) = (self.board.caret_pt(), self.board.opened.take());
+        let scale = l.scale;
+        l.ends = self
+            .board
+            .mark_ends()
+            .map(|e| e.map(|p| p.map(|v| v / scale)));
         let new = self.board.look != l.look
             || self.board.doc != l.doc
             || caret != l.caret
