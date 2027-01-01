@@ -158,6 +158,8 @@ pub struct Select {
     pub dashed: Option<bool>,
     /// There is a text among it that is no card and no word on an arrow.
     pub words: bool,
+    /// How many strokes are neither a letter nor an image.
+    pub lines: usize,
     /// Arrows that hold on to them. While they are moved, `Board` shows these where they will be.
     pub along: Vec<u64>,
     /// How far they have been turned since they were chosen, and their frame with them.
@@ -300,6 +302,11 @@ impl Select {
             let e = d.stroke().extra();
             e.text.is_some() && e.group.is_some() && !other.contains(&e.group)
         });
+        let line = |d: &backend_capsule::Drawn| {
+            let s = d.stroke();
+            s.extra().text.is_none() && s.image().is_none() && s.points.len() > 1
+        };
+        self.lines = drawn().filter(line).count();
         let angle = self.angle;
         let frame = r.box_around(&self.keys, angle);
         self.frame = frame.map(|[middle, half]| Frame {
@@ -882,6 +889,22 @@ pub fn dots(at: &[P], pt: f64) -> Vec<Lines> {
     };
     let mut lines = round_dots(others, pt * 0.8, LIGHT).to_vec();
     lines.extend(round_dots(&[*now], pt, COLOR));
+    lines.retain(|l| !l.runs.is_empty());
+    lines
+}
+
+/// Around a text that can be bent, and where. `now`: what a press takes.
+pub fn bends(edge: &[P], at: &[P], now: Option<usize>, pt: f64) -> Vec<Lines> {
+    let around = edge.iter().chain(edge.first()).copied().collect();
+    let mut lines = vec![Lines {
+        runs: vec![around],
+        width: pt,
+        color: LIGHT,
+    }];
+    lines.extend(round_dots(at, pt * 0.8, LIGHT));
+    if let Some(p) = now.and_then(|i| at.get(i)) {
+        lines.extend(round_dots(&[*p], pt, COLOR));
+    }
     lines.retain(|l| !l.runs.is_empty());
     lines
 }

@@ -1,0 +1,449 @@
+//! Bends texts: with the hand at their corners and edges, or into a form with one press. The letters follow, and it stays
+//! a text: it can be found, and whoever types in it again types in its form.
+
+use super::writing::Block;
+use super::*;
+pub use crate::bent::Shape;
+use crate::bent::{self, Knob};
+use crate::{body, icons};
+use bench_core::{Form as TextForm, Text};
+
+/// The edge of a text is held from a little farther away than its dots, but only from outside.
+const INSIDE_PT: f64 = 3.0;
+/// So far from it, a text shows no longer where it can be held.
+const LEAVE_PT: f64 = 26.0;
+
+/// All that a press makes of a text: a key, a name and a sign for the button.
+pub const FORMS: [(&str, &str, &rune::Icon, Shape); 6] = [
+    ("straight", "Straight text", &icons::STRAIGHT, Shape::Plain),
+    ("arc", "Text on an arc", &icons::ARC, Shape::Arc),
+    ("wave", "Text on a wave", &icons::WAVE, Shape::Wave),
+    ("circle", "Text in a circle", &icons::CIRCLE, Shape::Circle),
+    ("spiral", "Text in a spiral", &icons::SPIRAL, Shape::Spiral),
+    ("along", "Text along the line", &icons::ALONG, Shape::Along),
+];
+
+/// The text that the hand is at, and that shows where it can be bent.
+pub(super) struct Framed {
+    key: u64,
+    text: Text,
+    place: Place,
+    block: Block,
+}
+
+/// A text that is being bent. It is opened as if somebody typed in it.
+pub(super) struct Bending {
+    knob: Knob,
+    /// Where it was taken, in heights of its letters.
+    from: P,
+    form: TextForm,
+    /// Where the pointer is, if it has moved.
+    to: Option<P>,
+}
+
+impl Framed {
+    /// Its form, also if it has none yet.
+    fn form(&self) -> TextForm {
+        form_of(&self.block)
+    }
+
+    /// What is held at a place of the canvas.
+    fn knob(&self, p: P, pt: f64) -> Option<Knob> {
+        let (b, form) = (&self.block, self.form());
+        let all = knobs_of(b, pt);
+        let (at, pt) = (b.taken(p), pt / b.em[0].hypot(b.em[1]));
+        let far = |q: P| (q[0] - at[0]).hypot(q[1] - at[1]);
+        let near = all.iter().map(|(k, q)| (*k, far(*q)));
+        let near = near.min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((k, _)) = near.filter(|n| n.1 < 1.3 * HOLD_PT * pt) {
+            return Some(k);
+        }
+        let most = if inside(&b.edge(), p) {
+            INSIDE_PT
+        } else {
+            HOLD_PT
+        };
+        let edge = bent::near_edge(&form, at).filter(|e| e.1 < most * pt);
+        edge.map(|e| Knob::Edge(e.0))
+    }
+
+    fn is_near(&self, p: P, pt: f64) -> bool {
+        let edge = self.block.edge();
+        inside(&edge, p) || away(&edge, p) < LEAVE_PT * pt || self.knob(p, pt).is_some()
+    }
+
+    fn lines(&self, now: Option<Knob>, pt: f64) -> Vec<Lines> {
+        lines_of(&self.block, now, pt)
+    }
+}
+
+/// The dots that are shown, in heights of the letters. In the middle of a short edge, one would lie on the letters.
+fn knobs_of(b: &Block, pt: f64) -> Vec<(Knob, P)> {
+    const SHORT_PT: f64 = 48.0;
+    let mut all = bent::knobs(&form_of(b), b.layout.size, b.layout.back);
+    let corners: Vec<P> = all
+        .iter()
+        .filter(|k| matches!(k.0, Knob::Corner(_)))
+        .map(|k| b.put(k.1))
+        .collect();
+    all.retain(|(k, _)| match k {
+        Knob::Side(i) => {
+            let (a, b) = (corners[*i], corners[(i + 1) % 4]);
+            (a[0] - b[0]).hypot(a[1] - b[1]) > SHORT_PT * pt
+        }
+        _ => true,
+    });
+    all
+}
+
+fn form_of(b: &Block) -> TextForm {
+    b.form.as_deref().cloned().unwrap_or_else(|| {
+        let plain = bent::plain(b.layout.size);
+        TextForm::Block(plain.map(|p| p.map(|v| v as f32)))
+    })
+}
+
+fn lines_of(b: &Block, now: Option<Knob>, pt: f64) -> Vec<Lines> {
+    let all = knobs_of(b, pt);
+    let held = now.and_then(|n| all.iter().position(|k| k.0 == n));
+    let dots: Vec<P> = all.iter().map(|k| b.put(k.1)).collect();
+    // The edge of what goes along a line would only be in the way.
+    let edge = match b.form.as_deref() {
+        None | Some(TextForm::Block(_)) => b.edge(),
+        _ => Vec::new(),
+    };
+    select::bends(&edge, &dots, held, pt)
+}
+
+/// A line so far above another one.
+fn beside(line: &[P], by: f64) -> Vec<P> {
+    let n = line.len();
+    let one = |i: usize| {
+        let (a, b) = (line[i.saturating_sub(1)], line[(i + 1).min(n - 1)]);
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let long = d[0].hypot(d[1]).max(f64::MIN_POSITIVE);
+        [line[i][0] + d[1] / long * by, line[i][1] - d[0] / long * by]
+    };
+    (0..n).map(one).collect()
+}
+
+fn inside(edge: &[P], p: P) -> bool {
+    let next = edge.iter().cycle().skip(1);
+    let cuts = |(a, b): &(&P, &P)| {
+        (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]
+    };
+    edge.iter().zip(next).filter(cuts).count() % 2 == 1
+}
+
+fn away(edge: &[P], p: P) -> f64 {
+    let next = edge.iter().cycle().skip(1);
+    let far = |(a, b): (&P, &P)| {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let long = (d[0] * d[0] + d[1] * d[1]).max(f64::MIN_POSITIVE);
+        let t = ((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / long;
+        let t = t.clamp(0.0, 1.0);
+        (a[0] + d[0] * t - p[0]).hypot(a[1] + d[1] * t - p[1])
+    };
+    edge.iter().zip(next).map(far).fold(f64::MAX, f64::min)
+}
+
+/// The letters of spirals are at many depths, and no number is exact enough to turn all of them around one point, or to make
+/// them larger. So they are laid out again around their middle. `depth`: where somebody looks at them from.
+pub(super) fn exact(all: &mut [Drawn], depth: i32) {
+    let mut groups: HashMap<Id, Vec<usize>> = HashMap::new();
+    for (i, d) in all.iter().enumerate() {
+        let e = d.stroke().extra();
+        let form = e.text.as_ref().and_then(|t| t.form.as_deref());
+        if matches!(form, Some(TextForm::Spiral(_))) {
+            groups.entry(e.group).or_default().push(i);
+        }
+    }
+    for mut own in groups.into_values() {
+        // In the order of the letters.
+        own.sort_by_key(|&i| all[i].key);
+        let near = own
+            .iter()
+            .min_by_key(|&&i| (all[i].place.depth - depth).abs());
+        let d = all[*near.expect("there is one")].clone();
+        let Some(t) = d.stroke().extra().text.clone() else {
+            continue;
+        };
+        let b = Block::of(&t, d.stroke().color);
+        let new = b.strokes(&d.place, Id::NONE, Id::NONE);
+        if new.len() != own.len() {
+            // Somebody has erased some of it.
+            continue;
+        }
+        let said = b.said(&d.place, HashSet::new());
+        for (&i, (stroke, place)) in own.iter().zip(new) {
+            let old = &all[i];
+            let changed = old.changed(|s| {
+                (s.points, s.handles) = (stroke.points, stroke.handles);
+                s.width = stroke.width;
+                s.set_extra(|e| e.text = Some(said.of(&place)));
+            });
+            all[i] = Drawn::new(place, Stroke::clone(changed.stroke())).with_key(old.key);
+        }
+    }
+}
+
+impl Board {
+    /// What was chosen after a motion.
+    pub(super) fn after_motion(
+        &self,
+        keys: &[u64],
+        m: &Motion,
+        r: &mut TileRenderer,
+    ) -> Vec<Drawn> {
+        let mut all = r.moved(keys, m);
+        if m.rotation != 0.0 || m.scale != 1.0 {
+            exact(&mut all, r.place().depth);
+        }
+        all
+    }
+
+    /// A text that is nothing but a text: no card, no word on an arrow, and not in one group with something else.
+    fn can_be_bent(&self, d: &Drawn, r: &mut TileRenderer) -> bool {
+        let e = d.stroke().extra();
+        let Some(t) = e.text.as_ref().filter(|_| e.group.is_some() && !e.locked) else {
+            return false;
+        };
+        let all = self.of_group(e.group, r);
+        let own = |(d, _): &(Drawn, _)| {
+            let e = d.stroke().extra();
+            e.text.as_ref() == Some(t) && e.card.is_none() && !e.locked
+        };
+        all.iter().all(own) && !self.is_question(e.group)
+    }
+
+    /// The text that is there as the hand sees it.
+    fn framed(&self, d: &Drawn, r: &TileRenderer) -> Option<Framed> {
+        let t = d.stroke().extra().text.clone()?;
+        let mut block = Block::of(&t, d.stroke().color);
+        let map = d.place.to(r.place());
+        block.at = map.at(block.at);
+        block.em = block.em.map(|v| v * map.scale);
+        Some(Framed {
+            key: d.key,
+            text: t,
+            place: r.place().clone(),
+            block,
+        })
+    }
+
+    /// Finds the text that the hand is at.
+    pub(super) fn look_for_bends(&mut self, r: &mut TileRenderer) {
+        if self.look.tool != Tool::Hand || self.select.also == Also::Add {
+            self.framed = None;
+            return;
+        }
+        if self.drawing() || self.panning {
+            return;
+        }
+        let (p, pt) = (self.world(self.pointer), self.pt());
+        if let Some(f) = self.framed.take() {
+            let now = r.drawn(f.key);
+            let now = now.filter(|d| d.stroke().extra().text.as_ref() == Some(&f.text));
+            let f = match now {
+                // It may have been turned, moved, or seen from elsewhere.
+                Some(d) if f.place != *r.place() => self.framed(&d, r),
+                Some(_) => Some(f),
+                None => None,
+            };
+            self.framed = f.filter(|f| f.is_near(p, pt));
+        }
+        if self.framed.is_none()
+            && let Some((d, ..)) = self.found(r)
+            && d.stroke().extra().text.is_some()
+            && self.can_be_bent(&d, r)
+        {
+            // Too small to be held anywhere.
+            let f = self.framed(&d, r);
+            let high = |f: &Framed| f.block.em[0].hypot(f.block.em[1]) > 6.0 * pt;
+            self.framed = f.filter(high);
+        }
+    }
+
+    /// Takes a text where it can be bent. False: there is nothing like that.
+    pub(super) fn take_bend(&mut self, r: &mut TileRenderer) -> bool {
+        self.look_for_bends(r);
+        let (p, pt) = (self.world(self.pointer), self.pt());
+        let Some(f) = &self.framed else { return false };
+        let Some(knob) = f.knob(p, pt) else {
+            return false;
+        };
+        let (from, form) = (f.block.taken(p), f.form());
+        let Some(d) = r.drawn(f.key) else {
+            return false;
+        };
+        let Some(t) = self.open_text(&d, r) else {
+            return false;
+        };
+        self.touched.held(t.old.iter().map(Drawn::id).collect());
+        self.typing = Some(t);
+        self.bending = Some(Bending {
+            knob,
+            from,
+            form,
+            to: None,
+        });
+        true
+    }
+
+    /// The pointer has moved.
+    pub(super) fn pull_bend(&mut self, px: P) {
+        let (to, pt) = (self.world(px), self.pt());
+        let (Some(b), Some(t)) = (&mut self.bending, &self.typing) else {
+            return;
+        };
+        let block = &t.blocks[0];
+        let to = block.taken(to);
+        let way = (to[0] - b.from[0]).hypot(to[1] - b.from[1]);
+        if b.to.is_some() || way * block.em[0].hypot(block.em[1]) > 2.0 * pt {
+            b.to = Some(to);
+        }
+    }
+
+    /// Lets the letters follow. Once for each frame.
+    pub(super) fn follow_bend(&mut self, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let (Some(b), Some(t)) = (&self.bending, &mut self.typing) else {
+            return Ok(());
+        };
+        let Some(to) = b.to else { return Ok(()) };
+        let block = &mut t.blocks[0];
+        let (size, back) = (block.layout.size, block.layout.back);
+        let new = bent::pulled(&b.form, b.knob, b.from, to, size, back);
+        if block.form.as_deref() == Some(&new) {
+            return Ok(());
+        }
+        block.form = Some(Arc::new(new));
+        self.lay(false, r)
+    }
+
+    /// `keep`: it stays as it is now.
+    pub(super) fn end_bend(&mut self, keep: bool, r: &mut TileRenderer) -> anyhow::Result<()> {
+        if keep {
+            self.follow_bend(r)?;
+        }
+        let Some(b) = self.bending.take() else {
+            return Ok(());
+        };
+        self.framed = None;
+        if let Some(t) = self.typing.as_mut().filter(|_| !keep || b.to.is_none()) {
+            t.as_before();
+        }
+        self.end_typing(r)
+    }
+
+    /// What shows where a text can be bent, or is.
+    pub(super) fn bend_lines(&self) -> Option<Vec<Lines>> {
+        let pt = self.pt();
+        if let (Some(b), Some(t)) = (&self.bending, &self.typing) {
+            return Some(lines_of(&t.blocks[0], Some(b.knob), pt));
+        }
+        let f = self.framed.as_ref()?;
+        Some(f.lines(f.knob(self.world(self.pointer), pt), pt))
+    }
+
+    /// Where the text that the hand is at can be held, for tests.
+    #[cfg(test)]
+    pub(crate) fn knobs_seen(&self) -> Vec<P> {
+        let b = &self.framed.as_ref().expect("a text").block;
+        let all = bent::knobs(&form_of(b), b.layout.size, b.layout.back);
+        all.iter().map(|k| b.put(k.1)).collect()
+    }
+
+    /// Gives all chosen texts a form.
+    pub(super) fn shape_texts(&mut self, shape: Shape, r: &mut TileRenderer) -> anyhow::Result<()> {
+        let chosen: Vec<Drawn> = self
+            .select
+            .keys
+            .iter()
+            .filter_map(|&k| r.drawn(k))
+            .collect();
+        let line = self.line_for_text(&chosen, r);
+        if shape == Shape::Along && line.is_none() {
+            return Ok(());
+        }
+        let mut seen: Vec<(Id, Text)> = Vec::new();
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for d in &chosen {
+            let e = d.stroke().extra();
+            let Some(text) = &e.text else { continue };
+            if seen.iter().any(|(g, t)| *g == e.group && t == text) || !self.stands_alone(d, r) {
+                continue;
+            }
+            seen.push((e.group, text.clone()));
+            let Some(mut t) = self.open_text(d, r) else {
+                continue;
+            };
+            let block = &mut t.blocks[0];
+            block.text = t.text.clone();
+            let high = block.em[0].hypot(block.em[1]);
+            let line = line.as_ref().map(|(l, half)| beside(l, half + 0.22 * high));
+            block.bend_into(shape, line.as_deref());
+            after.extend(self.anew(&mut t, r));
+            before.extend(t.old);
+        }
+        if before.is_empty() {
+            return Ok(());
+        }
+        let others = chosen.iter().map(|d| d.key);
+        let others = others.filter(|k| before.iter().all(|d| d.key != *k));
+        let keys: Vec<u64> = others.chain(keys_of(&after)).collect();
+        let mut step = Step::default();
+        self.put(&mut step, before, after, r)?;
+        self.pull_along(self.doc.me, &mut step, r)?;
+        self.note(step, r);
+        self.select.set(keys, r);
+        Ok(())
+    }
+
+    /// Not in a card, and no word on an arrow.
+    fn stands_alone(&self, d: &Drawn, r: &mut TileRenderer) -> bool {
+        let e = d.stroke().extra();
+        if e.group.is_none() || e.locked || self.is_question(e.group) {
+            return false;
+        }
+        let other = |(d, _): &(Drawn, _)| {
+            let e = d.stroke().extra();
+            e.card.is_some() || e.arrow.is_some()
+        };
+        !self.of_group(e.group, r).iter().any(other)
+    }
+
+    /// The one line that is chosen together with texts, as points on the canvas, and half its width.
+    fn line_for_text(&self, chosen: &[Drawn], r: &TileRenderer) -> Option<(Vec<P>, f64)> {
+        let mut lines = chosen.iter().filter(|d| {
+            let s = d.stroke();
+            s.extra().text.is_none() && s.image().is_none() && s.points.len() > 1
+        });
+        let (line, None) = (lines.next()?, lines.next()) else {
+            return None;
+        };
+        let map = line.place.to(r.place());
+        let all = body::flat(line.stroke());
+        let mut all: Vec<P> = all.into_iter().map(|p| map.at(p)).collect();
+        all.dedup();
+        let (a, b) = (*all.first()?, *all.last()?);
+        // However it was drawn, the letters do not stand on their heads.
+        if b[0] < a[0] && (a[0] - b[0]) > (a[1] - b[1]).abs() {
+            all.reverse();
+        }
+        let half = f64::from(line.stroke().width) / 2.0 * map.scale;
+        (all.len() > 1).then_some((all, half))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_place_is_inside_or_not() {
+        let edge = [[0.0, 0.0], [4.0, 0.0], [4.0, 2.0], [0.0, 2.0]];
+        assert!(inside(&edge, [1.0, 1.0]) && !inside(&edge, [5.0, 1.0]));
+        assert!((away(&edge, [5.0, 1.0]) - 1.0).abs() < 1e-9);
+    }
+}

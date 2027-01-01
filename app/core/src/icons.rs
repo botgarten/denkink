@@ -63,6 +63,36 @@ pub static CARD: Icon = Icon::svg(
     "denkink-card",
     r#"<svg viewBox="0 0 20 20"><path d="M3.500 4.500H16.500V15.500H3.500ZM6.500 8.200H11.500M6.500 11.800H13.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
 );
+/// The forms of a text: none.
+pub static STRAIGHT: Icon = Icon::svg(
+    "denkink-straight",
+    r#"<svg viewBox="0 0 20 20"><path d="M3 13.500H17M8 5.500H12M10 5.500V10.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+/// Along an arc, and so on.
+pub static ARC: Icon = Icon::svg(
+    "denkink-arc",
+    r#"<svg viewBox="0 0 20 20"><path d="M3 15C4.500 8 15.500 8 17 15M8 2.500H12M10 2.500V6.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+/// A wave.
+pub static WAVE: Icon = Icon::svg(
+    "denkink-wave",
+    r#"<svg viewBox="0 0 20 20"><path d="M2.500 13C5 9 7.500 9 10 13S15 17 17.500 13M8 3.500H12M10 3.500V8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+/// All around.
+pub static CIRCLE: Icon = Icon::svg(
+    "denkink-text-circle",
+    r#"<svg viewBox="0 0 20 20"><path d="M10 7A5.200 5.200 0 1 1 9.990 7M8.300 1.800H11.700M10 1.800V4.800" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+/// Into the depth.
+pub static SPIRAL: Icon = Icon::svg(
+    "denkink-spiral",
+    r#"<svg viewBox="0 0 20 20"><path d="M10 10.500C10 9.500 11.500 9.500 11.800 10.700C12 12.500 9.800 13.200 8.500 12.200C6.500 10.500 7.500 7.300 10.300 7C13.800 6.800 15.500 10.500 14.300 13.200C12.500 17 7.300 17.200 4.900 13.800C2.300 9.500 4.800 3.800 10 3.300C13 3.100 15.500 4.300 17 6.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
+/// Along the line that is chosen with it.
+pub static ALONG: Icon = Icon::svg(
+    "denkink-along",
+    r#"<svg viewBox="0 0 20 20"><path d="M2.500 16C7 17 7 9.500 11 9.500S14.500 12 17.500 9M4 5H8M6 5V9.500" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>"#,
+);
 /// A balloon with a question.
 pub static ASK: Icon = Icon::svg(
     "denkink-ask",

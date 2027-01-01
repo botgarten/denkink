@@ -27,6 +27,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod asking;
+mod bending;
 mod beside;
 mod cards;
 pub mod cowriting;
@@ -40,6 +41,7 @@ mod table;
 mod touched;
 mod writing;
 pub use asking::{FOOT, HEAD, Question, SIDE};
+pub use bending::{FORMS, Shape as TextShape};
 pub use beside::{
     Beside, LETTERS as SMALL_LETTERS, SHADOW, SHADOW_COLOR, SIDE as SMALL_SIDE, Small, Window,
 };
@@ -179,6 +181,9 @@ pub struct Board {
     along: Vec<Along>,
     typing: Option<Typing>,
     held: Option<Held>,
+    /// The text that the hand is at, and the one that it bends.
+    framed: Option<bending::Framed>,
+    bending: Option<bending::Bending>,
     touched: touched::Touched,
     glow: Option<Glow>,
     /// Where the search began, and whether the view has moved since then.
@@ -386,6 +391,8 @@ pub struct Look {
     pub asks: bool,
     /// There is a text among what is chosen that is no card.
     pub words: bool,
+    /// And one line, that the text can go along.
+    pub along: bool,
     pub dark: bool,
     /// The same from 0 to 1, while it changes.
     pub dusk: f32,
@@ -425,6 +432,7 @@ impl Default for Look {
             card: false,
             asks: false,
             words: false,
+            along: false,
             dark: false,
             dusk: 0.0,
             pattern: Pattern::None,
@@ -613,6 +621,8 @@ pub enum Act {
     NextCard,
     /// Makes cards of the texts that are chosen.
     IntoCards,
+    /// Gives them a form.
+    Bend(TextShape),
     /// Takes away what was said to an agent, by its group, and the arrows to it.
     CloseWord(Id),
     /// Takes back the last change of all others.
@@ -762,6 +772,8 @@ impl Board {
             along: Vec::new(),
             typing: None,
             held: None,
+            framed: None,
+            bending: None,
             touched: Default::default(),
             glow: None,
             looked_from: None,
@@ -893,8 +905,11 @@ impl Board {
         (l.width, l.color) = (pen.width, pen.color);
         l.chosen = !self.select.keys.is_empty() && l.tool != Tool::Hand && !held;
         l.folded = l.chosen && self.select.folded;
-        l.holding =
-            l.tool == Tool::Hand && (self.held.is_some() || self.select.dragging() || self.panning);
+        l.holding = l.tool == Tool::Hand
+            && (self.held.is_some()
+                || self.bending.is_some()
+                || self.select.dragging()
+                || self.panning);
         l.grouped = self.select.grouped;
         l.locked = self.select.locked;
         l.of_chosen = (self.select.pen, self.select.color);
@@ -906,7 +921,7 @@ impl Board {
         l.can_undo = !self.history.of(self.doc.me, 0).is_empty();
         l.can_redo = !self.history.of(self.doc.me, 1).is_empty();
         l.can_paste = self.clip.is_some();
-        l.typing = self.typing.is_some();
+        l.typing = self.typing.is_some() && self.bending.is_none();
         l.card = self.typing.as_ref().is_some_and(Typing::is_card);
         l.asks = self.typing.as_ref().is_some_and(|t| t.question);
         if l.tool == Tool::Ask && !any_table && !l.typing {
@@ -914,6 +929,7 @@ impl Board {
             l.tool = Tool::Text;
         }
         l.words = l.chosen && !l.locked && self.select.words;
+        l.along = l.words && self.select.lines == 1;
         l.table = self.table.is_some();
         l.visits = self.visit.is_some();
         l.grip = self.grip.filter(|_| l.table).map(|g| (g, held));
@@ -1257,7 +1273,7 @@ impl Board {
     /// Something is being drawn, moved or erased with a press.
     pub fn pressed(&self) -> bool {
         let live = self.live.is_some() || self.arrow.is_some();
-        let holds = self.held.is_some() || self.holds_table();
+        let holds = self.held.is_some() || self.bending.is_some() || self.holds_table();
         live || self.select.dragging() || self.erasing.is_some() || holds
     }
 
@@ -1500,8 +1516,9 @@ impl Board {
         }
         let own = |g: Id| groups.get(&g).copied().unwrap_or_default();
         let mut arrows = Vec::new();
+        let here = r.place().depth;
         let after = r.paste(clip, to, self.cam.zoom, |all| {
-            for d in all {
+            for d in all.iter_mut() {
                 let id = self.doc.new_id();
                 *d = d.clone().named(id);
                 if d.stroke().extra.is_none() && layer.is_none() {
@@ -1522,6 +1539,7 @@ impl Board {
                     }
                 });
             }
+            bending::exact(all, here);
         })?;
         self.arrows.extend(arrows);
         let keys = keys_of(&after);
@@ -1590,7 +1608,7 @@ impl Board {
 
     /// The other way round.
     #[cfg(test)]
-    fn pixel(&self, p: P) -> P {
+    pub(crate) fn pixel(&self, p: P) -> P {
         [0, 1].map(|i| (p[i] - self.cam.center[i]) * self.cam.zoom + self.size[i] / 2.0)
     }
 
@@ -2793,6 +2811,7 @@ impl Board {
             Act::Question(text) => self.ask_agents(&text, r)?,
             Act::NextCard => self.next_card(r)?,
             Act::IntoCards => self.into_cards(r)?,
+            Act::Bend(shape) => self.shape_texts(shape, r)?,
             Act::CloseWord(group) => self.close_word(group, r)?,
             Act::TakeBack => self.take_back_others(),
             Act::MoveMark(i, up) => {
@@ -3012,6 +3031,7 @@ impl Board {
             self.pan_by([p[0] - from[0], p[1] - from[1]]);
         }
         self.pull(p, r)?;
+        self.pull_bend(p);
         self.pull_table();
         if !self.pressed() {
             self.grip = self.grip_here(r);
@@ -3159,7 +3179,9 @@ impl Board {
             let pt = self.pt();
             match self.select.release(pt, r) {
                 Done::Move(m) => {
-                    self.edit(r, Some(m.rotation), |r, old| r.moved(&keys_of(old), &m))?;
+                    let keys = self.select.keys.clone();
+                    let after = self.after_motion(&keys, &m, r);
+                    self.edit(r, Some(m.rotation), |_, _| after)?;
                 }
                 Done::Tap => return self.tapped(at, r),
                 Done::Nothing => {}
@@ -3479,7 +3501,9 @@ impl Board {
         if self.holds_table() {
             r.above_with(&[], &[], &self.arrows_along(r));
         } else if self.typing.is_some() {
-            r.above(&[], &self.caret());
+            if self.bending.is_none() {
+                r.above(&[], &self.caret());
+            }
         } else if self.look.tool == Tool::Select {
             let (faces, lines) = self.select.shape(self.pt());
             r.above_with(&faces, &lines, &self.arrows_along(r));
@@ -3732,6 +3756,9 @@ impl Board {
         r.overlay(None);
         let from = self.world(self.pointer);
         self.touched.forget();
+        if self.take_bend(r) {
+            return Ok(());
+        }
         let Some((old, hold, at, pt)) = self.found(r) else {
             self.panning = true;
             return Ok(());
@@ -3863,6 +3890,7 @@ impl Board {
                 self.select.set(Vec::new(), r);
             }
         }
+        self.end_bend(keep, r)?;
         let Some(h) = self.held.take() else {
             return Ok(());
         };
@@ -3959,6 +3987,10 @@ impl Board {
             r.overlay(None);
             return;
         }
+        if let Some(lines) = self.bend_lines() {
+            r.above(&[], &lines);
+            return;
+        }
         let Some((d, hold, at, pt)) = self.found(r).filter(|f| f.1.is_line()) else {
             r.overlay(None);
             return;
@@ -3989,6 +4021,8 @@ impl Board {
         if self.flight.is_some() {
             return Ok(());
         }
+        self.look_for_bends(r);
+        self.follow_bend(r)?;
         self.show_choice(r);
         self.show_hand(r);
         self.show_glow(r);

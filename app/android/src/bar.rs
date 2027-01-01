@@ -6,7 +6,7 @@ use crate::thought;
 use crate::{Naming, Open, Shared, State, act, ask, asking, people, push, talking};
 use backend_capsule::Pattern;
 use denkink_core::around::is_said;
-use denkink_core::board::{Act, Look, is_told};
+use denkink_core::board::{Act, FORMS, Look, TextShape, is_told};
 use denkink_core::cursor::ERASERS_PT;
 use denkink_core::doc::Layer;
 use denkink_core::icons;
@@ -887,13 +887,25 @@ fn chosen(look: Look, cell: f32, skin: Skin) -> (f32, El) {
                 Inside::Hatching,
             ))
     });
+    let forms = look.words.then(|| {
+        let form =
+            |(key, name, i, shape): (&'static str, &'static str, &'static Icon, TextShape)| {
+                button(skin, key, name, false, sign(skin, false, i))
+                    .on_press(move |s: &mut State| act(s, Act::Bend(shape)))
+            };
+        let all = FORMS.into_iter();
+        let all = all.filter(|f| look.along || f.3 != TextShape::Along);
+        row().children(all.map(form))
+    });
+    let more = usize::from(inside.is_some()) + usize::from(forms.is_some());
     (
-        surface_height(3 + usize::from(inside.is_some())),
+        surface_height(3 + more),
         col()
             .items_center()
             .child(first)
             .child(colors(look, false, cell, skin))
             .children(inside)
+            .children(forms)
             .child(last),
     )
 }

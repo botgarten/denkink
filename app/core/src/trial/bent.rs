@@ -1,0 +1,245 @@
+//! Texts that are bent, as somebody does it.
+
+use super::*;
+use crate::board::TextShape;
+use bench_core::{Form, Text};
+
+fn text_of(t: &mut Trial) -> Text {
+    let all = t.r.document();
+    let mut texts = all.iter().filter_map(|d| d.stroke().extra().text.clone());
+    texts.next().expect("a text")
+}
+
+fn write(t: &mut Trial, at: P, words: &str) {
+    t.input(Input::Use(Tool::Text));
+    t.input(Input::Move(at));
+    t.input(Input::Primary(true));
+    t.input(Input::Primary(false));
+    typed(t, words);
+    t.input(Input::Leave);
+    t.picture();
+}
+
+/// Presses at a place, goes somewhere else and lets go there.
+fn pull(t: &mut Trial, from: P, to: P) {
+    t.input(Input::Move(from));
+    t.frame();
+    t.input(Input::Primary(true));
+    for i in 1..=8 {
+        let part = f64::from(i) / 8.0;
+        t.input(Input::Move(
+            [0, 1].map(|k| from[k] + (to[k] - from[k]) * part),
+        ));
+        t.frame();
+    }
+    t.input(Input::Primary(false));
+    t.picture();
+}
+
+fn choose_all(t: &mut Trial) {
+    t.input(Input::Use(Tool::Select));
+    t.input(Input::All);
+    t.frame();
+}
+
+/// The box of everything, on the screen.
+fn seen(t: &mut Trial) -> [f64; 4] {
+    let keys: Vec<u64> = t.r.document().iter().map(|d| d.key).collect();
+    let b = t.r.bounds(&keys).unwrap();
+    let [a, c] = [t.b.pixel([b[0], b[1]]), t.b.pixel([b[2], b[3]])];
+    [a[0], a[1], c[0], c[1]]
+}
+
+#[test]
+fn a_text_is_bent_with_the_hand() {
+    let mut t = Trial::large();
+    write(&mut t, [800.0, 700.0], "Wörter, die man biegt");
+    let plain = seen(&mut t);
+    let before = t.all();
+    t.input(Input::Use(Tool::Hand));
+    // Over its letters it shows where it can be held.
+    t.input(Input::Move([plain[0] + 8.0, (plain[1] + plain[3]) / 2.0]));
+    t.frame();
+    save(&mut t, "bent_0");
+    let knob = |t: &mut Trial, i: usize| -> P {
+        let lines = t.b.knobs_seen();
+        t.b.pixel(lines[i])
+    };
+    // A corner, and then the middle of the upper edge.
+    let corner = knob(&mut t, 1);
+    pull(&mut t, corner, [corner[0] + 60.0, corner[1] - 160.0]);
+    assert!(!t.b.look.typing);
+    assert!(matches!(
+        text_of(&mut t).form.as_deref(),
+        Some(Form::Block(_))
+    ));
+    let after = seen(&mut t);
+    assert!(after[1] < plain[1] - 80.0, "{after:?} {plain:?}");
+    save(&mut t, "bent_1");
+    t.input(Input::Move([plain[0] + 8.0, (plain[1] + plain[3]) / 2.0]));
+    t.frame();
+    let side = knob(&mut t, 6);
+    pull(&mut t, side, [side[0], side[1] + 120.0]);
+    save(&mut t, "bent_2");
+    t.check();
+    t.check_file();
+    // Somebody types in it again: it keeps its form.
+    let form = text_of(&mut t).form;
+    t.input(Input::Use(Tool::Text));
+    let on = [plain[0] + 8.0, (plain[1] + plain[3]) / 2.0];
+    t.input(Input::Move(on));
+    t.input(Input::Primary(true));
+    t.input(Input::Primary(false));
+    assert!(t.b.look.typing);
+    typed(&mut t, "Wörter, die jemand verbiegt");
+    t.frame();
+    save(&mut t, "bent_3");
+    t.input(Input::Leave);
+    assert_eq!(text_of(&mut t).form, form);
+    // Each of that is one step.
+    (0..3).for_each(|_| t.input(Input::Undo));
+    assert_eq!(t.all(), before);
+    // Taken back in the middle of it, nothing has happened.
+    t.input(Input::Use(Tool::Hand));
+    t.input(Input::Move(on));
+    t.frame();
+    let corner = knob(&mut t, 2);
+    t.input(Input::Move(corner));
+    t.input(Input::Primary(true));
+    t.input(Input::Move([corner[0] + 90.0, corner[1] + 90.0]));
+    t.frame();
+    t.input(Input::Cancel);
+    assert_eq!(t.all(), before);
+}
+
+#[test]
+fn texts_get_forms_with_one_press() {
+    let words = "Dieser Satz geht einmal ganz herum und hört nicht auf";
+    for (name, shape) in [
+        ("arc", TextShape::Arc),
+        ("wave", TextShape::Wave),
+        ("circle", TextShape::Circle),
+        ("spiral", TextShape::Spiral),
+    ] {
+        let mut t = Trial::large();
+        write(&mut t, [700.0, 700.0], words);
+        let before = t.all();
+        choose_all(&mut t);
+        assert!(t.b.look.words);
+        t.act(Act::Bend(shape));
+        t.frame();
+        assert!(text_of(&mut t).form.is_some());
+        // All letters are near each other, and none goes off in a straight line.
+        let b = seen(&mut t);
+        let plain = words.len() as f64 * 26.0;
+        assert!(b[2] - b[0] < plain, "{name}: {b:?}");
+        t.input(Input::Use(Tool::Hand));
+        let d = t.r.document();
+        let first = t.b.pixel(d[0].stroke().points[0].map(f64::from));
+        t.input(Input::Move(first));
+        t.frame();
+        save(&mut t, &format!("form_{name}"));
+        t.check_file();
+        t.check();
+        // And back.
+        choose_all(&mut t);
+        t.act(Act::Bend(TextShape::Plain));
+        assert!(text_of(&mut t).form.is_none());
+        t.input(Input::Undo);
+        t.input(Input::Undo);
+        assert_eq!(t.all(), before, "{name}");
+    }
+}
+
+#[test]
+fn a_text_goes_along_a_line() {
+    let mut t = Trial::large();
+    t.input(Input::Use(Tool::Brush));
+    let way = |i: u32| {
+        let x = f64::from(i) * 15.0;
+        [600.0 + x, 900.0 + (x / 150.0).sin() * 160.0]
+    };
+    t.input(Input::Move(way(0)));
+    t.input(Input::Primary(true));
+    (1..90).for_each(|i| t.input(Input::Move(way(i))));
+    t.input(Input::Primary(false));
+    write(
+        &mut t,
+        [800.0, 300.0],
+        "Worte folgen einem Strich, den jemand mit der Hand gezogen hat",
+    );
+    choose_all(&mut t);
+    assert!(t.b.look.along);
+    t.act(Act::Bend(TextShape::Along));
+    t.input(Input::Use(Tool::Hand));
+    save(&mut t, "form_along");
+    t.check();
+}
+
+/// A long spiral has letters at many depths. All of them can be reached, moved, turned and copied, and stay a text.
+#[test]
+fn a_spiral_has_no_end_to_see() {
+    let mut t = Trial::large();
+    let words = "Immer weiter hinein, und noch ein Stück, ".repeat(110);
+    write(&mut t, [700.0, 400.0], words.trim());
+    choose_all(&mut t);
+    t.act(Act::Bend(TextShape::Spiral));
+    t.picture();
+    let depths =
+        |t: &mut Trial| -> HashSet<i32> { t.r.document().iter().map(|d| d.place.depth).collect() };
+    assert!(depths(&mut t).len() > 3, "{:?}", depths(&mut t));
+    t.input(Input::Use(Tool::Hand));
+    save(&mut t, "deep_0");
+    t.check_file();
+    t.check();
+    // How each letter lies to the next one, in its own size.
+    let steps = |t: &mut Trial| -> Vec<f64> {
+        let all = t.r.document();
+        let of = |w: &[Drawn]| {
+            let (a, b) = (&w[0], &w[1]);
+            let to = b.place.to(&a.place).at(b.stroke().points[0].map(f64::from));
+            let from = a.stroke().points[0];
+            (to[0] - f64::from(from[0])).hypot(to[1] - f64::from(from[1]))
+                / f64::from(a.stroke().width)
+        };
+        all.windows(2).map(of).collect()
+    };
+    let before = steps(&mut t);
+    let same = |t: &mut Trial, what: &str| {
+        let now = steps(t);
+        assert_eq!(now.len(), before.len(), "{what}");
+        let off = now.iter().zip(&before).map(|(a, b)| (a - b).abs());
+        let off = off.fold(0.0, f64::max);
+        assert!(off < 0.5, "{what}: {off}");
+    };
+    // Larger and turned.
+    choose_all(&mut t);
+    let b = seen(&mut t);
+    pull(
+        &mut t,
+        [b[2] + 12.0, b[3] + 12.0],
+        [b[2] - 90.0, b[3] - 90.0],
+    );
+    same(&mut t, "smaller");
+    choose_all(&mut t);
+    let b = seen(&mut t);
+    let middle = [(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0];
+    pull(&mut t, middle, [middle[0] + 77.0, middle[1] - 31.0]);
+    same(&mut t, "moved");
+    // Far inside.
+    let d = t.r.document();
+    let last = &d[d.len() * 2 / 3];
+    let place = last.place.clone();
+    let center = last.stroke().points[0].map(f64::from);
+    t.b.cam.center = center;
+    t.b.cam.zoom = 4.0 / f64::from(last.stroke().width);
+    let all: Vec<_> = d
+        .iter()
+        .map(|d| (d.place.clone(), d.stroke().clone()))
+        .collect();
+    t.r.open(all, &place).unwrap();
+    t.b.select.set(Vec::new(), &mut t.r);
+    assert!(t.r.place().depth > 1);
+    save(&mut t, "deep_1");
+    t.check();
+}

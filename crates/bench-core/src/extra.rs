@@ -148,7 +148,7 @@ pub enum Form {
 
 /// Around the place where the text begins, which is its middle, letters become smaller with each turn. There is no end to
 /// that.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Spiral {
     /// How far the first letter is from the middle, and in which direction.
     pub radius: f32,

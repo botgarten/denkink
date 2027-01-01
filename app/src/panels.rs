@@ -1,6 +1,6 @@
 //! What is in the bar and the panels above it.
 
-use crate::board::{Act, Look};
+use crate::board::{Act, FORMS, Look, TextShape};
 use crate::brand::{self, color};
 use crate::controls::{
     BELOW, Controls, FIND, FOOT, GAP, HEAD, HIT, ITEM, LIST, Naming, Open, PADDING, Panel, ROW,
@@ -529,11 +529,22 @@ fn chosen(look: Look, skin: Skin) -> El {
             &icons::BACK,
             Input::Front(false),
         ));
+    let bends = look.words.then(|| {
+        let form =
+            |(key, name, i, shape): (&'static str, &'static str, &'static Icon, TextShape)| {
+                skin.button(key, [name, ""], false, skin.sign(i))
+                    .on_press(move |s: &mut State| crate::act(s, Act::Bend(shape)))
+            };
+        let all = FORMS.into_iter();
+        let all = all.filter(|f| look.along || f.3 != TextShape::Along);
+        cells().w_full().children(all.map(form))
+    });
     col()
         .gap(GAP)
         .child(colors(look, false, skin))
         .child(first)
         .child(second)
+        .children(bends)
 }
 
 type Action = fn(&mut State, &mut Tx);

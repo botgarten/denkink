@@ -19,6 +19,8 @@ mod agents;
 #[cfg(test)]
 mod alone;
 #[cfg(test)]
+mod bent;
+#[cfg(test)]
 mod together;
 
 type P = [f64; 2];

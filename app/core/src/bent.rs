@@ -67,14 +67,20 @@ pub struct Turning {
     /// How much it turns for each letter height, and how fast the letters shrink with that.
     turn: f64,
     less: f64,
+    /// Where a text begins that is read from right to left: its first letter is the largest one as well.
+    from: Option<f64>,
 }
+
+/// The turns do not lie on each other.
+const APART: f64 = 1.25;
 
 impl Turning {
     /// `end`: how long the text is. A very long one shrinks more slowly, or its last letters would be smaller than any
     /// number, and then it is farther from the middle, so that its turns do not lie on each other.
-    pub fn new(s: &Spiral, end: f64) -> Self {
+    pub fn new(s: &Spiral, end: f64, back: bool) -> Self {
         let (mut radius, mut shrink) = (f64::from(s.radius), f64::from(s.shrink));
-        (radius, shrink) = (radius.max(1.0), shrink.clamp(0.05, 0.98));
+        radius = radius.max(2.0);
+        shrink = shrink.clamp(0.05, 0.98).min(1.0 - APART / radius);
         for _ in 0..40 {
             let turns = end / (TAU * radius);
             let most = (-SMALLEST / turns.max(1e-9)).exp();
@@ -87,6 +93,7 @@ impl Turning {
         let less = shrink.ln() / TAU;
         let way = if s.left { -1.0 } else { 1.0 };
         Self {
+            from: back.then_some(end),
             radius,
             angle: s.angle.into(),
             turn: way / (radius * less.hypot(1.0)),
@@ -96,12 +103,27 @@ impl Turning {
 
     /// How large a letter is there. As a power of e, because it becomes smaller than numbers can be.
     pub fn size(&self, x: f64) -> f64 {
+        let x = self.along(x);
         self.less * (x * self.turn).abs() * x.signum()
+    }
+
+    /// How far a place is from where the text begins.
+    fn along(&self, x: f64) -> f64 {
+        self.from.map_or(x, |end| end - x)
+    }
+
+    /// The first letter, and the one a turn later, as seen from the middle.
+    pub fn knobs(&self) -> [P; 2] {
+        let (sin, cos) = self.angle.sin_cos();
+        let inner = self.radius * (self.less * TAU).exp();
+        [self.radius, inner].map(|r| [cos * r, sin * r])
     }
 
     /// Where something is as seen from the middle, for letters that are as large as the first one.
     pub fn from_middle(&self, [x, y]: P) -> P {
-        let (sin, cos) = (self.angle + x * self.turn).sin_cos();
+        // Read from right to left, it also goes around to the other side.
+        let way = if self.from.is_some() { -1.0 } else { 1.0 };
+        let (sin, cos) = (self.angle + way * self.along(x) * self.turn).sin_cos();
         // Their feet point to the middle.
         let r = self.radius - y;
         [cos * r, sin * r]
@@ -118,33 +140,35 @@ impl Turning {
 
     fn back(&self, p: P) -> P {
         let r = len(p).max(1e-300);
-        let first = (p[1].atan2(p[0]) - self.angle) / self.turn;
+        let way = if self.from.is_some() { -1.0 } else { 1.0 };
+        let first = way * (p[1].atan2(p[0]) - self.angle) / self.turn;
         let round = self.round();
         // The turn whose letters are nearest to there.
         let near = ((r / self.radius).ln() / self.less / self.turn.abs() - first) / round;
         let on = |k: f64| {
-            let x = first + k * round;
+            // `along` is its own way back.
+            let x = self.along(first + k * round);
             [x, self.radius - r / self.size(x).exp()]
         };
         let all = [near.floor() - 1.0, near.floor(), near.floor() + 1.0].map(on);
         let best = all
             .into_iter()
-            .filter(|p| p[0] > -round)
+            .filter(|p| self.along(p[0]) > -round)
             .min_by(|a, b| (a[1] + 0.3).abs().total_cmp(&(b[1] + 0.3).abs()));
         best.unwrap_or([0.0; 2])
     }
 }
 
 impl Bent {
-    /// `size`: of the plain text.
-    pub fn new(form: &Form, size: P) -> Self {
+    /// `size`: of the plain text. `back`: it is read from right to left.
+    pub fn new(form: &Form, size: P, back: bool) -> Self {
         match form {
             Form::Block(c) => Self::Block(c.map(|p| p.map(f64::from)), around(size)),
             Form::Line(points) => {
                 let p: Vec<P> = points.iter().map(|p| p.map(f64::from)).collect();
                 Self::Line(walk(&p))
             }
-            Form::Spiral(s) => Self::Spiral(Turning::new(s, size[0])),
+            Form::Spiral(s) => Self::Spiral(Turning::new(s, size[0], back)),
         }
     }
 
@@ -229,6 +253,138 @@ impl Bent {
             (0..n).map(move |i| add(w[0], sub(w[1], w[0]), f64::from(i) / f64::from(n)))
         });
         parts.map(|p| self.at(p)).collect()
+    }
+}
+
+/// Where a form can be held.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Knob {
+    Corner(usize),
+    /// The middle of an edge, which bends it.
+    Side(usize),
+    /// All of an edge.
+    Edge(usize),
+    Point(usize),
+    /// The first letter of a spiral, and the one after a turn.
+    Start,
+    Turn,
+}
+
+/// All that are shown as dots, and where they are.
+pub fn knobs(form: &Form, size: P, back: bool) -> Vec<(Knob, P)> {
+    match form {
+        Form::Block(c) => {
+            let c = c.map(|p| p.map(f64::from));
+            let corner = |i: usize| (Knob::Corner(i), c[3 * i]);
+            let side = |i: usize| (Knob::Side(i), edge_at(&c, i, 0.5));
+            (0..4).map(corner).chain((0..4).map(side)).collect()
+        }
+        Form::Line(p) => {
+            let n = p.len();
+            let closed = n > 3 && far32(p[0], p[n - 1]) < 1e-3;
+            let all = p.iter().take(n - usize::from(closed)).enumerate();
+            all.map(|(i, p)| (Knob::Point(i), p.map(f64::from)))
+                .collect()
+        }
+        Form::Spiral(s) => {
+            let [a, b] = Turning::new(s, size[0], back).knobs();
+            vec![(Knob::Start, a), (Knob::Turn, b)]
+        }
+    }
+}
+
+fn far32(a: [f32; 2], b: [f32; 2]) -> f64 {
+    len(sub(a.map(f64::from), b.map(f64::from)))
+}
+
+fn edge_at(c: &[P; 12], i: usize, t: f64) -> P {
+    let z = [c[3 * i], c[3 * i + 1], c[3 * i + 2], c[(3 * i + 3) % 12]];
+    crate::middle::on(&z, t)
+}
+
+/// Which edge of a block is there, and how far away it is.
+pub fn near_edge(form: &Form, p: P) -> Option<(usize, f64)> {
+    let Form::Block(c) = form else { return None };
+    let c = c.map(|p| p.map(f64::from));
+    let away = |i: usize| {
+        let on: Vec<P> = (0..=24)
+            .map(|k| edge_at(&c, i, f64::from(k) / 24.0))
+            .collect();
+        let all = on.windows(2).map(|w| {
+            let d = sub(w[1], w[0]);
+            let t = (dot(sub(p, w[0]), d) / dot(d, d).max(1e-18)).clamp(0.0, 1.0);
+            len(sub(p, add(w[0], d, t)))
+        });
+        (i, all.fold(f64::MAX, f64::min))
+    };
+    (0..4).map(away).min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// The form after one of its knobs was pulled from `from` to `to`.
+pub fn pulled(form: &Form, knob: Knob, from: P, to: P, size: P, back: bool) -> Form {
+    let d = sub(to, from);
+    match (form, knob) {
+        (Form::Block(c), _) => {
+            let mut c = c.map(|p| p.map(f64::from));
+            // A straight edge stays straight if one of its ends goes.
+            let mut go = |i: usize, by: f64| c[i % 12] = add(c[i % 12], d, by);
+            let (before, after) = (
+                [(11, 2.0 / 3.0), (10, 1.0 / 3.0)],
+                [(1, 2.0 / 3.0), (2, 1.0 / 3.0)],
+            );
+            match knob {
+                Knob::Corner(i) => {
+                    go(3 * i, 1.0);
+                    before
+                        .iter()
+                        .chain(&after)
+                        .for_each(|(k, by)| go(3 * i + k, *by));
+                }
+                // The middle is where the pointer is.
+                Knob::Side(i) => [1, 2].iter().for_each(|k| go(3 * i + k, 4.0 / 3.0)),
+                Knob::Edge(i) => {
+                    (0..4).for_each(|k| go(3 * i + k, 1.0));
+                    before.iter().for_each(|(k, by)| go(3 * i + k, *by));
+                    after.iter().for_each(|(k, by)| go(3 * i + 3 + k, *by));
+                }
+                _ => {}
+            }
+            Form::Block(c.map(|p| p.map(|v| v as f32)))
+        }
+        (Form::Line(points), Knob::Point(i)) => {
+            let n = points.len();
+            let closed = n > 3 && far32(points[0], points[n - 1]) < 1e-3;
+            // The rest gives way: the less, the farther it is along the line.
+            let mut way = vec![0.0];
+            for w in points.windows(2) {
+                way.push(way[way.len() - 1] + far32(w[0], w[1]));
+            }
+            let all = way[n - 1].max(1e-9);
+            let one = |(k, p): (usize, &[f32; 2])| {
+                let mut far = (way[k] - way[i.min(n - 1)]).abs();
+                if closed {
+                    far = far.min(all - far);
+                }
+                let t = (far / (all * 0.3)).min(1.0);
+                let by = (1.0 - t * t).powi(2);
+                [0, 1].map(|a| (f64::from(p[a]) + d[a] * by) as f32)
+            };
+            Form::Line(points.iter().enumerate().map(one).collect())
+        }
+        (Form::Spiral(s), Knob::Start | Knob::Turn) => {
+            let [a, b] = Turning::new(s, size[0], back).knobs();
+            let mut s = *s;
+            if knob == Knob::Start {
+                let now = add(a, d, 1.0);
+                (s.radius, s.angle) = (len(now) as f32, now[1].atan2(now[0]) as f32);
+            } else {
+                // Only how far it is from the middle counts.
+                let on = dot(add(b, d, 1.0), a) / dot(a, a);
+                s.shrink = on.clamp(0.2, 0.98) as f32;
+            }
+            Form::Spiral(s)
+        }
+        _ => form.clone(),
     }
 }
 
@@ -318,6 +474,64 @@ fn walk(p: &[P]) -> Vec<(P, f64)> {
     out
 }
 
+/// What one press makes of a text.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    Plain,
+    Arc,
+    Wave,
+    Circle,
+    Spiral,
+    /// Along the line that is chosen with it.
+    Along,
+}
+
+/// A text of this size in one of these forms, with its middle at `middle`. A spiral has its middle where it begins, so it
+/// needs none. None: it is plain.
+pub fn shaped(shape: Shape, size: P, middle: P, back: bool) -> Option<Form> {
+    let wide = size[0].max(1.0);
+    // The lines below the first one are farther inside.
+    let deep = size[1] + 1.2;
+    let arc = |from: f64, by: f64, n: u32| -> Vec<P> {
+        let at = |i: u32| (from + by * f64::from(i) / f64::from(n)).sin_cos();
+        (0..=n).map(at).map(|(s, c)| [c, s]).collect()
+    };
+    let up = -TAU / 4.0;
+    Some(match shape {
+        Shape::Plain | Shape::Along => return None,
+        Shape::Arc => {
+            let by = (wide / (deep + 1.0)).min(2.2);
+            Form::Line(fitted(&arc(up - by / 2.0, by, 4), wide, middle))
+        }
+        Shape::Wave => {
+            let waves = (wide / 12.0).round().clamp(1.0, 40.0);
+            let n = (waves * 4.0) as u32;
+            let at = |i: u32| {
+                let x = f64::from(i) / 4.0;
+                [x, -0.13 * (x * TAU).sin()]
+            };
+            let all: Vec<P> = (0..=n).map(at).collect();
+            Form::Line(fitted(&all, wide, middle))
+        }
+        Shape::Circle => {
+            // There is a gap between its end and its beginning.
+            let long = (wide + 1.0).max(TAU * (deep + 0.6));
+            // The middle of the text is at the top.
+            let from = up - wide / long * TAU / 2.0;
+            Form::Line(fitted(&arc(from, TAU, 8), long, middle))
+        }
+        Shape::Spiral => {
+            let radius = (wide / (TAU * 2.5)).clamp(2.6, 5.2);
+            Form::Spiral(Spiral {
+                radius: radius as f32,
+                angle: up as f32,
+                shrink: (1.0 - 1.4 / radius) as f32,
+                left: back,
+            })
+        }
+    })
+}
+
 /// A line of a form that is so long as the text, through these points, with its middle at `middle`.
 pub fn fitted(points: &[P], wide: f64, middle: P) -> Vec<[f32; 2]> {
     let by = wide / walk(points).last().map_or(1.0, |w| w.1).max(1e-9);
@@ -330,10 +544,21 @@ pub fn fitted(points: &[P], wide: f64, middle: P) -> Vec<[f32; 2]> {
     points.iter().map(put).collect()
 }
 
-/// How long the line of a form is.
-pub fn long(points: &[[f32; 2]]) -> f64 {
-    let p: Vec<P> = points.iter().map(|p| p.map(f64::from)).collect();
-    walk(&p).last().map_or(0.0, |w| w.1)
+/// A drawn line as one for a text: so many points that it looks the same, and no more.
+pub fn along(line: &[P]) -> Vec<[f32; 2]> {
+    let mut way = vec![0.0];
+    for w in line.windows(2) {
+        way.push(way[way.len() - 1] + len(sub(w[1], w[0])));
+    }
+    let all = way[way.len() - 1];
+    let n = (all / 2.0).ceil().clamp(2.0, 400.0) as usize;
+    let at = |i: usize| {
+        let x = all * i as f64 / n as f64;
+        let k = way.partition_point(|w| *w < x).clamp(1, way.len() - 1);
+        let t = (x - way[k - 1]) / (way[k] - way[k - 1]).max(1e-12);
+        add(line[k - 1], sub(line[k], line[k - 1]), t).map(|v| v as f32)
+    };
+    (0..=n).map(at).collect()
 }
 
 /// The place so far along a line, and the direction there. It goes on straight beyond its ends.
@@ -463,7 +688,11 @@ mod tests {
     #[test]
     fn a_plain_block_changes_nothing() {
         let size = [7.0, 2.8];
-        let b = Bent::new(&Form::Block(plain(size).map(|p| p.map(|v| v as f32))), size);
+        let b = Bent::new(
+            &Form::Block(plain(size).map(|p| p.map(|v| v as f32))),
+            size,
+            false,
+        );
         for p in [[0.0, 0.0], [3.3, 1.0], [7.0, 3.1]] {
             assert!(near(b.at(p), p, 1e-5), "{:?}", b.at(p));
         }
@@ -496,15 +725,20 @@ mod tests {
             }),
         ];
         for f in &forms {
-            let b = Bent::new(f, size);
+            let b = Bent::new(f, size, false);
             for p in [[0.5, 0.0], [4.0, -0.5], [8.5, 0.1]] {
                 let q = b.back(b.at(p));
                 assert!(near(q, p, 0.03), "{f:?}: {p:?} {q:?}");
             }
         }
-        // Far inside as well.
-        let b = Bent::new(&forms[2], size);
+        // Far inside as well, and when it is read from the other side.
+        let b = Bent::new(&forms[2], [2500.0, 0.0], false);
         for p in [[400.0, -0.4], [2000.0, 0.0]] {
+            let q = b.back(b.at(p));
+            assert!(near(q, p, 1e-6 * p[0] + 0.03), "{p:?} {q:?}");
+        }
+        let b = Bent::new(&forms[2], [2500.0, 0.0], true);
+        for p in [[2490.0, 0.0], [500.0, -0.4]] {
             let q = b.back(b.at(p));
             assert!(near(q, p, 1e-6 * p[0] + 0.03), "{p:?} {q:?}");
         }
@@ -512,7 +746,11 @@ mod tests {
 
     #[test]
     fn letters_stand_on_their_line() {
-        let b = Bent::new(&Form::Line(vec![[0.0, 0.0], [0.0, 10.0]]), [5.0, 0.0]);
+        let b = Bent::new(
+            &Form::Line(vec![[0.0, 0.0], [0.0, 10.0]]),
+            [5.0, 0.0],
+            false,
+        );
         // Down the line, and their heads to its right.
         assert!(near(b.at([3.0, 0.0]), [0.0, 3.0], 1e-6));
         assert!(near(b.at([3.0, -0.7]), [0.7, 3.0], 1e-6));

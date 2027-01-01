@@ -695,7 +695,7 @@ impl Board {
             scale,
             shift,
         };
-        let after = r.moved(&keys_of(before), &m);
+        let after = self.after_motion(&keys_of(before), &m, r);
         let keys = keys_of(&after);
         self.put(step, before.to_vec(), after, r)?;
         Ok(keys)

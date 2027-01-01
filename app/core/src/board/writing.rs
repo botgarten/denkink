@@ -54,7 +54,7 @@ pub struct Typing {
     /// It is a question to agents, see `asking`.
     pub question: bool,
     /// Its strokes before, and now.
-    old: Vec<Drawn>,
+    pub(super) old: Vec<Drawn>,
     now: Vec<Now>,
     /// What it was, to see whether it is something else.
     was: (String, Style),
@@ -119,10 +119,16 @@ struct OnCard {
 
 /// As it is written, before it is bent.
 pub(crate) fn laid_out(t: &Text) -> Layout {
-    match t.form.as_deref() {
+    layout_in(&t.content, t.wrap.into(), t.form.as_deref())
+}
+
+fn layout_in(text: &str, wrap: f64, form: Option<&TextForm>) -> Layout {
+    match form {
         // All in one line.
-        Some(TextForm::Spiral(_)) => Layout::new(&t.content.replace('\n', " "), 0.0),
-        _ => Layout::new(&t.content, t.wrap.into()),
+        Some(TextForm::Spiral(_)) => Layout::new(&text.replace('\n', " "), 0.0),
+        // A line has no edge that the text could run into.
+        Some(TextForm::Line(_)) => Layout::new(text, 0.0),
+        _ => Layout::new(text, wrap),
     }
 }
 
@@ -140,6 +146,62 @@ impl Block {
         [-self.em[1], self.em[0]]
     }
 
+    /// A text of one of its strokes, in the world of that.
+    pub fn of(t: &Text, color: [u8; 4]) -> Self {
+        Self {
+            part: 0,
+            start: 0,
+            at: t.at.map(f64::from),
+            em: t.em.map(f64::from),
+            wrap: t.wrap.into(),
+            color,
+            text: t.content.to_string(),
+            layout: laid_out(t),
+            form: t.form.clone(),
+        }
+    }
+
+    /// Gives it a form around the place where its middle is. `line`: on the canvas.
+    pub fn bend_into(&mut self, shape: bent::Shape, line: Option<&[P]>) {
+        let edge: Vec<P> = self.edge().into_iter().map(|p| self.taken(p)).collect();
+        let middle = match self.form.as_deref() {
+            Some(TextForm::Spiral(_)) => [0.0; 2],
+            _ => [0, 1].map(|i| {
+                let all = || edge.iter().map(|p| p[i]);
+                let (a, b) = (
+                    all().fold(f64::MAX, f64::min),
+                    all().fold(f64::MIN, f64::max),
+                );
+                (a + b) / 2.0
+            }),
+        };
+        let long = match shape {
+            bent::Shape::Plain => None,
+            bent::Shape::Spiral => Some(TextForm::Spiral(Default::default())),
+            _ => Some(TextForm::Line(Vec::new())),
+        };
+        // Without an edge to run into, it has another size.
+        self.layout = layout_in(&self.text, self.wrap, long.as_ref());
+        let size = self.layout.size;
+        let form = match (shape, line) {
+            (bent::Shape::Along, Some(line)) => {
+                let line: Vec<P> = line.iter().map(|p| self.taken(*p)).collect();
+                Some(TextForm::Line(bent::along(&line)))
+            }
+            _ => bent::shaped(shape, size, middle, self.layout.back),
+        };
+        match &form {
+            Some(TextForm::Spiral(_)) => self.at = self.put(middle),
+            None => {
+                let [x0, y0, x1, y1] = bent::around(size);
+                let from = [middle[0] - (x0 + x1) / 2.0, middle[1] - (y0 + y1) / 2.0];
+                self.at = self.put(from);
+            }
+            _ => {}
+        }
+        self.form = form.map(Arc::new);
+    }
+
     /// From heights of the letters, as its form has them, to the canvas.
     pub fn put(&self, p: P) -> P {
         let down = self.down();
@@ -154,7 +216,7 @@ impl Block {
 
     pub fn bent(&self) -> Option<Bent> {
         let form = self.form.as_ref()?;
-        Some(Bent::new(form, self.layout.size))
+        Some(Bent::new(form, self.layout.size, self.layout.back))
     }
 
     /// From the coordinates of the layout to the canvas.
@@ -173,11 +235,9 @@ impl Block {
         x > -0.5 && x < size[0].max(1.0) + 1.0 && y > -1.2 && y < size[1] + 0.6
     }
 
-    /// What is bent into a spiral stands in one line.
+    /// Laid out as its form needs it: what is bent along a line has no edge to run into.
     pub fn as_form(mut self) -> Self {
-        if matches!(self.form.as_deref(), Some(TextForm::Spiral(_))) {
-            self.layout = Layout::new(&self.text.replace('\n', " "), 0.0);
-        }
+        self.layout = layout_in(&self.text, self.wrap, self.form.as_deref());
         self
     }
 
@@ -329,6 +389,11 @@ impl Typing {
         }
     }
 
+    /// Takes back how it was bent.
+    pub(super) fn as_before(&mut self) {
+        self.blocks[0].form = self.was.1.2.clone();
+    }
+
     /// The parts that are typed. The line that says where a card is from is not.
     fn typed(&self) -> impl DoubleEndedIterator<Item = &Block> {
         self.blocks.iter().filter(|b| b.part != cards::SOURCE)
@@ -393,11 +458,7 @@ impl Typing {
         } else {
             let b = &mut self.blocks[0];
             let before = b.layout.size;
-            b.layout = match b.form.as_deref() {
-                // All in one line.
-                Some(TextForm::Spiral(_)) => Layout::new(&self.text.replace('\n', " "), 0.0),
-                _ => Layout::new(&self.text, b.wrap),
-            };
+            b.layout = layout_in(&self.text, b.wrap, b.form.as_deref());
             let now = b.layout.size;
             match b.form.as_deref() {
                 // What is read from right to left grows to the left.
@@ -603,7 +664,7 @@ impl Board {
     }
 
     /// The strokes of a group from the bottom up, and how each lies on the canvas.
-    fn of_group(&self, group: Id, r: &mut TileRenderer) -> Vec<(Drawn, Map)> {
+    pub(super) fn of_group(&self, group: Id, r: &mut TileRenderer) -> Vec<(Drawn, Map)> {
         let keys = select::members(&HashSet::from([group]), r);
         let mut all: Vec<Drawn> = keys.into_iter().filter_map(|k| r.drawn(k)).collect();
         all.sort_by_key(|d| d.key);
@@ -1105,6 +1166,28 @@ impl Board {
         }))
     }
 
+    /// The strokes of a text that somebody has changed without typing. Each takes the place of an old one.
+    pub(super) fn anew(&mut self, t: &mut Typing, r: &mut TileRenderer) -> Vec<Drawn> {
+        let Some(first) = t.old.first() else {
+            return Vec::new();
+        };
+        let layer = first.stroke().extra().layer;
+        let laid = t.laid(r.place(), layer, false);
+        let more = laid.len().saturating_sub(t.old.len());
+        let mut keys = r.keys_at_end(more, self.doc.rank(layer), true).into_iter();
+        let said = t.blocks[0].said(r.place(), HashSet::new());
+        let mut old = t.old.iter();
+        let one = |(_, mut stroke, place): Laid| {
+            let was = old.next().map(|d| (d.key, d.id()));
+            let was = was.or_else(|| Some((keys.next()?, self.doc.new_id())));
+            let (key, id) = was?;
+            stroke.id = id;
+            stroke.set_extra(|e| e.text = Some(said.of(&place)));
+            Some(Drawn::new(place, stroke).with_key(key))
+        };
+        laid.into_iter().filter_map(one).collect()
+    }
+
     /// The cards that this one has grown into, or that would be pushed into by those: their strokes, and how far
     /// down they have to go. Only those below it, and what lay on each other before stays like that.
     fn pushed_down(&self, t: &Typing, r: &mut TileRenderer) -> Vec<(Vec<Drawn>, f64)> {
@@ -1160,7 +1243,7 @@ impl Board {
         down
     }
 
-    fn is_question(&self, group: Id) -> bool {
+    pub(super) fn is_question(&self, group: Id) -> bool {
         let typed = self.typed.get(&group);
         typed.is_some_and(|t| t.question.is_some())
     }
