@@ -10,6 +10,8 @@ permissions:
 env:
   # Without a graphics chip, tests about real time need more of it.
   TRIAL_PATIENCE: 24
+  # Letters are checked with the fonts of the computer, and there has to be one for each script.
+  EVERY_SCRIPT: 1
 
 jobs:
   test:
@@ -32,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libfontconfig1 \
-            fonts-noto-color-emoji libheif1 libheif-plugin-libde265 nasm \
+            fonts-noto-color-emoji fonts-noto-core fonts-noto-cjk libheif1 libheif-plugin-libde265 nasm \
             xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 dbus pipewire wireplumber pipewire-bin libspa-0.2-modules
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: cargo test --profile quick --no-fail-fast -p denkink -- --test-threads 4
