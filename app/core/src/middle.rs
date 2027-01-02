@@ -861,6 +861,97 @@ fn strokes(nodes: &[Node], edges: &[Edge], arms: &[Vec<Arm>], through: &[bool]) 
     out
 }
 
+/// Thinning says nothing of a beak on a bend, or of a foot that is hardly longer than wide. Where much of the glyph is left without
+/// any line, the nearest one goes there, or a new one from it. `g`: only its size counts.
+fn reach_the_rest(all: &mut Vec<Raw>, g: &Grid, far: &[f32], half: f64) {
+    let (w, h) = (g.w, g.h);
+    let mut free = vec![true; w * h];
+    let cell = |p: P| {
+        let [x, y] = p.map(|v| v.floor().max(0.0) as usize);
+        (x < w && y < h).then_some(y * w + x)
+    };
+    // Every place that a line goes through, and which one.
+    let mut on: Vec<(P, usize)> = Vec::new();
+    for (k, raw) in all.iter().enumerate() {
+        let r = raw.own.map_or(0.0, |own| own * FINE / 2.0 - half).max(0.0);
+        for s in raw.points.windows(2) {
+            let n = len(sub(s[1], s[0])).ceil().max(1.0);
+            for m in 0..=n as u32 {
+                on.push((add(s[0], sub(s[1], s[0]), f64::from(m) / n), k));
+            }
+        }
+        let (Some(m), true) = (raw.points.first(), r > 0.0) else {
+            continue;
+        };
+        for i in 0..free.len() {
+            if len(sub(g.at(i), *m)) < r {
+                free[i] = false;
+            }
+        }
+    }
+    for (p, _) in &on {
+        if let Some(i) = cell(*p) {
+            free[i] = false;
+        }
+    }
+    let away = distance(&Grid { w, h, on: free });
+    let lost = |i: usize| far[i] > 0.0 && f64::from(away[i]) > half * 1.35;
+    let mut seen = vec![false; w * h];
+    for i in 0..w * h {
+        if seen[i] || !lost(i) {
+            continue;
+        }
+        let (mut todo, mut own) = (vec![i], Vec::new());
+        seen[i] = true;
+        while let Some(k) = todo.pop() {
+            own.push(k);
+            for j in [k - 1, k + 1, k - w, k + w] {
+                if !seen[j] && lost(j) {
+                    seen[j] = true;
+                    todo.push(j);
+                }
+            }
+        }
+        // As deep inside of it as it goes, and there as far away as possible.
+        let most = own.iter().map(|k| far[*k]).fold(0.0, f32::max);
+        if (own.len() as f64) < half * half * 0.5 || f64::from(most) < half * 0.45 {
+            continue;
+        }
+        let deep = own.iter().filter(|k| far[**k] > most * 0.8);
+        let Some(to) = deep.max_by(|a, b| away[**a].total_cmp(&away[**b])) else {
+            continue;
+        };
+        let to = g.at(*to);
+        // The nearest place from which the way there is in the glyph.
+        let inside = |from: P| {
+            let n = len(sub(to, from)).ceil().max(1.0);
+            (0..=n as u32).all(|m| {
+                let p = add(from, sub(to, from), f64::from(m) / n);
+                cell(p).is_some_and(|i| far[i] > 0.0)
+            })
+        };
+        let near = on.iter().map(|o| (len(sub(o.0, to)), o));
+        let near = near.filter(|o| o.0 < half * 5.0 && inside(o.1.0));
+        let Some((_, &(from, k))) = near.min_by(|a, b| a.0.total_cmp(&b.0)) else {
+            continue;
+        };
+        let points = &all[k].points;
+        let ends = [points[0], points[points.len() - 1]];
+        let plain = all[k].own.is_none() && len(sub(ends[0], ends[1])) > half;
+        let points = &mut all[k].points;
+        if plain && len(sub(from, ends[0])) < 1.5 {
+            points.insert(0, to);
+        } else if plain && len(sub(from, ends[1])) < 1.5 {
+            points.push(to);
+        } else {
+            all.push(Raw {
+                points: vec![from, add(from, sub(to, from), 0.5), to],
+                own: None,
+            });
+        }
+    }
+}
+
 /// The strokes of a glyph. `rings`: what goes around it, in heights of a letter, closed, and the other way around for holes.
 /// `most`: they are not thicker than this.
 pub fn strokes_of(rings: &[Vec<P>], most: f64) -> Vec<Way> {
@@ -903,7 +994,9 @@ pub fn strokes_of(rings: &[Vec<P>], most: f64) -> Vec<Way> {
         let [a, b] = e.ends;
         smooth(&mut e.way, a == b && count[a] == 2);
     }
+    let far_all = far;
     let far = |p: P| {
+        let far = &far_all;
         let [x, y] = p.map(|v| v.floor().max(0.0) as usize);
         (x < w && y < h)
             .then(|| f64::from(far[y * w + x]))
@@ -959,6 +1052,16 @@ pub fn strokes_of(rings: &[Vec<P>], most: f64) -> Vec<Way> {
         points: vec![p, add(p, [0.0, 1.0], 1.0)],
         own: Some(r * 2.0 / FINE),
     }));
+    reach_the_rest(
+        &mut out,
+        &Grid {
+            w,
+            h,
+            on: Vec::new(),
+        },
+        &far_all,
+        half,
+    );
     let thick = (half * 2.0 / FINE).min(most);
     out.into_iter()
         .map(|raw| {
@@ -1237,6 +1340,34 @@ mod tests {
         let top = all.iter().flat_map(|w| &w.points).map(|p| p[1]);
         let top = top.fold(1.0, f64::min);
         assert!((0.0..0.06).contains(&top), "{top}");
+    }
+
+    /// As at the lower end of the Thai ภ: it goes to the side only as far as the line is wide.
+    #[test]
+    fn a_short_foot_is_reached() {
+        made(&[vec![
+            [0.2, 0.0],
+            [0.29, 0.0],
+            [0.29, 0.7],
+            [0.12, 0.7],
+            [0.12, 0.61],
+            [0.2, 0.61],
+        ]]);
+    }
+
+    /// As in the Thai ก.
+    #[test]
+    fn a_beak_beside_a_line_is_reached() {
+        made(&[vec![
+            [0.2, 0.0],
+            [0.29, 0.0],
+            [0.29, 0.7],
+            [0.2, 0.7],
+            [0.2, 0.46],
+            [0.05, 0.46],
+            [0.08, 0.24],
+            [0.2, 0.24],
+        ]]);
     }
 
     #[test]

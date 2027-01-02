@@ -13,7 +13,8 @@ be bent, wound into a spiral, and stays sharp however near one goes.
   1. The outline is painted on a grid of 256 cells and thinned to its middle.
   2. Corners get their point back, ends reach as far as before, and lines that go on straight are one stroke. What only leads into the corner
      of an end is taken away, but a short bar across a line stays, as in ғ and ƚ.
-  3. The strokes become curves with few points, as thick as the font has them but never thicker than ours.
+  3. Where much of the letter is still without any stroke, as at the beak of ก, the nearest one goes there, or a short one is added.
+  4. The strokes become curves with few points, as thick as the font has them but never thicker than ours.
 - **Without the font one still sees everything,** because the strokes are in the drawing. Nothing changes until somebody writes in the text.
   Then it is set anew in the font that is there, and undo brings the other one back.
 
