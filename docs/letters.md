@@ -21,7 +21,7 @@ be bent, wound into a spiral, and stays sharp however near one goes.
 A new character takes 2 to 4 ms, once. 1,020 Chinese letters are 7,100 strokes and 416 kB in the file. As many Latin ones are 1,340 strokes and 27 kB.
 
 A test goes through 2,614 Chinese characters, 1,016 Korean ones, kana and 14 more scripts. It fails where more than 12 % of a letter has no stroke near
-it, or more than 6 % of the strokes are beside it. On the Mac two of these have a little wrong, 萁 and ঞ, with 2 % and 3 % beside the
+it, or more than 6 % of the strokes are beside it. On the Mac two of these have a little wrong, 萁 and দ, with 2 % and 4 % beside the
 letter. With `EVERY_SCRIPT=1` it also fails if the computer has no font for one of them. This says that strokes are where they belong, not that they look good.
 
 ## Writing
@@ -115,4 +115,6 @@ that was drawn there. One can go in as with everything else. Whoever goes in far
   font in it, only strokes that we work out from the letters that somebody has written. For Noto its license (OFL) says that such drawings are free. The license of macOS lets one
   display and print with its fonts, and embed them as far as each font allows. Neither it nor what Microsoft writes about the fonts of Windows says anything about strokes
   that are made from them. So nothing forbids it by name, and nothing allows it by name either.
+  Some fonts of macOS say that they are only for looking and printing. For Arabic, Hindi, Bengali, Tamil and Telugu we take others that are good as well. For some
+  more scripts of India, for Sinhala and for Lao it is still one of those.
 - Small bends near the ends of some letters.

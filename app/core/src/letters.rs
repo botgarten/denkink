@@ -34,6 +34,16 @@ const TEXTS: usize = 24;
 const CHINESE: &str = "Hiragino Sans GB, Heiti SC, Songti SC, Arial Unicode MS";
 #[cfg(target_os = "macos")]
 const JAPANESE: &str = "Hiragino Sans, Hiragino Kaku Gothic ProN, Hiragino Sans GB";
+/// The fonts that macOS would take for these say that they are only for looking and printing. These may be embedded in what
+/// one goes on working at. Geeza Pro may, too, but has thin letters beside thick ones.
+#[cfg(target_os = "macos")]
+const FREER: [([u8; 4], &str); 5] = [
+    (*b"Arab", "Arial Unicode MS"),
+    (*b"Deva", "Kohinoor Devanagari"),
+    (*b"Beng", "Kohinoor Bangla"),
+    (*b"Taml", "Tamil Sangam MN"),
+    (*b"Telu", "Kohinoor Telugu"),
+];
 /// For letters that the first choice has no outlines of.
 const OTHERS: [&str; 6] = [
     "Noto Sans",
@@ -131,7 +141,10 @@ impl Fonts {
             .bundled_fonts(true)
             .families(PEN, PEN);
         #[cfg(target_os = "macos")]
-        let config = config.script_fallback(*b"Hani", CHINESE);
+        let config = FREER.iter().fold(
+            config.script_fallback(*b"Hani", CHINESE),
+            |config, (script, name)| config.script_fallback(*script, *name),
+        );
         Self {
             system: TextSystem::with_config(config),
             #[cfg(target_os = "macos")]
@@ -685,6 +698,36 @@ mod tests {
                 few == 0 && bad.len() * 10 <= (*count).max(30),
                 "{name}: {bad:?}"
             );
+        }
+    }
+
+    /// Fonts of macOS that are only for looking and printing are not what these scripts get.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn freer_fonts_are_taken() {
+        for ((_, name), text) in FREER.iter().zip(["سلام", "नमस्ते", "বাংলা", "தமிழ்", "తెలుగు"])
+        {
+            let mut fonts = Fonts::new();
+            let laid = fonts.system.layout_rich_with(
+                text,
+                &[],
+                TextStyle::new(SIZE, 400.0),
+                TIMES,
+                None,
+                RichLayoutOptions::new(),
+            );
+            let mut runs = 0;
+            for run in laid.lines().flat_map(|l| l.glyph_runs()) {
+                let face = run.font();
+                let font = FontRef::from_index(face.blob.as_ref(), face.index).unwrap();
+                let got = font.name().ok().and_then(|n| n.family_name()).unwrap();
+                assert!(
+                    got.trim_start_matches('.').starts_with(name),
+                    "{text}: {got}"
+                );
+                runs += 1;
+            }
+            assert!(runs > 0, "{text}");
         }
     }
 
