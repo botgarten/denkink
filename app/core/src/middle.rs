@@ -266,7 +266,9 @@ fn touching_dots(g: &mut Grid, far: &[f32]) -> Vec<(P, f64)> {
             let apart = len(sub(t[0].0, t[1].0)) > f64::from(most) * 2.0;
             apart && neck > 0.9 && neck < t[0].1 * 0.72
         });
-        if tops.len() > 1 && waist {
+        // Squares have a little more than a circle, and a small hook has much more.
+        let round: f64 = tops.iter().map(|t| t.1 * t.1 * 4.6).sum();
+        if tops.len() > 1 && waist && (own.len() as f64) < round {
             own.iter().for_each(|k| g.on[*k] = false);
             out.extend(tops.into_iter().map(|t| (t.0, t.1 * 0.85)));
         }
@@ -369,7 +371,24 @@ fn net(g: &Grid, far: &[f32]) -> (Vec<Node>, Vec<Edge>) {
                 }
                 match near(now).find(|j| !seen[*j] && of[*j] == NONE) {
                     Some(j) => (before, now) = (now, j),
-                    None => break near(now).find(|j| of[*j] != NONE).map_or(start, |j| of[j]),
+                    None => {
+                        let other = near(now).find(|j| of[*j] != NONE && *j != before);
+                        // Beside a line that is there already, which it only touches.
+                        break match other {
+                            Some(j) => of[j],
+                            // A ring comes back to where it began.
+                            None if len(sub(g.at(now), nodes[start].at)) < 2.0 * nodes[start].r => {
+                                start
+                            }
+                            None => {
+                                nodes.push(Node {
+                                    at: g.at(now),
+                                    r: r(now),
+                                });
+                                nodes.len() - 1
+                            }
+                        };
+                    }
                 }
             };
             way.push(nodes[end].at);
@@ -420,6 +439,22 @@ fn degrees(nodes: usize, edges: &[Edge]) -> Vec<usize> {
     all
 }
 
+/// For each place the first one that it hangs together with.
+fn pieces(nodes: usize, edges: &[Edge]) -> Vec<usize> {
+    let mut all: Vec<usize> = (0..nodes).collect();
+    loop {
+        let before = all.clone();
+        for e in edges {
+            let [a, b] = e.ends;
+            let least = all[a].min(all[b]);
+            (all[a], all[b]) = (least, least);
+        }
+        if all == before {
+            return all;
+        }
+    }
+}
+
 /// Takes away lines that only lead into a corner.
 /// `half`: how far it is from the middle of most lines to their edge.
 fn prune(nodes: &[Node], edges: &mut [Edge], half: f64) {
@@ -440,7 +475,16 @@ fn prune(nodes: &[Node], edges: &mut [Edge], half: f64) {
             // Where lines cross it is more than beside.
             let r = nodes[on].r.min(half * 1.15);
             let corner = len(sub(nodes[end].at, nodes[on].at)) < r * 1.5 + 0.5;
-            if corner && nodes[end].r < nodes[on].r * 0.75 || long(&e.way) < r * 1.05 {
+            // A short bar across a line has an end of its own beyond that line.
+            let bar =
+                nodes[end].r > half * 0.6 && long(&e.way) + nodes[end].r > nodes[on].r + half * 0.5;
+            // A slanted end has one corner that is further away. The other one is gone by now.
+            let slant = count[on] == 2
+                && nodes[end].r < nodes[on].r * 0.5
+                && len(sub(nodes[end].at, nodes[on].at)) < r * 2.1 + 0.5;
+            if slant
+                || !bar && (corner && nodes[end].r < nodes[on].r * 0.75 || long(&e.way) < r * 1.05)
+            {
                 e.gone = true;
                 any = true;
             }
@@ -563,12 +607,19 @@ fn finish(way: &mut Vec<P>, far: Far, half: f64) {
     };
     let r = far(way[at(way, (half * 2.2).min(all * 0.45))]).max(half * 0.5);
     way.drain(..at(way, (r * 1.7).min(all * 0.25)));
-    let on = lead(way, (r * 3.0).min(all * 0.5));
-    let mut t = 0.0;
-    while t < r * 8.0 && far(on(t + 0.5)) > 0.6 {
-        t += 0.5;
-    }
-    let mut t = (t + 0.5 - r).max(0.0);
+    let reach = |on: &dyn Fn(f64) -> P| {
+        let steps = (1..).map(|k| f64::from(k) * 0.5);
+        let inside = steps.take_while(|t| *t <= r * 8.0 && far(on(*t)) > 0.6);
+        inside.last().unwrap_or(0.0)
+    };
+    let bent = lead(way, (r * 3.0).min(all * 0.5));
+    // Where it was bent by a corner nearby, it would leave the glyph at its side.
+    let way_on = unit(sub(way[0], way[at(way, (r * 1.2).min(all * 0.3))]));
+    let start = way[0];
+    let straight = move |t: f64| add(start, way_on, t);
+    let (a, b) = (reach(&bent), reach(&straight));
+    let on: &dyn Fn(f64) -> P = if b > a + r * 0.6 { &straight } else { &bent };
+    let mut t = (a.max(if b > a + r * 0.6 { b } else { 0.0 }) + 0.5 - r).max(0.0);
     let mut front = Vec::new();
     while t > 0.0 {
         front.push(on(t));
@@ -632,7 +683,14 @@ struct Arm {
 
 /// Near a place where lines meet, each of them is bent by the others. That part goes, and the rest is led on: two that go
 /// on in the same direction stay one line, others end on that one, or all end at the point that they aim at.
-fn meet(nodes: &mut [Node], edges: &mut [Edge], arms: &mut [Vec<Arm>], through: &mut [bool]) {
+fn meet(
+    nodes: &mut [Node],
+    edges: &mut [Edge],
+    arms: &mut [Vec<Arm>],
+    through: &mut [bool],
+    far: Far,
+    half: f64,
+) {
     for (n, arms) in arms.iter_mut().enumerate() {
         if arms.len() < 2 || is_ring(arms) {
             continue;
@@ -656,9 +714,44 @@ fn meet(nodes: &mut [Node], edges: &mut [Edge], arms: &mut [Vec<Arm>], through: 
             .map(|(i, j)| (along(&arms[i], &arms[j]), i, j))
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .filter(|b| b.0 < -0.8);
-        if let Some((_, i, j)) = straight {
+        // The point with the least distance to all of them.
+        let (mut m, mut v) = ([[1e-3, 0.0], [0.0, 1e-3]], node.at.map(|x| x * 1e-3));
+        for a in arms.iter() {
+            let q = [-a.way[1], a.way[0]];
+            let c = dot(q, a.tip);
+            for i in 0..2 {
+                (0..2).for_each(|j| m[i][j] += q[i] * q[j]);
+                v[i] += q[i] * c;
+            }
+        }
+        let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+        let p = [
+            (v[0] * m[1][1] - v[1] * m[0][1]) / det,
+            (v[1] * m[0][0] - v[0] * m[1][0]) / det,
+        ];
+        let met = (det.abs() > 0.02 && len(sub(p, node.at)) < node.r * 1.6).then_some(p);
+        // One of them goes on beyond that, as in the corners of M and N.
+        let foot = || {
+            let p = met.unwrap_or(node.at);
+            let on = |a: &Arm| {
+                let start = dot(sub(p, a.tip), a.way).max(0.0);
+                let fits = |t: &f64| far(add(a.tip, a.way, *t)) > half * 0.85;
+                let steps = (0..).map(|k| start + f64::from(k) * 0.5);
+                let last = steps
+                    .take_while(|t| *t < start + half * 6.0 && fits(t))
+                    .last();
+                last.map_or((0.0, a.tip), |t| (t - start, add(a.tip, a.way, t)))
+            };
+            (0..arms.len())
+                .map(|i| (i, on(&arms[i])))
+                .max_by(|a, b| a.1.0.total_cmp(&b.1.0))
+                .filter(|(_, (t, _))| *t > half * 0.5)
+                .map(|(i, (_, to))| (i, i, to))
+        };
+        let straight = straight.map(|(_, i, j)| (i, j, arms[j].tip));
+        if let Some((i, j, to)) = straight.or_else(foot) {
             through[n] = true;
-            let (from, line) = (arms[i].tip, sub(arms[j].tip, arms[i].tip));
+            let (from, line) = (arms[i].tip, sub(to, arms[i].tip));
             let side = |p: P| line[0] * (p[1] - from[1]) - line[1] * (p[0] - from[0]) > 0.0;
             let others = || (0..arms.len()).filter(|k| *k != i && *k != j);
             for k in others() {
@@ -676,6 +769,11 @@ fn meet(nodes: &mut [Node], edges: &mut [Edge], arms: &mut [Vec<Arm>], through: 
                         hit = side(p) != here;
                         t += 1.0;
                     }
+                    // Beyond the end of that line there is nothing to end on.
+                    let passed = |p: &P| dot(sub(*p, from), line) > dot(line, line);
+                    if hit && i == j && front.last().is_some_and(passed) {
+                        front = vec![to];
+                    }
                     if !hit {
                         let along = dot(sub(node.at, from), line) / dot(line, line).max(1e-9);
                         front = vec![add(from, line, along.clamp(0.0, 1.0))];
@@ -685,24 +783,12 @@ fn meet(nodes: &mut [Node], edges: &mut [Edge], arms: &mut [Vec<Arm>], through: 
                     *way = front;
                 });
             }
+            if i == j {
+                edges[arms[i].edge].from(arms[i].end, |way| way.insert(0, to));
+            }
             continue;
         }
-        // The point with the least distance to all of them.
-        let (mut m, mut v) = ([[1e-3, 0.0], [0.0, 1e-3]], node.at.map(|x| x * 1e-3));
-        for a in arms.iter() {
-            let q = [-a.way[1], a.way[0]];
-            let c = dot(q, a.tip);
-            for i in 0..2 {
-                (0..2).for_each(|j| m[i][j] += q[i] * q[j]);
-                v[i] += q[i] * c;
-            }
-        }
-        let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
-        let p = [
-            (v[0] * m[1][1] - v[1] * m[0][1]) / det,
-            (v[1] * m[0][0] - v[0] * m[1][0]) / det,
-        ];
-        if det.abs() > 0.02 && len(sub(p, node.at)) < node.r * 1.6 {
+        if let Some(p) = met {
             nodes[n].at = p;
         }
     }
@@ -724,7 +810,7 @@ fn strokes(nodes: &[Node], edges: &[Edge], arms: &[Vec<Arm>], through: &[bool]) 
         pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut used = vec![false; arms.len()];
         for (c, i, j) in pairs {
-            if used[i] || used[j] || arms.len() > 2 && c > -0.8 {
+            if used[i] || used[j] || (arms.len() > 2 || through[n]) && c > -0.8 {
                 continue;
             }
             (used[i], used[j]) = (true, true);
@@ -732,7 +818,6 @@ fn strokes(nodes: &[Node], edges: &[Edge], arms: &[Vec<Arm>], through: &[bool]) 
             next[a.edge][a.end] = Some((b.edge, b.end));
             next[b.edge][b.end] = Some((a.edge, a.end));
         }
-        let _ = n;
     }
     // Lines with an end first, then those that only go around.
     let open = (0..edges.len()).filter(|k| next[*k].iter().any(Option::is_none));
@@ -791,7 +876,22 @@ pub fn strokes_of(rings: &[Vec<P>], most: f64) -> Vec<Way> {
     let single = nodes.iter().zip(&count).filter(|n| *n.1 == 0);
     let single: Vec<(P, f64)> = single.map(|(n, _)| (n.at, n.r)).collect();
     let half = usual(&edges).unwrap_or_default();
+    let pieces = pieces(nodes.len(), &edges);
     prune(&nodes, &mut edges, half);
+    // Small ones of which nothing is left, or less than they are thick, are dots, as the square ones that stand on a corner.
+    for n in (0..nodes.len()).filter(|n| count[*n] > 0 && pieces[*n] == *n) {
+        let own = || edges.iter().filter(|e| pieces[e.ends[0]] == n);
+        let all = own().flat_map(|e| e.way.iter().copied().zip(e.r.iter().copied()));
+        let Some(top) = all.max_by(|a, b| a.1.total_cmp(&b.1)) else {
+            continue;
+        };
+        let left: f64 = own().filter(|e| !e.gone).map(|e| long(&e.way)).sum();
+        if left < top.1 {
+            dots.push(top);
+            let own = edges.iter_mut().filter(|e| pieces[e.ends[0]] == n);
+            own.for_each(|e| e.gone = true);
+        }
+    }
     join(&mut nodes, &mut edges);
 
     let widest = || far.iter().copied().fold(0.0, f32::max).into();
@@ -819,11 +919,13 @@ pub fn strokes_of(rings: &[Vec<P>], most: f64) -> Vec<Way> {
                 let near = way
                     .iter()
                     .take_while(|p| len(sub(**p, way[0])) < half * 5.0);
-                let top = near.map(|p| (far(*p), *p));
-                if let Some((r, p)) = top.max_by(|a, b| a.0.total_cmp(&b.0))
+                let top = near.enumerate().map(|(i, p)| (far(*p), i));
+                if let Some((r, i)) = top.max_by(|a, b| a.0.total_cmp(&b.0))
                     && r > half * 1.5
+                    // A line that is as thick all along has none, nor has one that only comes to where others are.
+                    && way[i..].iter().any(|p| far(*p) < r * 0.85)
                 {
-                    dots.push((p, r));
+                    dots.push((way[i], r));
                 }
                 finish(way, &far, half);
             });
@@ -846,7 +948,7 @@ pub fn strokes_of(rings: &[Vec<P>], most: f64) -> Vec<Way> {
         }
     }
     let mut through = vec![false; nodes.len()];
-    meet(&mut nodes, &mut edges, &mut arms, &mut through);
+    meet(&mut nodes, &mut edges, &mut arms, &mut through, &far, half);
 
     let mut out: Vec<Raw> = Vec::new();
     for mut points in strokes(&nodes, &edges, &arms, &through) {
@@ -1069,4 +1171,117 @@ pub fn wrong(rings: &[Vec<P>], all: &[Way]) -> [f64; 2] {
         f64::from(lost) / f64::from(ink.max(1)),
         f64::from(bad) / f64::from(drawn.max(1)),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Bars that go from one point to another, as one glyph. A bar: `[x, y, x, y, half of how wide it is]`.
+    fn bars(all: &[[f64; 5]]) -> Vec<Vec<P>> {
+        let ring = |b: &[f64; 5]| {
+            let (p, q) = ([b[0], b[1]], [b[2], b[3]]);
+            let d = unit(sub(q, p));
+            let side = [-d[1] * b[4], d[0] * b[4]];
+            vec![
+                add(p, side, 1.0),
+                add(p, side, -1.0),
+                add(q, side, -1.0),
+                add(q, side, 1.0),
+            ]
+        };
+        all.iter().map(ring).collect()
+    }
+
+    fn made(rings: &[Vec<P>]) -> Vec<Way> {
+        let all = strokes_of(rings, 0.2);
+        let w = wrong(rings, &all);
+        assert!(w[0] < 0.02 && w[1] < 0.01, "{w:?} {all:?}");
+        all
+    }
+
+    /// Whether some line comes that near to a place.
+    fn comes(all: &[Way], p: P, near: f64) -> bool {
+        let mut points = all.iter().flat_map(|w| &w.points);
+        points.any(|q| len(sub(*q, p)) < near)
+    }
+
+    #[test]
+    fn a_short_bar_across_a_line_is_kept() {
+        let all = made(&bars(&[
+            [0.2, 0.0, 0.2, 0.7, 0.04],
+            [0.1, 0.35, 0.3, 0.35, 0.035],
+        ]));
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert!(comes(&all, [0.14, 0.35], 0.03) && comes(&all, [0.26, 0.35], 0.03));
+    }
+
+    #[test]
+    fn corners_reach_as_far_as_they_did() {
+        // As an M: where the slanted lines meet the others it is cut off straight, and wide.
+        let all = made(&[vec![
+            [0.0, 0.7],
+            [0.0, 0.0],
+            [0.12, 0.0],
+            [0.29, 0.6],
+            [0.49, 0.0],
+            [0.63, 0.0],
+            [0.63, 0.7],
+            [0.53, 0.7],
+            [0.53, 0.15],
+            [0.34, 0.7],
+            [0.24, 0.7],
+            [0.1, 0.15],
+            [0.1, 0.7],
+        ]]);
+        let top = all.iter().flat_map(|w| &w.points).map(|p| p[1]);
+        let top = top.fold(1.0, f64::min);
+        assert!((0.0..0.06).contains(&top), "{top}");
+    }
+
+    #[test]
+    fn squares_that_stand_on_a_corner_are_dots() {
+        let one = |x: f64| -> Vec<P> {
+            let corner = |i: u32| {
+                let (sin, cos) = (0.2 + f64::from(i) * std::f64::consts::FRAC_PI_2).sin_cos();
+                [x + 0.05 * cos, 0.1 + 0.05 * sin]
+            };
+            (0..4).map(corner).collect()
+        };
+        let line = bars(&[[0.0, 0.4, 0.6, 0.4, 0.04]]).remove(0);
+        let all = strokes_of(&[one(0.2), one(0.4), line], 0.2);
+        assert_eq!(all.len(), 3, "{all:?}");
+        for x in [0.2, 0.4] {
+            let dot = all.iter().find(|w| len(sub(w.points[0], [x, 0.1])) < 0.01);
+            assert!(dot.is_some_and(|d| d.thick > 0.05), "{all:?}");
+        }
+    }
+
+    /// As in Japanese: cut off slanted, and a little wider there.
+    #[test]
+    fn the_end_of_a_line_has_no_hook() {
+        let all = made(&[vec![
+            [0.0, 0.0],
+            [0.4, 0.0],
+            [0.5, -0.012],
+            [0.532, 0.096],
+            [0.4, 0.08],
+            [0.0, 0.08],
+        ]]);
+        assert_eq!(all.len(), 1, "{all:?}");
+        let off = all[0].points.iter().map(|p| (p[1] - 0.04).abs());
+        assert!(off.fold(0.0, f64::max) < 0.01, "{all:?}");
+    }
+
+    /// A line that is as thick everywhere has no blob in its middle, also if others are thinner.
+    #[test]
+    fn a_thick_line_has_no_blob() {
+        let all = made(&bars(&[
+            [0.1, 0.0, 0.1, 0.6, 0.04],
+            [0.1, 0.3, 0.6, 0.3, 0.025],
+            [0.6, 0.3, 0.6, 0.0, 0.025],
+            [0.6, 0.0, 0.9, 0.0, 0.025],
+        ]));
+        assert!(all.iter().all(|w| long(&w.points) > 0.1), "{all:?}");
+    }
 }

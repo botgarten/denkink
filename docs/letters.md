@@ -11,7 +11,8 @@ be bent, wound into a spiral, and stays sharp however near one goes.
   the lines, also from right to left. What the font has is an outline, and we work out the middle of its lines
   ([middle.rs](../app/core/src/middle.rs)):
   1. The outline is painted on a grid of 256 cells and thinned to its middle.
-  2. Corners get their point back, ends reach as far as before, and lines that go on straight are one stroke.
+  2. Corners get their point back, ends reach as far as before, and lines that go on straight are one stroke. What only leads into the corner
+     of an end is taken away, but a short bar across a line stays, as in ғ and ƚ.
   3. The strokes become curves with few points, as thick as the font has them but never thicker than ours.
 - **Without the font one still sees everything,** because the strokes are in the drawing. Nothing changes until somebody writes in the text.
   Then it is set anew in the font that is there, and undo brings the other one back.
@@ -19,7 +20,8 @@ be bent, wound into a spiral, and stays sharp however near one goes.
 A new character takes 2 to 4 ms, once. 1,020 Chinese letters are 7,100 strokes and 416 kB in the file. As many Latin ones are 1,340 strokes and 27 kB.
 
 A test goes through 2,614 Chinese characters, 1,016 Korean ones, kana and 14 more scripts. It fails where more than 12 % of a letter has no stroke near
-it, or more than 6 % of the strokes are beside it. The worst is the Arabic ڴ with 10 %. This says that strokes are where they belong, not that they look good.
+it, or more than 6 % of the strokes are beside it. On the Mac two of these have a little wrong, 萁 and ঞ, with 2 % and 3 % beside the
+letter. With `EVERY_SCRIPT=1` it also fails if the computer has no font for one of them. This says that strokes are where they belong, not that they look good.
 
 ## Writing
 
@@ -107,6 +109,6 @@ that was drawn there. One can go in as with everything else. Whoever goes in far
 ## What is open
 
 - Somebody who reads the language has to look at each script.
-- Fonts on Android, Linux and Windows were not looked at. Rune chooses them as on the Mac. Where a font has no outlines, as PingFang on the Mac, another one is taken.
+- On Windows the test goes through the fonts that are there, on Linux through Noto, and nobody has looked at the letters. On Android neither was done. Rune chooses them as on the Mac. Where a font has no outlines, as PingFang on the Mac, another one is taken.
 - Whether shapes that come from Apple's fonts may be kept in drawings has to be read up. Noto is free to use.
 - Small bends near the ends of some letters.

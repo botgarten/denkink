@@ -640,7 +640,8 @@ mod tests {
         (count, out)
     }
 
-    /// With the fonts of this computer, a part of all that there are. `ALL=1` takes more of them.
+    /// With the fonts of this computer, a part of all that there are. `ALL=1` takes more of them. With `EVERY_SCRIPT` a
+    /// script that has no font is an error, so that nobody takes it for checked.
     #[test]
     fn strokes_are_where_the_letters_are() {
         let step = if std::env::var("ALL").is_ok() { 1 } else { 9 };
@@ -672,6 +673,10 @@ mod tests {
         });
         for (name, (count, bad)) in &found {
             println!("{name}: {count}, {bad:?}");
+        }
+        if std::env::var("EVERY_SCRIPT").is_ok() {
+            let none: Vec<_> = found.iter().filter(|f| f.1.0 == 0).map(|f| f.0).collect();
+            assert!(none.is_empty(), "no font for {none:?}");
         }
         for (name, (count, bad)) in &found {
             // Whoever has no font for it has nothing to compare.
