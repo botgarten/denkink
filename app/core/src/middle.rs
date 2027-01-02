@@ -880,12 +880,10 @@ fn reach_the_rest(all: &mut Vec<Raw>, g: &Grid, far: &[f32], half: f64) {
                 on.push((add(s[0], sub(s[1], s[0]), f64::from(m) / n), k));
             }
         }
-        let (Some(m), true) = (raw.points.first(), r > 0.0) else {
-            continue;
-        };
-        for i in 0..free.len() {
-            if len(sub(g.at(i), *m)) < r {
-                free[i] = false;
+        if r > 0.0 {
+            for (i, free) in free.iter_mut().enumerate() {
+                let at = g.at(i);
+                *free &= raw.points.iter().all(|m| len(sub(at, *m)) >= r);
             }
         }
     }
@@ -1002,6 +1000,7 @@ pub fn strokes_of(rings: &[Vec<P>], most: f64) -> Vec<Way> {
             .then(|| f64::from(far[y * w + x]))
             .unwrap_or(0.0)
     };
+    let mut drops: Vec<Raw> = Vec::new();
     for e in &mut edges {
         for end in 0..2 {
             if count[e.ends[end]] != 1 {
@@ -1019,6 +1018,15 @@ pub fn strokes_of(rings: &[Vec<P>], most: f64) -> Vec<Way> {
                     && way[i..].iter().any(|p| far(*p) < r * 0.85)
                 {
                     dots.push((way[i], r));
+                } else {
+                    // A drop, as at the lower ends of the Bengali শ, is short and thick all along.
+                    let least = way.iter().map(|p| far(*p)).fold(f64::MAX, f64::min);
+                    if least > half * 1.5 && long(way) < least * 5.0 {
+                        drops.push(Raw {
+                            points: way.clone(),
+                            own: Some(least * 2.0 / FINE),
+                        });
+                    }
                 }
                 finish(way, &far, half);
             });
@@ -1052,6 +1060,7 @@ pub fn strokes_of(rings: &[Vec<P>], most: f64) -> Vec<Way> {
         points: vec![p, add(p, [0.0, 1.0], 1.0)],
         own: Some(r * 2.0 / FINE),
     }));
+    out.extend(drops);
     reach_the_rest(
         &mut out,
         &Grid {
@@ -1368,6 +1377,32 @@ mod tests {
             [0.08, 0.24],
             [0.2, 0.24],
         ]]);
+    }
+
+    /// As in the Bengali শ: two short drops hang on a crossing and are thick all along.
+    #[test]
+    fn drops_on_a_crossing_are_thick() {
+        // From one place to another, with a round end at both, as thick as it says there.
+        let bar = |a: P, b: P, thick: [f64; 2]| -> Vec<P> {
+            let d = unit(sub(b, a));
+            let half = |p: P, d: P, r: f64| {
+                (0..=12).map(move |k| {
+                    let (sin, cos) = (std::f64::consts::PI * f64::from(k) / 12.0).sin_cos();
+                    add(add(p, [-d[1], d[0]], r * cos), d, r * sin)
+                })
+            };
+            half(b, d, thick[1])
+                .chain(half(a, back(d), thick[0]))
+                .collect()
+        };
+        let on = [0.3, 0.3];
+        made(&[
+            bar([0.1, 0.1], on, [0.03; 2]),
+            bar([0.5, 0.1], on, [0.03; 2]),
+            bar([0.5, 0.1], [0.5, 0.7], [0.03; 2]),
+            bar(on, [0.25, 0.43], [0.03, 0.11]),
+            bar(on, [0.35, 0.43], [0.03, 0.11]),
+        ]);
     }
 
     #[test]
