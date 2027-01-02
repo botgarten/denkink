@@ -2428,15 +2428,26 @@ fn a_view_one_has_looked_at_is_still_there() {
         // While it moves, it shows another scale.
         t.frame();
         let made = until_sharp(t).1;
-        // It rests.
-        (0..4).for_each(|_| _ = t.frame());
+        // It rests, until the tiles beside it are there as well. On a slow computer that takes some frames.
+        let mut still = 0;
+        while still < 4 {
+            still = if until_sharp(t).1 == 0 { still + 1 } else { 0 };
+        }
         made
     };
     assert!(look(&mut t, 7.3) > 5);
     look(&mut t, 90.1);
-    std::thread::sleep(Duration::from_millis(400) * slow);
-    (0..4).for_each(|_| _ = t.frame());
+    let wait = |t: &mut Trial| {
+        std::thread::sleep(Duration::from_millis(400) * slow);
+        (0..4).for_each(|_| _ = t.frame());
+    };
+    wait(&mut t);
+    // What is coarser stays with all that is beside it.
     assert_eq!(look(&mut t, 7.3), 0);
+    wait(&mut t);
+    // Of what is finer only that stays which one has looked at, so nothing beside it is made now.
+    t.r.prefetch = false;
+    assert_eq!(look(&mut t, 90.1), 0);
 }
 
 /// Something is there from the first frame on, wherever one jumps, and not paper until the tiles are ready.
