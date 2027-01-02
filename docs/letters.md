@@ -111,5 +111,8 @@ that was drawn there. One can go in as with everything else. Whoever goes in far
 
 - Somebody who reads the language has to look at each script.
 - On Windows the test goes through the fonts that are there, on Linux through Noto, and nobody has looked at the letters. On Android neither was done. Rune chooses them as on the Mac. Where a font has no outlines, as PingFang on the Mac, another one is taken.
-- Whether shapes that come from Apple's fonts may be kept in drawings has to be read up. Noto is free to use.
+- **Fonts of the system and their licenses,** read up in January 2027, by nobody who is a lawyer. Denkink brings none of these fonts along, and a drawing has no
+  font in it, only strokes that we work out from the letters that somebody has written. For Noto its license (OFL) says that such drawings are free. The license of macOS lets one
+  display and print with its fonts, and embed them as far as each font allows. Neither it nor what Microsoft writes about the fonts of Windows says anything about strokes
+  that are made from them. So nothing forbids it by name, and nothing allows it by name either.
 - Small bends near the ends of some letters.
